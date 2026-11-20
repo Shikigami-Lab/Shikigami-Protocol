@@ -134,6 +134,43 @@ test('incomplete compression reports that reset can continue without refreshing 
   assert.match(toasts[0].message, /Retry the reset to continue/);
 });
 
+test('context reset stays pending through marker refresh and blocks duplicate requests per profile', async () => {
+  let finishReset;
+  let finishRefresh;
+  let requests = 0;
+  const { model, toasts } = harness(() => {
+    requests += 1;
+    return new Promise(resolve => { finishReset = () => resolve(response({ ok: true })); });
+  });
+  model.refreshChatHistoryContext = () => new Promise(resolve => { finishRefresh = resolve; });
+  const pending = model._doClearShortMem('a');
+  assert.equal(model.contextResetPending.a, true);
+  model.memoryProfileId = 'b';
+  assert.equal(model.contextResetPending.b, undefined);
+  await model._doClearShortMem('a');
+  assert.equal(requests, 1);
+  finishReset();
+  await tick();
+  assert.equal(model.contextResetPending.a, true);
+  finishRefresh();
+  await pending;
+  assert.equal(model.contextResetPending.a, undefined);
+  assert.equal(toasts.at(-1).type, 'success');
+});
+
+test('failed context reset releases its pending state so it can be retried', async () => {
+  let requests = 0;
+  const { model, toasts } = harness(async () => {
+    requests += 1;
+    throw new Error('connection interrupted');
+  });
+  await model._doClearShortMem('a');
+  assert.equal(model.contextResetPending.a, undefined);
+  await model._doClearShortMem('a');
+  assert.equal(requests, 2);
+  assert.deepEqual(toasts.map(toast => toast.type), ['error', 'error']);
+});
+
 test('a successful short-context reset refreshes its marker without duplicating loaded pages', async () => {
   const calls = [];
   const { model } = harness(async (url, options) => {

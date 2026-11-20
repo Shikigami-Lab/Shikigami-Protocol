@@ -292,6 +292,7 @@ const SettingsMixin = {
 
       // ── Inline action confirmation (replaces window.confirm to avoid Electron focus-loss) ──
       confirmingAction: null,  // { key, label, data }
+      contextResetPending: {},
 
       // ── Segment config (Prompt 增强) ──
       segmentsExpanded: false,
@@ -3077,6 +3078,8 @@ const SettingsMixin = {
     },
 
     async _doClearShortMem(profileId) {
+      if (!profileId || this.contextResetPending[profileId]) return;
+      this.contextResetPending[profileId] = true;
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.sessionHistoryRecent(profileId), { method: 'DELETE' });
         const data = await res.json().catch(() => ({}));
@@ -3089,7 +3092,11 @@ const SettingsMixin = {
         this.showToast(this.t('toastShortMemCleared'), 'success');
         // Refresh the context marker without appending the current page again.
         await this.refreshChatHistoryContext(profileId);
-      } catch (e) { this.showToast(this.t('memResetFailed').replace('{error}', () => e.message), 'error'); }
+      } catch (e) {
+        this.showToast(this.t('memResetFailed').replace('{error}', () => e.message), 'error');
+      } finally {
+        delete this.contextResetPending[profileId];
+      }
     },
 
     async loadChatHistory(profileId, reset = true, search = this.chatHistorySearch || '') {
