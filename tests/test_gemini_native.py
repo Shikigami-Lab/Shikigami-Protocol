@@ -11,6 +11,7 @@ import httpx
 
 from src.llm import registry
 from src.llm.gemini_native import GeminiNativeProvider, _split_system
+from src.llm.message_normalization import PromptMessage
 
 
 # ── 假 google-genai SDK ──────────────────────────────────────────────────────
@@ -196,6 +197,47 @@ class TestGeminiNativeProvider(unittest.TestCase):
         with _patch_import():
             out = _run(provider.chat([{"role": "user", "content": "hi"}]))
         self.assertEqual(out, "完整回复")
+
+    @staticmethod
+    def _sleep_history_messages():
+        return [
+            PromptMessage({"role": "system", "content": "人格"}, time_index_span=(2, 2)),
+            PromptMessage({"role": "user", "content": "我睡了"},
+                          time_sources=("历史 2026-11-20 23:40",)),
+            PromptMessage({"role": "assistant", "content": "晚安"},
+                          time_sources=("历史 2026-11-20 23:41",)),
+            PromptMessage({"role": "user", "content": "起来了"},
+                          time_sources=("历史 2026-11-21 08:05",)),
+            PromptMessage({"role": "assistant", "content": "早"},
+                          time_sources=("历史 2026-11-21 08:05",)),
+            PromptMessage({"role": "user", "content": "我睡了多久"},
+                          time_sources=("当前请求（非历史时间）",)),
+        ]
+
+    def _assert_sleep_time_index(self, config):
+        system = config.kwargs["system_instruction"]
+        self.assertIn("【历史消息时间索引】", system)
+        self.assertIn("1. user：片段1：历史 2026-11-20 23:40", system)
+        self.assertIn("3. user：片段1：历史 2026-11-21 08:05", system)
+        self.assertIn("5. user：片段1：当前请求（非历史时间）", system)
+
+    def test_chat_preserves_sleep_history_time_index(self):
+        provider = _patched_provider(api_key="k", model="m")
+        with _patch_import():
+            _run(provider.chat(self._sleep_history_messages()))
+        _, _, contents, config = provider._client.calls[0]
+        self._assert_sleep_time_index(config)
+        self.assertEqual([c.parts[0][1] for c in contents],
+                         ["我睡了", "晚安", "起来了", "早", "我睡了多久"])
+
+    def test_stream_preserves_sleep_history_time_index(self):
+        provider = _patched_provider(api_key="k", model="m")
+        with _patch_import():
+            async def collect():
+                return [t async for t in provider.stream_chat(self._sleep_history_messages())]
+            _run(collect())
+        _, _, _, config = provider._client.calls[0]
+        self._assert_sleep_time_index(config)
 
     def test_base_url_and_timeout_wired_into_client(self):
         provider = _patched_provider(

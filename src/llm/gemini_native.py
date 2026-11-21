@@ -25,6 +25,7 @@ from typing import AsyncGenerator, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from src.llm.base import LLMProvider
+from src.llm.message_normalization import normalize_messages
 from src.llm.think_filter import ThinkTagFilter, strip_think_tags
 from src.utils.debug_logger import log_error, log_debug
 
@@ -149,7 +150,9 @@ class GeminiNativeProvider(LLMProvider):
         return types.GenerateContentConfig(**cfg)
 
     def _build_contents(self, types, messages: List[Dict[str, str]]):
-        system_instruction, convo = _split_system(messages)
+        # Provider boundary owns final wire normalization: history timestamps are
+        # PromptMessage metadata until this renders the system time index.
+        system_instruction, convo = _split_system(normalize_messages(messages))
         contents = [
             types.Content(role=role, parts=[types.Part.from_text(text=text)])
             for role, text in convo
