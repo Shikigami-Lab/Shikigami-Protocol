@@ -81,20 +81,33 @@ class AseSceneContextSegment(PromptSegment):
                                          else "角色此刻倾向：$style_hint"),
                                 style_hint=style_hint))
 
-        # Continue from last proactive message
-        if last_ase_content and last_ase_content.strip():
-            raw = last_ase_content.strip()
-            snippet = raw[:120] + ("…" if len(raw) > 120 else "")
-            parts.append(render("ase.last_spoke_continuation", locale=locale,
-                                default=(
-                                    "[Continue Your Last Proactive Message] You last initiated with: \"$snippet\". "
-                                    "The user has not replied yet. Continue from it or take a new angle — "
-                                    "do not repeat it verbatim, and do not ask whether they are away or unwilling to reply."
-                                    if locale == "en"
-                                    else "【接续上次主动发言】你上次主动说的是：「$snippet」。用户尚未回复。"
-                                         "请接着这句话往下说或换一个角度，不要原样重复，也不要问对方是否不在或不想回复。"
-                                ),
-                                snippet=snippet))
+        # Recent actual proactive messages are evidence for semantic dedup, not
+        # an instruction to continue. An unanswered message does not justify
+        # repeating the same event, task, promise or punchline in new words.
+        recent_proactive = extras.get("ase_recent_proactive") or []
+        recent_proactive = [str(text).strip() for text in recent_proactive if str(text).strip()]
+        if not recent_proactive and last_ase_content and last_ase_content.strip():
+            recent_proactive = [last_ase_content.strip()]
+        if recent_proactive:
+            snippets = "\n".join(
+                f"{index}. {text[:300]}" for index, text in enumerate(recent_proactive[-5:], 1)
+            )
+            parts.append(render(
+                "ase.recent_spoke_dedup", locale=locale,
+                default=(
+                    "[Recent Proactive Speech — Deduplicate]\n$snippets\n"
+                    "These are things you already said, not tasks you must continue; without new information, "
+                    "do not repeat the same event, task, promise or punchline in different words. No reply "
+                    "does not mean you should keep nudging. Speak only if you have something genuinely new; "
+                    "otherwise reply only \"(silence)\"."
+                    if locale == "en" else
+                    "【近期主动发言去重】你最近主动说过：\n$snippets\n"
+                    "这些是已经说出口的内容，不是必须延续的任务。同一事件、待办、承诺或俏皮话，"
+                    "没有新信息就不要重复或换措辞再说；对方未回复也不等于要继续催促。"
+                    "有真正的新内容才开口，否则只回复「（静默）」。"
+                ),
+                snippets=snippets,
+            ))
 
         # Greeting hint (from ASE segment injections like morning_greeting)
         if greeting_hint and greeting_hint.strip():

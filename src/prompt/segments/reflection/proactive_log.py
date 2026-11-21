@@ -86,22 +86,28 @@ class ReflectionProactiveLogSegment(PromptSegment):
             header = "[Your Recent Proactive Topics]"
             footer_tpl = "You've initiated {n} times with silence_concern in a row. If motivation is the same again, lower urgency to 0.0~0.2."
             hint_label = "Note"
+            dedup_rule = ("Without new information, do not raise the same event, task, promise or punchline "
+                          "again in different words. If only old topics remain, lower urgency instead of speaking.")
         else:
             header = "【你最近主动提起的话题】"
             footer_tpl = "你已连续 {n} 次以 silence_concern 为动机主动发言。若本次动机相同，请将 urgency 压低至 0.0~0.2。"
             hint_label = "注意"
+            dedup_rule = "没有新信息时，不要把同一事件、待办、承诺或俏皮话换措辞再说；只有旧话头时降低 urgency，避免开口。"
 
         lines = [header]
         for entry in log[-10:]:
             ts = entry.get("timestamp", 0)
             reason = entry.get("speak_reason", entry.get("reason", "none"))
-            topic = entry.get("topic_anchor", "")
+            # topic_anchor is the plan and is usually empty for fallback speech;
+            # the stored output excerpt records what the user actually received.
+            topic = (entry.get("content_excerpt") or entry.get("topic_anchor") or "").strip()
             ago = _format_ago(now - ts, locale) if ts else "?"
             rlabel = reason_labels.get(reason, reason)
             if locale == "en":
                 lines.append(f"- [{ago}] {rlabel}: \"{topic}\"")
             else:
                 lines.append(f"- [{ago}] {rlabel}：「{topic}」")
+        lines.extend(["", dedup_rule])
 
         # Count consecutive silence_concern from the tail
         consec_sc = 0

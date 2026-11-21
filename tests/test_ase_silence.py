@@ -313,6 +313,21 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, self.engine._state["p1"]["consecutive_speaks"])
         self.assertTrue(self.pushed[-1]["done"])
 
+    async def test_actual_reply_is_logged_and_supplied_to_the_next_proactive_prompt(self):
+        spoken = "上次说好等天文馆开门就去看星图；新展区还有三张海报要校对。"
+        await self._speak([spoken])
+
+        entry = self.engine._state["p1"]["proactive_log"][-1]
+        self.assertEqual(entry["message_id"], 41)
+        self.assertEqual(entry["content_excerpt"], spoken)
+
+        seen = {}
+        def prompt(*_args, **kwargs):
+            seen.update(kwargs["extra_context"])
+            return [{"role": "system", "content": "synthetic proactive context"}]
+        await self._speak(["换一个真正的新话题。"], build=prompt)
+        self.assertEqual(seen["ase_recent_proactive"], [spoken])
+
     async def test_llm_error_is_not_sent_stored_or_counted(self):
         await self._speak(["[LLM", " Error: 500 Internal Server Error]"])
 

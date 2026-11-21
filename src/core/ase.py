@@ -782,6 +782,16 @@ class AseEngine:
             last_user_ts = session.conversation_store.last_user_message_time(user_name)
         if last_speak_time is not None and last_user_ts is not None and last_user_ts > last_speak_time:
             last_ase_content = ""
+        # Deduplicate what was actually spoken, not only the reflection's planned
+        # topic anchor. Fallback speech has no source/item ID and otherwise
+        # bypasses topic-source dedup entirely.
+        recent_proactive = []
+        for entry in (profile_state.get("proactive_log") or [])[-5:]:
+            excerpt = (entry.get("content_excerpt") or "").strip()
+            if excerpt:
+                recent_proactive.append(excerpt)
+        if not recent_proactive and last_ase_content:
+            recent_proactive = [last_ase_content]
 
         from datetime import datetime as _dt
         now = time.time()
@@ -837,6 +847,7 @@ class AseEngine:
             extra_context={
                 "ase_vlm_description": vlm_description,
                 "ase_last_content": last_ase_content,
+                "ase_recent_proactive": recent_proactive,
                 "ase_greeting_hint": greeting_hint,
                 "ase_chosen_topic": chosen_topic,
                 "ase_silent_seconds": silent_seconds,
@@ -1007,7 +1018,7 @@ class AseEngine:
             # ── Update ASE state and persist ───────────────────────────────────
             state = self._state.setdefault(session.profile_id, {})
             state["last_speak_time"] = time.time()
-            state["last_speak_content"] = (full_response[:250] or "").strip()
+            state["last_speak_content"] = (full_response[:500] or "").strip()
             # 先按 24h 窗口裁剪再追加，否则过期时间戳会在磁盘上无限累积
             _now = time.time()
             _cutoff = _now - 86400
@@ -1019,11 +1030,14 @@ class AseEngine:
                     state.get("hint_last_used") or {},
                     injected_builtin_ids,
                 )
-            # Write proactive_log entry for topic deduplication in reflection
+            # Record the actual output as well as the plan. Fallback speech often
+            # has no topic_anchor/source, but still needs semantic deduplication.
             speak_reason = reflection_state.get("speak_reason", "none") if reflection_state else "none"
             topic_anchor = reflection_state.get("topic_anchor", "") if reflection_state else ""
             log_entry = {
                 "timestamp": time.time(),
+                "message_id": assistant_message_id,
+                "content_excerpt": full_response[:500],
                 "topic_anchor": topic_anchor[:80],
                 "speak_reason": speak_reason,
                 "urgency": reflection_state.get("urgency", 0.0) if reflection_state else 0.0,
