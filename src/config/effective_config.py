@@ -40,10 +40,15 @@ def get_effective_topic_discovery_config(app, profile_id: str) -> Dict[str, Any]
 
 
 def get_effective_engine_config(app, profile_id: str, engine: str) -> Dict[str, Any]:
-    """合并全局 engines[engine] 与 profile 的 engine_overrides[engine]。"""
+    """Resolve global settings and the current character's engine overrides."""
     config = app.state.config
-    global_cfg = config.get_engine_config(engine)
     card = _load_profile_card(profile_id)
     overrides = card.get("engine_overrides") or {}
     per_engine = overrides.get(engine) or {}
+    if engine == "reflection":
+        # The global switch starts the shared loop. A character can opt out.
+        global_cfg = config.get_reflection_config()
+        enabled = bool(global_cfg.get("enabled")) and per_engine.get("enabled") is not False
+        return {**global_cfg, **per_engine, "enabled": enabled}
+    global_cfg = config.get_engine_config(engine)
     return {**global_cfg, **per_engine}

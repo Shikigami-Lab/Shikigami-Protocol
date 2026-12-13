@@ -30,6 +30,10 @@ class ReflectionPrevThoughtSegment(PromptSegment):
         locale = ctx.locale or get_locale()
         urgency = prev.get("urgency")
         topic = (prev.get("topic_anchor") or prev.get("topic_hint") or "").strip()
+        # An optional review may have been declined. The candidate list
+        # supplies fresh facts and the speech log records actual questions.
+        if (prev.get("chosen_topic") or {}).get("source") == "user_todo_review":
+            topic = ""
         updated_at = prev.get("updated_at") or 0
         if not topic and urgency is None:
             return SegmentResult(messages=[])

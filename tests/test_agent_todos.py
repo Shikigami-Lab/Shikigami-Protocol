@@ -89,6 +89,28 @@ class AgentTodoTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.tool('todo_add', {'content': 'blocked'})
 
+    async def test_user_todo_due_date_tracks_one_reminder_through_its_lifecycle(self):
+        import time
+        due = time.time() + 3600
+        created = await self.tool('todo_add', {'content': 'Interview', 'owner': 'user', 'due_date': due})
+        linked = [row for row in self.runtime.reminders.list_for('a') if row['status'] == 'scheduled']
+        self.assertEqual([(row['todo_id'], row['label']) for row in linked], [(created['todo_id'], 'Interview')])
+
+        await self.tool('todo_update', {'todo_id': created['todo_id'], 'content': 'Online interview',
+                                       'due_date': due + 60}, '2')
+        linked = [row for row in self.runtime.reminders.list_for('a') if row['status'] == 'scheduled']
+        self.assertEqual([(row['todo_id'], row['label']) for row in linked], [(created['todo_id'], 'Online interview')])
+
+        await self.tool('todo_update', {'todo_id': created['todo_id'], 'done': True}, '3')
+        self.assertEqual([row for row in self.runtime.reminders.list_for('a') if row['status'] == 'scheduled'], [])
+        await self.tool('todo_update', {'todo_id': created['todo_id'], 'done': False}, '4')
+        self.assertEqual(len([row for row in self.runtime.reminders.list_for('a') if row['status'] == 'scheduled']), 1)
+        await self.tool('todo_delete', {'todo_id': created['todo_id']}, '5')
+        self.assertEqual([row for row in self.runtime.reminders.list_for('a') if row['status'] == 'scheduled'], [])
+
+        plan = await self.tool('todo_add', {'content': 'Own plan', 'owner': 'ai', 'due_date': due}, '6')
+        self.assertEqual([row for row in self.runtime.reminders.list_for('a') if row.get('todo_id') == plan['todo_id']], [])
+
     async def test_reflection_gets_only_own_pending_plans_without_reading_notebook(self):
         from src.agent.todo_tools import reflection_plan_context
         store = TodoStore(self.current.storage_root)

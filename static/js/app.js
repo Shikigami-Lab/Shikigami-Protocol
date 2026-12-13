@@ -1325,7 +1325,7 @@ const App = {
       const viewVersion = this.agentViewVersion, sequence = ++this.agentHistorySequence;
       const before = this.messages.map(message => ({ ...message }));
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.sessionHistory(sessionId) + '?limit=200');
+        const res = await fetch(getBaseUrl() + API_PATHS.sessionHistory(sessionId) + '?limit=200', { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         if (sessionId !== this.currentSessionId || this.currentGroupId || viewVersion !== this.agentViewVersion || sequence !== this.agentHistorySequence) return;
@@ -1392,15 +1392,22 @@ const App = {
             return;
           }
           if (source !== this._sseSource) return;
+          if (data.type === 'todos_changed') {
+            if (!this.currentGroupId && this.currentSessionId === sessionId) this.refreshTodos();
+            return;
+          }
           if (data.type === 'connected' && data.proactive_notices) {
             this.reconcileProactiveNotices(data.proactive_notices);
             return;
           }
           if (data.type === 'proactive_message') {
             this.receiveProactiveNotice(data.session_id, data);
+            if (data.source === 'daily_report') {
+              this.notifyDatedReminder(`daily-report-${data.message_id}`, this.t('dailyReportTitle'));
+            }
             return;
           }
-          if (data.type === 'timer_expired' && data.kind === 'reminder' && data.session_id) {
+          if (data.type === 'timer_expired' && data.session_id) {
             this.notifyDatedReminder(data.timer_id, data.label);
             if (data.session_id === this.currentSessionId && !this.currentGroupId && this.agentRemindersVisible) {
               this.refreshTimers();
@@ -1488,8 +1495,7 @@ const App = {
           } else if (data.type === 'message_deleted') {
             this._applyMessageDeleted(data.message_id, sessionId);
           } else if (data.type === 'timer_expired') {
-            if (data.kind === 'reminder') this.notifyDatedReminder(data.timer_id, data.label);
-            else this.showToast(`计时器「${data.label}」到时了！`, 'timer');
+            this.notifyDatedReminder(data.timer_id, data.label);
             if (this.agentRemindersVisible) this.refreshTimers();
             // system_trigger 已由后端直接处理，前端只负责 UI 刷新
           } else if (data.type === 'heartbeat_screenshot_request') {
@@ -3079,7 +3085,28 @@ const App = {
       this._seenDatedReminders.add(id);
       try { localStorage.setItem('datedReminderNotices', JSON.stringify([...this._seenDatedReminders].slice(-256))); }
       catch (_) {}
-      this.showToast(this.t('timerReminderNotice').replace('{label}', () => label), 'timer');
+      const message = this.t('timerReminderNotice').replace('{label}', () => label);
+      this.showToast(message, 'timer');
+      const payload = { id: String(id), label: String(label || ''), message };
+      if (typeof window.electronAPI?.showReminderNotification === 'function') {
+        Promise.resolve(window.electronAPI.showReminderNotification(payload)).catch(() => {});
+        return;
+      }
+      if (typeof Notification === 'undefined') return;
+      const showBrowserNotice = () => {
+        const notice = new Notification('Shikigami Protocol', {
+          body: message, tag: `shikigami-reminder-${id}`,
+        });
+        notice.onclick = () => { window.focus(); notice.close(); };
+      };
+      try {
+        if (Notification.permission === 'granted') showBrowserNotice();
+        else if (Notification.permission === 'default') {
+          Promise.resolve(Notification.requestPermission()).then(permission => {
+            if (permission === 'granted') showBrowserNotice();
+          }).catch(() => {});
+        }
+      } catch (_) { /* The in-app toast and due state remain available. */ }
     },
 
     async createTimer() {
@@ -3164,19 +3191,12 @@ const App = {
       const before = this.messages.length;
       const activeChannelId = this.currentGroupId ? `group:${this.currentGroupId}` : this.currentSessionId;
       if (!channelId || channelId === activeChannelId) {
+        this.agentHistorySequence++;
         this.messages = this.messages.filter(m => m.id !== messageId);
         if (!this.currentGroupId) this.clearAgentTaskSearch?.();
       }
 
-      if (Array.isArray(this.chatHistory)
-          && channelId
-          && channelId === this.memoryContentProfileId) {
-        const historyBefore = this.chatHistory.length;
-        this.chatHistory = this.chatHistory.filter(m => m.id !== messageId);
-        if (this.chatHistory.length < historyBefore) {
-          this.chatHistoryTotal = Math.max(0, this.chatHistoryTotal - 1);
-        }
-      }
+      this.removeMemoryHistoryMessage?.(channelId, messageId);
       return this.messages.length < before;
     },
 

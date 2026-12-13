@@ -148,6 +148,7 @@
 !src/core/topics/sources/conversation_recall.py
 !src/core/topics/sources/random_api.py
 !src/core/topics/sources/user_life.py
+!src/core/topics/sources/user_todo_review.py
 !src/core/user_portrait.py
 !src/engines/__init__.py
 !src/engines/affinity_engine.py
@@ -240,6 +241,7 @@
 !src/tools/todo/__init__.py
 !src/tools/todo/api.py
 !src/tools/todo/commands.py
+!src/tools/todo/reminders.py
 !src/tools/todo/segment.py
 !src/tools/todo/store.py
 !src/tools/weather/__init__.py

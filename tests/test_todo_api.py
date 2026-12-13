@@ -61,6 +61,44 @@ class TodoAPITests(unittest.IsolatedAsyncioTestCase):
         default = await self.client.post("/sessions/alpha/todos", json={"content": "default user"})
         self.assertEqual(default.json()["owner"], "user")
 
+    async def test_due_dates_schedule_and_cancel_linked_reminders(self):
+        import time
+        from src.tools.timer.reminders import ReminderStore
+        reminders = ReminderStore(self.root / "reminders.sqlite3")
+        self.app.state.agent_runtime = SimpleNamespace(reminders=reminders)
+        due = time.time() + 3600
+        response = await self.client.post("/sessions/alpha/todos", json={"content": "Interview", "due_date": due})
+        self.assertEqual(response.status_code, 201)
+        item = response.json()
+        linked = [row for row in reminders.list_for("alpha") if row["status"] == "scheduled"]
+        self.assertEqual([(row["todo_id"], row["label"]) for row in linked], [(item["id"], "Interview")])
+
+        changed = await self.client.patch(f'/sessions/alpha/todos/{item["id"]}',
+                                         json={"due_date": due + 60, "content": "Online interview"})
+        self.assertEqual(changed.status_code, 200)
+        linked = [row for row in reminders.list_for("alpha") if row["status"] == "scheduled"]
+        self.assertEqual([(row["todo_id"], row["label"]) for row in linked], [(item["id"], "Online interview")])
+        await self.client.patch(f'/sessions/alpha/todos/{item["id"]}', json={"done": True})
+        self.assertEqual([row for row in reminders.list_for("alpha") if row["status"] == "scheduled"], [])
+        await self.client.patch(f'/sessions/alpha/todos/{item["id"]}', json={"done": False})
+        self.assertEqual(len([row for row in reminders.list_for("alpha") if row["status"] == "scheduled"]), 1)
+        await self.client.delete(f'/sessions/alpha/todos/{item["id"]}')
+        self.assertEqual([row for row in reminders.list_for("alpha") if row["status"] == "scheduled"], [])
+
+        ai = await self.client.post("/sessions/alpha/todos", json={"content": "Plan", "owner": "ai", "due_date": due})
+        self.assertEqual([row for row in reminders.list_for("alpha") if row.get("todo_id") == ai.json()["id"]], [])
+
+    async def test_clear_done_cancels_a_legacy_pending_reminder(self):
+        from src.tools.timer.reminders import ReminderStore
+        reminders = ReminderStore(self.root / "reminders.sqlite3")
+        self.app.state.agent_runtime = SimpleNamespace(reminders=reminders)
+        item = self.store().add("Completed elsewhere")
+        self.store().update(item.id, done=True)
+        reminders.schedule_todo("alpha", item.id, "2028-01-01T19:00:00+08:00", item.content)
+        response = await self.client.delete("/sessions/alpha/todos")
+        self.assertEqual(response.json(), {"ok": True, "removed": 1})
+        self.assertEqual([row for row in reminders.list_for("alpha") if row["status"] == "scheduled"], [])
+
     async def test_clear_done_defaults_to_user_and_can_explicitly_target_ai(self):
         for owner in ("user", "ai"):
             item = self.store().add(owner, owner=owner)

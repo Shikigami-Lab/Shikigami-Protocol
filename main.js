@@ -18,6 +18,7 @@ const {
   Tray,
   Menu,
   ipcMain,
+  Notification,
   desktopCapturer,
   nativeImage,
   screen,
@@ -1003,6 +1004,26 @@ ipcMain.handle('quit-app', () => quitApp());
 ipcMain.handle('open-external-url', (_event, url) => {
   if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
     shell.openExternal(url);
+  }
+});
+
+ipcMain.handle('show-reminder-notification', (_event, payload) => {
+  try {
+    const label = String(payload?.label || '').trim().slice(0, 128);
+    const message = String(payload?.message || label).trim().slice(0, 300);
+    if (!label || !message || !Notification.isSupported()) return false;
+    const notice = new Notification({ title: 'Shikigami Protocol', body: message });
+    notice.on('click', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    });
+    notice.show();
+    return true;
+  } catch (e) {
+    console.error('[reminder] notification failed:', e.message);
+    return false;
   }
 });
 

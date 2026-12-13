@@ -708,6 +708,52 @@ test('a dated reminder notifies its owner even while another character or group 
   }
 });
 
+test('a dated reminder requests a native system notification as well as a toast', async () => {
+  const { model, sandbox } = harness();
+  const toasts = [], notices = [];
+  model.showToast = (...args) => toasts.push(args);
+  sandbox.electronAPI = {
+    showReminderNotification: payload => { notices.push(payload); return Promise.resolve(true); },
+  };
+  model.notifyDatedReminder('rem-native', 'online interview');
+  model.notifyDatedReminder('rem-native', 'online interview');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(toasts, [['Reminder due: online interview', 'timer']]);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].id, 'rem-native');
+  assert.equal(notices[0].label, 'online interview');
+  assert.equal(notices[0].message, 'Reminder due: online interview');
+});
+
+test('a dated reminder uses browser notifications when Electron is unavailable', () => {
+  const { model, sandbox } = harness();
+  const notices = [];
+  model.showToast = () => {};
+  sandbox.Notification = class {
+    static permission = 'granted';
+    constructor(title, options) { notices.push({ title, options }); }
+    close() {}
+  };
+  model.notifyDatedReminder('rem-browser', 'materials');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].title, 'Shikigami Protocol');
+  assert.equal(notices[0].options.body, 'Reminder due: materials');
+  assert.equal(notices[0].options.tag, 'shikigami-reminder-rem-browser');
+});
+
+test('countdowns and daily reports also request system notifications', () => {
+  const { model, sandbox } = harness();
+  sandbox.EventSource = class { close() {} };
+  const notices = [];
+  model.notifyDatedReminder = (...args) => notices.push(args);
+  model.subscribeEvents('p1');
+  const event = payload => model._sseSource.onmessage({ data: JSON.stringify(payload) });
+  event({ type: 'timer_expired', kind: 'timer', session_id: 'p2', timer_id: 'countdown-1', label: 'tea' });
+  event({ type: 'proactive_message', source: 'daily_report', session_id: 'p2', message_id: 8, timestamp: 20 });
+  event({ type: 'proactive_message', source: 'ase', session_id: 'p2', message_id: 9, timestamp: 21 });
+  assert.deepEqual(notices, [['countdown-1', 'tea'], ['daily-report-8', 'Daily report']]);
+});
+
 test('a daily report stays separate from an overlapping proactive stream', () => {
   const { model, sandbox } = harness();
   sandbox.EventSource = class { close() {} };
@@ -1409,6 +1455,44 @@ test('partial replies remain deletable but do not enter manual TTS playback', as
   assert.equal(deleted.method, 'DELETE');
   assert.match(deleted.url, /\/sessions\/p1\/messages\/by-id\/59$/);
   assert.equal(model.messages.length, 0);
+});
+
+test('deleting a bubble invalidates an older Memory history page', async () => {
+  const target = { id: 61, role: 'assistant', content: 'This source message was deleted.' };
+  const keep = { id: 60, role: 'user', content: 'This source message remains.' };
+  let finishOldPage, deleted = false;
+  const historyReads = [];
+  const search = 'source message';
+  const { model } = harness(async (url, options) => {
+    if (options?.method === 'DELETE') {
+      assert.match(url, /\/sessions\/p1\/messages\/by-id\/61$/);
+      deleted = true;
+      return { ok: true };
+    }
+    assert.match(url, /\/sessions\/p1\/chat_history\?/);
+    historyReads.push({ search: new URL(url).searchParams.get('q'), cache: options?.cache });
+    if (!deleted) return new Promise(resolve => { finishOldPage = resolve; });
+    return { ok: true, json: async () => ({ messages: [keep], total: 1 }) };
+  });
+  model.selectMemoryProfile('p1');
+  model.msgDisplayCount = 60;
+  model.messages = [keep, target];
+  model.chatHistory = [target, keep];
+  model.chatHistoryTotal = 2;
+  const oldPage = model.loadChatHistory('p1', true, search);
+
+  await model.deleteMessage(1);
+  assert.equal(deleted, true);
+  assert.deepEqual(Array.from(model.messages, row => row.id), [60]);
+  finishOldPage({ ok: true, json: async () => ({ messages: [target, keep], total: 2 }) });
+  await oldPage;
+  await flushViewSync();
+
+  assert.deepEqual(Array.from(model.messages, row => row.id), [60]);
+  assert.deepEqual(Array.from(model.chatHistory, row => row.id), [60]);
+  assert.equal(model.chatHistoryTotal, 1);
+  assert.equal(model.chatHistoryAppliedSearch, search);
+  assert.deepEqual(historyReads, [{ search, cache: 'no-store' }, { search, cache: 'no-store' }]);
 });
 
 test('run refresh prunes missing unchanged records only for the polled profile', async () => {

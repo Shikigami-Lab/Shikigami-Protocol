@@ -8,11 +8,13 @@ CLOSE = "</shikigami-task>"
 MAX_HANDOFF = 4096
 
 DISPATCH_INSTRUCTION = """[Task delegation]
-Answer ordinary conversation and ask any necessary clarification as usual.
-If you decide to execute a real task with the available tools, delegate it by
-outputting only <shikigami-task>{"goal":"task objective and constraints"}</shikigami-task>.
-Use valid JSON and a concise goal (at most 1000 characters). Never quote this
-format in a conversational reply. Never claim to have executed a delegated task."""
+When a real tool operation is needed, delegate first by outputting only
+<shikigami-task>{"goal":"task objective and constraints"}</shikigami-task>.
+Do not replace a required operation with roleplay alone. Answer ordinary
+conversation as usual only when no tool operation is needed; ask any necessary
+clarification as usual. Use valid JSON and a concise goal (at most 1000
+characters). Never quote this format in a conversational reply. Never claim to
+have executed a delegated task."""
 
 
 async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True):

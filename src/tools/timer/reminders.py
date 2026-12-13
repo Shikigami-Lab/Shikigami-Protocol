@@ -60,12 +60,18 @@ class ReminderStore:
         with closing(self._connect()) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS reminders (
                 id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, label TEXT NOT NULL,
-                due_at TEXT NOT NULL, due_us INTEGER NOT NULL, status TEXT NOT NULL
+                due_at TEXT NOT NULL, due_us INTEGER NOT NULL, status TEXT NOT NULL,
+                todo_id TEXT
             )""")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(reminders)")}
+            if "todo_id" not in columns:
+                db.execute("ALTER TABLE reminders ADD COLUMN todo_id TEXT")
             db.execute("""CREATE INDEX IF NOT EXISTS reminders_pending
                 ON reminders(due_us, id) WHERE status = 'scheduled'""")
             db.execute("""CREATE INDEX IF NOT EXISTS reminders_profile
                 ON reminders(profile_id, due_us, id)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS reminders_todo
+                ON reminders(profile_id, todo_id) WHERE status = 'scheduled' AND todo_id IS NOT NULL""")
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=1)
@@ -78,19 +84,49 @@ class ReminderStore:
             loop, event = wake
             loop.call_soon_threadsafe(event.set)
 
-    def schedule(self, profile_id, due_at, label):
+    @staticmethod
+    def _row(profile_id, due_at, label, todo_id=None):
         due_at, due_us = _due_time(due_at)
         if not isinstance(label, str) or not label.strip() or len(label) > 128:
             raise ValueError("Reminder label must contain 1 to 128 characters")
-        row = dict(id=str(uuid.uuid4()), profile_id=profile_id, label=label.strip(),
-                   due_at=due_at, due_us=due_us, status="scheduled")
+        return dict(id=str(uuid.uuid4()), profile_id=profile_id, label=label.strip(),
+                    due_at=due_at, due_us=due_us, status="scheduled", todo_id=todo_id)
+
+    def _insert(self, row):
         with closing(self._connect()) as db, db:
-            if due_us <= self._clock():
+            if row["due_us"] <= self._clock():
                 raise ValueError("Reminder time must be in the future")
-            db.execute("""INSERT INTO reminders(id, profile_id, label, due_at, due_us, status)
-                VALUES (:id, :profile_id, :label, :due_at, :due_us, :status)""", row)
+            db.execute("""INSERT INTO reminders(id, profile_id, label, due_at, due_us, status, todo_id)
+                VALUES (:id, :profile_id, :label, :due_at, :due_us, :status, :todo_id)""", row)
         self._notify_scheduler()
         return _timer(row)
+
+    def schedule(self, profile_id, due_at, label):
+        return self._insert(self._row(profile_id, due_at, label))
+
+    def schedule_todo(self, profile_id, todo_id, due_at, label):
+        if not isinstance(todo_id, str) or not todo_id.strip() or len(todo_id) > 128:
+            raise ValueError("todo_id must be a nonblank string of at most 128 characters")
+        row = self._row(profile_id, due_at, label, todo_id)
+        with closing(self._connect()) as db, db:
+            if row["due_us"] <= self._clock():
+                raise ValueError("Reminder time must be in the future")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM reminders WHERE profile_id=? AND todo_id=? AND status='scheduled'",
+                       (profile_id, todo_id))
+            db.execute("""INSERT INTO reminders(id, profile_id, label, due_at, due_us, status, todo_id)
+                VALUES (:id, :profile_id, :label, :due_at, :due_us, :status, :todo_id)""", row)
+        self._notify_scheduler()
+        return _timer(row)
+
+    def cancel_todo(self, profile_id, todo_id):
+        with closing(self._connect()) as db, db:
+            cursor = db.execute("DELETE FROM reminders WHERE profile_id=? AND todo_id=? AND status='scheduled'",
+                                (profile_id, todo_id))
+            removed = cursor.rowcount
+        if removed:
+            self._notify_scheduler()
+        return removed
 
     def list_for(self, profile_id):
         with closing(self._connect()) as db:

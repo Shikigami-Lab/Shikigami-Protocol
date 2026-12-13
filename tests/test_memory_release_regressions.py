@@ -15,7 +15,7 @@ import test_memory_daily_combined as daily
 import test_memory_maintenance_v2 as maintenance
 import test_rolling_summary as rolling
 
-from src.api import sessions
+from src.api import history, sessions
 from src.core import daily_memory_job as job
 from src.memory.conversation_store import ConversationStore
 from src.memory.rolling_store import RollingSummaryStore
@@ -254,6 +254,30 @@ class RollingReleaseTests(IsolatedAsyncioTestCase):
         self.assertFalse(response.is_success)
         self.assertFalse(response.json()["ok"])
         self.assertEqual(len(self.store.get_recent()), 4)
+
+    async def test_bubble_delete_removes_the_exact_row_from_both_history_routes(self):
+        self.prepare_reset()
+        user_id = self.store.append("user", "shared synthetic wording")
+        assistant_id = self.store.append("assistant", "shared synthetic wording")
+        api = FastAPI()
+        api.include_router(sessions.router)
+        api.include_router(history.router)
+        api.state.session_manager = self.app.state.session_manager
+        api.state.config = self.app.state.config
+        bubble_history = "/sessions/a/history"
+        memory_history = "/sessions/a/chat_history?q=shared%20synthetic"
+        self.enterContext(patch("src.config.effective_config.get_effective_max_history_turns", return_value=4))
+        async with AsyncClient(transport=ASGITransport(app=api), base_url="http://fixture") as client:
+            before = await client.get(memory_history)
+            self.assertEqual({row["id"] for row in before.json()["messages"]}, {user_id, assistant_id})
+            for deleted_id, remaining in ((assistant_id, [user_id]), (user_id, [])):
+                result = await client.delete(f"/sessions/a/messages/by-id/{deleted_id}")
+                self.assertEqual(result.json(), {"ok": True})
+                for route in (bubble_history, memory_history):
+                    result = await client.get(route)
+                    self.assertEqual(result.headers["Cache-Control"], "no-store")
+                    self.assertEqual(result.json()["total"], len(remaining))
+                    self.assertEqual([row["id"] for row in result.json()["messages"]], remaining)
 
     async def test_effectively_disabled_reset_preserves_legacy_summary_and_raw_speech(self):
         self.prepare_reset()

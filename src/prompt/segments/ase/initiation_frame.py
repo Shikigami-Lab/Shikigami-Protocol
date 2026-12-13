@@ -2,7 +2,7 @@
 
 Priority -1 ensures this appears first in the ASE system message, before
 the persona segment (priority 0), framing the entire interaction as
-"I am choosing to speak" rather than "I am responding to a user".
+"I am deciding whether to speak" rather than "I am responding to a user".
 """
 from src.prompt.base import PromptSegment, SegmentResult
 from src.prompt.registry import register
@@ -26,8 +26,8 @@ class AseInitiationFrameSegment(PromptSegment):
         locale = get_locale()
         content = get_prompt("ase.initiation_frame", locale=locale,
                              default=(
-                                 "You are initiating, not responding. You chose this moment. Say less, leave room."
+                                 "Decide whether to initiate. Consider how you both left the conversation. Speak briefly if it fits, or reply only (silence)."
                                  if locale == "en"
-                                 else "此刻是你主动开口，不是在回应。你选择了这个时机，你有想说的。说短，留空间。"
+                                 else "你正在考虑要不要主动开口。先看双方刚才如何收尾。可以顺着此刻的感受简短说话，也可以只回复「（静默）」。"
                              ))
         return SegmentResult(messages=[{"role": "system", "content": content}])

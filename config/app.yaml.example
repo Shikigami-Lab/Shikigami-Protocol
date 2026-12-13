@@ -251,6 +251,10 @@ topic_discovery:
     web_research:        { enabled: false }  # 主动发言选择是否搜索；需要角色工具、自主工具、联网权限
     conversation_recall: { enabled: true }   # 对话回忆
     user_life:           { enabled: true }   # 手动 /topic life（长期记忆事实）
+    user_todo_review:                        # 旧用户待办复盘；只提醒，不自动完成或删除
+      enabled: true
+      min_age_seconds: 21600                 # 新建 6 小时后才进入主动复盘候选
+      base_cooldown_seconds: 86400           # 首次提醒后至少 24 小时；未回应逐步降频
     ai_self:             { enabled: true }   # AI 自身状态
     random_api:
       enabled: false                          # 本地随机灵感，默认关

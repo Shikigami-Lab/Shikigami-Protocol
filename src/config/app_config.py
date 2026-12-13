@@ -215,6 +215,8 @@ class AppConfig:
             "web_research":        {"enabled": False},
             "conversation_recall": {"enabled": True},
             "user_life":           {"enabled": True},
+            "user_todo_review":    {"enabled": True, "min_age_seconds": 21600,
+                                    "base_cooldown_seconds": 86400},
             "ai_self":             {"enabled": True},
             "random_api": {
                 "enabled": False,

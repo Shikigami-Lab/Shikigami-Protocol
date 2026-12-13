@@ -323,6 +323,42 @@ test('late Reflection reload cannot overwrite an edit queued during the request'
   assert.deepEqual(writes, [280]);
 });
 
+test('reflection lock follows both switches without overwriting the chat segment choice', async () => {
+  const writes = [];
+  const { model } = harness(async (url, options) => {
+    if (options) {
+      writes.push(JSON.parse(options.body).segments);
+      return response({ ok: true });
+    }
+    return response({ segments: [
+      { segment_id: 'reflection_state', inject_into: 'chat', enabled: true, disabled_reason: '自省引擎已关闭（行为设置）' },
+    ] });
+  });
+  model.selectedProfileId = model.profileEnginesFormProfileId = 'a';
+  model._reflectionFormLoaded = true;
+  model.reflectionForm.reflection_enabled = false;
+  await model.loadSegmentConfig('a');
+  const row = model.segmentList[0];
+  assert.ok(model.chatSegmentDisabledReason(row));
+  await model.saveSegmentConfig();
+  assert.equal(writes[0].length, 0);
+  model.reflectionForm.reflection_enabled = true;
+  assert.ok(!model.chatSegmentDisabledReason(row));
+  assert.equal(row.enabled, true);
+  model.profileEnginesForm.reflection_enabled = false;
+  assert.ok(model.chatSegmentDisabledReason(row));
+  model.profileEnginesForm.reflection_enabled = null;
+  row.enabled = false;
+  let finishSwitch;
+  model.queueSettingsWrite('profile-engine:a', () => new Promise(resolve => { finishSwitch = resolve; }), true);
+  const save = model.saveSegmentConfig();
+  await tick();
+  assert.equal(writes.length, 1);
+  finishSwitch();
+  await save;
+  assert.equal(writes[1][0].enabled, false);
+});
+
 test('a late Persona A segment load cannot appear in Persona B or be saved to B', async () => {
   const writes = [];
   let finishA;

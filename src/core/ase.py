@@ -233,7 +233,30 @@ def _hint_last_used_after_speak(
     return result
 
 
-def get_ase_context_for_reflection(storage_root: str) -> Dict[str, Any]:
+def _live_proactive_speech(state: dict, store) -> tuple[str, list[dict]]:
+    """Resolve speech for prompts by message ID, never by a saved excerpt."""
+    lookup = getattr(store, "get_memory_source_message", None)
+    log = (state.get("proactive_log") or [])[-15:]
+    last_content = ""
+    live = []
+    if not callable(lookup):
+        return last_content, live
+    for index, entry in enumerate(log):
+        message_id = entry.get("message_id")
+        if type(message_id) is not int or message_id <= 0:
+            continue
+        row = lookup(message_id)
+        if not row or row.get("role") != "assistant" or row.get("generation_status") != "completed":
+            continue
+        excerpt = (row.get("content") or "").strip()[:500]
+        if excerpt:
+            live.append({**entry, "content_excerpt": excerpt})
+            if index == len(log) - 1:
+                last_content = excerpt
+    return last_content, live
+
+
+def get_ase_context_for_reflection(storage_root: str, store) -> Dict[str, Any]:
     """Return read-only ASE context for ReflectionEngine (last speak time/content, optional counts)."""
     state = _load_ase_state(storage_root)
     last_speak_time = state.get("last_speak_time")
@@ -242,10 +265,12 @@ def get_ase_context_for_reflection(storage_root: str) -> Dict[str, Any]:
     timestamps_24h = state.get("timestamps_24h", [])
     cutoff = now - 86400
     count_24h = len([t for t in timestamps_24h if t > cutoff])
+    last_content, log = _live_proactive_speech(state, store)
     return {
         "last_speak_time": last_speak_time,
         "seconds_since_last_speak": seconds_since_last_speak,
-        "last_speak_content": (state.get("last_speak_content") or "").strip(),
+        "last_speak_content": last_content,
+        "proactive_log": log,
         "consecutive_speaks": state.get("consecutive_speaks", 0),
         "count_24h": count_24h,
     }
@@ -694,8 +719,6 @@ class AseEngine:
             "source_id": source_id,
             "item_id": item_id,
             "material": material.material,
-            "angle": chosen.get("angle", ""),
-            "framing_hint": src.get_framing_hint(get_locale()),
             "_source": src,
             "_tctx": tctx,
         }
@@ -709,6 +732,7 @@ class AseEngine:
     ):
         """Execute heartbeat_speak: build messages, call LLM, broadcast, save."""
         from src.core.broadcast import broadcast
+        from src.core.topics.speech import TopicSpeech
         from src.prompt.pipeline import build_messages
         from src.llm.registry import get_provider
         from src.utils.debug_logger import (
@@ -733,6 +757,21 @@ class AseEngine:
                        getattr(app.state, "last_user_message_time", 0.0))
 
         last_activity_at_start = last_activity()
+
+        get_recent = getattr(session.conversation_store, "get_recent", None)
+        if callable(get_recent):
+            # A proactive turn has no result from the delegated task. Wait for a
+            # proper reply or a newer user turn instead of answering from speculation.
+            answered_runs = set()
+            for row in reversed(get_recent(4)):
+                run_id = row.get("agent_run_id")
+                if row["role"] == "user":
+                    if run_id and run_id not in answered_runs:
+                        logger.info("[ASE] session=%s waiting for a delegated chat reply", session.id)
+                        return
+                    break
+                if run_id and row.get("generation_status") == "completed":
+                    answered_runs.add(run_id)
 
         def turn_valid():
             return (getattr(manager, "view_revision", 0) == view_revision
@@ -774,7 +813,7 @@ class AseEngine:
         # ── Heartbeat context injected into system message ────────────────────
         reflection_state["_check_time"] = time.time()
         profile_state = self._state.get(session.profile_id, {})
-        last_ase_content = (profile_state.get("last_speak_content") or "").strip()
+        last_ase_content, live_speech = _live_proactive_speech(profile_state, session.conversation_store)
         last_speak_time = profile_state.get("last_speak_time")
         last_user_ts = getattr(session, "last_user_message_time", None)
         if last_user_ts is None and hasattr(session, "conversation_store") and session.conversation_store:
@@ -785,13 +824,7 @@ class AseEngine:
         # Deduplicate what was actually spoken, not only the reflection's planned
         # topic anchor. Fallback speech has no source/item ID and otherwise
         # bypasses topic-source dedup entirely.
-        recent_proactive = []
-        for entry in (profile_state.get("proactive_log") or [])[-5:]:
-            excerpt = (entry.get("content_excerpt") or "").strip()
-            if excerpt:
-                recent_proactive.append(excerpt)
-        if not recent_proactive and last_ase_content:
-            recent_proactive = [last_ase_content]
+        recent_proactive = [entry["content_excerpt"] for entry in live_speech[-5:]]
 
         from datetime import datetime as _dt
         now = time.time()
@@ -898,7 +931,9 @@ class AseEngine:
                                       research_valid, recent, research_topic)
             else:
                 tokens = llm.stream_chat(messages)
-            async for token in tokens:
+            speech = TopicSpeech()
+            visible_tokens = speech.visible(tokens) if chosen_topic else tokens
+            async for token in visible_tokens:
                 if not turn_valid():
                     if not holding:
                         await broadcast.push(session.id, {"type": "proactive_stream_discard"})
@@ -915,9 +950,17 @@ class AseEngine:
                     token = full_response
                 await broadcast.push(session.id, {"token": token, "done": False})
 
-            if (not turn_valid() or (research_topic and not research_valid())
-                    or (chosen_topic and chosen_topic.get("source_id") == "conversation_recall"
-                        and not research_topic and not self._resolve_chosen_topic(session))):
+            # A proposal is not a receipt. Unmarked speech never opens a
+            # review, consumes the source or starts its cooldown.
+            if not speech.used or research_topic:
+                chosen_topic = None
+            invalid_source = False
+            if chosen_topic and chosen_topic["source_id"] in ("conversation_recall", "user_todo_review"):
+                current = self._resolve_chosen_topic(session)
+                invalid_source = not current or any(
+                    current[key] != chosen_topic[key] for key in ("source_id", "item_id", "material")
+                )
+            if not turn_valid() or invalid_source or (research_topic and not research_valid()):
                 if not holding:
                     await broadcast.push(session.id, {"type": "proactive_stream_discard"})
                 return
@@ -1018,7 +1061,7 @@ class AseEngine:
             # ── Update ASE state and persist ───────────────────────────────────
             state = self._state.setdefault(session.profile_id, {})
             state["last_speak_time"] = time.time()
-            state["last_speak_content"] = (full_response[:500] or "").strip()
+            state.pop("last_speak_content", None)
             # 先按 24h 窗口裁剪再追加，否则过期时间戳会在磁盘上无限累积
             _now = time.time()
             _cutoff = _now - 86400
@@ -1030,14 +1073,14 @@ class AseEngine:
                     state.get("hint_last_used") or {},
                     injected_builtin_ids,
                 )
-            # Record the actual output as well as the plan. Fallback speech often
-            # has no topic_anchor/source, but still needs semantic deduplication.
+            # Deduplicate the actual message even when the proposed topic was declined.
             speak_reason = reflection_state.get("speak_reason", "none") if reflection_state else "none"
             topic_anchor = reflection_state.get("topic_anchor", "") if reflection_state else ""
+            if reflection_state and reflection_state.get("chosen_topic") and (not chosen_topic or research_topic):
+                speak_reason, topic_anchor = "none", ""
             log_entry = {
                 "timestamp": time.time(),
                 "message_id": assistant_message_id,
-                "content_excerpt": full_response[:500],
                 "topic_anchor": topic_anchor[:80],
                 "speak_reason": speak_reason,
                 "urgency": reflection_state.get("urgency", 0.0) if reflection_state else 0.0,
@@ -1058,7 +1101,10 @@ class AseEngine:
                             chosen_topic["item_id"], chosen_topic["_tctx"])
                     except Exception as e:
                         logger.debug("[ASE] topic mark_used 失败: %s", e)
-            proactive_log = state.get("proactive_log", [])
+            proactive_log = [
+                {key: value for key, value in entry.items() if key != "content_excerpt"}
+                for entry in state.get("proactive_log", [])
+            ]
             proactive_log.append(log_entry)
             state["proactive_log"] = proactive_log[-15:]  # keep last 15
             _save_ase_state(session.storage_root, state)

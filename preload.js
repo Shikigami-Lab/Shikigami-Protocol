@@ -30,6 +30,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
    */
   openExternal: (url) => ipcRenderer.invoke('open-external-url', url),
 
+  /** Show an operating-system reminder notification even while hidden to tray. */
+  showReminderNotification: (payload) => ipcRenderer.invoke('show-reminder-notification', payload),
+
   /**
    * True when running inside Electron (absent in browser).
    */

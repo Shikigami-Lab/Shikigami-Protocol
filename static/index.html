@@ -2710,15 +2710,15 @@
                   <template v-else>
                   <div v-for="seg in segmentList" :key="seg.segment_id" class="seg-row">
                     <div class="seg-row-top">
-                      <input type="checkbox" :disabled="seg.is_core || !!seg.disabled_reason" v-model="seg.enabled" :title="seg.is_core ? t('hintCoreSegment') : (seg.disabled_reason || '')" />
-                      <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ seg.label }}</span>
+                      <input type="checkbox" :disabled="seg.is_core || !!chatSegmentDisabledReason(seg)" v-model="seg.enabled" :title="seg.is_core ? t('hintCoreSegment') : (chatSegmentDisabledReason(seg) || '')" />
+                      <span class="seg-label-text" :style="chatSegmentDisabledReason(seg) ? 'opacity:0.55;' : ''">{{ seg.label }}</span>
                       <span v-if="seg.is_core" class="seg-core-badge">{{ t('lblCoreBadge') }}</span>
                       <span style="flex:1"></span>
                       <label style="font-size:11px;opacity:0.7;margin-right:4px;">{{ t('lblSegPriority') }}</label>
                       <input type="number" class="seg-num-input" v-model.number="seg.priority" min="0" max="200" :disabled="seg.is_core" />
                     </div>
                     <div class="seg-row-desc">{{ seg.description }}</div>
-                    <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ seg.disabled_reason }}</div>
+                    <div v-if="chatSegmentDisabledReason(seg)" class="seg-row-desc" style="color:var(--accent,#c96);">{{ chatSegmentDisabledReason(seg) }}</div>
                     <div class="seg-row-trigger" v-if="!seg.is_core">
                       <label style="font-size:11px;opacity:0.7;">{{ t('lblTriggerMode') }}</label>
                       <select class="seg-select" v-model="seg.trigger_mode">
@@ -4369,7 +4369,7 @@
                         v-model="reflectionForm.topic_discovery.enabled"></toggle-row>
 
             <div class="section-divider" style="margin:10px 0 8px;font-size:11px;">{{ t('lblTopicSources') }}</div>
-            <toggle-row v-for="sid in ['conversation_recall','ai_self']" :key="sid"
+            <toggle-row v-for="sid in ['conversation_recall','user_todo_review','ai_self']" :key="sid"
                         :label="t('topicSrc_' + sid)"
                         v-model="reflectionForm.topic_discovery.sources[sid].enabled"
                         :disabled="!reflectionForm.topic_discovery.enabled"></toggle-row>
@@ -5987,10 +5987,10 @@
 <!-- CRITICAL: settings.js must load before app.js (defines SettingsMixin) -->
 <script src="js/api-paths.js?v=20261108dailyReport"></script>
 <script src="js/icons.js?v=20261105lucide1"></script>
-<script src="js/components.js?v=20261105lucide1"></script>
-<script src="js/settings.js?v=20261120contextReset"></script>
+<script src="js/components.js?v=20261213todo"></script>
+<script src="js/settings.js?v=20261212reflection"></script>
 <script src="js/agent-ui.js?v=20261108dailyReport"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
-<script src="js/app.js?v=20261113reminderNotifications"></script>
+<script src="js/app.js?v=20261213todo"></script>
 </body>
 </html>

@@ -543,6 +543,7 @@ const SettingsMixin = {
           sources: {
             web_research:        { enabled: false },
             conversation_recall: { enabled: true },
+            user_todo_review:    { enabled: true, min_age_seconds: 21600, base_cooldown_seconds: 86400 },
             ai_self:             { enabled: true },
             random_api: {
               enabled: false, builtin_pool: 'icebreaker',
@@ -2707,7 +2708,8 @@ const SettingsMixin = {
         return `${sec} ${t('lblEnergyIntervalUnit')}`;
       }
       if (part === 'reflection') {
-        return g.reflection_enabled ? t('optOn') : t('optOff');
+        const enabled = this._reflectionFormLoaded ? this.reflectionForm.reflection_enabled : g.reflection_enabled;
+        return enabled ? t('optOn') : t('optOff');
       }
       if (part === 'ase') {
         return g.ase_enabled ? t('optOn') : t('optOff');
@@ -3110,7 +3112,7 @@ const SettingsMixin = {
       this.chatHistoryLoading = true;
       try {
         const url = getBaseUrl() + API_PATHS.sessionChatHistory(profileId, this.chatHistoryLimit, offset, query);
-        const res = await fetch(url);
+        const res = await fetch(url, { cache: 'no-store' });
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         if (!current()) return;
@@ -3137,7 +3139,8 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'historyContext');
       if (!current) return;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.sessionChatHistory(profileId, 1, 0, this.chatHistoryAppliedSearch));
+        const res = await fetch(getBaseUrl() + API_PATHS.sessionChatHistory(profileId, 1, 0, this.chatHistoryAppliedSearch),
+          { cache: 'no-store' });
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         if (current()) {
@@ -3154,6 +3157,20 @@ const SettingsMixin = {
       await this.loadChatHistory(this.memoryProfileId, false);
     },
 
+    removeMemoryHistoryMessage(profileId, msgId) {
+      if (!profileId || profileId !== this.memoryContentProfileId) return;
+      const loadedCount = this.chatHistory.length;
+      this.chatHistory = this.chatHistory.filter(row => row.id !== msgId);
+      if (this.chatHistory.length < loadedCount) {
+        this.chatHistoryTotal = Math.max(0, this.chatHistoryTotal - 1);
+      }
+      if (this.chatHistoryLoading && profileId === this.memoryProfileId) {
+        // A pre-delete snapshot could restore the row or append shifted offsets.
+        // Restart the pending search; its request sequence invalidates the old page.
+        void this.loadChatHistory(profileId, true, this.chatHistoryPendingSearch);
+      }
+    },
+
     async deleteChatMessage(msgId) {
       const profileId = this.memoryProfileId;
       if (!profileId) return;
@@ -3164,9 +3181,6 @@ const SettingsMixin = {
         );
         if (!res.ok) throw new Error(await res.text());
         this._applyMessageDeleted(msgId, profileId);
-        if (profileId === this.memoryProfileId && this.chatHistoryLoading) {
-          await this.loadChatHistory(profileId, true, this.chatHistoryPendingSearch);
-        }
       } catch (e) {
         this.showToast(`删除失败: ${e.message}`, 'error');
       }
@@ -3226,6 +3240,15 @@ const SettingsMixin = {
 
     /* ─────────────── Segment Config ─────────────── */
 
+    chatSegmentDisabledReason(segment) {
+      if (segment.segment_id !== 'reflection_state' || !this._reflectionFormLoaded ||
+          this.profileEnginesFormProfileId !== this.selectedProfileId) return segment.disabled_reason;
+      if (!this.reflectionForm.reflection_enabled || this.profileEnginesForm.reflection_enabled === false) {
+        return this.locale === 'en' ? 'Reflection is disabled (Behavior)' : '自省引擎已关闭（行为设置）';
+      }
+      return null;
+    },
+
     async loadSegmentConfig(profileId) {
       if (!profileId || profileId !== this.selectedProfileId) return;
       const sequence = ++this.segmentLoadSequence;
@@ -3244,9 +3267,7 @@ const SettingsMixin = {
         if (!current()) return;
         this.segmentList = (data.segments || []).filter(s =>
             s.inject_into === 'chat'
-        // Dependency-locked segments render disabled; keep the local model
-        // consistent with what the server will persist (enabled=false).
-        ).map(s => ({ ...s, enabled: s.disabled_reason ? false : s.enabled }));
+        ).map(s => ({ ...s, enabled: s.disabled_reason && s.segment_id !== 'reflection_state' ? false : s.enabled }));
         this.reflectionSegmentList = (data.segments || []).filter(s =>
             s.inject_into === 'reflection' && !s.is_core
         ).map(s => ({ ...s }));
@@ -3264,7 +3285,9 @@ const SettingsMixin = {
       if (!profileId || profileId !== this.selectedProfileId) return;
       const skipToast = opts.skipToast === true;
       const body = JSON.stringify({
-        segments: this.segmentList.map(s => ({
+        segments: this.segmentList.filter(s =>
+          s.segment_id !== 'reflection_state' || !this.chatSegmentDisabledReason(s)
+        ).map(s => ({
           segment_id: s.segment_id,
           enabled: s.enabled,
           priority: parseInt(s.priority, 10),
@@ -3292,6 +3315,9 @@ const SettingsMixin = {
     async writeSegmentConfig(profileId, body, skipToast) {
       this.segmentSaving = true;
       try {
+        // A newly unlocked row can be edited before the switch's autosave finishes.
+        const switches = [this.flushSettingsWrite('reflection'), this.flushSettingsWrite(`profile-engine:${profileId}`)];
+        if (switches.some(Boolean)) await Promise.all(switches);
         const res = await fetch(
           getBaseUrl() + API_PATHS.profileSegments(profileId),
           { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body }

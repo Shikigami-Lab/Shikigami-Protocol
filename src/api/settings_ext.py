@@ -2284,11 +2284,14 @@ async def save_segment_config_endpoint(profile_id: str, body: SaveSegmentConfigB
 
     for s in body.segments:
         enabled = s.enabled
-        if enabled:
+        if enabled or s.segment_id == "reflection_state":
             seg_cls = get_segment_class(s.segment_id)
             requires = tuple(getattr(seg_cls, "requires", ()) or ()) if seg_cls else ()
             if requires and not seg_cls.is_core and unavailable_reason(
                     requires, request.app, profile_id, profile_card):
+                # Older clients send an unchecked value for a locked row.
+                if s.segment_id == "reflection_state":
+                    continue
                 enabled = False
         cfg.set_meta(SegmentMeta(
             segment_id=s.segment_id,
@@ -2651,7 +2654,7 @@ async def get_profile_engine_config(profile_id: str, request: Request):
         g_em  = cfg.engines.get("emotion",  {})
         g_af  = cfg.engines.get("affinity", {})
         g_en  = cfg.engines.get("energy",   {})
-        g_rf  = cfg.reflection  # Dict[str, Any]
+        g_rf  = cfg.get_reflection_config()
         g_ase = cfg.ase         # Dict[str, Any]
         global_defaults = {
             "emotion_enabled":      g_em.get("enabled", True),
@@ -2661,7 +2664,7 @@ async def get_profile_engine_config(profile_id: str, request: Request):
             "affinity_delta_clamp": g_af.get("delta_clamp", 15),
             "energy_enabled":       g_en.get("enabled", True),
             "energy_interval":      g_en.get("refresh_interval", 300),
-            "reflection_enabled":   g_rf.get("enabled", True),
+            "reflection_enabled":   g_rf.get("enabled", False),
             "ase_enabled":          g_ase.get("enabled", True),
             "topic_discovery_enabled": cfg.get_topic_discovery_config().get("enabled", True),
         }

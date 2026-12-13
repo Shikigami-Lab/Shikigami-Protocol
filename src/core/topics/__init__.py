@@ -9,12 +9,13 @@ from src.core.topics.registry import (all_source_ids, get_enabled_sources,
                                       get_source, register_topic_source)
 import src.core.topics.sources  # noqa: F401  触发所有来源注册
 
-# topic_pick source → 派生 speak_reason（沿用 reflection 的 _VALID_SPEAK_REASONS 枚举）
+# topic_pick source → 程序派生的 speak_reason（待办复盘单独记录）。
 SOURCE_TO_SPEAK_REASON = {
     "conversation_recall": "memory_recall",
     "ai_self":             "emotional_overflow",
     "user_life":           "silence_concern",
     "random_api":          "none",
+    "user_todo_review":    "todo_review",
 }
 
 __all__ = [

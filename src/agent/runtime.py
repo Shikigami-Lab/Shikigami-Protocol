@@ -54,6 +54,10 @@ class _Run:
     session: object = None
     artifacts: list = field(default_factory=list)
     memory_matches: dict = field(default_factory=dict, repr=False)
+    history_matches: dict = field(default_factory=dict, repr=False)
+    history_checked: bool = False
+    task_reply: str = field(default='', repr=False)
+    task_reply_attempt: str = ''
     task_matches: list = field(default_factory=list, repr=False)
     task_search_calls: set = field(default_factory=set, repr=False)
     cleanup_failed: bool = False
@@ -299,6 +303,12 @@ class AgentRuntime:
         if kind == "reply_delta":
             if run.envelope.get('origin') in ('reflection','proactive') and not run.stopped.is_set():
                 run.autonomy_summary = (run.autonomy_summary + event.get('text', ''))[:2000]
+            elif run.envelope.get('origin') == 'user' and not run.stopped.is_set():
+                attempt = event.get('attempt_id', '')
+                if attempt != run.task_reply_attempt:
+                    run.task_reply = ''
+                    run.task_reply_attempt = attempt
+                run.task_reply = (run.task_reply + event.get('text', ''))[:4000]
             return
         projected = {"type": kind}
         for key in ("status", "tool_name", "call_id"):
@@ -785,6 +795,15 @@ class AgentRuntime:
                 run.memory_matches[fact['id']] = fact
             while len(run.memory_matches) > 10:
                 del run.memory_matches[next(iter(run.memory_matches))]
+        if name in ('history_search', 'history_context') and run.envelope.get('origin') == 'user':
+            run.history_checked = True
+            for message in reversed(result['messages']):
+                run.history_matches.pop(message['id'], None)
+                run.history_matches[message['id']] = {
+                    **message, 'content': safe_text(message['content'], 4000),
+                }
+            while len(run.history_matches) > 40:
+                del run.history_matches[next(iter(run.history_matches))]
         return result
 
     def task_context(self, session, run_id='', *, access=None):

@@ -7,6 +7,7 @@ Covers the acceptance rules:
 - the tool guard notice fires only through the pipeline when tools are off.
 """
 import time
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from src.prompt import pipeline
 from src.prompt.base import PromptSegment, SegmentResult
 from src.prompt.dependencies import unavailable_reason
 from src.prompt.segment_config import SegmentConfig
+from src.config.app_config import AppConfig
 
 
 class _FakeConfig:
@@ -27,6 +29,9 @@ class _FakeConfig:
 
     def get_memory_config(self):
         return dict(self._memory)
+
+    def get_reflection_config(self):
+        return {"enabled": False}
 
 
 def _app(engines=None, memory=None, runtime=None):
@@ -46,11 +51,17 @@ class DependencyEvaluationTests(unittest.TestCase):
         reason = unavailable_reason(("engine:emotion",), app_off, "p1", {})
         self.assertIn("情感引擎", reason)
 
-    def test_default_off_engine_requires_explicit_enable(self):
+    def test_reflection_follows_runtime_master_and_profile_switches(self):
         app = _app()
-        self.assertIn("自省引擎", unavailable_reason(("engine:reflection",), app, "p1", {}))
-        app_on = _app(engines={"reflection": {"enabled": True}})
-        self.assertIsNone(unavailable_reason(("engine:reflection",), app_on, "p1", {}))
+        for master in (True, False):
+            app.state.config = AppConfig(reflection={"enabled": master})
+            for override in ("missing", None, True, False):
+                card = {} if override == "missing" else {"engine_overrides": {"reflection": {"enabled": override}}}
+                with self.subTest(master=master, override=override), patch(
+                    "src.config.effective_config._load_profile_card", return_value=card
+                ):
+                    reason = unavailable_reason(("engine:reflection",), app, "p1", card)
+                    self.assertEqual(reason is None, master and override is not False)
 
     def test_weather_defaults_off(self):
         app = _app()
@@ -121,6 +132,9 @@ def _store():
     return SimpleNamespace(
         get_recent_with_ts=lambda n: [],
         get_recent=lambda n: [],
+        last_user_message_time=lambda name: None,
+        count_user_messages_since=lambda since, name: 0,
+        first_message_time=lambda: None,
         total_user_messages_count=lambda u: 0,
     )
 
@@ -146,6 +160,58 @@ class PipelineDependencyTests(unittest.TestCase):
         messages = self._build([_DependentSegment], _app())
         system = "\n".join(m["content"] for m in messages if m["role"] == "system")
         self.assertIn("DEPENDENT-CONTENT", system)
+
+
+class ReflectionSegmentSettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lock_save_reenable_and_chat_injection(self):
+        from src.api.settings_ext import (
+            get_segment_config, save_segment_config_endpoint, SaveSegmentConfigBody, SegmentMetaBody,
+        )
+        from src.prompt.segments.reflection_state import ReflectionStateSegment
+
+        app = _app()
+        app.state.config = AppConfig(reflection={"enabled": True})
+        session = _session(_store())
+        request = SimpleNamespace(app=app)
+        session.reflection_state = {"thought": "fresh inner monologue", "updated_at": time.time()}
+        async def save(enabled):
+            body = SaveSegmentConfigBody(segments=[SegmentMetaBody(segment_id="reflection_state", enabled=enabled)])
+            await save_segment_config_endpoint(session.profile_id, body, request)
+
+        async def row():
+            data = await get_segment_config(session.profile_id, request)
+            return next(s for s in data["segments"] if s["segment_id"] == "reflection_state")
+
+        def prompt():
+            messages = pipeline.build_messages(session, "hello", session.conversation_store, app=app)
+            return "\n".join(m["content"] for m in messages if m["role"] == "system")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("src.prompt.segment_config._PROFILES_DIR", tmp), \
+                patch("src.config.profile_loader.load_profile_card", return_value={}), \
+                patch("src.config.effective_config._load_profile_card", return_value={}), \
+                patch.object(pipeline._profile_loader, "load", return_value={}), \
+                patch.object(pipeline, "get_registered", return_value=[_PlainSegment, ReflectionStateSegment]), \
+                patch.object(pipeline, "_segment_instances", {}):
+            await save(True)
+            self.assertIsNone((await row())["disabled_reason"])
+            self.assertIn("fresh inner monologue", prompt())
+            app.state.config.reflection["enabled"] = False
+            self.assertTrue((await row())["disabled_reason"])
+            self.assertNotIn("fresh inner monologue", prompt())
+            await save(False)  # An older client sends disabled rows as unchecked.
+            app.state.config.reflection["enabled"] = True
+            self.assertTrue((await row())["enabled"])
+            self.assertIn("fresh inner monologue", prompt())
+            await save(False)
+            self.assertNotIn("fresh inner monologue", prompt())
+            app.state.config.reflection["enabled"] = False
+            await save(True)
+            app.state.config.reflection["enabled"] = True
+            self.assertFalse((await row())["enabled"])
+            await save(True)
+            session.reflection_state["updated_at"] -= 3600
+            self.assertNotIn("fresh inner monologue", prompt())
 
 
 class FullRegistryHostileEnvironmentTests(unittest.TestCase):

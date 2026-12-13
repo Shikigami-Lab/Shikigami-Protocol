@@ -23,7 +23,7 @@ Response:
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -33,6 +33,7 @@ router = APIRouter()
 async def get_session_history(
     session_id: str,
     request: Request,
+    response: Response,
     limit: int = Query(200, ge=0, description="Max messages to return (0 = all)"),
 ):
     sm = request.app.state.session_manager
@@ -43,6 +44,7 @@ async def get_session_history(
     store = session.conversation_store
     total = store.count_all()
     messages = store.get_page_with_id(limit, 0) if limit > 0 else store.get_all_with_id()
+    response.headers["Cache-Control"] = "no-store"
     return {"session_id": session_id, "total": total, "messages": messages}
 
 
@@ -50,6 +52,7 @@ async def get_session_history(
 async def search_session_history(
     session_id: str,
     request: Request,
+    response: Response,
     limit: int = Query(50, ge=1, le=200, description="Messages per page"),
     offset: int = Query(0, ge=0, description="Pagination offset"),
     q: str = Query("", description="Search keyword (empty = all)"),
@@ -69,6 +72,7 @@ async def search_session_history(
     messages = store.search_messages(q=q, limit=limit, offset=offset)
     from src.config.effective_config import get_effective_max_history_turns
     max_turns = get_effective_max_history_turns(request.app, session.profile_id)
+    response.headers["Cache-Control"] = "no-store"
     return {
         "session_id": session_id,
         "total": total,

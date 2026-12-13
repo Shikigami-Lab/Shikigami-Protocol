@@ -52,6 +52,27 @@ function harness(fetchImpl = async () => response([])) {
   return { model, sandbox, dispose: () => stops.forEach(stop => stop()) };
 }
 
+test('chat progress refreshes only the subscribed character without a chat message', async () => {
+  const { model, sandbox, dispose } = harness(async () => response([{ id: 'x', done: true }]));
+  const sources = [];
+  sandbox.EventSource = class {
+    constructor() { sources.push(this); Vue.markRaw(this); }
+    close() {}
+  };
+  model.subscribeEvents('a');
+  const event = { data: JSON.stringify({ type: 'todos_changed' }) };
+  sources[0].onmessage(event);
+  await flush();
+  assert.equal(model.todos[0].done, true);
+  model.todos = [];
+  model.subscribeEvents('b');
+  sources[0].onmessage(event);
+  sources[1].onmessage(event);
+  await flush();
+  assert.equal(model.todos.length, 0);
+  dispose();
+});
+
 test('tabs split explicit AI tasks from user and legacy tasks', async () => {
   const { model } = harness(async () => response([
     { id: 'legacy', content: 'Legacy' }, { id: 'u', owner: 'user', content: 'Yours' },

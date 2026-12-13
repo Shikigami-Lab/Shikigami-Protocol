@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
@@ -39,14 +39,18 @@ class ReminderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(datetime.fromisoformat(row["due_at"]).utcoffset())
 
     async def test_online_notice_is_scoped_and_dispatched_once_across_restart(self):
+        from functools import partial
         from src.tools.timer.expire_handler import publish_reminder_expiry
         store = self.store()
+        app = SimpleNamespace(name="synthetic-app")
+        publish = partial(publish_reminder_expiry, app)
         due_at = "2027-01-15T17:00:01.1234+08:00"
         row = store.schedule("a", due_at, "bring materials")
         bus = BroadcastManager()
         owner, other_device, other_profile = bus.subscribe("a"), bus.subscribe("a"), bus.subscribe("b")
-        with patch("src.tools.timer.expire_handler.broadcast", bus):
-            async with store.running(publish_reminder_expiry):
+        with patch("src.tools.timer.expire_handler.broadcast", bus), \
+             patch("src.tools.timer.expire_handler._on_expire", new_callable=AsyncMock) as deliver:
+            async with store.running(publish):
                 self.assertEqual(store.list_for("a")[0]["status"], "scheduled")
                 await asyncio.sleep(0)
                 self.now += 3_602_000_000
@@ -58,11 +62,41 @@ class ReminderTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await asyncio.wait_for(other_device.get(), 2), event)
                 self.assertEqual(await asyncio.wait_for(other_profile.get(), 2), event)
             reopened = self.store()
-            async with reopened.running(publish_reminder_expiry):
+            async with reopened.running(publish):
                 await asyncio.sleep(0)
                 saved = reopened.list_for("a")[0]
                 self.assertEqual((saved["due_at"], saved["status"]), (due_at, "due"))
                 self.assertTrue(owner.empty() and other_device.empty() and other_profile.empty())
+        deliver.assert_awaited_once_with(app, {**row, "status": "due"})
+
+    async def test_online_notice_also_requests_role_message_delivery(self):
+        from src.tools.timer.expire_handler import publish_reminder_expiry
+        app = SimpleNamespace(name="synthetic-app")
+        row = self.store().schedule("a", "2027-01-15T17:00:01+08:00", "bring materials")
+        with patch("src.tools.timer.expire_handler.broadcast.push_all", new_callable=AsyncMock) as notify, \
+             patch("src.tools.timer.expire_handler._on_expire", new_callable=AsyncMock) as deliver:
+            await publish_reminder_expiry(app, row)
+        self.assertEqual(notify.await_args.args[0]["timer_id"], row["id"])
+        deliver.assert_awaited_once_with(app, row)
+
+    def test_todo_reminders_replace_by_identity_and_migrate_legacy_rows(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""CREATE TABLE reminders (
+                id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, label TEXT NOT NULL,
+                due_at TEXT NOT NULL, due_us INTEGER NOT NULL, status TEXT NOT NULL)""")
+            db.execute("INSERT INTO reminders VALUES ('legacy', 'a', 'old', '2027-01-15T08:00:01+00:00', 1, 'due')")
+        store = self.store()
+        self.assertIsNone(store.list_for("a")[0]["todo_id"])
+        first = store.schedule_todo("a", "todo-1", "2027-01-15T08:00:01Z", "first")
+        second = store.schedule_todo("a", "todo-1", "2027-01-15T09:00:01Z", "updated")
+        scheduled = [row for row in store.list_for("a") if row["status"] == "scheduled"]
+        self.assertEqual([(row["id"], row["todo_id"], row["label"]) for row in scheduled],
+                         [(second["id"], "todo-1", "updated")])
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(store.cancel_todo("a", "todo-1"), 1)
+        self.assertEqual(store.cancel_todo("a", "todo-1"), 0)
 
     async def test_offline_expiry_survives_restart_and_can_be_dismissed_by_owner(self):
         row = self.store().schedule("a", "2027-01-15T08:00:01Z", "offline")

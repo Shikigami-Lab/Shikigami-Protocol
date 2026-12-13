@@ -45,6 +45,11 @@ window.SK_COMPONENTS = {
                     @click="$emit('toggle', todo.id)"><app-icon :name="todo.done ? 'circle-check' : 'circle'" :size="16"></app-icon></button>
             <div class="tp-todo-body">
               <span class="tp-text" :title="todo.content">{{ todo.content }}</span>
+              <template v-if="!todo.done">
+                <small v-if="todo.progress || todo.planned_for" class="tp-todo-links">
+                  {{ [todo.progress, todo.planned_for].filter(Boolean).join(' · ') }}
+                </small>
+              </template>
               <div v-if="artifactPath(todo, 'source_path') || artifactPath(todo, 'evidence_path')" class="tp-todo-links">
                 <button v-for="field in ['source_path', 'evidence_path'].filter(field => artifactPath(todo, field))"
                         :key="field" type="button" class="tp-close" @click="$emit('artifact', todo, field)">{{ t(field === 'source_path' ? 'todosSource' : 'todosEvidence') }}</button>

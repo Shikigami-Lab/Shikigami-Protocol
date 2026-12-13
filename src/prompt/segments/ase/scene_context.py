@@ -58,7 +58,6 @@ class AseSceneContextSegment(PromptSegment):
         last_ase_content = extras.get("ase_last_content", "")
         greeting_hint = extras.get("ase_greeting_hint", "")
         chosen_topic = extras.get("ase_chosen_topic")   # 主动话题发现：自省选定的话题
-        user_name = extras.get("user_name") or ("them" if locale == "en" else "对方")
 
         from datetime import datetime
         hour = datetime.now().hour
@@ -68,10 +67,13 @@ class AseSceneContextSegment(PromptSegment):
             "Only proactively bring up a past event when a Conversation Recall source is supplied. "
             "Base it on what the user said in the original conversation, and keep its original date and meaning. "
             "Stay with that one event. Do not add unrelated old details or progress from the dialogue history. "
-            "Thoughts, plans, and an old countdown do not establish that an event happened."
+            "Thoughts, plans, and an old countdown do not establish that an event happened. "
+            "Give an exact date or duration for a personal event only if the supplied original user messages "
+            "establish it. Never reconstruct a missing date from a previous assistant reply or a reflection."
             if locale == "en" else
             "主动提起旧事要有已选定的「对话回忆」原话素材。按当时的日期和意思来聊。"
             "只聊这件旧事，别从对话历史带入无关细节或旧进度。自省联想、计划或旧倒计时都不能当作已发生的事实。"
+            "用户原话能够确认时才说个人事件的具体日期或天数；不要根据旧的角色回复或自省猜补日期。"
         )]
 
         # Style tendency (first, sets the tone)
@@ -127,7 +129,7 @@ class AseSceneContextSegment(PromptSegment):
                                 time_ctx=time_ctx))
 
         # Speak reason label
-        if speak_reason and speak_reason != "none":
+        if not reflection_state.get("chosen_topic") and not chosen_topic and speak_reason and speak_reason != "none":
             labels = (get_raw("ase.speak_reason_labels") or {}).get(locale) or \
                      (get_raw("ase.speak_reason_labels") or {}).get("zh") or {}
             reason_label = labels.get(speak_reason, "")
@@ -189,42 +191,23 @@ class AseSceneContextSegment(PromptSegment):
                                              else "你一直留意着：$thought"),
                                     thought=thought))
 
-        # 本地题是可选灵感，发言时根据最新情境重新判断。
+        # The speaking model can decline a proposal, including its planned segue.
         if chosen_topic:
             has_scene_content = True
             material = (chosen_topic.get("material") or "").strip()
-            angle = (chosen_topic.get("angle") or "").strip()
-            framing = (chosen_topic.get("framing_hint") or "").strip()
-            if chosen_topic.get("source_id") == "random_api":
-                guidance = (
-                    "[Optional Local Inspiration] Consider the recent conversation and how the user seems to feel. "
-                    "Bring this up in your own words only if it fits this moment. If it feels out of place, "
-                    "skip the question. Continue the current conversation if there is something worth saying, "
-                    'or reply only "(silence)".'
-                    if locale == "en" else
-                    "【可选的本地灵感】先看最近的对话和对方当下的感受。合适才用自己的话聊起这道题。"
-                    "如果会打断正在聊的事，或此刻不适合抛出新问题，就略过。"
-                    "有合适的话就顺着当下的话题说，没什么要说就只回复「（静默）」。"
-                )
-                block = [guidance, material]
-            elif locale == "en":
-                block = [f"[What You Want to Say] You've been thinking, and you want to "
-                         f"bring this up with {user_name} on your own initiative:"]
-                if material:
-                    block.append(material)
-                if angle:
-                    block.append(f"How you plan to lead into it: {angle}")
-                if framing:
-                    block.append(framing)
-            else:
-                block = [f"【你想说的事】你刚刚想到，想主动找{user_name}聊这个："]
-                if material:
-                    block.append(material)
-                if angle:
-                    block.append(f"你打算这样切入：{angle}")
-                if framing:
-                    block.append(framing)
-            parts.append("\n".join(block))
+            guidance = (
+                "[Optional Local Inspiration] Read the recent conversation, including your last reply. "
+                "Would changing the subject help or interrupt? You can ignore this suggestion, "
+                "continue naturally, share another thought, or reply only (silence). "
+                "Only if you actually use this topic, wrap the relevant sentence once in "
+                "<ase-topic>...</ase-topic>. For a todo, mark only a real check-in about that item."
+                if locale == "en" else
+                "【可选的本地灵感】看最近的对话，特别是你上一句如何收尾。现在转话题有什么帮助，会打断什么？"
+                "可以完全放下这条建议，延续当下的交流、说自己的其他感受，或只回复「（静默）」。"
+                "仅当确实聊起这条素材时，用 <ase-topic>...</ase-topic> 包住对应的一句话，限一次。"
+                "待办仅标记实际询问该事项进展的那句话。"
+            )
+            parts.append(guidance + "\n" + material)
         # 兜底：什么场景信息都没有时
         if not has_scene_content:
             parts.append(render("ase.silence_generic", locale=locale,

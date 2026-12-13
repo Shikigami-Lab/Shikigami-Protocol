@@ -34,7 +34,7 @@ from src.tools.timer.reminders import DUE_AT_PATTERN
 
 from .business_tools import RunId, SearchQuery
 from .task_search import TaskSearchArgs, TaskSearchLimit
-from .todo_tools import (TODO_TOOLS, Content, TodoId, NotePath, Priority, Owner,
+from .todo_tools import (TODO_TOOLS, Content, TodoId, NotePath, Priority, DueDate, Owner,
                          TodoListArgs, TodoAddArgs, TodoUpdateArgs)
 from .tool_registry import all_business_tools, get_business_tool
 from .workspace_catalog import FileDescription
@@ -159,24 +159,31 @@ def create_timer_mcp_app(
         return await call_tool('todo_list', args.model_dump(), ctx.request_id)
 
     async def todo_add(content: Content, ctx: Context, owner: Owner | None = None,
-                       priority: Priority = 3, source_path: NotePath = ''):
+                       priority: Priority = 3, source_path: NotePath = '', due_date: DueDate | None = None):
         """Create a lasting todo. owner=user for user responsibilities, ai for your plans.
 
         Default owner follows the task origin. Autonomous tasks may create only
-        ai plans. Optional source_path links an existing own-workspace notebook;
-        do not turn every sentence into a task or rewrite the notebook.
+        ai plans. due_date is an optional Unix timestamp; pending user todos then
+        receive a one-time deadline reminder. Optional source_path links an
+        existing own-workspace notebook; do not turn every sentence into a task.
         """
-        args = TodoAddArgs(content=content, owner=owner, priority=priority, source_path=source_path)
+        args = TodoAddArgs(content=content, owner=owner, priority=priority, source_path=source_path,
+                           due_date=due_date)
         return await call_tool('todo_add', args.model_dump(), ctx.request_id)
 
     async def todo_update(todo_id: TodoId, ctx: Context, content: Content | None = None,
-                          done: Annotated[bool, Field(strict=True)] | None = None, evidence_path: NotePath | None = None):
+                          done: Annotated[bool, Field(strict=True)] | None = None,
+                          evidence_path: NotePath | None = None, due_date: DueDate | None = None):
         """Update by exact todo ID. Mark done only after actual completion.
 
-        Failures/cancellation leave work open. Link an existing result file with
-        evidence_path when useful. Autonomous tasks cannot modify user todos.
+        Failures/cancellation leave work open. due_date changes a user deadline.
+        Link an existing result file with evidence_path when useful. Autonomous
+        tasks cannot modify user todos.
         """
-        args = TodoUpdateArgs(todo_id=todo_id, content=content, done=done, evidence_path=evidence_path)
+        values = dict(todo_id=todo_id, content=content, done=done, evidence_path=evidence_path)
+        if due_date is not None:
+            values['due_date'] = due_date
+        args = TodoUpdateArgs(**values)
         return await call_tool('todo_update', args.model_dump(), ctx.request_id)
 
     async def todo_delete(todo_id: TodoId, ctx: Context):
