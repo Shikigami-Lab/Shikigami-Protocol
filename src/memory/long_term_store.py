@@ -107,7 +107,8 @@ class LongTermFact:
         if self.kind != "event":
             return ""
         status = self.event_status or "planned"
-        if status in ("planned", "postponed") and self.event_date and self.event_date < (today or date.today()).isoformat():
+        last_day = self.occurred_to or self.event_date
+        if status in ("planned", "postponed") and last_day and last_day < (today or date.today()).isoformat():
             return "unconfirmed"
         return status
 
@@ -142,6 +143,12 @@ class LongTermFact:
         if self.kind == "event":
             markers.append({"planned": "计划", "completed": "已发生", "cancelled": "已取消",
                             "postponed": "已延期", "unconfirmed": "结果未确认"}.get(self.status_on(), "结果未确认"))
+            if self.occurred_from and self.occurred_to:
+                markers.append(f"{self.occurred_from} 至 {self.occurred_to}")
+            elif self.occurred_from:
+                markers.append(f"开始于 {self.occurred_from}")
+            elif self.occurred_to:
+                markers.append(f"结束于 {self.occurred_to}")
         if self.date_basis == "inferred":
             markers.append("时间为推断")
         return ("【" + "，".join(markers) + "】" if markers else "") + self.content

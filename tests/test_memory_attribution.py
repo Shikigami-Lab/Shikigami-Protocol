@@ -119,12 +119,59 @@ class AttributionTests(TestCase):
         self.assertNotIn(f.content, _get_facts_text(root))
         self.assertIn("仅引用角色发言", f.contextual_content())
 
-    def test_redundant_subject_token_can_be_omitted_without_inventing_an_episode(self):
-        report = self.apply(operation(kind="shared",subject="shared"))
-        self.assertEqual(report["failed"],0)
-        self.assertEqual((self.facts[0].kind,self.facts[0].subject),("stable","shared"))
-        self.assertTrue(report["repairs"])
+    def test_unknown_types_do_not_fall_back_to_permanent_facts(self):
+        for subject in ("user", "self", "shared"):
+            for timing in ({}, {"event_date": "2028-04-05"}, {"expires_on": "2028-12-18"},
+                           {"occurred_from": "2026-04-05"}):
+                with self.subTest(subject=subject, timing=timing):
+                    raw = operation(kind=subject, subject=subject, **timing)
+                    report = self.apply(raw)
+                    self.assertEqual(report["failed"], 1)
+                    self.assertFalse(self.facts)
+                    self.assertTrue(any(item["operations"] == [raw]
+                                        for item in self.state["extraction"]["pending"].values()))
         self.assertEqual(self.apply(operation(kind="new_kind",subject="shared"))["failed"],1)
+
+    def test_temporal_fields_cannot_be_silently_dropped(self):
+        for fields in ({"expires_on":"2028-09-09"}, {"event_status":"planned"},
+                       {"kind":"experience","event_date":"2028-01-01"},
+                       {"kind":"stable","occurred_to":"2020-03-02"}):
+            self.assertEqual(self.apply(operation(**fields))["failed"], 1)
+        self.assertFalse(self.facts)
+
+    def test_valid_updates_survive_malformed_siblings_in_either_order(self):
+        for broken in (dict(keywords=[1]), dict(category="bad/category"), dict(weight=99),
+                       dict(emotional_note=1), dict(expected_version=0), dict(evidence=["single:404"]),
+                       dict(kind="bad"), dict(subject="invalid"), dict(related_ids=["missing"]),
+                       dict(date_basis="invalid"), dict(event_date="not-a-date", kind="event")):
+            for reverse in (True,False):
+                with self.subTest(broken=broken, reverse=reverse):
+                    item = prior()
+                    self.facts = [item]
+                    valid = operation(op="update", fact_id=item.id, expected_version=1)
+                    invalid = dict(valid,**broken)
+                    result = self.apply(*([invalid,valid] if reverse else [valid,invalid]))
+                    self.assertEqual((result["failed"],result.get("updated")), (1,1))
+                    self.assertEqual((item.content,item.record_version),("A memory",2))
+                    self.assertTrue(any(q["operations"] == [invalid]
+                                        for q in self.state["extraction"]["pending"].values()))
+
+    def test_date_ranges_persist_and_distinguish_events(self):
+        base = operation(kind="event",event_date="2026-04-15",occurred_from="2026-04-15",
+                         occurred_to="2026-04-18",event_status="completed",content="Spring festival")
+        report = self.apply(base,dict(base,occurred_to="2026-04-20"))
+        self.assertEqual(report.get("added"),2)
+        self.assertEqual(self.apply(base)["duplicate"],1)
+        record = LongTermFact.from_dict(self.facts[0].to_dict())
+        self.assertEqual(record.occurred_to,"2026-04-18")
+        self.assertIn("2026-04-18",record.contextual_content())
+        self.assertEqual(self.apply(dict(base,occurred_to="2026-04-14"))["failed"],1)
+
+    def test_edit_of_temporary_fact_keeps_original_expiry(self):
+        f = prior(kind="temporary",expires_at=4102444800)
+        self.facts = [f]
+        self.assertEqual(self.apply(operation(op="update",fact_id=f.id))["updated"],1)
+        self.assertEqual(f.expires_at,4102444800)
 
     def test_malformed_sibling_does_not_poison_same_target(self):
         self.facts = [prior()]

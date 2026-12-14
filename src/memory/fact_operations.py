@@ -266,10 +266,6 @@ def _normalize_operation(raw, allowed, by_id):
             if len(matches) == 1 and matches[0] in allowed:
                 op["fact_id"] = matches[0]
                 repairs.append({"field": "fact_id", "before": key, "after": matches[0]})
-    if op.get("kind") in ("user", "self", "shared") and op["kind"] == op.get("subject"):
-        # A repeated subject carries no type information. Use exactly the
-        # same schema default as an omitted kind, not a guess from prose.
-        repairs.append({"field": "kind", "before": op.pop("kind"), "after": None})
     for field in ("occurred_from", "occurred_to", "event_date", "expires_on"):
         value = op.get(field)
         if isinstance(value, str) and len(value) > 10 and value[10] in "Tt " and _parse_date(value[:10]):
@@ -338,7 +334,11 @@ def apply_operations(facts, operations, rows_by_ref, candidates, threshold, *, r
         try:
             op, repairs = _normalize_operation(raw, allowed, by_id)
             _validate_operation(op, allowed, by_id, rows_by_ref)
-        except (ValueError, TypeError, OverflowError, KeyError) as error:
+            # Validate against the input snapshot before grouping. A bad field
+            # in one edit must not discard an independent edit of the same ID.
+            if op["op"] == "update":
+                _fields(op, by_id[op["fact_id"]], allowed, by_id)
+        except (ValueError, TypeError, OverflowError, OSError, KeyError) as error:
             if report is None:
                 raise
             report.setdefault("rejected", []).append({"operations": [raw], "reason": str(error)[:160]})
@@ -369,15 +369,13 @@ def apply_operations(facts, operations, rows_by_ref, candidates, threshold, *, r
     return changed
 
 
-def _apply_one(facts, op, rows, allowed, by_id, threshold):
-    target = by_id[op["fact_id"]] if op["op"] != "add" else None
+def _fields(op, target, allowed, by_id):
+    """Build a validated record without mutating anything or interpreting prose."""
     kind = op.get("kind") or (target.kind if target else "") or ("event" if target and target.event_date else "stable")
     subject = op.get("subject", target.subject if target else "user")
-    evidence = _supported_evidence(op, rows)
-    if op["op"] == "confirm":
-        _merge_evidence(target, evidence)
-        return "confirmed", target
-
+    for key, valid_for in (("expires_on", "temporary"), ("event_date", "event"), ("event_status", "event")):
+        if op.get(key) not in ("", None) and valid_for != kind:
+            raise ValueError("Incompatible memory type and time fields")
     content = op.get("content", target.content if target else None)
     if not isinstance(content, str) or not 0 < len(content.strip()) <= EXPERIENCE_CONTENT_LIMIT:
         raise ValueError("missing or oversized content")
@@ -385,8 +383,6 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
     weight = float(op.get("weight", target.weight if target else 1.0))
     if not math.isfinite(weight) or not 0 <= weight <= 2:
         raise ValueError("invalid weight")
-    if weight < threshold:
-        return "skipped", None
     category = op.get("category") or (target.category if target else "other")
     if not valid_category(category):
         raise ValueError("invalid category format")
@@ -413,14 +409,16 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
             raise ValueError("invalid calendar date")
         return value
 
-    start = day("occurred_from") if kind == "experience" else None
-    end = day("occurred_to") if kind == "experience" else None
+    start = day("occurred_from")
+    end = day("occurred_to")
     event = day("event_date") if kind == "event" else None
     status = ""
     expiry = None
     basis = op.get("date_basis", target.date_basis if target else "unknown")
     if basis not in ("explicit", "relative", "inferred", "unknown"):
         raise ValueError("invalid date basis")
+    if (start or end) and kind not in ("event", "experience"):
+        raise ValueError("Incompatible memory type and time fields")
     if start and end and start > end:
         raise ValueError("reversed dates")
     if kind == "event":
@@ -428,21 +426,41 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
         status = op.get("event_status") or previous or "unconfirmed"
         if status not in ("planned", "completed", "cancelled", "postponed", "unconfirmed"):
             raise ValueError("unknown event status")
-    if kind == "temporary":
+    if (kind == "temporary" and "expires_on" not in op and target and target.kind == kind
+            and target.expires_at is not None):
+        expiry = target.expires_at
+    elif kind == "temporary":
         until = _parse_date(op.get("expires_on"))
         if not until or until == date.max:
             raise ValueError("invalid temporary expiry")
         expiry = datetime.combine(until + timedelta(days=1), time.min).timestamp()
-    fields = dict(content=content, category=category.strip(), subject=subject, kind=kind, weight=round(weight, 2),
+    return dict(content=content, category=category.strip(), subject=subject, kind=kind, weight=weight,
                   related_ids=list(dict.fromkeys(related)), event_status=status, event_date=event,
                   expires_at=expiry, occurred_from=start, occurred_to=end, date_basis=basis,
                   retention_reason=reason.strip(), tags=list(dict.fromkeys(tags)), emotional_note=note.strip())
+
+
+def _apply_one(facts, op, rows, allowed, by_id, threshold):
+    target = by_id[op["fact_id"]] if op["op"] != "add" else None
+    evidence = _supported_evidence(op, rows)
+    if op["op"] == "confirm":
+        _merge_evidence(target, evidence)
+        return "confirmed", target
+
+    fields = _fields(op, target, allowed, by_id)
+    if fields["weight"] < threshold:
+        return "skipped", None
+    fields["weight"] = round(fields["weight"], 2)
+    kind, subject = fields["kind"], fields["subject"]
+    content, event = fields["content"], fields["event_date"]
+    expiry, status = fields["expires_at"], fields["event_status"]
     if target and all(getattr(target, k) == v for k, v in fields.items()):
         _merge_evidence(target, evidence)
         return "confirmed", target
     duplicate = next((f for f in facts if f is not target and (not f.archived or _is_cold_experience(f))
                       and f.subject == subject and (f.kind or "stable") == kind
                       and f.event_date == event and (kind == "event" or f.expires_at == expiry)
+                      and (f.occurred_from, f.occurred_to) == (fields["occurred_from"], fields["occurred_to"])
                       and normalize(f.content) == normalize(content)
                       and (kind != "experience" or _same_experience(f, fields, evidence))), None)
     if duplicate:
