@@ -167,7 +167,9 @@ class RollingSummaryManagerTests(IsolatedAsyncioTestCase):
         self.manager.rolling.update("很久以前的摘要", 3)
         self.seed_turns(20)
         self.assertTrue(await self.compact())
-        self.assertIn("很久以前的摘要", self.calls[0][-1]["content"])
+        # The legacy checkpoint survives, but never contaminates the next independent block.
+        self.assertNotIn("很久以前的摘要", self.calls[0][-1]["content"])
+        self.assertIn("很久以前的摘要", self.manager.rolling.get()["summary"])
 
     async def test_day_summary_does_not_touch_rolling(self):
         self.manager._cfg["day_summary_enabled"] = True

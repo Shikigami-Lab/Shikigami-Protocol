@@ -293,6 +293,7 @@ const SettingsMixin = {
       // ── Inline action confirmation (replaces window.confirm to avoid Electron focus-loss) ──
       confirmingAction: null,  // { key, label, data }
       contextResetPending: {},
+      contextResetProgress: {},
 
       // ── Segment config (Prompt 增强) ──
       segmentsExpanded: false,
@@ -3079,16 +3080,50 @@ const SettingsMixin = {
       } catch (e) { this.showToast(`清空失败: ${e.message}`, 'error'); }
     },
 
+    async _readResetResult(res, profileId) {
+      if (!res.headers?.get('content-type')?.includes('application/x-ndjson')) {
+        return await res.json().catch(() => ({}));
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '', result;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          buffer += decoder.decode(value, { stream: !done });
+          const lines = buffer.split('\n');
+          buffer = done ? '' : lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const frame = JSON.parse(line);
+            if (typeof frame.ok === 'boolean') result = frame;
+            else if (Number.isInteger(frame.processed)) this.contextResetProgress[profileId] = frame;
+          }
+          if (done) break;
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return result || { ok: false, reason: 'compression_incomplete' };
+    },
+
     async _doClearShortMem(profileId) {
       if (!profileId || this.contextResetPending[profileId]) return;
       this.contextResetPending[profileId] = true;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.sessionHistoryRecent(profileId), { method: 'DELETE' });
-        const data = await res.json().catch(() => ({}));
+        const res = await fetch(getBaseUrl() + API_PATHS.sessionHistoryRecent(profileId), {
+          method: 'DELETE', headers: { Accept: 'application/x-ndjson' },
+        });
+        const data = await this._readResetResult(res, profileId);
         if (!res.ok || !data.ok) {
-          const reasons = ['memory_manager_unavailable', 'compression_incomplete', 'compression_failed'];
+          const reasons = ['memory_manager_unavailable', 'compression_incomplete', 'compression_failed',
+                           'compression_changed', 'compression_budget'];
           const message = reasons.includes(data.reason) ? this.t('memReset_' + data.reason) :
             (data.detail || data.error || this.t('toastSaveFailed'));
+          if (data.reason === 'compression_budget' || data.reason === 'compression_changed') {
+            this.showToast(message, 'info');
+            return;
+          }
           throw new Error(message);
         }
         this.showToast(this.t('toastShortMemCleared'), 'success');
@@ -3097,6 +3132,7 @@ const SettingsMixin = {
       } catch (e) {
         this.showToast(this.t('memResetFailed').replace('{error}', () => e.message), 'error');
       } finally {
+        delete this.contextResetProgress[profileId];
         delete this.contextResetPending[profileId];
       }
     },

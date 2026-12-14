@@ -14,7 +14,7 @@ function harness(fetch) {
   const timers = new Map();
   let timerId = 0;
   const sandbox = {
-    console, fetch, getBaseUrl: () => '',
+    console, fetch, TextDecoder, getBaseUrl: () => '',
     API_PATHS: new Proxy({}, { get: (_, key) => (...args) => [key, ...args].join('/') }),
     setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
     clearTimeout: id => timers.delete(id),
@@ -156,6 +156,30 @@ test('context reset stays pending through marker refresh and blocks duplicate re
   await pending;
   assert.equal(model.contextResetPending.a, undefined);
   assert.equal(toasts.at(-1).type, 'success');
+});
+
+test('streaming reset reports real progress per profile before moving the marker', async () => {
+  let controller;
+  const stream = new ReadableStream({ start(c) { controller = c; } });
+  const { model, toasts } = harness(async (url, options) => {
+    assert.equal(options.headers.Accept, 'application/x-ndjson');
+    return new Response(stream, { headers: { 'content-type': 'application/x-ndjson' } });
+  });
+  let refreshed = 0;
+  model.refreshChatHistoryContext = async () => { refreshed++; };
+  const promise = model._doClearShortMem('a');
+  controller.enqueue(Buffer.from('{"processed":102'));
+  controller.enqueue(Buffer.from('4,"total":1026,"steps":4,"limit":12}\n'));
+  await tick();
+  assert.equal(model.contextResetProgress.a.processed, 1024);
+  assert.equal(model.contextResetProgress.b, undefined);
+  assert.equal(refreshed, 0);
+  controller.enqueue(Buffer.from('{"ok":true}\n'));
+  controller.close();
+  await promise;
+  assert.equal(refreshed, 1);
+  assert.equal(toasts.at(-1).type, 'success');
+  assert.equal(model.contextResetProgress.a, undefined);
 });
 
 test('failed context reset releases its pending state so it can be retried', async () => {

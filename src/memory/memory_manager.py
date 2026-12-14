@@ -27,7 +27,7 @@ from src.utils.memory_time import write_time_context
 from src.memory.long_term_store import LongTermFact, LongTermStore
 from src.memory.day_store import DaySummaryStore
 from src.memory.rolling_store import RollingSummaryStore
-from src.memory.extraction_batches import is_memory_turn as _is_memory_turn, message_hash, plan_batch
+from src.memory.extraction_batches import is_memory_turn as _is_memory_turn, plan_batch
 from src.memory.merged_history import memory_group_sources_allowed
 from src.memory.vector_store import VectorMemoryStore
 from src.memory.bm25_retriever import BM25Retriever
@@ -706,7 +706,8 @@ class MemoryManager:
     def rolling_covers(self, store, up_to_id: int) -> bool:
         data = self.rolling_data_for(store)
         covered = int((data or {}).get("covered_up_to_id", 0))
-        return not store.rolling_batch_after(covered, up_to_id, 1)
+        return not ((data or {}).get("merge_pending") or (data or {}).get("pending_message")
+                    or store.rolling_batch_after(covered, up_to_id, 1))
 
     def rolling_compaction_enabled(self) -> bool:
         """The reset path must share all deliberate rolling/no-model gates."""
@@ -714,118 +715,127 @@ class MemoryManager:
                     and self._cfg.get("extraction_llm_preset", "") != "__none__"
                     and self._rolling_segment_enabled())
 
-    async def maybe_update_rolling_summary(self, store, profile: Dict, app,
-                                           force_all: bool = False, *, up_to_id: Optional[int] = None) -> bool:
-        """Summarize bounded spans, committing only input actually sent to the model.
+    async def _summarize_block(self, previous, text, app, max_chars):
+        from src.llm.registry import get_provider
+        preset_name = self._cfg.get("extraction_llm_preset", "")
+        preset = (app.state.config.get_llm_preset(preset_name) if preset_name
+                  else app.state.config.get_active_llm_preset())
+        llm = get_provider(preset)
+        model = preset.get("model", "unknown")
+        prompt = Template(get_prompt("memory.rolling_summary_input")).safe_substitute(
+            prev_summary=previous or "（无）", conv_text=text, max_chars=max_chars)
+        messages = [{"role": "system", "content": get_prompt("memory.rolling_summary_task")},
+                    {"role": "user", "content": prompt}]
+        log_secondary_llm_call(role="memory_rolling", messages=messages, model=model,
+                               gen_kwargs={}, session_id=self._profile_id)
+        started = time.time()
+        result = ""
+        async for token in llm.stream_chat(messages):
+            if token.startswith("[LLM Error:") or len(result) > max_chars * 2:
+                raise ValueError("Invalid rolling summary model response")
+            result += token
+        log_secondary_llm_response(role="memory_rolling", response=result, model=model,
+                                   session_id=self._profile_id, duration_ms=int((time.time() - started) * 1000))
+        result = result.strip()
+        if not result or "[LLM Error:" in result:
+            raise ValueError("Missing rolling summary")
+        return result if len(result) <= max_chars else result[:max_chars - 1] + "…"
 
-        Ordinary calls do one request; force_all covers at most four batches of
-        a captured prefix. Incomplete coverage returns False without hiding raw
-        speech. Both paths resume spans/backlogs without recharging turn quota.
-        """
+    def _rolling_target(self, store, covered, backlog, app, profile):
+        keep = max(10, min(200, int(self._cfg.get("rolling_summary_keep_turns", 60))))
+        interval = max(5, min(200, int(self._cfg.get("rolling_summary_interval_turns", 60))))
+        config = app.state.config
+        configured = (profile.get("memory_config") or {}).get("max_history_turns")
+        turns = max(1, min(200, int(configured or self._cfg.get("max_history_turns")
+                                   or getattr(config, "max_history_turns", 60))))
+        window = store.get_recent_with_ts(turns)
+        if not window:
+            return 0
+        # Start a batch before the oldest uncompressed turn falls out of chat.
+        # Keep at least half the live window raw-only when the two settings conflict.
+        recent = min(keep, turns)
+        cutoff = window[-recent * 2]["id"] - 1 if len(window) >= recent * 2 else 0
+        if len(window) >= turns * 2 and covered < window[0]["id"]:
+            reserve = min(recent, max(1, turns - min(interval, turns // 2)))
+            return window[-reserve * 2]["id"] - 1
+        if backlog > covered or store.rolling_user_count(covered, cutoff, interval) >= interval:
+            return cutoff
+        return 0
+
+    async def maybe_update_rolling_summary(self, store, profile: Dict, app,
+                                           force_all: bool = False, *, up_to_id: Optional[int] = None,
+                                           single_step=False) -> bool:
+        """Persist each independent block or digest fold before requesting the next one."""
+        from src.memory.rolling_blocks import combine, load_blocks, next_input
+
         if not self.rolling_compaction_enabled():
             return False
-        preset_name = self._cfg.get("extraction_llm_preset", "")
-
         async with self._rolling_lock:
             revision = store.source_revision
-            data = self.rolling_data_for(store)
-            covered = int((data or {}).get("covered_up_to_id", 0))
-            keep_turns = max(10, min(200, int(self._cfg.get("rolling_summary_keep_turns", 60))))
-            interval = max(5, min(200, int(self._cfg.get("rolling_summary_interval_turns", 60))))
+            data = self.rolling_data_for(store) or {}
+            data.setdefault("summary", "")
+            blocks = load_blocks(data)
+            covered = int(data.get("covered_up_to_id", 0))
             max_chars = max(200, min(4000, int(self._cfg.get("rolling_summary_max_chars", 800))))
             max_input = max(2000, min(100000, int(self._cfg.get("day_summary_max_conv_chars", 12000))))
             target = store.memory_tail_id() if up_to_id is None else up_to_id
             if not force_all:
-                window = store.get_recent_with_ts(keep_turns)
-                target = min(target, window[0]["id"] - 1 if window else 0)
-                backlog = int((data or {}).get("backlog_up_to_id", 0))
-                if backlog <= covered and store.rolling_user_count(covered, target, interval) < interval:
-                    return False
-            persona_name = profile.get("display_name") or profile.get("name", "AI")
+                target = self._rolling_target(store, covered, data.get("backlog_up_to_id", 0), app, profile)
+            persona = profile.get("display_name") or profile.get("name", "AI")
             updated = False
-            for _ in range(_ROLLING_MAX_BATCHES if force_all else 1):
-                batch = store.rolling_batch_after(covered, target)
-                if not batch:
-                    return updated
-                parts, originals = [], []
-                next_covered = covered
-                offset = (data or {}).get("pending_message") or {}
-                next_offset = None
-                remaining = max_input
-                for row in batch:
-                    content = row.get("content", "")
-                    if not _is_memory_turn(row) or not content:
-                        next_covered = row["id"]
-                        continue
-                    label = ("用户" if row["role"] == "user" else row.get("sender") or persona_name)[:200] + ": "
-                    room = remaining - len(label) - (1 if parts else 0)
-                    if room <= 0:
-                        break
-                    digest = message_hash(content)
-                    start = offset.get("offset", 0) if (offset.get("id") == row["id"]
-                            and offset.get("content_hash") == digest) else 0
-                    end = min(len(content), start + room)
-                    parts.append(label + content[start:end])
-                    originals.append(row)
-                    remaining -= len(parts[-1]) + (1 if len(parts) > 1 else 0)
-                    if end < len(content):
-                        next_offset = {"id": row["id"], "offset": end, "content_hash": digest}
-                        break
-                    next_covered = row["id"]
-                conv_text = "\n".join(parts)
+            # Automatic runs may synthesize the digest after one source block.
+            # A stream step always performs at most one model request.
+            budget = 1 if single_step else (_ROLLING_MAX_BATCHES if force_all else 2)
+            for step in range(budget):
                 try:
-                    summary = ((data or {}).get("summary") or "").strip()
-                    if conv_text:
-                        rolling_input = Template(get_prompt("memory.rolling_summary_input")).safe_substitute(
-                            prev_summary=summary or "（无）", conv_text=conv_text, max_chars=max_chars,
-                        )
-                        from src.llm.registry import get_provider
-                        preset = (app.state.config.get_llm_preset(preset_name) if preset_name
-                                  else app.state.config.get_active_llm_preset())
-                        llm = get_provider(preset)
-                        model = preset.get("model", "unknown") if preset else "unknown"
-                        messages = [
-                            {"role": "system", "content": get_prompt("memory.rolling_summary_task")},
-                            {"role": "user", "content": rolling_input},
-                        ]
-                        log_secondary_llm_call(role="memory_rolling", messages=messages, model=model,
-                                               gen_kwargs={}, session_id=self._profile_id)
-                        started = time.time()
-                        summary = ""
-                        async for token in llm.stream_chat(messages):
-                            if token.startswith("[LLM Error:") or len(summary) > max_chars * 2:
-                                raise ValueError("Invalid rolling summary model response")
-                            summary += token
-                        log_secondary_llm_response(
-                            role="memory_rolling", response=summary, model=model, session_id=self._profile_id,
-                            duration_ms=int((time.time() - started) * 1000),
-                        )
-                        summary = summary.strip()
-                        if not summary:
-                            return False
-                        if len(summary) > max_chars * 1.2:
-                            summary = summary[:max_chars] + "…"
-                    # Appends are safe. Deletion/replacement, including via another DB
-                    # connection, invalidates both the old digest and this model result.
-                    if store.source_revision != revision or not all(store.has_memory_evidence(r) for r in originals):
-                        self.rolling_data_for(store)
-                        return False
-                    self.rolling.update(summary, next_covered, pending_message=next_offset,
-                                        backlog_up_to_id=target, source_revision=revision)
-                    data = self.rolling.get()
-                    covered = next_covered
-                    updated = updated or bool(conv_text)
-                    if not force_all:
+                    merge = combine(data, blocks, max_chars, max_input) if data.get("merge_pending") else None
+                    if step and not force_all and not merge:
                         return updated
-                except Exception as e:
-                    logger.error("[MemoryManager] 滚动摘要生成失败: %s", e)
-                    log_error("memory", str(e), {"profile_id": self._profile_id, "op": "rolling_summary"},
+                    originals = []
+                    if merge:
+                        previous, text, end, total = merge
+                        result = await self._summarize_block(previous, text, app, max_chars)
+                        if end == total:
+                            data.update(summary=result, merge_pending=False)
+                            data.pop("fold", None)
+                        else:
+                            data["fold"] = {"text": result, "count": end}
+                    else:
+                        # When only the tail grows, reuse the clean aggregate as
+                        # the merge prefix. It never enters an independent block.
+                        old_count = sum(bool(b["text"]) for b in blocks)
+                        fresh = not data.get("merge_pending") and not any(b["dirty"] for b in blocks)
+                        work = next_input(store, blocks, covered, target, max_input, persona)
+                        if work is None:
+                            return updated
+                        block, text, originals = work
+                        if fresh and old_count and data.get("summary"):
+                            data["fold"] = {"text": data["summary"], "count": old_count}
+                        if text:
+                            previous = block["text"]
+                            if not covered and "blocks" not in data:
+                                previous = data.get("summary", "")
+                            block["text"] = await self._summarize_block(previous, text, app, max_chars)
+                        covered = max(covered, block["cursor"])
+                        data.update(blocks=blocks, covered_up_to_id=covered, pending_message=block["pending"],
+                                    merge_pending=True)
+                        if not block["dirty"] and not block["text"]:
+                            blocks.remove(block)
+                        combine(data, blocks, max_chars, max_input)
+
+                    if store.source_revision != revision or not all(store.has_memory_evidence(r) for r in originals):
+                        return False
+                    data.update(backlog_up_to_id=target, source_revision=revision)
+                    self.rolling.update(**data)
+                    updated = True
+                    if not data.get("merge_pending") and not store.rolling_batch_after(covered, target, 1):
+                        return True
+                except Exception as exc:
+                    logger.error("[MemoryManager] 滚动摘要生成失败: %s", exc)
+                    log_error("memory", str(exc), {"profile_id": self._profile_id, "op": "rolling_summary"},
                               traceback_str=traceback.format_exc())
                     return False
-
-            # Keep partial summaries, but never report a fully covered reset
-            # when the request/scan budget left source messages pending.
-            return updated if not store.rolling_batch_after(covered, target, 1) else False
+            return updated and (single_step or not force_all or self.rolling_covers(store, target))
 
     async def reembed_fact(self, fact_id: str, emotion_context: Optional[Dict] = None) -> bool:
         """Refresh a fact's unique vector, or drop it when the fact is no longer recallable."""

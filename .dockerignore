@@ -182,6 +182,7 @@
 !src/memory/recall.py
 !src/memory/review_neighbors.py
 !src/memory/rolling_store.py
+!src/memory/rolling_blocks.py
 !src/memory/vector_store.py
 !src/prompt/__init__.py
 !src/prompt/base.py
