@@ -1,5 +1,10 @@
 import json
-from unittest import TestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
+from tempfile import TemporaryDirectory
+
+from src.memory.curation import MemoryCuration
+from src.memory.long_term_store import LongTermStore
+from src.memory.recall import RecallCandidates
 
 from src.memory.batch_curation import (
     make_review_batch, review_batch_messages, select_review_subjects, validate_batch_review,
@@ -18,7 +23,37 @@ def answer(*actions):
     ]}
 
 
+class DailyRetentionTests(IsolatedAsyncioTestCase):
+    async def test_model_can_archive_spent_logistics_without_erasing_history(self):
+        root = self.enterContext(TemporaryDirectory())
+        store = LongTermStore(root)
+        rows = [fact("trip", "Prize at the festival", kind="experience", event_status="completed"),
+                fact("gate", "Queue at entrance C", kind="event", event_status="completed"),
+                fact("protected", "Keep the ticket", pinned=True)]
+        self.assertTrue(store.apply_extraction(store.extraction_snapshot()[0], rows, {}))
+
+        async def decide(batch):
+            self.assertEqual({s.id for s, _ in batch.pairs}, {"trip", "gate"})
+            return answer(*("archive" if s.id == "gate" else "keep" for s, _ in batch.pairs))
+
+        service = MemoryCuration("test", store)
+        await service.run_daily("2026-01-01", decide, review_limit=500)
+        reopened = LongTermStore(root)
+        self.assertEqual(set(RecallCandidates(reopened).indexable), {"trip", "protected"})
+        archived = reopened.get_by_id("gate")
+        self.assertEqual(archived.archive_reason, "low_value")
+        service.restore("gate", archived.archive_revision)
+        self.assertIn("gate", RecallCandidates(reopened).active)
+
+
 class CapacityReviewTests(TestCase):
+    def test_completed_record_becomes_reviewable_again_after_status_change(self):
+        row = fact("a", "Collect the badge", kind="event", event_status="planned")
+        batch = make_review_batch([row], [row], 1, 500)
+        _, reviewed = validate_batch_review(batch, answer("keep"))
+        row.event_status = "completed"
+        self.assertEqual(select_review_subjects([row], reviewed, 500)[0], [row])
+
     def test_cap_selects_oldest_thirty_and_excludes_archives_and_protected(self):
         rows = [fact(f"f{i}", age=i) for i in range(45, 0, -1)]
         rows += [fact("protected", pinned=True), fact("archived", archived=True)]

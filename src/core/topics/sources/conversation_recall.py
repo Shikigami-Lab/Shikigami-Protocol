@@ -13,7 +13,7 @@ from src.core.topics.base import (TopicCandidate, TopicMaterial, TopicSource,
 from src.core.topics.registry import register_topic_source
 from src.memory.conversation_store import ConversationStore
 from src.memory.extraction_batches import MAX_DIALOGUE_CHARS, memory_source_excerpt, message_hash
-from src.memory.long_term_store import _valid_experience_range
+from src.memory.long_term_store import historical_experience
 from src.memory.recall import semantic_version
 
 logger = logging.getLogger(__name__)
@@ -107,9 +107,7 @@ def _preview(day, content):
 
 
 def _safe_experience(fact):
-    return (fact is not None and fact.kind == "experience" and fact.is_active()
-            and not fact.event_date and fact.expires_at is None
-            and _valid_experience_range(fact.occurred_from, fact.occurred_to)
+    return (fact is not None and fact.is_active() and historical_experience(fact)
             and isinstance(fact.content, str) and bool(fact.content.strip())
             and _UNSUITABLE.search(fact.content) is None and _LINKED_UNSUITABLE.search(fact.content) is None)
 

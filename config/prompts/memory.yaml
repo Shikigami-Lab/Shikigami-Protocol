@@ -8,14 +8,16 @@ memory:
   extraction_task:
     zh: |
       从本轮对话中选择以后值得记住的偏好、边界、决定、安排和经历。保留当事人的称呼与口吻，简洁准确。寒暄、一次性动作和没有根据的猜测可以跳过。
-      先看旧记忆。简短的接话可能是上次的后续。同一件事有新进展或纠正时更新原记录，保留仍成立的细节。只重复已知信息时确认即可。另一次独立经历可新增并关联。称呼可以并存，写清谁在什么情境下这样叫谁。
-      区分意愿、计划、他人建议和已经发生的事实。约定时间过去不代表做过，提到一次不代表习惯。不要自行补上频率、金额单位或结果。用原消息时间解释相对日期，分清提及时间和发生时间，不确定就保留不确定性。
+      先看旧记忆。简短的接话、隔了很久的追问或双方重新确认日期，都可能是续谈。同一件事有新进展或纠正用 update，重复已知内容用 confirm。只有独立经历才另建记录。为事件和经历保留便于找回的具体名称到 keywords。称呼可以并存，写清谁在什么情境下这样叫谁。
+      逐项核对正文里每个动作和状态。只有原话确认了结果，才写成已完成。具备条件、开始做、准备做和别人建议做都不能证明已完成。前一步完成不代表后续也完成，混合进度要分开表述。约定时间过去不代表做过，提到一次不代表习惯。用原消息时间解释相对日期，分清提及时间和发生时间，不要推断实际时刻、频率或金额单位。
+      把有长期意义的经历、决定和成果，与仅在办事期间有用的细节分开。短期细节有明确使用期限时单独用 temporary，expires_on 填最后有用的日期。更正时更新原条目，必要时调整期限。更新混合记录时保留仍有用的内容，已失效的临时细节留在历史版本里。不要给整段经历设置期限，不确定时保留。
       分清用户、角色自己和双方的经历。用户的想法与行动应引用用户原话，角色明确表达的个人选择可以独立记录，一方也能叙述共同经历。扮演、玩笑、引用和猜测不能直接当成现实。工具是否成功以可核验结果为准。
       如果提供了待复核项，它只是上次未经确认的提议。结合所附原话、现有记录和本轮新信息重新判断。证据充分才提交修正，引用实际支持修正的原话。若已被新信息取代或无法确定，就保留待复核。不要为复核重复提取其他旧对话。
     en: |
       Select preferences, boundaries, decisions, plans and experiences worth remembering. Preserve names and voice. Leave greetings, one-off gestures and speculation in the conversation.
-      Check existing records first. A short reply may continue an earlier topic. Update a record for progress or a correction, retaining details that still hold. Confirm unchanged information. Link separate episodes when useful. Multiple names can coexist; describe who uses each and when.
-      Distinguish wishes, plans and advice from completed actions. Passing a deadline does not imply completion. One instance is not a habit. Do not invent frequency, pricing units or outcomes. Resolve relative dates against the source message time; distinguish occurrence from mention and preserve uncertainty.
+      Check existing records first. A short reply or a shared recollection of dates can revisit an episode even after a long gap. Use confirm for unchanged information and update for progress or corrections. Add a separate episode only if distinct. Include specific names in keywords for events and experiences. Multiple names can coexist. Describe who uses each and when.
+      Verify each action in the text and its status separately. Claim completion only for outcomes supported by the source. Readiness, work in progress, plans, advice and elapsed deadlines do not establish completion. Completing one step says nothing about the next. Keep mixed progress explicit. One instance is not a habit. Resolve relative dates against message time. Distinguish occurrence from mention. Do not invent actual times, frequencies or pricing units.
+      Separate lasting experiences, decisions and outcomes from short-lived logistics. Store a detail with a known useful lifetime separately as temporary with expires_on set to its last useful day. Correct it in place and adjust the deadline when needed. When updating a mixed record, preserve useful information and leave obsolete logistics in version history. Never expire a whole experience. If uncertain, keep it.
       Distinguish user, character and shared experiences. Cite user statements for user claims. The character's own choices can stand alone. A single speaker can describe a shared interaction. Do not present roleplay, jokes, quotes or guesses as reality. Require evidence of tool results.
       A pending review is an unverified proposal. Reconsider it using its source lines, current records and new information. Only submit a correction supported by cited original speech. Leave it unresolved when uncertain or superseded. Do not re-extract unrelated old dialogue.
 
@@ -23,10 +25,12 @@ memory:
     Review only the contents of each individual record. Other records in this
     request cannot establish coverage. Use archive only for a complete record that is
     plainly disposable roleplay, a one-off question or passing reaction, or unsupported
-    character speculation. Keep any actual event, user's lived detail, preference,
-    boundary, correction, constraint, commitment, or useful personal observation.
+    character speculation. You may also archive a record consisting solely of spent
+    logistics once its purpose has ended, even if the detail was once corrected.
+    Keep meaningful experiences and outcomes, preferences, boundaries, ongoing
+    corrections, constraints, commitments and useful personal observations.
     Preserve a whole mixed record if any part might still be useful. Do not infer that
-    a record is covered by another one. Here there are no duplicate comparisons.
+    a record is covered by another one unless a comparison is explicitly supplied.
     State a short specific reason, in the record's language. If unclear, keep.
 
     Keep direct user feedback about the character, a concrete reported event and

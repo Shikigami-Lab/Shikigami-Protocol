@@ -203,9 +203,11 @@ class LongTermFactsSegment(PromptSegment):
         if experiences:
             lines.append("【值得记住的经历】")
             for fact in experiences:
-                when = fact.occurred_from or fact.occurred_to or "发生时间未确认"
+                when = fact.occurred_from or fact.occurred_to or fact.event_date or "发生时间未确认"
                 if fact.occurred_from and fact.occurred_to and fact.occurred_from != fact.occurred_to:
                     when = f"{fact.occurred_from} 至 {fact.occurred_to}"
+                if fact.event_date and fact.event_date not in (when, fact.occurred_from, fact.occurred_to):
+                    when += f"，事件日期 {fact.event_date}"
                 lines.append(f"{idx}. {fact.contextual_content()}（{when}）")
                 idx += 1
 

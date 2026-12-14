@@ -104,7 +104,7 @@ class LongTermFact:
     recorded_at: Optional[float] = None
 
     def status_on(self, today=None):
-        if self.kind != "event":
+        if self.kind != "event" and not (self.kind == "experience" and self.event_status):
             return ""
         status = self.event_status or "planned"
         last_day = self.occurred_to or self.event_date
@@ -140,9 +140,11 @@ class LongTermFact:
             markers.append("仅引用角色发言，非用户本人确认")
         if self.subject != "user":
             markers.append("角色自身" if self.subject == "self" else "双方共同")
-        if self.kind == "event":
+        status = self.status_on()
+        if status:
             markers.append({"planned": "计划", "completed": "已发生", "cancelled": "已取消",
-                            "postponed": "已延期", "unconfirmed": "结果未确认"}.get(self.status_on(), "结果未确认"))
+                            "postponed": "已延期", "unconfirmed": "结果未确认"}.get(status, "结果未确认"))
+        if self.kind == "event":
             if self.occurred_from and self.occurred_to:
                 markers.append(f"{self.occurred_from} 至 {self.occurred_to}")
             elif self.occurred_from:
@@ -258,12 +260,21 @@ def _valid_cold_reference(ref):
     )
 
 
+def historical_experience(fact: LongTermFact) -> bool:
+    """Older experiences lack a status. A scheduled date alone is not proof of completion."""
+    return (
+        fact.kind == "experience" and fact.expires_at is None
+        and (fact.event_status == "completed" or (not fact.event_status and not fact.event_date))
+        and (fact.event_date is None or _is_iso_date(fact.event_date))
+        and _valid_experience_range(fact.occurred_from, fact.occurred_to)
+        and max(fact.event_date or "", fact.occurred_from or "", fact.occurred_to or "") <= date.today().isoformat()
+    )
+
+
 def can_cold_archive_experience(fact: LongTermFact) -> bool:
     """Check stored provenance for recallable cold archives."""
     return (
-        fact.kind == "experience" and not fact.event_date and fact.expires_at is None
-        and _valid_experience_range(fact.occurred_from, fact.occurred_to)
-        and max(fact.occurred_from or "", fact.occurred_to or "") <= date.today().isoformat()
+        historical_experience(fact)
         and all(_valid_cold_reference(ref) for ref in fact.evidence)
         and bool(fact.evidence) and (fact.subject != "user" or not fact.character_only)
     )
@@ -309,7 +320,8 @@ def _restore_fields(version, fact):
     ):
         return None
     if old_kind == "experience" and (
-        len(content) > EXPERIENCE_CONTENT_LIMIT or event_date is not None or expires_at is not None
+        len(content) > EXPERIENCE_CONTENT_LIMIT or expires_at is not None
+        or version.get("event_status", "") not in ("", "planned", "completed", "cancelled", "postponed", "unconfirmed")
     ):
         return None
     if old_kind == "temporary" and expires_at is None:

@@ -101,7 +101,9 @@ class SharedMemoryPromptsTests(IsolatedAsyncioTestCase):
     async def test_all_semantic_guidance_is_replaceable_without_losing_the_schema(self):
         from src.memory.fact_operations import FORMAT
         from src.config.prompt_loader import get_prompt
-        for lang, text in (("zh","同一件事有新进展"), ("en","A short reply")):
+        for lang, text in (("zh","同一件事有新进展"), ("en","A short reply"),
+                           ("zh","前一步完成不代表后续也完成"), ("en","Completing one step"),
+                           ("zh","短期细节"), ("en","short-lived logistics")):
             self.assertIn(text, get_prompt("memory.extraction_task",locale=lang))
             self.assertNotIn(text, FORMAT)
         self.config.memory["task_prompts"] = {"extraction_prompt":"CUSTOM EXTRACTION ONLY"}

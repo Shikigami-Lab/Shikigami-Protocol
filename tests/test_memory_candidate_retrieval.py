@@ -143,6 +143,26 @@ class CandidateRetrievalTests(IsolatedAsyncioTestCase):
         for row in (bad_hash, bad_reference):
             self.assertEqual(choose_candidates([direct], [row]), [])
 
+    def test_recurring_rare_topic_survives_a_long_unrelated_discussion(self):
+        for topic in ("陶笛", "dulcimer"):
+            with self.subTest(topic=topic):
+                old = fact("old", topic + " recital", kind="experience", tags=[topic])
+                noise = [fact(str(i), "design meeting notes and team calendar") for i in range(42)]
+                blocked = fact("protected", topic, pinned=True, weight=2, tags=[topic])
+                rows = [user("design meeting notes and team calendar"), user(topic + "?"),
+                        user("when was the " + topic + " ?")]
+                result = choose_candidates([old, blocked, *noise], rows)
+                self.assertIn(old, result[:8])
+                self.assertNotIn(blocked, result)
+                self.assertEqual(len(result), 16)
+
+    def test_recurring_topic_ignores_character_echoes_and_partial_english_words(self):
+        old = fact("old", "Gala", kind="event", tags=["art"])
+        noise = [fact(str(i), "team calendar") for i in range(22)]
+        rows = [user("team calendar"), user("art"), user("cart"),
+                dict(user("art"), role="assistant")]
+        self.assertNotIn(old, choose_candidates([*noise, old], rows))
+
     async def test_new_date_does_not_hide_prior_event_candidates(self):
         old, new = [(date.today() + timedelta(days=n)).isoformat() for n in (5, 7)]
         same = fact("same", "Interview.", kind="event", event_date=new)

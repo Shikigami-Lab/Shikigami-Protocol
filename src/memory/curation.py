@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import date
 import hashlib
 import json
 import re
@@ -16,7 +15,7 @@ from src.config.memory_prompts import memory_task_prompt
 from src.config.app_config import DEFAULT_CURATION_BATCH_SIZE
 from src.memory.fact_operations import normalize, rank_related
 from src.memory.extraction_review import reconcile, record_failure, InvalidExtraction
-from src.memory.long_term_store import LongTermFact, LongTermStore, fact_action_revision
+from src.memory.long_term_store import LongTermFact, LongTermStore, fact_action_revision, historical_experience
 from src.memory.recall import semantic_version
 from src.utils.memory_time import has_floating_date
 
@@ -158,23 +157,9 @@ def _valid_evidence_reference(ref) -> bool:
     )
 
 
-def _valid_experience_dates(start, end) -> bool:
-    known = []
-    for value in (start, end):
-        if value is None:
-            continue
-        try:
-            parsed = date.fromisoformat(value)
-        except (TypeError, ValueError):
-            return False
-        if parsed.isoformat() != value or parsed > date.today():
-            return False
-        known.append(parsed)
-    return known == sorted(known)
-
-
 def _archive_review_reason(fact: LongTermFact, archive_reason: str) -> str | None:
-    if fact.event_date or fact.expires_at is not None or fact.kind in ("address", "event", "temporary"):
+    if ((fact.event_date and fact.kind != "experience") or fact.expires_at is not None
+            or fact.kind in ("address", "event", "temporary")):
         return "保留称呼、安排或限时记忆 / Preserve current address, schedule, or time-limited memory"
     if has_floating_date(fact.content):
         return "相对日期需核对原话 / Check the original source for relative dates"
@@ -186,19 +171,18 @@ def _archive_review_reason(fact: LongTermFact, archive_reason: str) -> str | Non
     ):
         return "可能包含长期有效的信息 / Possible durable information"
 
-    start, end = fact.occurred_from, fact.occurred_to
     if fact.kind == "experience":
         if archive_reason != "cold_memory":
             return "经历需核对归档用途 / Review how the experience should be archived"
-        if not _valid_experience_dates(start, end):
-            return "经历时间范围无效 / Invalid experience date range"
+        if not historical_experience(fact):
+            return "经历时间或状态需核对 / Check experience dates and status"
         if (
             not all(_valid_evidence_reference(ref) for ref in fact.evidence)
             or not fact.evidence or (fact.subject == "user" and fact.character_only)
         ):
             return "经历需有有效原话依据 / Experience requires valid source references"
         return None
-    if start is not None or end is not None:
+    if fact.occurred_from is not None or fact.occurred_to is not None:
         return "发生时间需核对条目类型 / Review the record kind and occurrence dates"
     if archive_reason == "cold_memory":
         return "冷归档需有明确的经历类型 / Cold archive requires a structured experience"

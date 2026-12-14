@@ -838,6 +838,9 @@ test('cold archive requires a completed, evidence-backed experience and protecte
     ] };
   const reasons = fact => Array.from(model.memoryFactArchiveReasons(fact));
   assert.deepEqual(reasons(experience), ['low_value', 'unsupported', 'cold_memory']);
+  assert.ok(reasons({ ...experience, event_date: '2026-01-02', event_status: 'completed' }).includes('cold_memory'));
+  assert.ok(!reasons({ ...experience, event_status: 'unconfirmed' }).includes('cold_memory'));
+  assert.ok(!reasons({ ...experience, event_date: '2099-05-01', event_status: 'completed' }).includes('cold_memory'));
   for (const overrides of [
     { evidence: [{ ...experience.evidence[0], id: 0 }] }, { occurred_to: '2026-01-01' },
     { occurred_to: '2026-02-31' }, { event_date: '2026-01-02' }, { expires_at: 9999999999 },

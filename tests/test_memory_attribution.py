@@ -3,6 +3,9 @@ from copy import deepcopy
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
+
+from src.memory.recall import RecallCandidates
 
 from src.core.user_portrait import _get_facts_text
 from src.memory.extraction_review import reconcile
@@ -132,9 +135,38 @@ class AttributionTests(TestCase):
                                         for item in self.state["extraction"]["pending"].values()))
         self.assertEqual(self.apply(operation(kind="new_kind",subject="shared"))["failed"],1)
 
+    def test_experience_dates_and_status_survive_update_reload_and_restore(self):
+        fields = dict(kind="experience", event_date="2024-02-29", event_status="completed",
+                      occurred_from="2024-02-28", occurred_to="2024-03-02")
+        self.assertEqual(self.apply(operation(**fields))["added"], 1)
+        f = self.facts[0]
+        self.assertEqual(f.status_on(), "completed")
+        self.assertIn("已发生", f.contextual_content())
+        change = dict(op="update", fact_id=f.id, expected_version=1, content="Edited",
+                      evidence=["single:1"])
+        self.assertEqual(self.apply(change)["updated"], 1)
+        root = self.enterContext(TemporaryDirectory())
+        store = MemoryManager("x", root).facts
+        self.assertTrue(store.apply_extraction(store.extraction_snapshot()[0], self.facts, {}))
+        store = MemoryManager("x", root).facts
+        saved = store.get_by_id(f.id)
+        self.assertTrue(store.restore_version(f.id, 0, fact_action_revision(saved)))
+        for restored in [saved, store.get_by_id(f.id)]:
+            self.assertEqual({k: getattr(restored, k) for k in fields}, fields)
+
+    def test_experience_date_does_not_imply_status_or_erase_a_range(self):
+        self.apply(operation(kind="experience", event_date="2025-05-08"))
+        f = self.facts[0]
+        self.assertEqual((f.event_date, f.status_on()), ("2025-05-08", ""))
+        self.assertEqual(self.apply(operation(kind="experience", event_date=f.event_date,
+                                              event_status="completed"))["failed"], 1)
+        self.assertFalse(f.event_status)
+
     def test_temporal_fields_cannot_be_silently_dropped(self):
         for fields in ({"expires_on":"2028-09-09"}, {"event_status":"planned"},
-                       {"kind":"experience","event_date":"2028-01-01"},
+                       {"kind":"experience","event_date":"2028-02-30"},
+                       {"kind":"experience","event_status":"unsupported"},
+                       {"kind":"experience","expires_on":"2028-03-02"},
                        {"kind":"stable","occurred_to":"2020-03-02"}):
             self.assertEqual(self.apply(operation(**fields))["failed"], 1)
         self.assertFalse(self.facts)
@@ -166,6 +198,28 @@ class AttributionTests(TestCase):
         self.assertEqual(record.occurred_to,"2026-04-18")
         self.assertIn("2026-04-18",record.contextual_content())
         self.assertEqual(self.apply(dict(base,occurred_to="2026-04-14"))["failed"],1)
+
+    def test_corrected_logistics_expire_separately_from_the_experience(self):
+        root = self.enterContext(TemporaryDirectory())
+        manager = MemoryManager("x", root)
+        self.apply(operation(kind="experience", content="Selected for the music festival",
+                             event_date="2024-02-29", event_status="completed"),
+                   operation(kind="temporary", content="Meet at gate B", expires_on="2098-05-06"))
+        memory, detail = self.facts
+        self.apply(operation(op="update", fact_id=detail.id, content="Meet at gate C",
+                             expires_on="2098-05-07"))
+        self.assertEqual(detail.versions[0]["content"], "Meet at gate B")
+        self.assertEqual(detail.content, "Meet at gate C")
+        prompt = manager._extraction_messages(self.rows, {}, None, self.facts)[-1]["content"]
+        self.assertIn('"expires_on": "2098-05-07"', prompt)
+        self.assertNotIn("Meet at gate B", prompt)
+        self.assertTrue(manager.facts.apply_extraction(manager.facts.extraction_snapshot()[0], self.facts, {}))
+        with patch("time.time", return_value=detail.expires_at - 1):
+            self.assertEqual(set(RecallCandidates(manager.facts).active), {memory.id, detail.id})
+        with patch("time.time", return_value=detail.expires_at):
+            self.assertEqual(set(RecallCandidates(manager.facts).indexable), {memory.id})
+            self.assertNotIn(detail.id, [f.id for f in choose_candidates(self.facts, self.rows)])
+            self.assertIsNotNone(manager.facts.get_by_id(detail.id))
 
     def test_edit_of_temporary_fact_keeps_original_expiry(self):
         f = prior(kind="temporary",expires_at=4102444800)

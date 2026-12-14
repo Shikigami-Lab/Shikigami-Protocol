@@ -5051,17 +5051,19 @@ const SettingsMixin = {
     },
 
     memoryFactCanColdArchive(fact) {
-      if (fact.kind !== 'experience' || fact.event_date || fact.expires_at != null) return false;
+      if (fact.kind !== 'experience' || fact.expires_at != null) return false;
+      if ((fact.event_date || fact.event_status) && fact.event_status !== 'completed') return false;
       // Mirror the store's cold-archive checks for option visibility. The server validates the write.
       const floatingDate = /(?:上|下|这|本)(?:一?个)?(?:星期|礼拜|周)|(?:上|下|这|本)个?月|(?:明|今|去|后|前)年|(?:明|昨|今|后|前)天|(?:今|明|昨)晚|\b(?:today|tomorrow|yesterday|tonight)\b|\b(?:next|last|this)\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i;
       if (floatingDate.test(fact.content)) return false;
-      const dates = [fact.occurred_from, fact.occurred_to].filter(value => value != null);
+      if (fact.occurred_from && fact.occurred_to && fact.occurred_from > fact.occurred_to) return false;
+      const dates = [fact.occurred_from, fact.occurred_to, fact.event_date].filter(value => value != null);
       const today = new Date().toLocaleDateString('sv-SE');
-      if (!dates.every((value, index) => {
+      if (!dates.every(value => {
         if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
         const date = new Date(value);
         return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
-          && value <= today && (index === 0 || value >= dates[index - 1]);
+          && value <= today;
       })) return false;
       const evidence = fact.evidence || [];
       return evidence.some(ref => ref?.speaker_role === 'user') && evidence.every(ref => {

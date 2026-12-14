@@ -17,8 +17,9 @@ Use at most one operation per target. confirm cannot change fields.
 add/update fields: content, category (short label), weight (0–2), optional keywords (strings),
 emotional_note, related_ids (other supplied fact IDs), retention_reason.
 subject: user, self (character), or shared. kind: stable, address, experience, event, or temporary.
-Dates: YYYY-MM-DD. event: event_date, event_status (planned/completed/cancelled/postponed/unconfirmed).
-event/experience: optional occurred_from, occurred_to. temporary: expires_on (inclusive).
+Dates: YYYY-MM-DD. event and experience both accept event_date, occurred_from, occurred_to
+and event_status (planned/completed/cancelled/postponed/unconfirmed). Only temporary needs
+expires_on (inclusive last day of use); omit it on all other kinds.
 date_basis: explicit/relative/inferred/unknown. Omit missing dates.
 If a pending review is provided, return at most one separate operation with its retry_id and
 at least one exact reference from its sources. Omit retry_id on ordinary operations.
@@ -70,6 +71,35 @@ def extraction_candidate_query(rows):
     return "\n".join(row["content"] for row in rows if row["role"] == "user") or "\n".join(row["content"] for row in rows if row["role"] == "assistant")
 
 
+def _recurring_topics(facts, rows):
+    """Find specific topics repeated across user turns, independent of batch length."""
+    turns = [normalize(row["content"]) for row in rows if row["role"] == "user"]
+    if len(turns) < 2:
+        return []
+    # Prefer exact keywords to incidental pairs of adjacent characters.
+    topics = {}
+    for fact in facts:
+        # Long-running episodes compete poorly against verbose general facts.
+        # Keep the usual ranking for other kinds of memory.
+        if fact.kind not in ("event", "experience"):
+            continue
+        for tag in {normalize(tag) for tag in fact.tags or () if isinstance(tag, str)}:
+            if len(tag) >= 2 and tag not in _STOP:
+                topics.setdefault(tag, []).append(fact)
+    hits = []
+    words = [set(_WORD.findall(turn)) for turn in turns]
+    for tag, matches in topics.items():
+        if _WORD.fullmatch(tag):
+            count = sum(tag in tokens for tokens in words)
+        else:
+            count = sum(tag in turn for turn in turns)
+        if count >= 2:
+            best = max(matches, key=lambda f: (f.weight, f.updated_at))
+            hits.append((count / len(matches), best))
+    hits.sort(key=lambda pair: (pair[0], pair[1].weight, pair[1].updated_at), reverse=True)
+    return [f for _, f in hits[:2]]
+
+
 def choose_candidates(facts, rows, *, vector_rows=(), vector_matches=None, max_distance=0.45):
     """Rank writable snapshot facts. Existing callers use the lexical path."""
     limit = EXTRACTION_CANDIDATE_LIMIT
@@ -93,7 +123,8 @@ def choose_candidates(facts, rows, *, vector_rows=(), vector_matches=None, max_d
         ranked = lexical
     # Keep the original address slot but let other aliases participate in
     # both rankings. Fill spare slots with remaining known address forms.
-    ordered = addresses[:1] + direct + ranked + addresses[1:]
+    topics = _recurring_topics(eligible.values(), rows)
+    ordered = addresses[:1] + direct + ranked[:2] + topics + ranked[2:] + addresses[1:]
     return list({fact.id: fact for fact in ordered}.values())[:limit]
 
 
@@ -362,9 +393,11 @@ def _fields(op, target, allowed, by_id):
     """Build a validated record without mutating anything or interpreting prose."""
     kind = op.get("kind") or (target.kind if target else "") or ("event" if target and target.event_date else "stable")
     subject = op.get("subject", target.subject if target else "user")
-    for key, valid_for in (("expires_on", "temporary"), ("event_date", "event"), ("event_status", "event")):
-        if op.get(key) not in ("", None) and valid_for != kind:
-            raise ValueError("Incompatible memory type and time fields")
+    dated = kind in ("event", "experience")
+    if kind != "temporary" and op.get("expires_on") not in ("", None):
+        raise ValueError("Incompatible memory type and time fields")
+    if not dated and any(op.get(k) not in ("", None) for k in ("event_date", "event_status")):
+        raise ValueError("Incompatible memory type and time fields")
     content = op.get("content", target.content if target else None)
     if not isinstance(content, str) or not 0 < len(content.strip()) <= EXPERIENCE_CONTENT_LIMIT:
         raise ValueError("missing or oversized content")
@@ -400,20 +433,22 @@ def _fields(op, target, allowed, by_id):
 
     start = day("occurred_from")
     end = day("occurred_to")
-    event = day("event_date") if kind == "event" else None
+    event = day("event_date") if dated else None
     status = ""
     expiry = None
     basis = op.get("date_basis", target.date_basis if target else "unknown")
     if basis not in ("explicit", "relative", "inferred", "unknown"):
         raise ValueError("invalid date basis")
-    if (start or end) and kind not in ("event", "experience"):
+    if (start or end) and not dated:
         raise ValueError("Incompatible memory type and time fields")
     if start and end and start > end:
         raise ValueError("reversed dates")
-    if kind == "event":
+    if dated:
         previous = target.event_status if target and event == target.event_date else ""
-        status = op.get("event_status") or previous or "unconfirmed"
-        if status not in ("planned", "completed", "cancelled", "postponed", "unconfirmed"):
+        status = op.get("event_status")
+        if status in (None, ""):
+            status = previous or ("unconfirmed" if kind == "event" else "")
+        if status not in ("", "planned", "completed", "cancelled", "postponed", "unconfirmed"):
             raise ValueError("unknown event status")
     if (kind == "temporary" and "expires_on" not in op and target and target.kind == kind
             and target.expires_at is not None):
@@ -453,7 +488,8 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
                       and normalize(f.content) == normalize(content)
                       and (kind != "experience" or _same_experience(f, fields, evidence))), None)
     if duplicate:
-        if target or (kind == "event" and (duplicate.event_status or "planned") != status):
+        prior_status = duplicate.event_status or ("planned" if kind == "event" else "")
+        if target or prior_status != status:
             raise ValueError("target conflicts with existing memory")
         if writable_target(duplicate, clock.time()) and not duplicate.archived:
             _merge_evidence(duplicate, evidence)

@@ -1118,6 +1118,8 @@ class MemoryManager:
         previous = [{"fact_id": f.id, "kind": f.kind or ("event" if f.event_date else "stable"), "category": f.category,
                      "content": f.content, "event_date": f.event_date, "subject": f.subject,
                      "event_status": f.status_on(), "date_basis": f.date_basis, "related_ids": f.related_ids,
+                     **({"expires_on": source_time(f.expires_at - 1)[:10]}
+                        if f.kind == "temporary" and f.expires_at is not None else {}),
                      "character_only": f.character_only,
                      "occurred_from": f.occurred_from, "occurred_to": f.occurred_to,
                      "record_version": f.record_version,
