@@ -3635,19 +3635,6 @@ textarea.form-input {
 }
 .ok { color: #5a8; }
 .warn { color: #b85; }
-.prompt-moved-notice {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated, rgba(0,0,0,0.06));
-  border: 1px solid var(--border);
-  font-size: var(--set-fs-body, 14px);
-  color: var(--text-secondary);
-  margin: 4px 0 10px;
-}
 
 /* ══════════════════════════════════════════════════════════
    Profile Tab — Redesign (sub-tabs, wizard, prompt editor)

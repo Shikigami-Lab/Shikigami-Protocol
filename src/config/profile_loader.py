@@ -4,6 +4,7 @@ import os
 from typing import Any, Dict, List
 
 from src.utils.paths import get_resource_path
+from src.config.memory_prompts import profile_memory_settings
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,12 @@ def _ensure_user_portrait_defaults(card: Dict[str, Any]) -> None:
     card.setdefault("user_portrait_config", dict(DEFAULT_USER_PORTRAIT_CONFIG))
 
 
+def _clean_card(card):
+    if isinstance(card.get("memory_config"), dict):
+        return {**card, "memory_config": profile_memory_settings(card["memory_config"])}
+    return card
+
+
 def load_profile_card(profile_id: str) -> Dict[str, Any]:
     """Load a profile card with migrations/defaults applied; {} if missing/unreadable.
 
@@ -75,7 +82,7 @@ def load_profile_card(profile_id: str) -> Dict[str, Any]:
         return {}
     try:
         with open(path, "r", encoding="utf-8") as f:
-            card = json.load(f)
+            card = _clean_card(json.load(f))
     except Exception as e:
         logger.warning(f"[ProfileLoader] failed to read profile card {profile_id}: {e}")
         return {}
@@ -89,7 +96,7 @@ def save_profile_card(profile_id: str, card: Dict[str, Any]) -> None:
     path = os.path.join(PROFILES_DIR, f"{profile_id}.json")
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(card, f, ensure_ascii=False, indent=2)
+        json.dump(_clean_card(card), f, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
 
 
@@ -105,7 +112,7 @@ class ProfileLoader:
             path = os.path.join(PROFILES_DIR, fname)
             try:
                 with open(path, "r", encoding="utf-8") as f:
-                    card = json.load(f)
+                    card = _clean_card(json.load(f))
                 # Ensure required keys exist with defaults
                 card.setdefault("profile_id", fname[:-5])
                 card.setdefault("display_name", fname[:-5])
@@ -126,7 +133,7 @@ class ProfileLoader:
         if not os.path.exists(path):
             raise FileNotFoundError(f"Profile not found: {profile_id} (looked at {path})")
         with open(path, "r", encoding="utf-8") as f:
-            card = json.load(f)
+            card = _clean_card(json.load(f))
         _migrate_user_persona(card)
         _ensure_user_portrait_defaults(card)
         return card

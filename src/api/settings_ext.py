@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config.app_config import DEFAULT_CURATION_ACTIVE_LIMIT, DEFAULT_CURATION_BATCH_SIZE, MAX_CURATION_BATCH_SIZE
 from src.config.emotion_keys import emotion_keys_csv_for_wizard
-from src.config.memory_prompts import memory_prompt_settings
+from src.config.memory_prompts import memory_prompt_settings, profile_memory_settings
 from src.llm.registry import get_provider
 from src.lorebooks.entry_utils import normalize_lorebook_entry_for_storage
 from src.memory.embedding import (
@@ -3329,8 +3329,6 @@ class ProfileMemoryConfigBody(BaseModel):
     max_history_turns: Optional[int] = None
     day_summary_enabled: Optional[bool] = None
     rolling_summary_enabled: Optional[bool] = None
-    extraction_prompt: Optional[str] = None
-    day_summary_prompt: Optional[str] = None
     extraction_llm_preset: Optional[str] = None
     embedding_provider: Optional[str] = None
     # 检索槽位配额（人格级可覆盖全局）
@@ -3617,7 +3615,7 @@ async def get_profile_memory_config(profile_id: str):
         raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
     with open(path, "r", encoding="utf-8") as f:
         card = json.load(f)
-    memory = card.get("memory_config") or {}
+    memory = profile_memory_settings(card.get("memory_config"))
     if isinstance(memory.get("embedding"), dict):
         memory["embedding"] = _public_embedding_fields(memory["embedding"])
     return {"memory_config": memory}
@@ -3634,7 +3632,7 @@ async def save_profile_memory_config(profile_id: str, body: ProfileMemoryConfigB
     with open(path, "r", encoding="utf-8") as f:
         card = json.load(f)
 
-    mc = card["memory_config"] = card.get("memory_config") or {}
+    mc = card["memory_config"] = profile_memory_settings(card.get("memory_config"))
     updates = body.model_dump(exclude_unset=True)
     if "embedding_provider" in updates:
         provider = updates.pop("embedding_provider")

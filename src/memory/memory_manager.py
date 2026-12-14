@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from string import Template
 from typing import Any, Dict, List, Optional
 
-from src.config.memory_prompts import memory_task_prompt
+from src.config.memory_prompts import memory_task_prompt, profile_memory_settings
 from src.config.prompt_loader import get_prompt
 from src.utils.memory_time import write_time_context
 
@@ -86,7 +86,7 @@ class MemoryManager:
         # 合并配置：profile 覆盖全局，全局覆盖默认
         app_cfg = app_memory_cfg or {}
         self._global_memory_cfg = app_cfg
-        prof_cfg = profile_memory_cfg or {}
+        prof_cfg = profile_memory_settings(profile_memory_cfg)
         self._cfg: Dict[str, Any] = {
             "enabled": False,
             "vector_enabled": False,

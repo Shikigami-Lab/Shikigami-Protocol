@@ -98,6 +98,35 @@ class SharedMemoryPromptsTests(IsolatedAsyncioTestCase):
                         self.assertNotIn(key, text)
                         self.assertNotIn(value, text)
 
+    async def test_retired_fields_are_absent_from_profile_apis_and_cannot_be_resaved(self):
+        from src.config import profile_loader
+        stale = dict(extraction_prompt="old extraction", day_summary_prompt="old diary")
+        current = dict(extraction_llm_preset="mine", max_facts_in_prompt=7, custom_extension="kept")
+        path = self.root / "sample.json"
+        card = dict(profile_id="sample", memory_config={**stale, **current},
+                    reflection_config={"custom_prompt":"still used"})
+        path.write_text(json.dumps(card), encoding="utf8")
+        self.app.state.session_manager = SimpleNamespace(_profile_order=["sample"])
+        self.enterContext(patch.object(settings_ext, "_PROFILES_DIR", str(self.root)))
+        self.enterContext(patch.object(profile_loader, "PROFILES_DIR", str(self.root)))
+        self.assertTrue(stale.keys().isdisjoint(settings_ext.ProfileMemoryConfigBody.model_fields))
+        self.assertTrue(stale.keys().isdisjoint(self.manager._cfg))
+        for loaded in (profile_loader.load_profile_card("sample"), profile_loader.ProfileLoader().load("sample"),
+                       profile_loader.ProfileLoader().list_profiles()[0]):
+            self.assertEqual(loaded["memory_config"], current)
+        async with AsyncClient(transport=ASGITransport(app=self.app), base_url="http://fixture") as client:
+            url = "/profiles/sample/memory_config"
+            self.assertEqual((await client.get(url)).json()["memory_config"], current)
+            self.assertEqual((await client.get("/profiles")).json()["profiles"][0]["memory_config"], current)
+            self.assertEqual(json.loads(path.read_text(encoding="utf8")), card)
+            response = await client.put(url, json={**stale, "max_facts_in_prompt":8})
+            self.assertEqual(response.status_code, 200)
+        saved = json.loads(path.read_text(encoding="utf8"))
+        self.assertEqual(saved, {**card, "memory_config":{**current, "max_facts_in_prompt":8}})
+        profile_loader.save_profile_card("sample", card)
+        self.assertEqual(json.loads(path.read_text(encoding="utf8"))["memory_config"], current)
+        self.assertIn("extraction_prompt", card["memory_config"])
+
     async def test_shared_defaults_hot_reload_and_persona_resolution(self):
         async with AsyncClient(transport=ASGITransport(app=self.app), base_url="http://localhost") as client:
             original = (await client.get("/settings/memory/prompts")).json()

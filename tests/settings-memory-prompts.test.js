@@ -50,9 +50,11 @@ test('Persona Prompt and the Memory shortcut expose one translated global card w
   assert.match(card, /saveMemoryPrompt\(key, true\)/);
   assert.match(card, /@click="loadMemoryPrompts\(\)"/);
   assert.match(html, /id="memory-prompts-jump"[\s\S]*?@click="memPromptExpanded = true; openSettingsSection\('profiles', 'global-memory-prompts', 'prompts'\)"/);
-  const memoryPersona = html.slice(html.indexOf('id="memory-extraction-settings"'));
-  const shortcut = memoryPersona.indexOf('id="memory-prompts-jump"');
-  assert.ok(shortcut >= 0 && shortcut < memoryPersona.indexOf('<fieldset'), 'the shortcut is usable while persona settings are disabled');
+  const global = html.indexOf('v-show="memorySettingsScope === \'global\'"');
+  const shortcut = html.indexOf('id="memory-prompts-jump"');
+  assert.ok(global > 0 && shortcut > global && shortcut < html.indexOf('id="memory-extraction-settings"'));
+  assert.equal(html.match(/id="memory-prompts-jump"/g).length, 1);
+  assert.doesNotMatch(html, /prompt-moved-notice|hintPromptMovedToProfile/);
   assert.doesNotMatch(html, /memoryProfileForm\.|profileWizardResult\.memory_(extraction|day_summary)_prompt/);
   assert.doesNotMatch(html, /profileWizardDisableMemory|wizardDisableMemory/);
   for (const locale of ['en', 'zh']) {

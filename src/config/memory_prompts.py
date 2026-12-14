@@ -9,6 +9,12 @@ TASK_PROMPT_KEYS = {
 }
 
 
+def profile_memory_settings(memory: dict) -> dict:
+    """Keep profile settings and extension fields, excluding retired per-card prompts."""
+    return {key: value for key, value in (memory or {}).items()
+            if key not in ("extraction_prompt", "day_summary_prompt")}
+
+
 def memory_prompt_settings(memory: dict) -> dict:
     stored = memory.get("task_prompts")
     stored = stored if isinstance(stored, dict) else {}
