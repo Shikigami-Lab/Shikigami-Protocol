@@ -35,11 +35,11 @@ class ReflectionUserPersonaSegment(PromptSegment):
         portrait_text = (portrait_block.get("content") or "").strip() if portrait_enabled else ""
 
         manager = ctx.memory_manager
-        current_address = None
+        addresses = []
         if portrait_enabled and portrait_cfg.get("address_forms_enabled", True) and manager and manager._cfg.get("enabled"):
-            current_address = manager.get_current_address_fact()
+            addresses = manager.get_address_facts()
 
-        if not any([name, introduction, portrait_text, current_address]):
+        if not any([name, introduction, portrait_text, addresses]):
             return SegmentResult(messages=[])
 
         lines = ["【你所认识的人】"]
@@ -48,8 +48,9 @@ class ReflectionUserPersonaSegment(PromptSegment):
         if introduction:
             lines.append(introduction)
 
-        if current_address:
-            lines.append("当前称呼偏好（优先于旧画像和旧对话） " + current_address.content)
+        if addresses:
+            lines.append("当前称呼偏好")
+            lines.extend(fact.contextual_content() for fact in addresses)
 
         if portrait_text:
             lines.append("")

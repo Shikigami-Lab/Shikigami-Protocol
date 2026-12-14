@@ -7,7 +7,6 @@ import json
 import logging
 import math
 import os
-import re
 import threading
 import time
 import uuid
@@ -20,11 +19,6 @@ from typing import List, Optional
 logger = logging.getLogger(__name__)
 
 _WRITE_LOCK = threading.Lock()
-_LEGACY_ADDRESS = re.compile(
-    r"^用户.{0,10}(?:称呼|叫)(?:\s*AI\s*|你|我|角色)(?:为|作|做)?\s*\S"
-    r"|^(?:the )?user.{0,26}(?:calls?|address(?:es)?) (?:the ai|you|the character)\b",
-    re.IGNORECASE,
-)
 
 
 @contextmanager
@@ -132,8 +126,17 @@ class LongTermFact:
             or self.expires_at > (time.time() if now is None else now)
         )
 
+    @property
+    def character_only(self):
+        """Literal provenance, independent of the model's choice of subject."""
+        return bool(self.evidence) and all(
+            isinstance(row, dict) and row.get("speaker_role", row.get("role")) == "assistant"
+            for row in self.evidence)
+
     def contextual_content(self):
         markers = []
+        if self.character_only:
+            markers.append("仅引用角色发言，非用户本人确认")
         if self.subject != "user":
             markers.append("角色自身" if self.subject == "self" else "双方共同")
         if self.kind == "event":
@@ -219,8 +222,7 @@ def _is_iso_date(value):
 
 def _valid_experience_range(start, end):
     known = [value for value in (start, end) if value is not None]
-    today = date.today().isoformat()
-    return all(_is_iso_date(value) and value <= today for value in known) and known == sorted(known)
+    return all(_is_iso_date(value) for value in known) and known == sorted(known)
 
 
 def _has_source_reference(ref):
@@ -254,8 +256,9 @@ def can_cold_archive_experience(fact: LongTermFact) -> bool:
     return (
         fact.kind == "experience" and not fact.event_date and fact.expires_at is None
         and _valid_experience_range(fact.occurred_from, fact.occurred_to)
+        and max(fact.occurred_from or "", fact.occurred_to or "") <= date.today().isoformat()
         and all(_valid_cold_reference(ref) for ref in fact.evidence)
-        and any(ref["speaker_role"] == ("assistant" if fact.subject == "self" else "user") for ref in fact.evidence)
+        and bool(fact.evidence) and (fact.subject != "user" or not fact.character_only)
     )
 
 
@@ -267,11 +270,14 @@ def _restore_fields(version, fact):
     if old_kind not in ("", "stable", "event", "experience", "address", "temporary"):
         return None
     if old_kind != fact.kind:
-        if not old_kind and fact.kind == "stable":
+        if not old_kind and fact.kind == "stable" and "record_version" not in version:
             old_kind = "stable"
-        elif not old_kind or version.get("id") != fact.id or "record_version" not in version:
+        elif version.get("id") != fact.id or "record_version" not in version:
             return None
-    if version.get("subject", "user") != fact.subject:
+    subject = version.get("subject", "user")
+    if subject not in ("user", "self", "shared"):
+        return None
+    if subject != fact.subject and (version.get("id") != fact.id or "record_version" not in version):
         return None
     content = version.get("content")
     category = version.get("category", "other")
@@ -302,7 +308,7 @@ def _restore_fields(version, fact):
     if old_kind == "temporary" and expires_at is None:
         return None
     return {
-        "content": content, "kind": old_kind, "category": category, "tags": deepcopy(tags), "evidence": deepcopy(evidence),
+        "subject": subject, "content": content, "kind": old_kind, "category": category, "tags": deepcopy(tags), "evidence": deepcopy(evidence),
         "emotional_note": note, "retention_reason": reason, "event_date": event_date,
         "expires_at": expires_at, "occurred_from": start, "occurred_to": end,
         "date_basis": version.get("date_basis", "unknown"), "related_ids": list(version.get("related_ids") or []),
@@ -472,11 +478,7 @@ class LongTermStore:
         return [fact for fact in self._facts if fact.is_active(now)]
 
     def get_recallable(self, now: Optional[float] = None) -> List[LongTermFact]:
-        active = self.get_active(now)
-        if not any(f.kind == "address" for f in active):
-            return active
-        return [f for f in active if f.kind or f.source != "auto" or f.is_manual or f.pinned
-                or not _LEGACY_ADDRESS.search(f.content)]
+        return self.get_active(now)
 
     def source_cursors(self) -> dict[str, int]:
         self._refresh()

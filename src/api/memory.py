@@ -169,7 +169,7 @@ async def get_facts(profile_id: str, request: Request, view: Optional[Literal["f
     mgr = _require_manager(request, profile_id)
     pool = RecallCandidates(mgr.facts)
     return {"facts": [
-        {**fact.to_dict(), "event_status": fact.status_on(), "archive_recallable": fact.id in pool.cold or fact.id in pool.aliases,
+        {**fact.to_dict(), "character_only": fact.character_only, "event_status": fact.status_on(), "archive_recallable": fact.id in pool.cold or fact.id in pool.aliases,
          "recallable": fact.id in pool.indexable,
          "action_revision": _profile_action_revision(mgr._profile_id, fact_action_revision(fact))}
         for fact in pool.facts

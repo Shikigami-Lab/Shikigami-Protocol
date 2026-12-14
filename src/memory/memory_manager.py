@@ -338,8 +338,8 @@ class MemoryManager:
                 count += int(await self._write_fact_vector(fact_id))
             return count
 
-    def get_current_address_fact(self):
-        return next((fact for fact in self.facts.get_active() if fact.kind == "address"), None)
+    def get_address_facts(self):
+        return [fact for fact in self.facts.get_active() if fact.kind == "address"]
 
     @staticmethod
     def fact_vector_matches(fact, vector) -> bool:
@@ -494,6 +494,11 @@ class MemoryManager:
             if not rows or not memory_group_sources_allowed(app, self._profile_id, rows):
                 return False
             candidates = await self.choose_extraction_candidates(facts, rows)
+            # A stale proposal may have lost lexical overlap with the current
+            # record. Supply that exact, still-writable target for a fresh model
+            # decision. Never promote the stale operation to the newer version.
+            from src.memory.fact_operations import include_retry_targets
+            candidates = include_retry_targets(facts, candidates, proposal["operations"])
             try:
                 operations = await self._extract_facts_llm(rows, profile, app, candidates=candidates)
             except Exception as error:
@@ -1109,6 +1114,7 @@ class MemoryManager:
         previous = [{"fact_id": f.id, "kind": f.kind or ("event" if f.event_date else "stable"), "category": f.category,
                      "content": f.content, "event_date": f.event_date, "subject": f.subject,
                      "event_status": f.status_on(), "date_basis": f.date_basis, "related_ids": f.related_ids,
+                     "character_only": f.character_only,
                      "occurred_from": f.occurred_from, "occurred_to": f.occurred_to,
                      "record_version": f.record_version,
                      "archived": f.archived, "protected": f.is_manual or f.pinned or f.curation_protected}

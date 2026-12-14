@@ -193,7 +193,7 @@ def _archive_review_reason(fact: LongTermFact, archive_reason: str) -> str | Non
             return "经历时间范围无效 / Invalid experience date range"
         if (
             not all(_valid_evidence_reference(ref) for ref in fact.evidence)
-            or not any(ref["speaker_role"] == ("assistant" if fact.subject == "self" else "user") for ref in fact.evidence)
+            or not fact.evidence or (fact.subject == "user" and fact.character_only)
         ):
             return "经历需有有效原话依据 / Experience requires valid source references"
         return None

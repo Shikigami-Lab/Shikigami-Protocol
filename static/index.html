@@ -16,7 +16,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=20261214memory"></script>
+  <script src="js/i18n.js?v=20261214sources"></script>
 </head>
 <body>
 
@@ -4895,6 +4895,7 @@
                 </template>
                 <template v-else>
                   <span class="mem-cat-badge">{{ fact.category || 'other' }}</span>
+                  <span v-if="fact.character_only" class="mem-cat-badge">{{ t('memCharacterSourceOnly') }}</span>
                   <span v-if="fact.subject" class="mem-cat-badge">{{ t('memSubject_' + fact.subject) }}</span>
                   <span v-if="fact.event_status" class="mem-cat-badge">{{ t('memEvent_' + fact.event_status) }}</span>
                   <span v-if="fact.date_basis" class="mem-cat-badge">{{ t('memBasis_' + fact.date_basis) }}</span>

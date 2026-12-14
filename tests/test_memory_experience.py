@@ -72,7 +72,7 @@ class ExperienceTests(TestCase):
         apply(facts, experience("We discussed the song Yesterday."), row(3, "Yesterday is a song."))
         self.assertEqual(len(facts), 2)
 
-    def test_only_user_evidence_can_support_an_experience_or_its_dates(self):
+    def test_incomplete_sources_missing_default_subject_and_invalid_dates_are_rejected(self):
         facts = []
         user = row(1, "I remember talking after the recital.")
         assistant = row(2, "We talked on 2024-04-17.", "assistant")
@@ -83,12 +83,12 @@ class ExperienceTests(TestCase):
             (experience(occurred_from="2024-04-18", occurred_to="2024-04-17"),
              (row(1, "We talked on 2024-04-17 and 2024-04-18."),)),
             (experience(occurred_from="2024-02-30"), (row(1, "I said 2024-02-30."),)),
-            (experience(occurred_from="2099-01-01"), (row(1, "I plan to go on 2099-01-01."),)),
-            ({"op": "add", "kind": "stable", "content": "They enjoy recitals."}, (user, assistant)),
         ):
             with self.subTest(proposal=proposal), self.assertRaises(ValueError):
                 apply(facts, proposal, *evidence)
         self.assertEqual(facts, [])
+        apply(facts, {"op":"add", "kind":"stable", "content":"They enjoy recitals."}, user, assistant)
+        self.assertEqual([ref["speaker_role"] for ref in facts[0].evidence], ["user", "assistant"])
 
     def test_confirm_and_update_do_not_reassign_an_established_date(self):
         facts = []

@@ -70,18 +70,20 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
         for key in self.audit()["pending"]:
             self.assertFalse(await self.manager.retry_deferred(self.session, {}, self.app, key))
 
-    async def test_self_and_shared_evidence_do_not_create_user_facts(self):
+    async def test_subject_does_not_relabel_the_original_speaker(self):
         self.chat.append("assistant", "以后我就叫你小树。")
         own = {"op":"add","subject":"self","category":"relationship",
                "content":"我喜欢叫对方小树", "evidence":["single:1"]}
         items = await self.run_once([own,dict(own, subject="user"),dict(own, subject="shared")])
-        self.assertEqual([f.subject for f in items], ["self"])
-        self.assertEqual(self.audit()["latest"]["failed"], 2)
+        self.assertEqual([f.subject for f in items], ["self", "user", "shared"])
+        self.assertTrue(all(f.character_only for f in items))
+        self.assertEqual(self.audit()["latest"]["failed"], 0)
         self.chat.append("user", "喜欢这个昵称")
         self.chat.append("assistant", "说定啦")
         items = await self.run_once([dict(own, subject="shared",kind="experience",
                                     content="双方商量确定昵称", evidence=["single:2","single:3"])])
-        self.assertEqual([f.subject for f in items], ["self","shared"])
+        self.assertEqual(items[-1].subject, "shared")
+        self.assertFalse(items[-1].character_only)
 
     async def test_same_snapshot_confirm_update_conflict_and_relationships(self):
         self.chat.append("user","学习课程")
@@ -117,6 +119,33 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.model.side_effect = None
         await self.run_once([{"op":"add","category":"health","content":"后续对话","evidence":["single:2"]}])
         self.assertEqual(self.store.get_all()[0].category, "health")
+
+    async def test_stale_retry_gets_current_candidate_not_a_forced_version(self):
+        self.chat.append("user", "first name")
+        first, = await self.run_once([dict(op="add",content="first name",evidence=["single:1"])])
+        self.chat.append("user", "first name change")
+        change = dict(op="update", fact_id=first.id, expected_version=1,
+                      content="second label", evidence=["single:2"])
+        current, = await self.run_once([change])
+        self.assertEqual(current.record_version, 2)
+        self.chat.append("user", "second label")
+        keep = dict(op="add", content="other report", evidence=["single:3"])
+        stale = dict(change,content="unsafe overwrite",evidence=["single:3"])
+        items = await self.run_once([stale, keep])
+        self.assertEqual([f.content for f in items], ["second label", "other report"])
+        key, = self.audit()["pending"]
+        seen = []
+        async def decide(rows, profile, app, *, candidates):
+            seen.extend((c.id,c.record_version) for c in candidates)
+            return [dict(change,content="model reconsidered",expected_version=2,evidence=["single:3"])]
+        self.model.side_effect = decide
+        with patch.object(self.manager, "choose_extraction_candidates", return_value=[]):
+            self.assertTrue(await self.manager.retry_deferred(self.session, {}, self.app, key))
+        self.assertEqual(seen,[(first.id,2)])
+        self.assertEqual(self.store.get_by_id(first.id).content, "model reconsidered")
+        self.assertEqual(self.store.get_by_id(first.id).record_version,3)
+        self.assertFalse(self.audit()["pending"])
+        self.assertEqual(self.store.source_cursors(), {"single":3})
 
     async def test_historical_event_and_overdue_plan_are_distinct(self):
         self.chat.append("user","有场面试，但没有说结果。另外一个面试去了。")

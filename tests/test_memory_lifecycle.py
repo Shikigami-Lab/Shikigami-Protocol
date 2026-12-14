@@ -176,14 +176,14 @@ class MemoryLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(facts[0].event_date, new_date)
         self.assertEqual(facts[0].versions[0]["event_date"], old_date)
 
-    async def test_legacy_auto_address_is_preserved_and_current_address_wins_recall(self):
+    async def test_legacy_auto_address_is_not_silently_filtered_by_wording(self):
         old = self.manager.facts.add("用户喜欢称呼AI为小雨", category="preference", source="auto")
         await self.turn("我之后会叫你小雪", {"op": "add", "kind": "address",
                         "content": "用户喜欢称呼AI为小雪"})
         self.assertEqual(self.manager.facts.count(), 2)
         self.assertIsNotNone(self.manager.facts.get_by_id(old.id))
         self.assertEqual([fact.content for fact in self.manager.facts.get_recallable()],
-                         ["用户喜欢称呼AI为小雪"])
+                         ["用户喜欢称呼AI为小雨", "用户喜欢称呼AI为小雪"])
 
     async def test_chinese_preference_paraphrases_find_the_existing_candidate(self):
         mid = await self.turn("我喝茶不加糖", {"op": "add", "kind": "stable",

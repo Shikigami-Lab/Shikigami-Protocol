@@ -199,11 +199,12 @@ class CandidateWriteValidationTests(TestCase):
             apply_operations([event], [operation], {"single:1": user(f"The interview is on {new}.")}, [event], 0.5)
         self.assertEqual(event.evidence, [])
 
-    def test_legacy_dated_target_cannot_be_rewritten_as_an_undated_fact(self):
+    def test_explicit_reclassification_preserves_previous_date_in_history(self):
         old = (date.today() + timedelta(days=5)).isoformat()
         event = fact("event", "Scheduled interview.", event_date=old)
         operation = {"op": "update", "kind": "stable", "fact_id": event.id, "content": "Frequently interviews.",
                      "evidence": ["single:1"]}
-        with self.assertRaises(ValueError):
-            apply_operations([event], [operation], {"single:1": user("I frequently interview.")}, [event], 0.5)
-        self.assertEqual((event.content, event.event_date), ("Scheduled interview.", old))
+        apply_operations([event], [operation], {"single:1": user("I frequently interview.")}, [event], 0.5)
+        self.assertEqual((event.kind, event.event_date), ("stable", None))
+        self.assertEqual(event.versions[0]["event_date"], old)
+        self.assertEqual(event.versions[0]["content"], "Scheduled interview.")

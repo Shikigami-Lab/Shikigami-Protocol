@@ -119,17 +119,18 @@ class UserPersonaSegment(PromptSegment):
             app = ctx.extras.get("app")
             managers = getattr(app.state, "memory_managers", {}) if app else {}
             manager = managers.get(ctx.session.profile_id) if managers else None
-            current_address = manager.get_current_address_fact() if manager and manager._cfg.get("enabled") else None
+            addresses = manager.get_address_facts() if manager and manager._cfg.get("enabled") else []
             address_line = format_mutual_address_facts(
                 name,
-                {**portrait_block, "address_forms": {}} if current_address else portrait_block,
+                portrait_block,
                 locale=get_locale(),
                 style_address_form=style_address_form,
             )
-            if current_address:
-                ctx.extras["current_address_fact_id"] = current_address.id
-                current_line = "当前称呼偏好（优先于旧画像和旧对话） " + current_address.content
-                address_line = "\n".join(filter(None, (address_line, current_line)))
+            if addresses:
+                ctx.extras["current_address_fact_ids"] = [fact.id for fact in addresses]
+                current = "\n".join(fact.contextual_content() for fact in addresses)
+                label = "Current forms of address" if get_locale() == "en" else "当前称呼偏好"
+                address_line = "\n".join(filter(None, (address_line, label, current)))
         elif name or style_address_form:
             # With the portrait off, still state how the character addresses the user.
             address_line = format_mutual_address_facts(

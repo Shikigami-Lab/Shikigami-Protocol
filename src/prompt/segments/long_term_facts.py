@@ -105,7 +105,7 @@ class LongTermFactsSegment(PromptSegment):
         semantic_dist = float(mgr._cfg.get("semantic_distance", 0.45))
 
         recent_cutoff = recent_days * 86400
-        current_address = ctx.extras.get("current_address_fact_id")
+        address_ids = set(ctx.extras.get("current_address_fact_ids") or ())
         query = ctx.user_msg.strip()
 
         def distinct(sequence, seen, limit):
@@ -121,7 +121,7 @@ class LongTermFactsSegment(PromptSegment):
             return result
 
         def select_slots(pool):
-            active = [fact for fact in pool.active.values() if fact.id != current_address]
+            active = [fact for fact in pool.active.values() if fact.id not in address_ids]
             pinned = [fact for fact in active if fact.pinned]
             seen = set()
             distinct(pinned, seen, len(pinned))
@@ -131,7 +131,7 @@ class LongTermFactsSegment(PromptSegment):
                 return pinned, rank_related(stable, query, min(recent_quota, max_k)), 0, {}, seen
             eligible = [fact for fact in active if not fact.pinned and pool.now - fact.updated_at < recent_cutoff]
             recent = distinct(rank_related(eligible, query, len(eligible)), seen, min(recent_quota, max_k))
-            excluded = {current_address, *(fact.id for fact in pinned + recent)}
+            excluded = {*address_ids, *(fact.id for fact in pinned + recent)}
             cap = min(max(0, max_k - len(recent)), semantic_quota)
             return pinned, recent, cap, pool.ranked_sources(excluded) if cap > 0 and query else {}, seen
 
