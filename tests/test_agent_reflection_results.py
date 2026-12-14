@@ -22,6 +22,7 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         self.session = Session("session-a", "profile-a", "Fixture", str(self.root))
         self.session._store = mock.Mock()
         self.session._store.get_recent.return_value = [{"role": "user", "content": "hello"}]
+        self.session._store.last_user_message_time.return_value = None
         self.rows = [{"id": "result-1", "payload": {"type": "timer_expired", "label": "tea"}}]
         self.saved_at_ack = []
 
@@ -47,7 +48,7 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         })))
         self.patch("src.core.reflection.get_project_root", return_value=str(self.root))
         self.patch("src.core.reflection.get_locale", return_value="en")
-        self.patch("src.core.reflection.build_reflection_messages", side_effect=lambda *a: [
+        self.builder = self.patch("src.core.reflection.build_reflection_messages", side_effect=lambda *a: [
             {"role": "system", "content": "Fixture reflection."},
             {"role": "user", "content": "Reflect now."},
         ])
@@ -72,6 +73,32 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
 
     async def reflect(self):
         await self.engine._reflect(self.session, {})
+
+    async def test_reflection_times_silence_from_remaining_user_messages(self):
+        from src.memory.conversation_store import ConversationStore
+
+        store = ConversationStore(str(self.root), max_turns=0)
+        self.addCleanup(store.close)
+        self.session._store = store
+        with mock.patch("src.memory.conversation_store.time.time", return_value=100_000):
+            store.append("user", "Previous retained message")
+        with mock.patch("src.memory.conversation_store.time.time", return_value=146_800):
+            latest = store.append("user", "Removed message")
+            store.append("assistant", "Reply")
+        self.session.last_user_message_time = 146_800
+        store.delete_by_id(latest)
+
+        with mock.patch("src.core.reflection.time.time", return_value=168_400):
+            await self.reflect()
+            ctx = self.builder.call_args.args[1]
+            self.assertEqual(ctx.last_user_message_time, 100_000)
+            self.assertEqual(ctx.silent_seconds, 19 * 3600)
+
+            store.delete_at_index(0)
+            await self.reflect()
+            ctx = self.builder.call_args.args[1]
+            self.assertIsNone(ctx.last_user_message_time)
+            self.assertIsNone(ctx.silent_seconds)
 
     async def test_reflection_falls_back_to_active_model_with_role_parameters(self):
         primary = {"model": "fixture-primary", "temperature": 0.1}

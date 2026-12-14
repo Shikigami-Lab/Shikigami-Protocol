@@ -250,7 +250,7 @@ class ReflectionBuildContext:
     recent_turns: List[Dict]
     emotion: Optional[Dict]
     affinity: Optional[Dict]
-    silent_seconds: float
+    silent_seconds: Optional[float]
     persona_name: str
     persona_brief: str
     ase_context: Optional[Dict]

@@ -441,7 +441,11 @@ class ReflectionEngine:
         # Read emotion + affinity state (best-effort)
         emotion = self._load_emotion(session.profile_id)
         affinity = self._load_affinity(session.profile_id)
-        silent_seconds = time.time() - session.last_user_message_time
+        last_user_message_time = store.last_user_message_time()
+        silent_seconds = (
+            max(0.0, time.time() - last_user_message_time)
+            if last_user_message_time is not None else None
+        )
 
         # Get persona name and brief for character-aware reflection
         persona_name = session.display_name or "AI"
@@ -552,7 +556,7 @@ class ReflectionEngine:
             prev_reflection=prev_reflection,
             context_notes=context_notes or [],
             ase_decision_context=ase_decision_context,
-            last_user_message_time=getattr(session, "last_user_message_time", None),
+            last_user_message_time=last_user_message_time,
             user_name=user_name,
             user_persona=user_persona,
             locale=get_locale(),
