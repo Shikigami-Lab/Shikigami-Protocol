@@ -16,7 +16,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=20261214globalMemory"></script>
+  <script src="js/i18n.js?v=20261214thoughts"></script>
 </head>
 <body>
 
@@ -4806,6 +4806,7 @@
             <details v-if="memoryStatus?.extraction" class="mem-cfg-hint" style="margin-bottom:8px">
               <summary style="cursor:pointer">
                 {{ t('memExtraction') }} · {{ t('memBacklog') }} {{ memoryStatus.extraction.backlog ?? '—' }}
+                <span v-if="memoryStatus.extraction.thoughts != null"> · {{ t('memThoughtBacklog') }} {{ memoryStatus.extraction.thoughts }}</span>
                 · {{ t('memPending') }} {{ memoryStatus.extraction.pending }}
                 <span v-if="memoryStatus.extraction.error"> · {{ t('memExtractionBlocked') }}</span>
               </summary>
@@ -4959,8 +4960,8 @@
                     <ul v-else-if="memoryFactEvidence.get(fact.id)?.items?.length" class="mem-fact-evidence-list">
                       <li v-for="(item, index) in memoryFactEvidence.get(fact.id).items" :key="index" class="mem-fact-evidence-row">
                         <div class="mem-fact-evidence-meta">
-                          <span>{{ item.source }} #{{ item.id }}</span>
-                          <span v-if="item.role">{{ item.role }}</span>
+                          <span>{{ item.source === 'reflection' ? t('memThoughtSource') : item.source }} #{{ item.id }}</span>
+                          <span v-if="item.role && item.source !== 'reflection'">{{ item.role }}</span>
                           <span v-if="item.timestamp != null">{{ memoryFactTimestamp(item.timestamp) }}</span>
                           <span v-if="item.start_char != null && item.end_char != null">{{ t('memFactEvidenceRange') }} [{{ item.start_char }}, {{ item.end_char }})</span>
                         </div>
@@ -5211,7 +5212,7 @@
                   <p v-else class="mem-cfg-hint">{{ t('memDailyCurationStatusEmpty') }}</p>
                   <template v-if="memoryStatus.curation.daily?.requests != null">
                     <div id="memory-curation-daily-metrics" class="mem-curation-counts">
-                      <span v-for="field in ['requests', 'dialogue_messages', 'dialogue_slices', 'added', 'updated', 'confirmed', 'merged', 'archived', 'reviewed']"
+                      <span v-for="field in ['requests', 'dialogue_messages', 'dialogue_slices', 'reflection_count', 'added', 'updated', 'confirmed', 'merged', 'archived', 'reviewed']"
                             :key="field" :data-memory-daily-metric="field" class="mem-cat-badge">
                         {{ t('memDailyCurationMetric_' + field) }} · {{ memoryStatus.curation.daily[field] ?? '—' }}
                       </span>
@@ -5438,6 +5439,9 @@
                        v-model.number="memoryGlobalForm.extraction_frequency" style="width:64px;" :disabled="!memoryGlobalForm.enabled" />
               </div>
               <div class="form-hint">{{ t('hintExtractionFreq') }}</div>
+              <toggle-row :label="t('lblReflectionHistory')" v-model="memoryGlobalForm.reflection_history_enabled"
+                          :disabled="!memoryGlobalForm.enabled"></toggle-row>
+              <p class="form-hint">{{ t('hintReflectionHistory') }}</p>
               <div class="param-row" style="margin-top:8px;">
                 <span class="param-label">{{ t('lblMaxFactsInPrompt') }}</span>
                 <input type="number" class="seg-num-input" min="1"
@@ -5694,6 +5698,17 @@
                   <option :value="false">{{ t('optOff') }}</option>
                 </select>
               </div>
+            </div>
+            <div class="mem-cfg-item">
+              <div class="param-row">
+                <span class="param-label">{{ t('lblReflectionHistory') }}</span>
+                <select class="form-select" v-model="memoryTabProfileForm.reflection_history_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
+                  <option :value="null">{{ t('optInheritGlobal') }}</option>
+                  <option :value="true">{{ t('optOn') }}</option>
+                  <option :value="false">{{ t('optOff') }}</option>
+                </select>
+              </div>
+              <p class="mem-cfg-hint">{{ t('hintReflectionHistory') }}</p>
             </div>
             <div class="mem-cfg-item">
               <div class="param-row">
@@ -6023,7 +6038,7 @@
 <script src="js/api-paths.js?v=20261214memory"></script>
 <script src="js/icons.js?v=20261105lucide1"></script>
 <script src="js/components.js?v=20261213todo"></script>
-<script src="js/settings.js?v=20261214memory"></script>
+<script src="js/settings.js?v=20261214thoughts"></script>
 <script src="js/agent-ui.js?v=20261108dailyReport"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/app.js?v=20261213todo"></script>

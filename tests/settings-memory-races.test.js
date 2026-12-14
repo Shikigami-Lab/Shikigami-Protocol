@@ -35,6 +35,26 @@ function harness(fetch) {
   } };
 }
 
+test('reflection extraction preserves on, off and inherited persona selection', async () => {
+  const writes = [];
+  const {model} = harness(async (url, options) => {
+    if (options?.method === 'PUT') {
+      writes.push(JSON.parse(options.body).reflection_history_enabled);
+      return response({ok:true});
+    }
+    return response({memory_config:{reflection_history_enabled:false}});
+  });
+  assert.equal(model.memoryGlobalForm.reflection_history_enabled, false);
+  await model.onMemorySettingsProfileChange('a');
+  assert.equal(model.memoryTabProfileForm.reflection_history_enabled, false);
+  for (const choice of [true, false, null]) {
+    model.memoryTabProfileForm.reflection_history_enabled = choice;
+    await model.saveMemoryTabProfileConfig(true, false);
+    await tick();
+  }
+  assert.deepEqual(writes, [true,false,null]);
+});
+
 test('older Memory reads cannot replace facts, vectors, summaries, history or maintenance for the current profile', async () => {
   const delayed = [];
   const { model } = harness(url => {

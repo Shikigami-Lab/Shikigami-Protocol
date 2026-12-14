@@ -47,12 +47,12 @@ class ReflectionMemoryFactsSegment(PromptSegment):
 
         if locale == "en":
             header = "[Past Memories Available for Reference — use selectively, don't force]"
-            footer = ("Use these notes to understand the user. For an unsolicited recollection of a past event, "
+            footer = ("Distinguish your own memories from the user’s statements. For an unsolicited recollection of a past event, "
                       "choose an evidence-backed Conversation Recall candidate instead.")
             weight_label = "weight"
         else:
             header = "【可供引用的过往记忆（选择性使用，不要强行提及）】"
-            footer = "这些事实用于理解用户。想主动提起一件旧事时，请选择有原话依据的「对话回忆」候选。"
+            footer = "分清自己的想法、用户的陈述与共同经历。想主动提起一件旧事时，请选择有原话依据的「对话回忆」候选。"
             weight_label = "权重"
 
         lines = [header, read_time_notice(locale)]

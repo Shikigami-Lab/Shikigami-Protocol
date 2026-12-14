@@ -14,7 +14,7 @@ op: add (new record), update (edit), confirm (attach evidence only), or skip.
 Each write needs evidence: an array of exact references from the supplied lines, including slice suffixes.
 For update/confirm copy the full fact_id and the candidate's record_version as expected_version.
 Use at most one operation per target. confirm cannot change fields.
-add/update fields: content, category (short label), weight (0–2), optional keywords (strings),
+add/update fields: content, category (1-48 letters, digits, spaces, _ or -), weight (0–2), optional keywords (strings),
 emotional_note, related_ids (other supplied fact IDs), retention_reason.
 subject: user, self (character), or shared. kind: stable, address, experience, event, or temporary.
 Dates: YYYY-MM-DD. event and experience both accept event_date, occurred_from, occurred_to
@@ -68,7 +68,8 @@ def rank_related(facts, query, limit):
 
 
 def extraction_candidate_query(rows):
-    return "\n".join(row["content"] for row in rows if row["role"] == "user") or "\n".join(row["content"] for row in rows if row["role"] == "assistant")
+    primary = [r["content"] for r in rows if r["role"] == "user" or r.get("source") == "reflection"]
+    return "\n".join(primary) or "\n".join(r["content"] for r in rows if r["role"] == "assistant")
 
 
 def _recurring_topics(facts, rows):
@@ -124,7 +125,15 @@ def choose_candidates(facts, rows, *, vector_rows=(), vector_matches=None, max_d
     # Keep the original address slot but let other aliases participate in
     # both rankings. Fill spare slots with remaining known address forms.
     topics = _recurring_topics(eligible.values(), rows)
-    ordered = addresses[:1] + direct + ranked[:2] + topics + ranked[2:] + addresses[1:]
+    # Protect a small share of the existing budget for the character's own
+    # continuity, even when the user's conversation dominates the batch.
+    own = []
+    if any(r.get("source") == "reflection" for r in rows):
+        choices = [f for f in eligible.values() if f.subject == "self"]
+        related = rank_related(choices, query, 3)
+        latest = sorted(choices, key=lambda f: f.updated_at, reverse=True)
+        own = list({f.id: f for f in related + latest}.values())[:3]
+    ordered = addresses[:1] + direct + ranked[:2] + own + topics + ranked[2:] + addresses[1:]
     return list({fact.id: fact for fact in ordered}.values())[:limit]
 
 
@@ -221,6 +230,10 @@ def _supported_evidence(operation, rows_by_ref):
         expected_ref = f"{source}:{message_id}"
         item = {"source": source, "id": message_id, "timestamp": row["timestamp"],
                 "speaker_role": role, "assertion": "self_statement" if role == "user" else "character_context"}
+        if source == "reflection":
+            if role != "assistant":
+                raise ValueError("Thoughts must be attributed to the character")
+            item["assertion"] = "inner_thought"
         if "start_char" in row or "end_char" in row:
             start, end = row.get("start_char"), row.get("end_char")
             if type(start) is not int or type(end) is not int or not 0 <= start < end:
@@ -319,6 +332,11 @@ def _validate_operation(op, allowed, by_id, rows):
                 if op.get(field) and existing and op[field] != existing:
                     raise ValueError("confirmation cannot change fields; use update")
     evidence = _supported_evidence(op, rows)
+    if any(ref["source"] == "reflection" for ref in evidence):
+        target = by_id[op["fact_id"]] if op["op"] != "add" else None
+        if ((target and target.subject != "self")
+                or op.get("subject", target.subject if target else None) != "self"):
+            raise ValueError("Unspoken thoughts support only the character's own memories")
     # Legacy operations omit subject and default to "user". Without a user
     # reference that default has no basis. The model must specify its subject.
     if op["op"] == "add" and "subject" not in op and not any(r["speaker_role"] == "user" for r in evidence):
@@ -472,6 +490,8 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
         return "confirmed", target
 
     fields = _fields(op, target, allowed, by_id)
+    if fields["subject"] != "self" and any(r["source"] == "reflection" for r in evidence):
+        raise ValueError("Cannot merge reflection evidence into another subject")
     if fields["weight"] < threshold:
         return "skipped", None
     fields["weight"] = round(fields["weight"], 2)
@@ -495,7 +515,8 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
             _merge_evidence(duplicate, evidence)
         return "duplicate", duplicate
     if target is None:
-        target = LongTermFact(**fields, source="auto", is_manual=False, recorded_at=clock.time())
+        source = "reflection" if any(ref["source"] == "reflection" for ref in evidence) else "auto"
+        target = LongTermFact(**fields, source=source, is_manual=False, recorded_at=clock.time())
         facts.append(target)
         result = "added"
     else:

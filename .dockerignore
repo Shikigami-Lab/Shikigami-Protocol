@@ -182,6 +182,7 @@
 !src/memory/memory_manager.py
 !src/memory/merged_history.py
 !src/memory/recall.py
+!src/memory/reflection_history.py
 !src/memory/review_neighbors.py
 !src/memory/rolling_store.py
 !src/memory/rolling_blocks.py

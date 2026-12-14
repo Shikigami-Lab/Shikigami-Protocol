@@ -74,6 +74,26 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
     async def reflect(self):
         await self.engine._reflect(self.session, {})
 
+    async def test_reflection_history_uses_only_saved_thoughts_and_never_writes_a_fact(self):
+        from src.memory.memory_manager import MemoryManager
+        manager = MemoryManager(self.session.profile_id, str(self.root), profile_memory_cfg={
+            "enabled": True, "reflection_history_enabled":True})
+        self.app.state.memory_managers = {self.session.profile_id: manager}
+        self.provider.chat.return_value = json.dumps({
+            "thought":"I want to learn about knots", "urgency":0.1,
+            "style_hint":"not history", "self_memory":{"op":"remember","text":"untrusted direct write"}})
+        await self.reflect()
+        saved, = manager.reflections.pending(0)
+        self.assertEqual(saved["content"],"I want to learn about knots")
+        self.assertEqual(saved["timestamp"],self.session.reflection_state["updated_at"])
+        self.assertFalse(manager.facts.get_all())
+        self.assertEqual(self.provider.chat.await_count,1)
+        with mock.patch.object(self.session, "save_runtime_state", return_value=False):
+            await self.reflect()
+        manager._cfg["reflection_history_enabled"] = False
+        await self.reflect()
+        self.assertEqual(manager.reflections.backlog(0),1)
+
     async def test_reflection_times_silence_from_remaining_user_messages(self):
         from src.memory.conversation_store import ConversationStore
 

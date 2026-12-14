@@ -30,7 +30,7 @@ class UserLifeTopicSource(TopicSource):
         if mm is None:
             return []
         try:
-            return mm.get_reflection_context_facts(max_count=8, min_weight=0.5) or []
+            return mm.get_reflection_context_facts(max_count=8, min_weight=0.5, user_life_only=True) or []
         except Exception as e:
             logger.debug("[topics.user_life] 读取事实失败: %s", e)
             return []

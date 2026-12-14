@@ -12,6 +12,7 @@ memory:
       逐项核对正文里每个动作和状态。只有原话确认了结果，才写成已完成。具备条件、开始做、准备做和别人建议做都不能证明已完成。前一步完成不代表后续也完成，混合进度要分开表述。约定时间过去不代表做过，提到一次不代表习惯。用原消息时间解释相对日期，分清提及时间和发生时间，不要推断实际时刻、频率或金额单位。
       把有长期意义的经历、决定和成果，与仅在办事期间有用的细节分开。短期细节有明确使用期限时单独用 temporary，expires_on 填最后有用的日期。更正时更新原条目，必要时调整期限。更新混合记录时保留仍有用的内容，已失效的临时细节留在历史版本里。不要给整段经历设置期限，不确定时保留。
       分清用户、角色自己和双方的经历。用户的想法与行动应引用用户原话，角色明确表达的个人选择可以独立记录，一方也能叙述共同经历。扮演、玩笑、引用和猜测不能直接当成现实。工具是否成功以可核验结果为准。
+      若有角色自省，把它与同时期的对话按时间对照。自省是角色没说出口的念头，只支持 self。用户或双方的记忆只引用聊天。独立考虑角色自己的兴趣、观点、选择和变化。多次琢磨同一件事只保留一条有持续意义的认识，优先更新旧条目。旧打算与后来的明确纠正或边界冲突时，按新进展修订，写清已放下什么。反复猜测不是新证据，催促意图、临时安排和一时心情可以不记。没有值得保留的内容就返回 []。
       如果提供了待复核项，它只是上次未经确认的提议。结合所附原话、现有记录和本轮新信息重新判断。证据充分才提交修正，引用实际支持修正的原话。若已被新信息取代或无法确定，就保留待复核。不要为复核重复提取其他旧对话。
     en: |
       Select preferences, boundaries, decisions, plans and experiences worth remembering. Preserve names and voice. Leave greetings, one-off gestures and speculation in the conversation.
@@ -19,6 +20,7 @@ memory:
       Verify each action in the text and its status separately. Claim completion only for outcomes supported by the source. Readiness, work in progress, plans, advice and elapsed deadlines do not establish completion. Completing one step says nothing about the next. Keep mixed progress explicit. One instance is not a habit. Resolve relative dates against message time. Distinguish occurrence from mention. Do not invent actual times, frequencies or pricing units.
       Separate lasting experiences, decisions and outcomes from short-lived logistics. Store a detail with a known useful lifetime separately as temporary with expires_on set to its last useful day. Correct it in place and adjust the deadline when needed. When updating a mixed record, preserve useful information and leave obsolete logistics in version history. Never expire a whole experience. If uncertain, keep it.
       Distinguish user, character and shared experiences. Cite user statements for user claims. The character's own choices can stand alone. A single speaker can describe a shared interaction. Do not present roleplay, jokes, quotes or guesses as reality. Require evidence of tool results.
+      Where provided, compare unspoken reflections with the dialogue in time order. Reflections support only self. Cite only conversation for user or shared facts. Consider the character's own interests, choices, perspectives and changes. Consolidate recurring thoughts into one enduring insight, updating existing records first. Respect later corrections and boundaries, including abandoned intentions. Repeated guesses supply no new evidence. Skip fleeting moods, reminders and passing plans. Return [] when nothing is worth retaining.
       A pending review is an unverified proposal. Reconsider it using its source lines, current records and new information. Only submit a correction supported by cited original speech. Leave it unresolved when uncertain or superseded. Do not re-extract unrelated old dialogue.
 
   review_task: |

@@ -383,6 +383,7 @@ const SettingsMixin = {
         extraction_weight_threshold: 0.5,
         max_facts_in_prompt: 8,
         max_history_turns: 60,
+        reflection_history_enabled: false,
         day_summary_enabled: false,
         day_summary_keep_days: 14,
         day_summary_max_messages: 100,
@@ -4292,6 +4293,7 @@ const SettingsMixin = {
           extraction_weight_threshold: data.extraction_weight_threshold ?? 0.5,
           max_facts_in_prompt:   data.max_facts_in_prompt   ?? 8,
           max_history_turns:     data.max_history_turns     ?? 60,
+          reflection_history_enabled: data.reflection_history_enabled ?? false,
           day_summary_enabled:     data.day_summary_enabled     ?? false,
           day_summary_keep_days:   data.day_summary_keep_days   ?? 14,
           day_summary_max_messages:   data.day_summary_max_messages   ?? 100,
@@ -4340,6 +4342,7 @@ const SettingsMixin = {
         extraction_weight_threshold: Math.max(0, Math.min(1, number('extraction_weight_threshold', 0.5, parseFloat))),
         max_facts_in_prompt:   parseInt(this.memoryGlobalForm.max_facts_in_prompt, 10) || 8,
         max_history_turns:    Math.max(1, Math.min(200, parseInt(this.memoryGlobalForm.max_history_turns, 10) || 60)),
+        reflection_history_enabled: !!this.memoryGlobalForm.reflection_history_enabled,
         day_summary_enabled:     this.memoryGlobalForm.day_summary_enabled,
         day_summary_keep_days:   parseInt(this.memoryGlobalForm.day_summary_keep_days, 10) || 14,
         day_summary_max_messages:   Math.max(10, Math.min(500, parseInt(this.memoryGlobalForm.day_summary_max_messages, 10) || 100)),
@@ -4588,6 +4591,7 @@ const SettingsMixin = {
         this.memoryTabProfileForm = {
           enabled:              cfg.enabled              ?? null,
           vector_enabled:       cfg.vector_enabled       ?? null,
+          reflection_history_enabled: cfg.reflection_history_enabled ?? null,
           day_summary_enabled:  cfg.day_summary_enabled  ?? null,
           rolling_summary_enabled: cfg.rolling_summary_enabled ?? null,
           extraction_frequency:   _pn(cfg.extraction_frequency),
@@ -4630,7 +4634,7 @@ const SettingsMixin = {
       };
       const savedReview = this.memoryTabProfileSavedReview;
       const cfg = { extraction_llm_preset: form.extraction_llm_preset };
-      for (const key of ['enabled', 'vector_enabled', 'day_summary_enabled', 'rolling_summary_enabled', 'daily_forgetting_enabled',
+      for (const key of ['enabled', 'vector_enabled', 'reflection_history_enabled', 'day_summary_enabled', 'rolling_summary_enabled', 'daily_forgetting_enabled',
         'daily_reinforcement_enabled', 'daily_consolidation_enabled']) {
         cfg[key] = form[key];
       }

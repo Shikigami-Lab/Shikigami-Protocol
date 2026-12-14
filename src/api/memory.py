@@ -118,6 +118,8 @@ async def get_memory_status(profile_id: str, request: Request):
             counts["review"] += 1
     state = mgr.facts.curation_snapshot()[-1].get("extraction", {})
     progress = {k: state[k] for k in ("last_attempt", "last_success", "latest", "error") if k in state}
+    if getattr(mgr, "collects_reflections", False):
+        progress["thoughts"] = mgr.reflections.backlog(mgr.facts.source_cursors().get("reflection", 0))
     progress["pending"] = len(state.get("pending", {}))
     progress["issues"] = [dict(key=k, reason=v["reason"], attempts=v["attempts"])
                           for k, v in state.get("pending", {}).items()]
@@ -191,6 +193,8 @@ async def get_fact_evidence(profile_id: str, fact_id: str, request: Request):
     allowed_groups = set(groups.get_group_ids_for_profile(profile_id)) if groups else set()
     stores = {"single": session.conversation_store} if session and session.profile_id == profile_id else {}
     items = []
+    if getattr(manager, "collects_reflections", False):
+        stores["reflection"] = manager.reflections
     for ref in fact.evidence:
         if not isinstance(ref, dict):
             continue

@@ -49,7 +49,7 @@ _VALID_SOURCES = frozenset({"manual", "auto", "reflection"})
 EXPERIENCE_CONTENT_LIMIT = 1200
 _REVIEW_ARCHIVE_REASONS = ("cold_memory", "low_value", "unsupported")
 _DAILY_COUNTERS = (
-    "requests", "dialogue_messages", "dialogue_slices", "added", "updated", "confirmed",
+    "requests", "dialogue_messages", "dialogue_slices", "reflection_count", "added", "updated", "confirmed",
     "merged", "archived", "reviewed", "subjects", "active_limit", "active_before", "excess_before", "excess_after",
 )
 
@@ -136,7 +136,9 @@ class LongTermFact:
 
     def contextual_content(self):
         markers = []
-        if self.character_only:
+        if any(r.get("source") == "reflection" for r in self.evidence if isinstance(r, dict)):
+            markers.append("含角色自省，未必说出口")
+        elif self.character_only:
             markers.append("仅引用角色发言，非用户本人确认")
         if self.subject != "user":
             markers.append("角色自身" if self.subject == "self" else "双方共同")

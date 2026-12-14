@@ -3002,6 +3002,7 @@ class MemoryConfigBody(BaseModel):
     extraction_weight_threshold: float = 0.5  # 自动抽取：weight 大于此值才采纳
     max_facts_in_prompt: int = 8
     max_history_turns: int = 20
+    reflection_history_enabled: bool = False
     day_summary_enabled: bool = False
     day_summary_keep_days: int = 14
     day_summary_max_messages: int = 100      # 写日记单日最多消息条数
@@ -3327,6 +3328,7 @@ class ProfileMemoryConfigBody(BaseModel):
     extraction_weight_threshold: Optional[float] = None
     max_facts_in_prompt: Optional[int] = None
     max_history_turns: Optional[int] = None
+    reflection_history_enabled: Optional[bool] = None
     day_summary_enabled: Optional[bool] = None
     rolling_summary_enabled: Optional[bool] = None
     extraction_llm_preset: Optional[str] = None

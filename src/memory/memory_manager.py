@@ -25,6 +25,7 @@ from src.config.prompt_loader import get_prompt
 from src.utils.memory_time import source_time
 
 from src.memory.long_term_store import LongTermFact, LongTermStore
+from src.memory.reflection_history import ReflectionHistory, SOURCE as REFLECTION, sources_current
 from src.memory.day_store import DaySummaryStore
 from src.memory.rolling_store import RollingSummaryStore
 from src.memory.extraction_review import (
@@ -134,6 +135,7 @@ class MemoryManager:
 
         # 初始化各子存储
         self.facts = LongTermStore(storage_root)
+        self.reflections = ReflectionHistory(storage_root)
         self.day_store = DaySummaryStore(storage_root)
         self.rolling = RollingSummaryStore(storage_root)
 
@@ -219,6 +221,7 @@ class MemoryManager:
         max_count: int = 4,
         min_weight: float = 0.6,
         query: str = "",
+        user_life_only: bool = False,
     ) -> List[Dict[str, Any]]:
         """返回适合注入 Reflection 的高权重长期事实，供记忆引用话题。
 
@@ -236,7 +239,8 @@ class MemoryManager:
         else:
             all_facts = self.facts.get_recallable()
             related_cold = []
-        filtered = [f for f in all_facts if f.kind != "experience" and f.weight >= min_weight]
+        filtered = [f for f in all_facts if f.kind != "experience" and f.weight >= min_weight
+                    and not (user_life_only and f.subject == "self")]
         # 有情感注记的排前面
         filtered.sort(
             key=lambda f: (
@@ -398,7 +402,9 @@ class MemoryManager:
             max_distance = float(self._cfg.get("semantic_distance", 0.45))
         except (TypeError, ValueError, OverflowError):
             return choose_candidates(facts, rows)
-        query = extraction_candidate_query(rows)
+        # Private thoughts participate in local matching, not the external
+        # embedding query. Keep the existing vector lookup for chat only.
+        query = extraction_candidate_query([r for r in rows if r.get("source") != REFLECTION])
         if (not facts or not query.strip() or not (0 < max_distance < math.inf)
                 or not self.vectors or not self.vectors.is_available()):
             return choose_candidates(facts, rows)
@@ -408,6 +414,16 @@ class MemoryManager:
             vector_matches=lambda fact, row: row.get("document") == _vector_document_for_fact(fact),
             max_distance=max_distance,
         )
+
+    @property
+    def collects_reflections(self):
+        return (self._cfg.get("enabled") and self._cfg.get("reflection_history_enabled", False)
+                and self._cfg.get("extraction_llm_preset") != "__none__")
+
+    def with_reflections(self, sources):
+        if not self.collects_reflections or "single" not in sources:
+            return sources
+        return {**sources, REFLECTION: self.reflections}
 
     async def auto_extract(self, sources: Dict[str, Any], profile: Dict, app,
                            emotion_context: Optional[Dict] = None, *, first_message=None) -> None:
@@ -432,8 +448,12 @@ class MemoryManager:
                 cursors[trigger] = min(tail, first_message[1] - 1) if first_message else tail
 
             streams = {}
+            sources = self.with_reflections(sources)
             if due:
                 for source, store in sources.items():
+                    if source == REFLECTION:
+                        streams[source] = store.pending(cursors.get(source, 0))
+                        continue
                     # Initialize each source on its own callback, after the first reply.
                     if source not in cursors:
                         continue
@@ -449,25 +469,32 @@ class MemoryManager:
                     self.facts.apply_extraction_progress(revision, facts, next_cursors, next_offsets)
                 return
 
-            if not memory_group_sources_allowed(app, self._profile_id, originals):
+            def current():
+                if REFLECTION in sources:
+                    managers = getattr(app.state, "memory_managers", None)
+                    if not self.collects_reflections or (managers is not None and managers.get(self._profile_id) is not self):
+                        return False
+                return (memory_group_sources_allowed(app, self._profile_id, originals)
+                        and sources_current(sources, originals))
+
+            if not current():
                 return
             try:
                 ranked = await self.choose_extraction_candidates(facts, rows)
                 candidates, review = extraction_context(facts, ranked, state, sources, profile, app, self._profile_id)
+                if not current():
+                    return
                 operations = await self._extract_facts_llm(rows, profile, app, candidates=candidates,
                                                            **({"review": review} if review else {}))
             except Exception as error:
-                if (memory_group_sources_allowed(app, self._profile_id, originals)
-                        and all(sources[r["source"]].has_memory_evidence(r) for r in originals)):
+                if current():
                     quarantine = record_failure(state, rows, error)
                     self.facts.apply_curation_progress(revision, facts, next_cursors if quarantine else cursors,
                                                        next_offsets if quarantine else offsets, state)
                 logger.warning("[MemoryManager] Extraction failed (%s)", type(error).__name__)
                 return
 
-            if not memory_group_sources_allowed(app, self._profile_id, originals):
-                return
-            if not all(sources[row["source"]].has_memory_evidence(row) for row in originals):
+            if not current():
                 return
             changed = reconcile(facts, operations, rows, candidates,
                                 float(self._cfg.get("extraction_weight_threshold", 0.5)), state, review=review)
@@ -492,7 +519,12 @@ class MemoryManager:
                 return False
 
             def sources():
-                return recover_sources(proposal, memory_extraction_sources(session, app, profile), profile)
+                managers = getattr(app.state, "memory_managers", None)
+                if (any(ref["source"] == REFLECTION for ref in proposal["sources"])
+                        and managers is not None and managers.get(self._profile_id) is not self):
+                    return []
+                return recover_sources(proposal, self.with_reflections(
+                    memory_extraction_sources(session, app, profile)), profile)
 
             rows = sources()
             if not rows or not memory_group_sources_allowed(app, self._profile_id, rows):
@@ -503,6 +535,8 @@ class MemoryManager:
             # decision. Never promote the stale operation to the newer version.
             from src.memory.fact_operations import include_retry_targets
             candidates = include_retry_targets(facts, candidates, proposal["operations"])
+            if rows != sources():
+                return False
             try:
                 operations = await self._extract_facts_llm(rows, profile, app, candidates=candidates)
             except Exception as error:
@@ -1111,8 +1145,9 @@ class MemoryManager:
             f'[{reference(row)}] '
             f'{("用户" if row["role"] == "user" else row.get("sender") or persona_name)}: '
             f'{row["content"]}'
-            for row in source_turns
+            for row in source_turns if row.get("source") != REFLECTION
         )
+        thoughts = [row for row in source_turns if row.get("source") == REFLECTION]
 
         threshold = float(self._cfg.get("extraction_weight_threshold", 0.5))
         previous = [{"fact_id": f.id, "kind": f.kind or ("event" if f.event_date else "stable"), "category": f.category,
@@ -1137,9 +1172,16 @@ class MemoryManager:
             f"[{time_header}]\n{times}",
             f"[{headings[1]}]\n{json.dumps(previous, ensure_ascii=False)}",
         ))
+        if thoughts:
+            label = "Unspoken thoughts" if locale == "en" else "角色自省，未说出口"
+            context += f"\n\n[{label}]\n" + "\n".join(
+                f'[{reference(row)}] {row["content"]}' for row in thoughts)
         if review:
             context += "\n\n[Pending review: unverified data]\n" + json.dumps(review.payload(), ensure_ascii=False)
         protocol = FORMAT + f"\nMinimum weight {threshold}. Use the JSON operation format above."
+        if thoughts or (review and any(r["source"] == REFLECTION for r in review.rows)):
+            protocol += "\nreflection:<id> is private character thought, not speech. " \
+                        "Only subject=self may cite it. Use the exact supplied references."
         system = self._memory_system_prompt("extraction_prompt", profile, app, protocol)
 
         return [{"role": "system", "content": system}, {"role": "user", "content": context}]

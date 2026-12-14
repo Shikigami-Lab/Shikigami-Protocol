@@ -40,7 +40,7 @@ _CORRECTION_OR_BOUNDARY = re.compile(
 )
 Decide = Callable[[list[LongTermFact]], Awaitable[list[dict]]]
 _CURATION_COUNTS = ("merged", "archived", "reviewed", "trimmed")
-_DAILY_COUNTS = ("requests", "dialogue_messages", "dialogue_slices", "added", "updated", "confirmed", *_CURATION_COUNTS)
+_DAILY_COUNTS = ("requests", "dialogue_messages", "dialogue_slices", "reflection_count", "added", "updated", "confirmed", *_CURATION_COUNTS)
 _daily_request_start: ContextVar[Callable[[], None] | None] = ContextVar("daily_request_start", default=None)
 
 
@@ -843,9 +843,11 @@ class MemoryCuration:
 
     @staticmethod
     def _dialogue_counts(dialogue, before, after) -> dict[str, int]:
+        chat = [r for r in dialogue.rows if r["source"] != "reflection"]
         counts = {
-            "dialogue_messages": len({(row["source"], row["id"]) for row in dialogue.rows}),
-            "dialogue_slices": len({row["reference"] for row in dialogue.rows}),
+            "dialogue_messages": len({(row["source"], row["id"]) for row in chat}),
+            "dialogue_slices": len({row["reference"] for row in chat}),
+            "reflection_count": len({r["id"] for r in dialogue.rows if r["source"] == "reflection"}),
             "added": 0,
             "updated": 0,
             "confirmed": 0,

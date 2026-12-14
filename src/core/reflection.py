@@ -525,6 +525,13 @@ class ReflectionEngine:
         try:
             managers = getattr(getattr(self._app, "state", None), "memory_managers", {})
             _mm = managers.get(session.profile_id)
+            if _mm is None and getattr(_app_cfg, "get_memory_config", None):
+                enabled = (pdata.get("memory_config") or {}).get("reflection_history_enabled")
+                if enabled is None:
+                    enabled = _app_cfg.get_memory_config().get("reflection_history_enabled", False)
+                if enabled:
+                    from src.api.memory import get_or_create_manager_for_session
+                    _mm = get_or_create_manager_for_session(self._app, session)
         except Exception:
             pass
 
@@ -789,6 +796,14 @@ class ReflectionEngine:
             session.reflection_state = previous_state
             logger.warning("[reflection] result state save failed session=%s", session.id)
             return
+        if (saved is True and _mm is not None and getattr(_mm, "collects_reflections", False)
+                and _mm._profile_id == session.profile_id
+                and self._app.state.memory_managers.get(session.profile_id) is _mm):
+            try:
+                await asyncio.to_thread(_mm.reflections.append, result["thought"],
+                                        session.reflection_state["updated_at"])
+            except Exception as exc:
+                logger.warning("[reflection] failed to record thought (%s)", type(exc).__name__)
         if autonomy is not None and saved is True and result.get('action'):
             try:
                 await autonomy.start(session, result['action'], str(session.reflection_state['updated_at']),
