@@ -230,7 +230,7 @@ class MemoryTaskProvenanceTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(row['timestamp'], expected[row['content']]['timestamp'])
                         self.assertEqual(row['generation_status'], expected[row['content']]['generation_status'])
 
-    async def test_unresolved_relative_fact_is_not_saved_or_old_facts_deleted(self):
+    async def test_relative_text_is_not_silently_discarded_and_old_facts_remain(self):
         previous = self.manager.facts.add('用户有一条应当保持原样的长期事实', source='manual')
         sources = {"single": self.store}
         await self.manager.auto_extract(sources, {}, self.app)
@@ -246,7 +246,7 @@ class MemoryTaskProvenanceTests(unittest.IsolatedAsyncioTestCase):
         contents = [f.content for f in self.manager.facts.get_all()]
         self.assertIn(previous.content, contents)
         self.assertIn('用户将于2026-01-20参加公司面试', contents)
-        self.assertNotIn('用户下个礼拜二需要参加重要面试', contents)
+        self.assertIn('用户下个礼拜二需要参加重要面试', contents)
 
     async def test_legacy_messages_remain_eligible_and_quiet_summary_still_works(self):
         rows = [{"role": "user", "content": "LEGACY_USER", "timestamp": TS},

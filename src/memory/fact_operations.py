@@ -7,8 +7,7 @@ import time as clock
 import unicodedata
 import uuid
 
-from src.memory.long_term_store import EXPERIENCE_CONTENT_LIMIT, LongTermFact, _VALID_CATEGORIES
-from src.utils.memory_time import has_floating_date
+from src.memory.long_term_store import EXPERIENCE_CONTENT_LIMIT, LongTermFact, valid_category
 
 FORMAT = """Return a JSON array of memory operations. An empty array means nothing worth remembering.
 Use add for a genuinely new durable fact, confirm for an already known fact, update for an
@@ -19,24 +18,22 @@ address this AI, event for a scheduled or historical event, temporary for time-l
 and experience for a meaningful past episode the user actually described, whether shared
 with the character or personally recounted. Preserve who was present; do not turn a story
 someone told the character into an event the character witnessed.
-For event set event_date (YYYY-MM-DD) and for temporary set expires_on (YYYY-MM-DD, inclusive).
-Resolve relative dates for events and temporary context against the cited message times.
-A scheduled date passing does not prove it happened.
-For experience, write up to 1200 characters and explain why it matters in retention_reason.
-Keep distinct experiences separate. Use the same candidate ID to continue a specific experience,
-even if it is cold; similarity alone is insufficient. Set occurred_from and/or occurred_to
-(YYYY-MM-DD) only when the date appears explicitly in cited user speech. Omit uncertain dates;
-never use message timestamps as occurrence dates. Keep existing dates during continuation.
-For confirm and update, copy fact_id and record_version (as expected_version) from the candidate.
-Include event_date when confirming an event. When rescheduling, update the same event only
-when the cited message explicitly gives both the old and new dates.
-For add and update include content, category (habit, preference, taboo, relationship,
-location, milestone, ai_insight or other) and weight (0-2). Optional fields: keywords
-(short strings) and emotional_note (the character's brief reaction). Each change must include
-evidence, an array of exact reference strings (including any slice suffix), with at least one
-from the user's own statements. For experience only, you may also cite a completed assistant
-message to show what the assistant said. User assertions require user speech. Quoted text,
-plans, roleplay, and assistant guesses do not establish that something happened.
+Use subject user for the user's statements, self for the character's own expressed preferences,
+intentions and actions, shared for interactions evidenced by both. Never infer a user fact from
+assistant speech. Do not turn fictional scenes, jokes, conjecture or unsupported tool claims
+into real events. Allow the character to remember its own chosen nicknames and commitments.
+Use event_date (YYYY-MM-DD) for events, event_status planned/completed/cancelled/postponed/unconfirmed.
+Time passing alone never confirms completion. Only temporary facts have expires_on (inclusive).
+For experience use occurred_from and/or occurred_to and optionally retention_reason.
+Resolve relative dates against the cited message times. Use date_basis explicit/relative/inferred/unknown;
+omit uncertain dates. Distinguish when something happened from when it was mentioned.
+Link distinct episodes with related_ids from the candidates, or update an ongoing episode.
+For confirm/update copy fact_id and record_version (as expected_version). A new date can reschedule
+a known event without repeating its old date. Keep identifiers and subjects stable.
+For add/update give content, category (e.g. career, education, health, relationship, project;
+use a concise label), weight (0-2), optional keywords and emotional_note. Include evidence,
+an array of exact reference strings including any slice suffix. Use user speech for user facts,
+completed character speech for self, both for shared. Use one operation per target.
 Example: [{"op":"add","kind":"stable","category":"preference","content":"用户喝茶不加糖",
 "weight":1.2,"evidence":["single:42"]}]. Follow this operation format even if earlier instructions describe an older format.
 """
@@ -44,7 +41,6 @@ Example: [{"op":"add","kind":"stable","category":"preference","content":"用户�
 _KINDS = {"stable", "address", "event", "temporary", "experience"}
 _CJK = re.compile(r"[\u3400-\u9fff]+")
 _WORD = re.compile(r"[a-z0-9]+")
-_ISO_DATE = re.compile(r"(?<![0-9])\d{4}-\d{2}-\d{2}(?![0-9])")
 EXTRACTION_CANDIDATE_LIMIT = 16
 _RRF_K = 60
 _STOP = {
@@ -84,7 +80,7 @@ def rank_related(facts, query, limit):
 
 
 def extraction_candidate_query(rows):
-    return "\n".join(row["content"] for row in rows if row["role"] == "user")
+    return "\n".join(row["content"] for row in rows if row["role"] == "user") or "\n".join(row["content"] for row in rows if row["role"] == "assistant")
 
 
 def choose_candidates(facts, rows, *, vector_rows=(), vector_matches=None, max_distance=0.45):
@@ -92,19 +88,16 @@ def choose_candidates(facts, rows, *, vector_rows=(), vector_matches=None, max_d
     limit = EXTRACTION_CANDIDATE_LIMIT
     now = clock.time()
     query = extraction_candidate_query(rows)
-    dates = set(_ISO_DATE.findall(query))
     eligible = {
         fact.id: fact for fact in sorted(facts, key=lambda fact: fact.id)
         if _writable_target(fact, now)
-        and (not dates or not fact.event_date or fact.event_date in dates)
     }
     address = next((fact for fact in eligible.values() if fact.kind == "address"), None)
     ranked_pool = {key: fact for key, fact in eligible.items() if fact.kind != "address"}
     lexical = rank_related(ranked_pool.values(), query, limit)
     semantic = _rank_vector_candidates(ranked_pool, vector_rows, vector_matches, max_distance, limit)
-    direct = []
+    direct = _direct_source_candidates(ranked_pool.values(), rows)[:limit]
     if semantic:
-        direct = _direct_source_candidates(ranked_pool.values(), rows)[:limit]
         scores = {}
         for ranking in ([fact.id for fact in lexical], semantic):
             for position, fact_id in enumerate(ranking, start=1):
@@ -186,7 +179,7 @@ def _parse_date(value):
     return result if result.isoformat() == value else None
 
 
-def _supported_evidence(operation, rows_by_ref, *, experience):
+def _supported_evidence(operation, rows_by_ref, *, subject, experience):
     refs = operation.get("evidence")
     if not isinstance(refs, list) or not refs or len(refs) > len(rows_by_ref):
         raise ValueError("Operation must cite supplied messages")
@@ -197,9 +190,11 @@ def _supported_evidence(operation, rows_by_ref, *, experience):
             raise ValueError("Operation cites an unknown message")
         role = row.get("role")
         if role != "user" and not (
-            experience and role == "assistant" and row.get("generation_status", "completed") == "completed"
+            (subject != "user" or experience) and role == "assistant" and row.get("generation_status", "completed") == "completed"
         ):
             raise ValueError("Unsupported dialogue evidence role or generation status")
+        if role == "assistant" and row.get("foreign_speaker"):
+            raise ValueError("Another character cannot supply this character's evidence")
         source, message_id = row.get("source"), row.get("id")
         if not isinstance(source, str) or not source or type(message_id) is not int or message_id <= 0:
             raise ValueError("Invalid evidence source or message ID")
@@ -220,59 +215,12 @@ def _supported_evidence(operation, rows_by_ref, *, experience):
                 raise ValueError("Invalid evidence content hash")
             item["content_hash"] = content_hash
         evidence.append(item)
-    if not any(item["speaker_role"] == "user" for item in evidence):
-        raise ValueError("Operation must cite messages spoken by the user")
+    roles = {item["speaker_role"] for item in evidence}
+    if subject not in ("user", "self", "shared") or (
+        subject in ("user", "shared") and "user" not in roles
+    ) or (subject in ("self", "shared") and "assistant" not in roles):
+        raise ValueError("Missing evidence for the memory subject")
     return evidence
-
-
-def _user_dates(operation, rows_by_ref):
-    return {
-        value for ref in operation["evidence"] if rows_by_ref[ref]["role"] == "user"
-        for value in _ISO_DATE.findall(rows_by_ref[ref]["content"])
-    }
-
-
-def _experience_dates(operation, target, dates, evidence):
-    old_start = target.occurred_from if target else None
-    old_end = target.occurred_to if target else None
-    bounds = []
-    for key, old in (("occurred_from", old_start), ("occurred_to", old_end)):
-        proposed = operation.get(key)
-        if proposed is not None and (
-            not _parse_date(proposed) or (old and proposed != old) or (proposed != old and proposed not in dates)
-        ):
-            raise ValueError("Experience dates must be explicit in user evidence and cannot replace known dates")
-        if operation["op"] == "confirm" and proposed is not None and proposed != old:
-            raise ValueError("Use update to add a newly evidenced experience date")
-        bounds.append(proposed if proposed is not None else old)
-    start, end = bounds
-    if start and end and start > end:
-        raise ValueError("Experience start date follows its end date")
-    if start or end:
-        try:
-            latest = max(datetime.fromtimestamp(item["timestamp"]).date().isoformat()
-                         for item in evidence if item["speaker_role"] == "user")
-        except (TypeError, OSError, OverflowError, ValueError) as error:
-            raise ValueError("Experience dates require a valid source timestamp") from error
-        if max(start or "", end or "") > latest:
-            raise ValueError("A future date is a plan, not a completed experience")
-    if dates and (old_start or old_end) and not any(
-        (start or end) <= cited <= (end or start) for cited in dates
-    ):
-        raise ValueError("Cited dates do not match the target experience")
-    return start, end
-
-
-def _experience_metadata(operation, target, dates, content, evidence):
-    if not 4 <= len(content) <= EXPERIENCE_CONTENT_LIMIT or has_floating_date(content):
-        raise ValueError("Invalid experience length or unresolved relative date")
-    start, end = _experience_dates(operation, target, dates, evidence)
-    if set(_ISO_DATE.findall(content)) - (dates | {start, end}):
-        raise ValueError("Experience text contains dates absent from the user evidence")
-    reason = operation.get("retention_reason", target.retention_reason if target else "")
-    if not isinstance(reason, str) or (not target and not reason.strip()):
-        raise ValueError("A new experience requires a retention reason")
-    return {"occurred_from": start, "occurred_to": end, "retention_reason": reason.strip()}
 
 
 def _evidence_key(row):
@@ -283,10 +231,11 @@ def _same_experience(fact, metadata, evidence):
     dates = metadata["occurred_from"], metadata["occurred_to"]
     if fact.kind != "experience" or dates != (fact.occurred_from, fact.occurred_to):
         return False
+    role = "assistant" if fact.subject == "self" else "user"
     # Even identical dated text can describe separate interactions.
     return bool(
-        {_evidence_key(item) for item in evidence if item["speaker_role"] == "user"}
-        & {_evidence_key(item) for item in fact.evidence if item.get("speaker_role", "user") == "user"}
+        {_evidence_key(item) for item in evidence if item["speaker_role"] == role}
+        & {_evidence_key(item) for item in fact.evidence if item.get("speaker_role", "user") == role}
     )
 
 
@@ -295,151 +244,208 @@ def _protected(fact):
 
 
 def _writable_target(fact, now):
-    return (not _protected(fact) and (fact.expires_at is None or fact.expires_at > now)
+    return (not _protected(fact) and (fact.kind == "event" or fact.expires_at is None or fact.expires_at > now)
             and (fact.is_active(now) or _is_cold_experience(fact)))
 
 
-def apply_operations(facts, operations, rows_by_ref, candidates, threshold):
-    """Mutate only a detached snapshot. Return IDs whose indexed text changed."""
-    changed = set()
-    by_id = {fact.id: fact for fact in facts}
-    allowed = {fact.id: fact.record_version for fact in candidates}
-    now = clock.time()
-    for operation in operations[:24]:
-        if not isinstance(operation, dict):
-            continue
-        action = operation.get("op")
-        if action not in ("add", "confirm", "update"):
-            continue
-        target = None
-        if action != "add":
-            target_id = operation.get("fact_id")
-            if not isinstance(target_id, str) or target_id not in allowed or target_id not in by_id:
-                raise ValueError("Operation must target a supplied candidate")
-            target = by_id[target_id]
-        target_kind = (target.kind or ("event" if target.event_date else "stable")) if target else "stable"
-        kind = operation.get("kind", target_kind)
-        experience = kind == "experience"
-        if target and experience != (target.kind == "experience"):
-            raise ValueError("Cannot change a record into or out of an experience")
-        evidence = _supported_evidence(operation, rows_by_ref, experience=experience)
-        if target:
-            # Older callers may omit the token. They still target the supplied snapshot version.
-            expected = operation.get("expected_version", allowed[target.id])
-            if type(expected) is not int or expected != allowed[target.id] or expected != target.record_version:
-                raise ValueError("Operation targets a stale memory version")
-            if not _writable_target(target, now) or (target.event_date and kind != "event"):
-                continue
-        if action == "confirm":
-            if experience:
-                _experience_dates(operation, target, _user_dates(operation, rows_by_ref), evidence)
-            if target.event_date:
-                dates = _user_dates(operation, rows_by_ref)
-                if operation.get("event_date") != target.event_date or (dates and target.event_date not in dates):
-                    continue
-            _merge_evidence(target, evidence)
-            continue
+def _group_changes(operations):
+    """Group edits against the supplied snapshot. New records have no target ID."""
+    groups = {}
+    for i, op in enumerate(operations):
+        key = op.get("fact_id") if isinstance(op, dict) and op.get("op") in ("confirm", "update") else None
+        groups.setdefault(key if isinstance(key, str) else i, []).append(op)
+    return groups.values()
 
-        content = operation.get("content")
-        if not isinstance(content, str) or not isinstance(kind, str) or kind not in _KINDS:
-            if experience:
-                raise ValueError("Experience requires text")
-            continue
-        content = content.strip()
-        metadata = {}
-        if experience:
-            metadata = _experience_metadata(operation, target, _user_dates(operation, rows_by_ref), content, evidence)
-        elif not 4 <= len(content) <= 160 or has_floating_date(content):
-            continue
-        category = operation.get("category", target.category if target else "other")
-        if not isinstance(category, str) or category not in _VALID_CATEGORIES:
-            continue
-        if kind == "address":
-            category = "preference"
+
+def _coalesce(group, allowed):
+    if len(group) == 1:
+        return group[0]
+    target = group[0]["fact_id"]
+    merged = {"op": "confirm", "fact_id": target, "evidence": []}
+    for op in group:
+        version = op.get("expected_version", allowed.get(target))
+        if type(version) is not int or version != allowed.get(target):
+            raise ValueError("Operation targets a stale memory version")
+        refs = op.get("evidence")
+        if not isinstance(refs, list) or not refs or not all(isinstance(ref, str) for ref in refs):
+            raise ValueError("missing evidence")
+        merged["evidence"].extend(refs)
+        if op["op"] == "update":
+            merged["op"] = "update"
+            for field, value in op.items():
+                if field in ("op", "evidence", "expected_version"):
+                    continue
+                if field in merged and merged[field] != value:
+                    raise ValueError("conflicting updates to one record")
+                merged[field] = value
+    merged["evidence"] = list(dict.fromkeys(merged["evidence"]))
+    return merged
+
+
+def apply_operations(facts, operations, rows_by_ref, candidates, threshold, *, report=None):
+    """Apply compatible changes once. Production callers persist rejects with the committed cursor."""
+    changed = set()
+    allowed = {fact.id: fact.record_version for fact in candidates}
+    by_id = {fact.id: fact for fact in facts}
+    for group in _group_changes(operations):
         try:
-            weight = float(operation.get("weight", target.weight if target else 1.0))
-        except (TypeError, ValueError):
-            continue
-        if not math.isfinite(weight) or not threshold < weight <= 2:
-            continue
-        event = _parse_date(operation.get("event_date")) if kind == "event" else None
-        expiry = _parse_date(operation.get("expires_on")) if kind == "temporary" else event
-        if kind in ("event", "temporary") and (not expiry or expiry == date.max):
-            continue
-        dates = set()
-        if event:
-            dates = _user_dates(operation, rows_by_ref)
-            if dates and event.isoformat() not in dates:
-                continue
-        try:
-            expires_at = datetime.combine(expiry + timedelta(days=1), time.min).timestamp() if expiry else None
-        except (OverflowError, OSError, ValueError):
-            continue
-        event_date = event.isoformat() if event else None
-        tags = operation.get("keywords")
-        if isinstance(tags, str):
-            tags = tags.split()
-        tags = ([item[:48] for item in tags[:12] if isinstance(item, str)] if isinstance(tags, list)
-                else target.tags if experience and target else [])
-        if target:
-            if target.kind not in ("", kind) or target.category != category:
-                continue
-            if event and target.event_date != event_date and (
-                not target.event_date or not {target.event_date, event_date} <= dates
-            ):
-                continue
-            if kind == "temporary" and target.kind != kind:
-                continue
-            if (normalize(target.content) == normalize(content) and target.expires_at == expires_at
-                    and (not experience or target.tags == tags)
-                    and all(getattr(target, key) == value for key, value in metadata.items())):
-                _merge_evidence(target, evidence)
-                continue
-        duplicate = next((fact for fact in facts if fact is not target
-                          and (not fact.archived or _is_cold_experience(fact))
-                          and fact.event_date == event_date and fact.expires_at == expires_at
-                          and ((experience and _same_experience(fact, metadata, evidence))
-                               or (not experience and fact.kind != "experience"))
-                          and normalize(fact.content) == normalize(content)), None)
-        if duplicate:
-            if experience and target:
-                raise ValueError("Experience update conflicts with another record")
-            if _writable_target(duplicate, now) and not duplicate.archived:
-                _merge_evidence(duplicate, evidence)
-            continue
-        note = operation.get("emotional_note", target.emotional_note if experience and target else "")
-        note = note.strip()[:15] if isinstance(note, str) else ""
-        index_changed = target is None or target.content != content or target.tags != tags
-        if not target:
-            if kind == "address" and any(f.kind == "address" and f.is_active() for f in facts):
-                continue
-            target = LongTermFact(content=content, source="auto", is_manual=False, category=category,
-                                  tags=tags, kind=kind, weight=round(weight, 2), emotional_note=note,
-                                  event_date=event_date, expires_at=expires_at, **metadata)
-            facts.append(target)
-        else:
-            target.versions.append(target.snapshot())
-            if target.archived:
-                target.archive_revision = uuid.uuid4().hex
-            target.content = content
-            target.updated_at = datetime.now().timestamp()
-            if not experience:
-                target.evidence = []
-            for key, value in metadata.items():
-                setattr(target, key, value)
-            target.kind = kind
-            target.event_date = event_date
-            target.expires_at = expires_at
-            target.weight = round(weight, 2)
-            target.tags = tags
-            target.emotional_note = note
-        _merge_evidence(target, evidence)
-        if index_changed or not experience:
-            changed.add(target.id)
+            for part in group:
+                if not isinstance(part, dict) or part.get("op") not in ("add", "confirm", "update", "skip"):
+                    raise ValueError("unknown operation")
+                if part["op"] in ("confirm", "update"):
+                    target = by_id.get(part.get("fact_id"))
+                    if target is None or target.id not in allowed or not _writable_target(target, clock.time()):
+                        raise ValueError("unknown or protected target")
+                    version = part.get("expected_version", allowed[target.id])
+                    if type(version) is not int or version != allowed[target.id] or target.record_version != version:
+                        raise ValueError("Operation targets a stale memory version")
+                    if part.get("subject", target.subject) != target.subject:
+                        raise ValueError("subject mismatch")
+                    _supported_evidence(part, rows_by_ref, subject=target.subject,
+                                        experience=target.kind == "experience")
+            op = _coalesce(group, allowed)
+            if op["op"] == "skip":
+                result, item = "skipped", None
+            else:
+                result, item = _apply_one(facts, op, rows_by_ref, allowed, by_id, threshold)
+            if result in ("added", "updated"):
+                changed.add(item.id)
+            if report is not None:
+                report[result] = report.get(result, 0) + 1
+        except (ValueError, TypeError, OverflowError, OSError, KeyError) as error:
+            if report is None:
+                raise
+            report.setdefault("rejected", []).append({"operations": group, "reason": str(error)[:160]})
     return changed
+
+
+def _apply_one(facts, op, rows, allowed, by_id, threshold):
+    target = by_id[op["fact_id"]] if op["op"] != "add" else None
+    kind = op.get("kind") or (target.kind if target else "") or ("event" if target and target.event_date else "stable")
+    subject = op.get("subject", target.subject if target else "user")
+    if kind not in _KINDS or (kind == "address" and subject != "user"):
+        raise ValueError("invalid type or address subject")
+    evidence = _supported_evidence(op, rows, subject=subject, experience=kind == "experience")
+    if op["op"] == "confirm":
+        if target.kind and kind != target.kind:
+            raise ValueError("confirmation type mismatch")
+        for key in ("event_date", "occurred_from", "occurred_to"):
+            if op.get(key) and op[key] != getattr(target, key):
+                raise ValueError("confirmation cannot replace dates")
+        _merge_evidence(target, evidence)
+        return "confirmed", target
+
+    if target and target.event_date and kind != "event":
+        raise ValueError("dated event requires an event update")
+    content = op.get("content", target.content if target else None)
+    if not isinstance(content, str) or not 0 < len(content.strip()) <= EXPERIENCE_CONTENT_LIMIT:
+        raise ValueError("missing or oversized content")
+    content = content.strip()
+    weight = float(op.get("weight", target.weight if target else 1.0))
+    if not math.isfinite(weight) or not 0 <= weight <= 2:
+        raise ValueError("invalid weight")
+    if weight < threshold:
+        return "skipped", None
+    category = op.get("category") or (target.category if target else "other")
+    if not valid_category(category):
+        raise ValueError("invalid category format")
+    if kind == "address":
+        category = "preference"
+        current = next((f for f in facts if f is not target and f.kind == kind and f.is_active()), None)
+        if current and (target or normalize(content) != normalize(current.content)):
+            raise ValueError("update the existing address")
+    if target and target.kind == "address" and kind != "address":
+        raise ValueError("address type conflict")
+    if target and target.archived and kind != "experience":
+        raise ValueError("archived target cannot change type")
+
+    related = op.get("related_ids", target.related_ids if target else [])
+    if not isinstance(related, list) or any(not isinstance(k, str) or k not in by_id or
+            (target and k == target.id) or (k not in allowed and not (target and k in target.related_ids))
+            for k in related):
+        raise ValueError("invalid related record")
+    tags = op.get("keywords", target.tags if target else [])
+    if isinstance(tags, str):
+        tags = tags.split()
+    if not isinstance(tags, list) or not all(isinstance(k, str) for k in tags):
+        raise ValueError("invalid keywords")
+    note = op.get("emotional_note", target.emotional_note if target else "")
+    reason = op.get("retention_reason", target.retention_reason if target else "")
+    if not isinstance(note, str) or not isinstance(reason, str):
+        raise ValueError("invalid metadata")
+
+    def day(key):
+        value = op.get(key, getattr(target, key, None))
+        if value in (None, ""):
+            return None
+        if not _parse_date(value):
+            raise ValueError("invalid calendar date")
+        return value
+
+    start = day("occurred_from") if kind == "experience" else None
+    end = day("occurred_to") if kind == "experience" else None
+    event = day("event_date") if kind == "event" else None
+    status = ""
+    expiry = None
+    basis = op.get("date_basis", target.date_basis if target else "unknown")
+    if basis not in ("explicit", "relative", "inferred", "unknown"):
+        raise ValueError("invalid date basis")
+    if start and end and start > end:
+        raise ValueError("reversed dates")
+    latest = max(datetime.fromtimestamp(e["timestamp"]).date().isoformat() for e in evidence)
+    if max(start or "", end or "") > latest:
+        raise ValueError("future experience")
+    if kind == "event":
+        status = op.get("event_status") or (target.event_status if target else "") or "planned"
+        if status not in ("planned", "completed", "cancelled", "postponed", "unconfirmed"):
+            raise ValueError("unknown event status")
+        if target and target.event_date != event and "event_status" not in op:
+            status = "planned" if event else "unconfirmed"
+        if status == "completed" and event and event > latest:
+            raise ValueError("future completion")
+        if not event and status == "planned":
+            status = "unconfirmed"
+    if kind == "temporary":
+        until = _parse_date(op.get("expires_on"))
+        if not until or until == date.max:
+            raise ValueError("invalid temporary expiry")
+        expiry = datetime.combine(until + timedelta(days=1), time.min).timestamp()
+    fields = dict(content=content, category=category.strip(), subject=subject, kind=kind, weight=round(weight, 2),
+                  related_ids=list(dict.fromkeys(related)), event_status=status, event_date=event,
+                  expires_at=expiry, occurred_from=start, occurred_to=end, date_basis=basis,
+                  retention_reason=reason.strip(), tags=list(dict.fromkeys(tags)), emotional_note=note.strip())
+    if target and all(getattr(target, k) == v for k, v in fields.items()):
+        _merge_evidence(target, evidence)
+        return "confirmed", target
+    duplicate = next((f for f in facts if f is not target and (not f.archived or _is_cold_experience(f))
+                      and f.subject == subject and (f.kind or "stable") == kind
+                      and f.event_date == event and (kind == "event" or f.expires_at == expiry)
+                      and normalize(f.content) == normalize(content)
+                      and (kind != "experience" or _same_experience(f, fields, evidence))), None)
+    if duplicate:
+        if target or (kind == "event" and (duplicate.event_status or "planned") != status):
+            raise ValueError("target conflicts with existing memory")
+        if _writable_target(duplicate, clock.time()) and not duplicate.archived:
+            _merge_evidence(duplicate, evidence)
+        return "duplicate", duplicate
+    if target is None:
+        target = LongTermFact(**fields, source="auto", is_manual=False, recorded_at=clock.time())
+        facts.append(target)
+        result = "added"
+    else:
+        target.versions.append(target.snapshot())
+        if target.archived:
+            target.archive_revision = uuid.uuid4().hex
+        for field, value in fields.items():
+            setattr(target, field, value)
+        target.updated_at = clock.time()
+        if kind != "experience":
+            target.evidence = []
+        result = "updated"
+    _merge_evidence(target, evidence)
+    return result, target
 
 
 def _merge_evidence(fact, evidence):
     unique = {_evidence_key(row): row for row in [*fact.evidence, *evidence]}
-    ordered = list(unique.values())
-    fact.evidence = ordered if len(ordered) <= 16 else [ordered[0], *ordered[-15:]]
+    fact.evidence = list(unique.values())

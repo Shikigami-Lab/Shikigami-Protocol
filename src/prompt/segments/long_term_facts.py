@@ -108,31 +108,45 @@ class LongTermFactsSegment(PromptSegment):
         current_address = ctx.extras.get("current_address_fact_id")
         query = ctx.user_msg.strip()
 
+        def distinct(sequence, seen, limit):
+            result = []
+            for fact in sequence:
+                if len(result) >= limit:
+                    break
+                key = (fact.subject, normalize(fact.content), fact.event_date,
+                       fact.occurred_from, fact.occurred_to, fact.status_on())
+                if key not in seen:
+                    result.append(fact)
+                    seen.add(key)
+            return result
+
         def select_slots(pool):
             active = [fact for fact in pool.active.values() if fact.id != current_address]
             pinned = [fact for fact in active if fact.pinned]
+            seen = set()
+            distinct(pinned, seen, len(pinned))
             if ctx.extras.get("ase_grounded_topics"):
                 stable = [fact for fact in active if not fact.pinned and fact.kind == "stable"
                           and fact.category in ("habit", "preference", "taboo")]
-                return pinned, rank_related(stable, query, min(recent_quota, max_k)), 0, {}
-            recent = rank_related(
-                [fact for fact in active if not fact.pinned and pool.now - fact.updated_at < recent_cutoff],
-                query, min(recent_quota, max_k),
-            )
+                return pinned, rank_related(stable, query, min(recent_quota, max_k)), 0, {}, seen
+            eligible = [fact for fact in active if not fact.pinned and pool.now - fact.updated_at < recent_cutoff]
+            recent = distinct(rank_related(eligible, query, len(eligible)), seen, min(recent_quota, max_k))
             excluded = {current_address, *(fact.id for fact in pinned + recent)}
             cap = min(max(0, max_k - len(recent)), semantic_quota)
-            return pinned, recent, cap, pool.ranked_sources(excluded) if cap > 0 and query else {}
+            return pinned, recent, cap, pool.ranked_sources(excluded) if cap > 0 and query else {}, seen
 
         pool = RecallCandidates(mgr.facts)
-        pinned, recent, slot3_cap, sources = select_slots(pool)
+        pinned, recent, slot3_cap, sources, seen = select_slots(pool)
         vector_rows = []
         if sources and mgr.vectors and mgr.vectors.is_available():
             vector_rows = search_vectors(mgr.vectors, query, min(slot3_cap * 4, 60))
             # The embedding call can outlast a concurrent edit, expiry, or archive.
             pool = RecallCandidates(mgr.facts)
-            pinned, recent, slot3_cap, sources = select_slots(pool)
+            pinned, recent, slot3_cap, sources, seen = select_slots(pool)
 
-        semantic = rank_query_facts(mgr, pool, sources, query, slot3_cap, vector_rows, semantic_dist)
+        ranked = rank_query_facts(mgr, pool, sources, query, slot3_cap * 4, vector_rows, semantic_dist,
+                                  keyword_with_vectors=True)
+        semantic = distinct(ranked, seen, slot3_cap)
 
         # 槽内二次排序：与当前情绪匹配的 emotional_note 最优先，其次有 emotional_note 的优先
         current_emotion = _get_current_emotion(ctx.session.profile_id)
@@ -142,19 +156,7 @@ class LongTermFactsSegment(PromptSegment):
             return (0 if match else 1, 0 if has_note else 1)
         recent.sort(key=_emotion_sort_key)
         semantic.sort(key=_emotion_sort_key)
-        top_facts = []
-        seen = set()
-        unpinned_experience_shown = False
-        for fact in pinned + recent + semantic:
-            if fact.kind == "experience" and not fact.pinned:
-                if unpinned_experience_shown:
-                    continue
-                unpinned_experience_shown = True
-            key = (normalize(fact.content), fact.event_date, fact.occurred_from, fact.occurred_to)
-            if key not in seen:
-                seen.add(key)
-                top_facts.append(fact)
-
+        top_facts = pinned + recent + semantic
         if not top_facts:
             return SegmentResult(fired=False)
 
@@ -184,7 +186,7 @@ class LongTermFactsSegment(PromptSegment):
                 note = getattr(f, "emotional_note", "")
                 time_str = ('事件日期 ' + f.event_date) if f.event_date else ('记录更新于 ' + source_time(f.updated_at))
                 suffix = f"（{note}，{time_str}）" if note else f"（{time_str}）"
-                lines.append(f"{idx}. {f.content}{suffix}")
+                lines.append(f"{idx}. {f.contextual_content()}{suffix}")
                 idx += 1
 
         # 兜底：处理未在 _CATEGORY_ORDER 中的分类
@@ -195,7 +197,7 @@ class LongTermFactsSegment(PromptSegment):
                 note = getattr(f, "emotional_note", "")
                 time_str = ('事件日期 ' + f.event_date) if f.event_date else ('记录更新于 ' + source_time(f.updated_at))
                 suffix = f"（{note}，{time_str}）" if note else f"（{time_str}）"
-                lines.append(f"{idx}. {f.content}{suffix}")
+                lines.append(f"{idx}. {f.contextual_content()}{suffix}")
                 idx += 1
 
         if experiences:
@@ -204,7 +206,7 @@ class LongTermFactsSegment(PromptSegment):
                 when = fact.occurred_from or fact.occurred_to or "发生时间未确认"
                 if fact.occurred_from and fact.occurred_to and fact.occurred_from != fact.occurred_to:
                     when = f"{fact.occurred_from} 至 {fact.occurred_to}"
-                lines.append(f"{idx}. {fact.content}（{when}）")
+                lines.append(f"{idx}. {fact.contextual_content()}（{when}）")
                 idx += 1
 
         has_emotional = any(getattr(f, "emotional_note", "") for f in top_facts)

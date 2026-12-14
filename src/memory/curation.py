@@ -14,7 +14,8 @@ import uuid
 
 from src.config.memory_prompts import memory_task_prompt
 from src.config.app_config import DEFAULT_CURATION_BATCH_SIZE
-from src.memory.fact_operations import apply_operations, normalize, rank_related
+from src.memory.fact_operations import normalize, rank_related
+from src.memory.extraction_review import reconcile, record_failure, InvalidExtraction
 from src.memory.long_term_store import LongTermFact, LongTermStore, fact_action_revision
 from src.memory.recall import semantic_version
 from src.utils.memory_time import has_floating_date
@@ -115,7 +116,7 @@ def _may_merge(source: LongTermFact, target: LongTermFact) -> bool:
     # Old records lack sufficiently reliable event identities. Keep those for review.
     return (
         _is_durable(source) and _is_durable(target)
-        and source.category == target.category
+        and source.subject == target.subject and source.category == target.category
         and all(
             fact.occurred_from is None and fact.occurred_to is None and not has_floating_date(fact.content)
             for fact in (source, target)
@@ -192,7 +193,7 @@ def _archive_review_reason(fact: LongTermFact, archive_reason: str) -> str | Non
             return "经历时间范围无效 / Invalid experience date range"
         if (
             not all(_valid_evidence_reference(ref) for ref in fact.evidence)
-            or not any(ref["speaker_role"] == "user" for ref in fact.evidence)
+            or not any(ref["speaker_role"] == ("assistant" if fact.subject == "self" else "user") for ref in fact.evidence)
         ):
             return "经历需有有效原话依据 / Experience requires valid source references"
         return None
@@ -715,13 +716,12 @@ class MemoryCuration:
                 return
             dialogue = None
             if prepare_dialogue:
-                # An assistant-only prefix cannot supply user evidence. Persist its
-                # progress locally and replan once before spending the daily attempt.
+                # Even a character-only turn can contain an independently meaningful choice.
                 for _ in range(2):
                     batch = prepare_dialogue(facts, cursors, offsets)
                     if batch is None:
                         break
-                    if any(row["role"] == "user" for row in batch.rows):
+                    if batch.rows:
                         dialogue = batch
                         break
                     if not batch.is_current() or not self.store.apply_extraction_progress(
@@ -822,7 +822,7 @@ class MemoryCuration:
                     if (current_cursors != cursors or current_offsets != offsets or current_facts != facts
                             or not dialogue.is_current()):
                         raise CurationConflict("Memories or dialogue changed during the daily request")
-                    changed, items = self._apply_daily_dialogue(dialogue, operations, current_facts, items, versions)
+                    changed, items = self._apply_daily_dialogue(dialogue, operations, current_facts, items, versions, state)
                     current_cursors, next_offsets = dialogue.next_cursors, dialogue.next_offsets
                     state["daily"].update(self._dialogue_counts(dialogue, facts, current_facts))
                 if reviewed_item is not None and cached is None:
@@ -836,8 +836,14 @@ class MemoryCuration:
                 raise
             except CurationConflict:
                 self._end_attempt(run_id, "stale" if dialogue is not None else "failed")
-            except Exception:
+            except Exception as error:
                 self._end_attempt(run_id, "failed")
+                if dialogue is not None and enabled() and dialogue.is_current():
+                    rev, live, records, meta, spans = self.store.curation_progress_snapshot()
+                    if live == cursors and spans == offsets and meta["daily"]["id"] == run_id:
+                        parked = record_failure(meta, dialogue.rows, error)
+                        self.store.apply_curation_progress(rev, records, dialogue.next_cursors if parked else live,
+                                                           dialogue.next_offsets if parked else spans, meta)
             finally:
                 _daily_request_start.reset(request_token)
 
@@ -871,13 +877,13 @@ class MemoryCuration:
         return counts
 
     @staticmethod
-    def _apply_daily_dialogue(dialogue, operations, facts, items, versions):
-        references = {row["reference"]: row for row in dialogue.rows}
-        changed = apply_operations(facts, operations, references, dialogue.candidates, dialogue.threshold)
+    def _apply_daily_dialogue(dialogue, operations, facts, items, versions, state):
+        changed = reconcile(facts, operations, dialogue.rows, dialogue.candidates, dialogue.threshold, state)
         touched = {fact.id for fact in facts if fact.id in versions and _version(fact) != versions[fact.id]}
         targets = {item["fact_id"] for item in items if item["action"] != "keep"}
         targets.update(item["target_id"] for item in items if item["target_id"] is not None)
-        dialogue_targets = {op["fact_id"] for op in operations if op["op"] in ("confirm", "update")}
+        dialogue_targets = {op["fact_id"] for op in operations if isinstance(op, dict)
+                            and op.get("op") in ("confirm", "update") and isinstance(op.get("fact_id"), str)}
         if (touched | dialogue_targets) & targets:
             raise CurationConflict("Dialogue and curation change the same record")
         # A keep decision only covered the version shown to the model.
@@ -937,10 +943,8 @@ async def request_daily_extraction(dialogue_messages, preset):
 
 def _bounded_operations(parsed):
     operations = parsed.get("operations")
-    if not isinstance(operations, list) or len(operations) > 24 or any(
-        not isinstance(op, dict) or op.get("op") not in ("add", "confirm", "update", "skip") for op in operations
-    ):
-        raise ValueError("Expected a bounded array of dialogue operations")
+    if not isinstance(operations, list) or len(operations) > 256:
+        raise InvalidExtraction("Expected a list of dialogue operations")
     return operations
 
 
@@ -957,16 +961,23 @@ async def _request_object(messages, preset):
         if on_request_start is not None:
             on_request_start()
         async for chunk in provider.stream_chat(messages):
-            if chunk.startswith("[LLM Error:") or len(raw) + len(chunk) > 32_000:
+            if len(raw) + len(chunk) > 32_000:
+                raise InvalidExtraction("Response exceeds 32000 characters")
+            if chunk.startswith("[LLM Error:"):
                 raise ValueError("Memory model request failed")
             raw += chunk
     finally:
         if isinstance(provider, OpenAICompatProvider):
             await provider.client.close()
     raw = raw.strip()
+    if not raw:
+        raise RuntimeError("Empty provider response")
     if raw.startswith("```") and raw.endswith("```"):
         raw = raw.partition("\n")[2][:-3].strip()
-    parsed = json.loads(raw)
+    try:
+        parsed = json.loads(raw, parse_constant=lambda _: None)
+    except (ValueError, RecursionError) as exc:
+        raise InvalidExtraction("Malformed response") from exc
     if not isinstance(parsed, dict):
-        raise ValueError("Invalid memory curation response")
+        raise InvalidExtraction("Invalid memory curation response")
     return parsed

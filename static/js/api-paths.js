@@ -71,6 +71,7 @@ window.API_PATHS = {
   memoryPrompts: () => '/settings/memory/prompts',
   memoryFactsAll: (pid) => `/memory/${encodeURIComponent(pid)}/facts/all`,
   memorySummaries: (pid) => `/memory/${encodeURIComponent(pid)}/summaries`,
+  retryMemoryExtraction: (pid, key) => `/memory/${encodeURIComponent(pid)}/extraction/${encodeURIComponent(key)}/retry`,
   memoryStatus: (pid) => `/memory/${encodeURIComponent(pid)}/status`,
   memoryFacts: (pid) => `/memory/${encodeURIComponent(pid)}/facts`,
   memoryVectors: (pid) => `/memory/${encodeURIComponent(pid)}/vectors`,

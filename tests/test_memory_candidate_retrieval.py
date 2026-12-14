@@ -129,7 +129,7 @@ class CandidateRetrievalTests(IsolatedAsyncioTestCase):
         pool = [*bad, *filler, direct, address]
         self.vectors([])
         lexical_only = await self.manager.choose_extraction_candidates(pool, rows)
-        self.assertEqual([f.id for f in lexical_only], ["address", *(f.id for f in filler[:15])])
+        self.assertEqual([f.id for f in lexical_only], ["address", "direct", *(f.id for f in filler[:14])])
         self.vectors([vector(filler[0])])
         candidates = await self.manager.choose_extraction_candidates(pool, rows)
         self.assertEqual([f.id for f in candidates], ["address", "direct", *(f.id for f in filler[:14])])
@@ -143,13 +143,13 @@ class CandidateRetrievalTests(IsolatedAsyncioTestCase):
         for row in (bad_hash, bad_reference):
             self.assertEqual(choose_candidates([direct], [row]), [])
 
-    async def test_event_candidates_are_scoped_to_explicit_dates(self):
+    async def test_new_date_does_not_hide_prior_event_candidates(self):
         old, new = [(date.today() + timedelta(days=n)).isoformat() for n in (5, 7)]
         same = fact("same", "Interview.", kind="event", event_date=new)
         other = fact("other", "Interview.", kind="event", event_date=old)
         self.vectors([vector(other), vector(same)])
         self.assertEqual(await self.manager.choose_extraction_candidates(
-            [other, same], [user(f"Interview on {new}.")]), [same])
+            [other, same], [user(f"Interview on {new}.")]), [other, same])
 
     async def test_auto_extract_updates_a_semantic_only_candidate_through_the_normal_flow(self):
         prior = fact("existing", "Prefers quiet rooms.", kind="stable", category="preference")
@@ -194,7 +194,9 @@ class CandidateWriteValidationTests(TestCase):
         old, new = [(date.today() + timedelta(days=n)).isoformat() for n in (5, 7)]
         event = fact("event", "Scheduled interview.", kind="event", event_date=old)
         operation = {"op": "confirm", "fact_id": event.id, "event_date": old, "evidence": ["single:1"]}
-        apply_operations([event], [operation], {"single:1": user(f"The interview is on {new}.")}, [event], 0.5)
+        operation["event_date"] = new
+        with self.assertRaises(ValueError):
+            apply_operations([event], [operation], {"single:1": user(f"The interview is on {new}.")}, [event], 0.5)
         self.assertEqual(event.evidence, [])
 
     def test_legacy_dated_target_cannot_be_rewritten_as_an_undated_fact(self):
@@ -202,5 +204,6 @@ class CandidateWriteValidationTests(TestCase):
         event = fact("event", "Scheduled interview.", event_date=old)
         operation = {"op": "update", "kind": "stable", "fact_id": event.id, "content": "Frequently interviews.",
                      "evidence": ["single:1"]}
-        apply_operations([event], [operation], {"single:1": user("I frequently interview.")}, [event], 0.5)
+        with self.assertRaises(ValueError):
+            apply_operations([event], [operation], {"single:1": user("I frequently interview.")}, [event], 0.5)
         self.assertEqual((event.content, event.event_date), ("Scheduled interview.", old))

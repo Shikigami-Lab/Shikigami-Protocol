@@ -367,6 +367,9 @@ class ConversationStore:
              self._context_after_id, self.context_since_ts, self.context_since_ts, cap),
         ).fetchone()[0]
 
+    def extraction_backlog(self, after_id: int) -> int:
+        return self._conn.execute("SELECT COUNT(*) FROM messages WHERE id > ?", (after_id,)).fetchone()[0]
+
     def memory_messages_after(self, after_id: int, limit: int) -> List[Dict]:
         """Durable extraction input; prompt resets do not discard pending facts."""
         rows = self._conn.execute(

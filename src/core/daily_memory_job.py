@@ -11,7 +11,6 @@ from src.memory.curation import (
     CurationConflict, DailyDialogue, curation_for, curation_preset, request_batch_review, request_daily_extraction,
     review_model_key,
 )
-from src.memory.extraction_batches import plan_batch
 from src.memory.fact_operations import choose_candidates
 from src.memory.merged_history import memory_extraction_sources, memory_group_sources_allowed
 
@@ -366,7 +365,9 @@ async def _run_daily_curation(session, today: Optional[str], app, *, now: Option
                          for row in store.memory_turn_batch_after(cursors[source], max_user_turns=20)]
                 for source, store in sources.items() if source in cursors
             }
-            rows, originals, next_cursors, next_offsets = plan_batch(streams, cursors, offsets)
+            from src.memory.extraction_review import plan_pending
+            state = manager.facts.curation_snapshot()[-1]
+            rows, originals, next_cursors, next_offsets = plan_pending(streams, cursors, offsets, state, profile)
             if not rows and next_cursors == cursors and next_offsets == offsets:
                 return None
 

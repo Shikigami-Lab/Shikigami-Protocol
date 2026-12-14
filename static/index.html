@@ -16,7 +16,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=20261214contextProgress"></script>
+  <script src="js/i18n.js?v=20261214memory"></script>
 </head>
 <body>
 
@@ -4803,6 +4803,27 @@
         <!-- 子 Tab 内容复用：事实库/向量/摘要/历史 与设置里原记忆 Tab 一致，见下方 memory-panel-sub 占位，由下一段注入 -->
         <div class="memory-panel-sub" :inert="memoryPanelLoading || !memoryProfileId">
           <template v-if="memoryActiveSubTab === 'facts'">
+            <details v-if="memoryStatus?.extraction" class="mem-cfg-hint" style="margin-bottom:8px">
+              <summary style="cursor:pointer">
+                {{ t('memExtraction') }} · {{ t('memBacklog') }} {{ memoryStatus.extraction.backlog ?? '—' }}
+                · {{ t('memPending') }} {{ memoryStatus.extraction.pending }}
+                <span v-if="memoryStatus.extraction.error"> · {{ t('memExtractionBlocked') }}</span>
+              </summary>
+              <div v-for="key in ['last_attempt','last_success']" :key="key">
+                {{ t('memExtract_' + key) }} {{ memoryStatus.extraction[key] ? new Date(memoryStatus.extraction[key]*1000).toLocaleString() : '—' }}
+              </div>
+              <div v-if="memoryStatus.extraction.latest" class="mem-sort-bar">
+                <span v-for="k in ['added','updated','confirmed','duplicate','skipped','failed']" :key="k" class="mem-cat-badge">
+                  {{ t('memExtract_' + k) }} {{ memoryStatus.extraction.latest[k] || 0 }}
+                </span>
+              </div>
+              <div v-if="memoryStatus.extraction.error">{{ memoryStatus.extraction.error }}</div>
+              <div v-for="issue in memoryStatus.extraction.issues" :key="issue.key" class="mem-sort-bar">
+                <span>{{ issue.reason }} · {{ issue.attempts }}</span>
+                <button class="s-btn s-btn-secondary" :disabled="memoryRetrying"
+                        @click="retryMemoryExtraction(issue.key)">{{ t('memRetryExtraction') }}</button>
+              </div>
+            </details>
             <div class="mem-add-form">
               <input class="form-input" style="flex:1;min-width:0;font-size:13px;" v-model="memoryFactForm.content" :placeholder="t('phAddFact')" @keydown.enter="addMemoryFact()" />
               <select class="form-select" style="font-size:12px;min-width:72px;" v-model="memoryFactForm.category">
@@ -4812,12 +4833,18 @@
                 <option value="relationship">{{ t('optFactRelationship') }}</option>
                 <option value="milestone">{{ t('optFactMilestone') }}</option>
                 <option value="other">{{ t('optFactOther') }}</option>
+                <option v-for="cat in extraMemoryCategories" :key="cat" :value="cat">{{ cat }}</option>
               </select>
               <label style="font-size:12px;white-space:nowrap;">{{ t('lblImportance') }}</label>
               <input type="number" class="seg-num-input" min="0.1" max="3" step="0.1" v-model.number="memoryFactForm.weight" style="width:52px;" />
               <button class="s-btn s-btn-primary" style="font-size:12px;padding:4px 10px;" @click="addMemoryFact()">{{ t('btnAddFact') }}</button>
             </div>
             <div class="mem-sort-bar">
+              <select class="form-select mem-fact-status-filter" v-model="factFilterCategory"
+                      :aria-label="t('memAllCategories')" @change="factsDisplayLimit = 30">
+                <option value="">{{ t('memAllCategories') }}</option>
+                <option v-for="cat in memoryCategories" :key="cat" :value="cat">{{ cat }}</option>
+              </select>
               <select id="memory-fact-filter" class="form-select mem-fact-status-filter" v-model="factFilterStatus"
                       :aria-label="t('lblFactStatusFilter')" @change="factsDisplayLimit = 30">
                 <option value="active">{{ t('memFactFilterActive') }}</option>
@@ -4853,6 +4880,7 @@
                         <option value="relationship">{{ t('optFactRelationship') }}</option>
                         <option value="milestone">{{ t('optFactMilestone') }}</option>
                         <option value="other">{{ t('optFactOther') }}</option>
+                <option v-for="cat in extraMemoryCategories" :key="cat" :value="cat">{{ cat }}</option>
                       </select>
                       <label style="font-size:12px;">{{ t('lblWeight') }}</label>
                       <input type="number" class="seg-num-input" v-model.number="memoryEditingFact.weight" min="0.1" max="3" step="0.1"
@@ -4867,6 +4895,9 @@
                 </template>
                 <template v-else>
                   <span class="mem-cat-badge">{{ fact.category || 'other' }}</span>
+                  <span v-if="fact.subject" class="mem-cat-badge">{{ t('memSubject_' + fact.subject) }}</span>
+                  <span v-if="fact.event_status" class="mem-cat-badge">{{ t('memEvent_' + fact.event_status) }}</span>
+                  <span v-if="fact.date_basis" class="mem-cat-badge">{{ t('memBasis_' + fact.date_basis) }}</span>
                   <span v-if="fact.kind" class="mem-cat-badge mem-fact-kind" :title="t('memFactKind')">{{ memoryFactKindLabel(fact.kind) }}</span>
                   <span :class="['mem-fact-content', fact.pinned ? 'pinned' : '']">{{ fact.content }}</span>
                   <span v-if="fact.event_date" class="mem-cat-badge">{{ t('memFactEventDate') }} {{ fact.event_date }}</span>
@@ -5992,10 +6023,10 @@
 </div><!-- end #app -->
 
 <!-- CRITICAL: settings.js must load before app.js (defines SettingsMixin) -->
-<script src="js/api-paths.js?v=20261108dailyReport"></script>
+<script src="js/api-paths.js?v=20261214memory"></script>
 <script src="js/icons.js?v=20261105lucide1"></script>
 <script src="js/components.js?v=20261213todo"></script>
-<script src="js/settings.js?v=20261214contextProgress"></script>
+<script src="js/settings.js?v=20261214memory"></script>
 <script src="js/agent-ui.js?v=20261108dailyReport"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/app.js?v=20261213todo"></script>

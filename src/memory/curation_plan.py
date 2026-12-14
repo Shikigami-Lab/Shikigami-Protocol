@@ -98,6 +98,7 @@ def _payload(fact):
         "fact_id": fact.id,
         "content": fact.content,
         "kind": fact.kind,
+        "subject": fact.subject, "event_status": fact.status_on(),
         "category": fact.category,
         "protected": _protected(fact),
         "event_date": fact.event_date,
@@ -154,7 +155,7 @@ def _durable(fact):
 def _can_merge(source, target):
     return (
         not _protected(target) and _durable(source) and _durable(target)
-        and source.category == target.category
+        and source.subject == target.subject and source.category == target.category
         and not _dated_fact(source) and not _dated_fact(target)
         and normalize(source.content) == normalize(target.content)
         and (not _has_user_evidence(source) or _has_user_evidence(target))

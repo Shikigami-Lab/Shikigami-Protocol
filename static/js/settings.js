@@ -374,6 +374,7 @@ const SettingsMixin = {
       chatHistoryContextSince: 0,
       chatHistoryContextStart: 0,
       memoryStatus: null,
+      memoryRetrying: false,
       memoryGlobalExpanded: false,
       memoryGlobalForm: {
         enabled: false,
@@ -491,6 +492,7 @@ const SettingsMixin = {
       factSortBy: 'time',    // 'time' | 'category' | 'weight'
       factSearch: '',
       factFilterStatus: 'active',
+      factFilterCategory: '',
       factFilterEmotional: 'all',  // 'all' | 'with_note' 有情感注记
       vectorSortBy: 'time',  // 'time' (only option for now)
       factsDisplayLimit: 30,
@@ -645,8 +647,17 @@ const SettingsMixin = {
         .replace('{max}', String(max));
     },
 
+    memoryCategories() {
+      const categories = new Set(['career', 'education', 'health', 'finance', 'project', 'family', 'hobby', 'location', 'ai_insight']);
+      for (const f of this.memoryFacts) if (f.category) categories.add(f.category);
+      return [...categories].sort();
+    },
+    extraMemoryCategories() {
+      return this.memoryCategories.filter(k => !['habit','preference','taboo','relationship','milestone','other'].includes(k));
+    },
     sortedMemoryFacts() {
       let facts = this.memoryFacts.filter(fact => {
+        if (this.factFilterCategory && (fact.category || 'other') !== this.factFilterCategory) return false;
         if (this.factFilterStatus === 'review') return !!fact.review_note;
         const recallable = fact.recallable ?? !(fact.archived || this.memoryFactExpired(fact));
         if (this.factFilterStatus === 'archived') return !recallable;
@@ -4741,6 +4752,7 @@ const SettingsMixin = {
       this.memoryBulkCurationPending = this.memoryBulkCurationError = false;
       this.memoryBulkCurationRestartRequired = false;
       this.factFilterStatus = 'active';
+      this.factFilterCategory = '';
       this.memoryChangelog = [];
       this.memoryChangelogLoading = this.memoryRollbackLoading = false;
       this.memChangelogExpanded = '';
@@ -4776,6 +4788,21 @@ const SettingsMixin = {
         ]);
       } finally {
         if (current()) this.memoryPanelLoading = false;
+      }
+    },
+
+    async retryMemoryExtraction(key) {
+      const pid = this.memoryProfileId;
+      if (!pid || pid !== this.memoryContentProfileId || this.memoryRetrying) return;
+      this.memoryRetrying = true;
+      try {
+        const res = await fetch(getBaseUrl() + API_PATHS.retryMemoryExtraction(pid, key), { method: 'POST' });
+        if (!res.ok) throw new Error('retry failed');
+      } catch (_) {
+        if (pid === this.memoryProfileId) this.showToast(this.t('memExtractionBlocked'), 'error');
+      } finally {
+        this.memoryRetrying = false;
+        if (pid === this.memoryProfileId) await Promise.all([this.loadMemoryStatus(pid), this.loadMemoryFacts(pid)]);
       }
     },
 
@@ -4974,6 +5001,7 @@ const SettingsMixin = {
     },
 
     memoryFactExpired(fact) {
+      if (fact?.kind === 'event' && fact.event_date) return false;
       return fact.expires_at != null && fact.expires_at * 1000 <= Date.now();
     },
 
@@ -4992,6 +5020,7 @@ const SettingsMixin = {
       this.factFilterStatus = fact.archived || this.memoryFactExpired(fact) ? 'archived' : 'experiences';
       this.factSearch = '';
       this.factFilterEmotional = 'all';
+      this.factFilterCategory = '';
       const index = this.sortedMemoryFacts.indexOf(fact);
       this.factsDisplayLimit = Math.max(this.factsDisplayLimit, index + 1);
       this.memoryActiveSubTab = 'facts';

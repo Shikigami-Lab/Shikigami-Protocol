@@ -142,6 +142,7 @@
 !src/core/session_manager.py
 !src/core/topics/__init__.py
 !src/core/topics/base.py
+!src/core/topics/speech.py
 !src/core/topics/registry.py
 !src/core/topics/sources/__init__.py
 !src/core/topics/sources/ai_self.py
@@ -174,6 +175,7 @@
 !src/memory/day_store.py
 !src/memory/embedding.py
 !src/memory/extraction_batches.py
+!src/memory/extraction_review.py
 !src/memory/fact_operations.py
 !src/memory/long_term_store.py
 !src/memory/memory_changelog.py
@@ -243,6 +245,8 @@
 !src/tools/todo/api.py
 !src/tools/todo/commands.py
 !src/tools/todo/reminders.py
+!src/tools/todo/chat_progress.py
+!src/tools/todo/review_reply.py
 !src/tools/todo/segment.py
 !src/tools/todo/store.py
 !src/tools/weather/__init__.py

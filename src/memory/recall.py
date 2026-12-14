@@ -19,6 +19,7 @@ def semantic_version(fact: LongTermFact) -> str:
         "content": fact.content,
         "category": fact.category,
         "kind": fact.kind,
+        **({"subject": fact.subject} if fact.subject != "user" else {}),
         "event_date": fact.event_date,
         "expires_at": fact.expires_at,
         **({"occurred_from": fact.occurred_from, "occurred_to": fact.occurred_to} if fact.kind == "experience" else {}),

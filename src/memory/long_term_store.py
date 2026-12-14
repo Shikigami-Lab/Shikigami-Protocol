@@ -16,7 +16,6 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date
 from typing import List, Optional
-from src.utils.memory_time import has_floating_date
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +46,11 @@ def _disk_stamp(stat):
     return stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
-_VALID_CATEGORIES = frozenset({
-    "habit", "preference", "taboo", "relationship",
-    "location", "milestone", "ai_insight", "other",
-})
+def valid_category(value):
+    return (isinstance(value, str) and 1 <= len(value) <= 48
+            and all(c.isalnum() or c in "_- " for c in value) and bool(value.strip()))
+
+
 _VALID_SOURCES = frozenset({"manual", "auto", "reflection"})
 EXPERIENCE_CONTENT_LIMIT = 1200
 _REVIEW_ARCHIVE_REASONS = ("cold_memory", "low_value", "unsupported")
@@ -103,6 +103,19 @@ class LongTermFact:
     occurred_from: Optional[str] = None
     occurred_to: Optional[str] = None
     retention_reason: str = ""
+    subject: str = "user"
+    date_basis: str = "unknown"
+    event_status: str = ""
+    related_ids: List[str] = field(default_factory=list)
+    recorded_at: Optional[float] = None
+
+    def status_on(self, today=None):
+        if self.kind != "event":
+            return ""
+        status = self.event_status or "planned"
+        if status in ("planned", "postponed") and self.event_date and self.event_date < (today or date.today()).isoformat():
+            return "unconfirmed"
+        return status
 
     @property
     def record_version(self) -> int:
@@ -114,9 +127,21 @@ class LongTermFact:
 
     def is_active(self, now: Optional[float] = None) -> bool:
         return not self.archived and (
-            self.kind == "experience" or self.expires_at is None
+            self.kind == "experience" or (self.kind == "event" and bool(self.event_date))
+            or self.expires_at is None
             or self.expires_at > (time.time() if now is None else now)
         )
+
+    def contextual_content(self):
+        markers = []
+        if self.subject != "user":
+            markers.append("角色自身" if self.subject == "self" else "双方共同")
+        if self.kind == "event":
+            markers.append({"planned": "计划", "completed": "已发生", "cancelled": "已取消",
+                            "postponed": "已延期", "unconfirmed": "结果未确认"}.get(self.status_on(), "结果未确认"))
+        if self.date_basis == "inferred":
+            markers.append("时间为推断")
+        return ("【" + "，".join(markers) + "】" if markers else "") + self.content
 
     def score(self) -> float:
         """排序得分：weight * 0.7 + recency * 0.3"""
@@ -133,6 +158,10 @@ class LongTermFact:
             for name in ("occurred_from", "occurred_to", "retention_reason"):
                 if not data[name]:
                     data.pop(name)
+        for key, default in (("subject", "user"), ("date_basis", "unknown"), ("related_ids", []),
+                             ("recorded_at", None), ("event_status", "")):
+            if data[key] == default:
+                data.pop(key)
         return data
 
     @classmethod
@@ -165,6 +194,9 @@ class LongTermFact:
             occurred_from=d.get("occurred_from"),
             occurred_to=d.get("occurred_to"),
             retention_reason=d.get("retention_reason") or "",
+            subject=d.get("subject") or "user", date_basis=d.get("date_basis") or "unknown",
+            related_ids=list(d.get("related_ids") or []), event_status=d.get("event_status") or "",
+            recorded_at=d.get("recorded_at"),
         )
 
 
@@ -221,10 +253,9 @@ def can_cold_archive_experience(fact: LongTermFact) -> bool:
     """Check stored provenance for recallable cold archives."""
     return (
         fact.kind == "experience" and not fact.event_date and fact.expires_at is None
-        and not has_floating_date(fact.content)
         and _valid_experience_range(fact.occurred_from, fact.occurred_to)
         and all(_valid_cold_reference(ref) for ref in fact.evidence)
-        and any(ref["speaker_role"] == "user" for ref in fact.evidence)
+        and any(ref["speaker_role"] == ("assistant" if fact.subject == "self" else "user") for ref in fact.evidence)
     )
 
 
@@ -233,7 +264,14 @@ def _restore_fields(version, fact):
         return None
     old_kind = version.get("kind", "")
     # The first correction could classify an untyped legacy record as stable.
-    if old_kind != fact.kind and (old_kind, fact.kind) != ("", "stable"):
+    if old_kind not in ("", "stable", "event", "experience", "address", "temporary"):
+        return None
+    if old_kind != fact.kind:
+        if not old_kind and fact.kind == "stable":
+            old_kind = "stable"
+        elif not old_kind or version.get("id") != fact.id or "record_version" not in version:
+            return None
+    if version.get("subject", "user") != fact.subject:
         return None
     content = version.get("content")
     category = version.get("category", "other")
@@ -246,7 +284,7 @@ def _restore_fields(version, fact):
     start, end = version.get("occurred_from"), version.get("occurred_to")
     if (
         not isinstance(content, str) or not content.strip()
-        or not isinstance(category, str) or category not in _VALID_CATEGORIES
+        or not valid_category(category)
         or not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags)
         or not isinstance(evidence, list) or not all(_has_source_reference(ref) for ref in evidence)
         or not isinstance(note, str) or not isinstance(reason, str)
@@ -257,17 +295,18 @@ def _restore_fields(version, fact):
         or not _valid_experience_range(start, end)
     ):
         return None
-    if fact.kind == "experience" and (
+    if old_kind == "experience" and (
         len(content) > EXPERIENCE_CONTENT_LIMIT or event_date is not None or expires_at is not None
     ):
         return None
-    if (fact.kind == "event" and (event_date is None or expires_at is None)
-            or fact.kind == "temporary" and expires_at is None):
+    if old_kind == "temporary" and expires_at is None:
         return None
     return {
-        "content": content, "category": category, "tags": deepcopy(tags), "evidence": deepcopy(evidence),
+        "content": content, "kind": old_kind, "category": category, "tags": deepcopy(tags), "evidence": deepcopy(evidence),
         "emotional_note": note, "retention_reason": reason, "event_date": event_date,
         "expires_at": expires_at, "occurred_from": start, "occurred_to": end,
+        "date_basis": version.get("date_basis", "unknown"), "related_ids": list(version.get("related_ids") or []),
+        "event_status": version.get("event_status", ""),
     }
 
 
@@ -296,9 +335,6 @@ class LongTermStore:
         content = content.strip()
         if not content:
             return None
-        if source != 'manual' and has_floating_date(content):
-            logger.warning('[LongTermStore] Auto fact has an unresolved relative date; keeping existing memories')
-            return None
         if self._is_duplicate(content):
             logger.debug("[LongTermStore] 跳过重复事实: %.40s", content)
             return None
@@ -308,7 +344,7 @@ class LongTermStore:
             weight=round(float(weight), 2),
             source=source if source in _VALID_SOURCES else "auto",
             is_manual=(source == "manual"),
-            category=category if category in _VALID_CATEGORIES else "other",
+            category=category if valid_category(category) else "other",
             tags=tags or [],
             emotional_note=emotional_note[:15] if emotional_note else "",  # cap to prevent runaway output
         )
@@ -339,7 +375,7 @@ class LongTermStore:
             if k == "content" and v:
                 fact.content = str(v).strip()
                 semantic_changed = True
-            elif k == "category" and v in _VALID_CATEGORIES:
+            elif k == "category" and valid_category(v):
                 fact.category = v
                 semantic_changed = True
             elif k == "weight":
@@ -526,6 +562,7 @@ class LongTermStore:
     def clear_all(self) -> int:
         """清空所有事实，返回删除数量。"""
         revision, cursors, facts, state = self.curation_snapshot()
+        state.pop("extraction", None)
         state["legacy_vectors_cleared"] = True
         state["index_cleanup_pending"] = uuid.uuid4().hex
         if not self.apply_curation(revision, [], cursors, state):

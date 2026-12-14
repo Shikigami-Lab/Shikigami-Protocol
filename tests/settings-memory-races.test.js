@@ -1598,3 +1598,15 @@ test('vector sync reports incomplete coverage and refreshes the index view', asy
   assert.equal(model.syncFactsResult.ok, false);
   assert.deepEqual(calls, ['memoryVectorsSyncFacts/a', 'memoryVectors/a', 'memoryStatus/a']);
 });
+
+test('fact panel isolates category selection and handles new subjects and past events', () => {
+  const { model } = harness();
+  model.memoryFacts = [
+    { id:'a', kind:'stable', category:'academic_research', subject:'self', content:'Lab', updated_at:1 },
+    { id:'b', kind:'event', category:'career', content:'Interview', event_date:'2024-03-01', expires_at:1 },
+  ];
+  assert.ok(model.extraMemoryCategories.includes('academic_research'));
+  assert.equal(model.memoryFactExpired(model.memoryFacts[1]), false);
+  model.factFilterCategory = 'academic_research';
+  assert.deepEqual(Array.from(model.sortedMemoryFacts, f => f.id), ['a']);
+});

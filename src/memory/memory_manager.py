@@ -27,7 +27,8 @@ from src.utils.memory_time import write_time_context
 from src.memory.long_term_store import LongTermFact, LongTermStore
 from src.memory.day_store import DaySummaryStore
 from src.memory.rolling_store import RollingSummaryStore
-from src.memory.extraction_batches import is_memory_turn as _is_memory_turn, plan_batch
+from src.memory.extraction_review import InvalidExtraction, parse_operations, plan_pending, reconcile, record_failure
+from src.memory.extraction_batches import is_memory_turn as _is_memory_turn
 from src.memory.merged_history import memory_group_sources_allowed
 from src.memory.vector_store import VectorMemoryStore
 from src.memory.bm25_retriever import BM25Retriever
@@ -39,7 +40,7 @@ from src.utils.debug_logger import (
     log_summary_generate,
 )
 from src.memory.fact_operations import (
-    EXTRACTION_CANDIDATE_LIMIT, FORMAT, apply_operations, choose_candidates, extraction_candidate_query, rank_related,
+    EXTRACTION_CANDIDATE_LIMIT, FORMAT, choose_candidates, extraction_candidate_query, rank_related,
 )
 from src.memory.recall import RecallCandidates, experience_links_by_day, search_vectors
 from src.utils.paths import get_project_root
@@ -247,7 +248,7 @@ class MemoryManager:
         for f in [*related_cold, *filtered[:max_count - len(related_cold)]]:
             dt = datetime.fromtimestamp(f.updated_at).strftime("%Y-%m-%d")
             result.append({
-                "content": f.content,
+                "content": f.contextual_content(),
                 "weight": round(f.weight, 2),
                 "date": dt,
             })
@@ -351,7 +352,7 @@ class MemoryManager:
         index = self.fact_index
         vectors = index.get_all(strict=strict) if index else []
         pool = RecallCandidates(self.facts)
-        expired = sum(not f.archived and f.expires_at is not None and f.expires_at <= pool.now
+        expired = sum(not f.archived and not f.is_active(pool.now)
                       for f in pool.facts)
         # Prefer the stable ID to an older duplicate of the same fact.
         vectors.sort(key=lambda row: row["id"] != (row.get("metadata") or {}).get("fact_id"))
@@ -423,7 +424,7 @@ class MemoryManager:
             if not unseen and not due:
                 return
 
-            revision, cursors, facts, offsets = self.facts.extraction_progress_snapshot()
+            revision, cursors, facts, state, offsets = self.facts.curation_progress_snapshot()
             if trigger not in cursors:
                 tail = sources[trigger].memory_tail_id()
                 cursors[trigger] = min(tail, first_message[1] - 1) if first_message else tail
@@ -440,37 +441,77 @@ class MemoryManager:
                         fresh = store.memory_messages_after(cursors[source], 2)
                     streams[source] = [dict(row, source=source) for row in fresh]
 
-            rows, originals, next_cursors, next_offsets = plan_batch(streams, cursors, offsets)
-            if not any(row["role"] == "user" for row in rows):
+            rows, originals, next_cursors, next_offsets = plan_pending(streams, cursors, offsets, state, profile)
+            if not rows:
                 if unseen or next_cursors != cursors or next_offsets != offsets:
                     self.facts.apply_extraction_progress(revision, facts, next_cursors, next_offsets)
                 return
 
             if not memory_group_sources_allowed(app, self._profile_id, originals):
                 return
-            references = {row["reference"]: row for row in rows}
-            candidates = await self.choose_extraction_candidates(facts, rows)
             try:
+                candidates = await self.choose_extraction_candidates(facts, rows)
                 operations = await self._extract_facts_llm(rows, profile, app, candidates=candidates)
-            except Exception:
-                logger.warning("[MemoryManager] Extraction failed; pending messages kept (profile=%s)", self._profile_id)
+            except Exception as error:
+                if (memory_group_sources_allowed(app, self._profile_id, originals)
+                        and all(sources[r["source"]].has_memory_evidence(r) for r in originals)):
+                    quarantine = record_failure(state, rows, error)
+                    self.facts.apply_curation_progress(revision, facts, next_cursors if quarantine else cursors,
+                                                       next_offsets if quarantine else offsets, state)
+                logger.warning("[MemoryManager] Extraction failed (%s)", type(error).__name__)
                 return
 
             if not memory_group_sources_allowed(app, self._profile_id, originals):
                 return
             if not all(sources[row["source"]].has_memory_evidence(row) for row in originals):
                 return
-            try:
-                changed = apply_operations(facts, operations, references, candidates,
-                                           float(self._cfg.get("extraction_weight_threshold", 0.5)))
-            except ValueError:
-                logger.warning("[MemoryManager] Invalid extraction evidence; pending messages kept")
-                return
-            if not self.facts.apply_extraction_progress(revision, facts, next_cursors, next_offsets):
+            changed = reconcile(facts, operations, rows, candidates,
+                                float(self._cfg.get("extraction_weight_threshold", 0.5)), state)
+            if not self.facts.apply_curation_progress(revision, facts, next_cursors, next_offsets, state):
                 return
             if self.vectors and self.vectors.is_available():
                 for fact_id in changed:
                     await self.reembed_fact(fact_id, emotion_context=emotion_context)
+
+    async def retry_deferred(self, session, profile, app, key):
+        """Re-evaluate one pending source range without rewinding any committed cursor."""
+        from src.memory.extraction_review import recover_sources
+        from src.memory.merged_history import memory_extraction_sources
+        if (session.profile_id != self._profile_id or not self._cfg.get("enabled")
+                or self._cfg.get("extraction_llm_preset") == "__none__"):
+            return False
+        async with self._extraction_lock:
+            revision, cursors, facts, state, offsets = self.facts.curation_progress_snapshot()
+            pending = state.get("extraction", {}).get("pending", {})
+            proposal = pending.get(key)
+            if not proposal:
+                return False
+
+            def sources():
+                return recover_sources(proposal, memory_extraction_sources(session, app, profile), profile)
+
+            rows = sources()
+            if not rows or not memory_group_sources_allowed(app, self._profile_id, rows):
+                return False
+            candidates = await self.choose_extraction_candidates(facts, rows)
+            try:
+                operations = await self._extract_facts_llm(rows, profile, app, candidates=candidates)
+            except Exception as error:
+                proposal.update(attempts=proposal["attempts"] + 1, reason=type(error).__name__, at=time.time())
+                self.facts.apply_curation_progress(revision, facts, cursors, offsets, state)
+                return False
+            if rows != sources() or not memory_group_sources_allowed(app, self._profile_id, rows):
+                return False
+            del pending[key]
+            changed = reconcile(facts, operations, rows, candidates,
+                                float(self._cfg.get("extraction_weight_threshold", 0.5)), state)
+            if key in pending:
+                pending[key]["attempts"] = proposal["attempts"] + 1
+            if not self.facts.apply_curation_progress(revision, facts, cursors, offsets, state):
+                return False
+            for fact_id in changed:
+                await self.reembed_fact(fact_id)
+            return True
 
     def _memory_system_prompt(self, task: str, profile: Dict, app, protocol: str = "") -> str:
         config = getattr(getattr(app, "state", None), "config", None)
@@ -1066,7 +1107,8 @@ class MemoryManager:
 
         threshold = float(self._cfg.get("extraction_weight_threshold", 0.5))
         previous = [{"fact_id": f.id, "kind": f.kind or ("event" if f.event_date else "stable"), "category": f.category,
-                     "content": f.content, "event_date": f.event_date,
+                     "content": f.content, "event_date": f.event_date, "subject": f.subject,
+                     "event_status": f.status_on(), "date_basis": f.date_basis, "related_ids": f.related_ids,
                      "occurred_from": f.occurred_from, "occurred_to": f.occurred_to,
                      "record_version": f.record_version,
                      "archived": f.archived, "protected": f.is_manual or f.pinned or f.curation_protected}
@@ -1081,7 +1123,7 @@ class MemoryManager:
             write_time_context(source_turns, locale),
             f"[{headings[1]}]\n{json.dumps(previous, ensure_ascii=False)}",
         ))
-        protocol = FORMAT + f"\nWeight must be greater than {threshold}."
+        protocol = FORMAT + f"\nMinimum weight {threshold}. Use the JSON operation format above."
         system = self._memory_system_prompt("extraction_prompt", profile, app, protocol)
 
         return [{"role": "system", "content": system}, {"role": "user", "content": context}]
@@ -1104,21 +1146,17 @@ class MemoryManager:
         started = time.time()
         raw = ""
         async for token in get_provider(preset).stream_chat(messages):
-            if token.startswith("[LLM Error:") or len(raw) + len(token) > 32_000:
-                raise ValueError("Invalid extraction model response")
+            if token.startswith("[LLM Error:"):
+                raise RuntimeError("Memory provider failed")
+            if len(raw) + len(token) > 32_000:
+                raise InvalidExtraction("Response exceeds 32000 characters")
             raw += token
         raw = raw.strip()
         log_secondary_llm_response(role="memory_extract", response=raw, model=model,
                                    session_id=self._profile_id, duration_ms=int((time.time() - started) * 1000))
-        if raw.startswith("```"):
-            lines = raw.splitlines()
-            raw = "\n".join(lines[1:-1] if lines[-1].strip() == "```" else lines[1:])
-        parsed = json.loads(raw)
-        if not isinstance(parsed, list) or len(parsed) > 24 or any(
-            not isinstance(op, dict) or op.get("op") not in ("add", "confirm", "update", "skip") for op in parsed
-        ):
-            raise ValueError("Expected a bounded array of fact operations")
-        return parsed
+        if not raw:
+            raise RuntimeError("Empty provider response")
+        return parse_operations(raw)
 
     def _increment_extraction_counter(self, source: str) -> int:
         data = {}

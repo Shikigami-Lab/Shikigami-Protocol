@@ -358,7 +358,7 @@ def _memory_search_results(manager, session, pool, query, limit, vectors):
     store = getattr(session, "_store", None)
     rows = []
     for fact in facts:
-        content = fact.content
+        content = fact.contextual_content()
         message_ids = []
         for ref in fact.evidence if store else ():
             if not isinstance(ref, dict) or ref.get("source") != "single":

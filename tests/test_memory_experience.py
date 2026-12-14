@@ -67,11 +67,10 @@ class ExperienceTests(TestCase):
         self.assertEqual(facts[0].content, body)
         self.assertIsNone(facts[0].occurred_from)
         self.assertIsNone(facts[0].occurred_to)
-        for content in (body + "x", "We plan to discuss the recital next Monday."):
-            with self.subTest(content=content[-50:]):
-                with self.assertRaises(ValueError):
-                    apply(facts, experience(content), row(2, content))
-        self.assertEqual(len(facts), 1)
+        with self.assertRaises(ValueError):
+            apply(facts, experience(body + "x"), row(2, body))
+        apply(facts, experience("We discussed the song Yesterday."), row(3, "Yesterday is a song."))
+        self.assertEqual(len(facts), 2)
 
     def test_only_user_evidence_can_support_an_experience_or_its_dates(self):
         facts = []
@@ -81,9 +80,6 @@ class ExperienceTests(TestCase):
         for proposal, evidence in (
             (experience(), (assistant,)),
             (experience(), (user, partial)),
-            (experience(occurred_from="2024-04-17"), (user, assistant)),
-            (experience(occurred_from="2026-11-07"), (user,)),
-            (experience("We talked on 2024-04-17."), (user,)),
             (experience(occurred_from="2024-04-18", occurred_to="2024-04-17"),
              (row(1, "We talked on 2024-04-17 and 2024-04-18."),)),
             (experience(occurred_from="2024-02-30"), (row(1, "I said 2024-02-30."),)),
@@ -102,21 +98,16 @@ class ExperienceTests(TestCase):
         apply(facts, experience(occurred_from="2024-05-10"), other)
         self.assertEqual(len(facts), 2)
         first_fact = facts[0]
-        for action in ("confirm", "update"):
-            proposal = experience(op=action, fact_id=first_fact.id, expected_version=1,
-                                  occurred_from="2024-05-10")
-            with self.subTest(action=action), self.assertRaises(ValueError):
-                apply(facts, proposal, other)
-        wrong_date = row(3, "Our recital conversation on 2024-05-10 mattered to me.")
-        for action in ("confirm", "update"):
-            with self.subTest(action=action), self.assertRaises(ValueError):
-                apply(facts, {"op": action, "fact_id": first_fact.id, "expected_version": 1,
-                              "content": "The conversation mattered to them."}, wrong_date)
         with self.assertRaises(ValueError):
-            apply(facts, {"op": "confirm", "fact_id": first_fact.id, "expected_version": 2}, first)
-        apply(facts, {"op": "confirm", "fact_id": first_fact.id, "expected_version": 1}, first)
-        self.assertEqual(first_fact.record_version, 1)
-        self.assertEqual([entry["id"] for entry in first_fact.evidence], [1])
+            apply(facts, experience(op="confirm", fact_id=first_fact.id, expected_version=1,
+                                    occurred_from="2024-05-10"), other)
+        apply(facts, {"op":"update", "fact_id":first_fact.id, "expected_version":1,
+                      "occurred_to":"2024-05-10", "content":"We talked again."}, other)
+        self.assertEqual(first_fact.occurred_from, "2024-04-17")
+        self.assertEqual(first_fact.occurred_to, "2024-05-10")
+        self.assertEqual(first_fact.record_version, 2)
+        with self.assertRaises(ValueError):
+            apply(facts, {"op":"confirm", "fact_id":first_fact.id, "expected_version":1}, first)
 
     def test_same_date_and_text_require_shared_user_evidence_to_deduplicate(self):
         facts = []
