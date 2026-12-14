@@ -9,32 +9,21 @@ import uuid
 
 from src.memory.long_term_store import EXPERIENCE_CONTENT_LIMIT, LongTermFact, valid_category
 
-FORMAT = """Return a JSON array of memory operations. An empty array means nothing worth remembering.
-Use add for a genuinely new durable fact, confirm for an already known fact, update for an
-explicit correction of the same fact or continuation of the same experience, and skip for
-small talk, speculation or one-off details.
-You decide meaning, importance, continuity, attribution and timing. A single speaker can
-describe a shared interaction. Preserve who actually took part. Do not infer the user's
-beliefs or actions from character speculation, roleplay, quotations or plans. Cite the
-user's own statements for claims about the user. You may cite other messages for context.
-Use subject=user, self (the character), or shared (both). This is who the memory concerns,
-independent of who spoke. Use kind=stable (default), address, event, temporary or experience.
-Multiple address forms can coexist. Include who uses each form, for whom and when.
-Update an existing record if its meaning, status, kind or subject changes. Confirm only
-unchanged information. Never use a subject value in the kind field.
-For events use event_date (YYYY-MM-DD), event_status planned/completed/cancelled/postponed/unconfirmed.
-Time passing alone does not establish completion. Only temporary facts need expires_on (inclusive).
-For experiences use occurred_from and/or occurred_to and optional retention_reason.
-Resolve relative dates against the cited message times. Use date_basis explicit/relative/inferred/unknown.
-Omit uncertain dates. Do not turn a plan into a past event or a one-off action into a habit.
-Link distinct episodes with related_ids from the candidates, or update a continuing episode.
-Copy fact_id in full and record_version as expected_version for confirm/update. A new date
-can reschedule a known event without repeating its old date. Use one operation per target.
-For add/update give content, category (a concise label), weight (0-2), optional keywords and
-emotional_note. Evidence must contain exact reference strings including any slice suffix.
-Example: [{"op":"add","kind":"stable","category":"preference","content":"用户喝茶不加糖",
-"weight":1.2,"evidence":["single:42"]}]. Follow this operation format even if earlier instructions describe an older format.
-"""
+FORMAT = """Return a JSON array of memory operations, or [] for none. No other text.
+op: add (new record), update (edit), confirm (attach evidence only), or skip.
+Each write needs evidence: an array of exact references from the supplied lines, including slice suffixes.
+For update/confirm copy the full fact_id and the candidate's record_version as expected_version.
+Use at most one operation per target. confirm cannot change fields.
+add/update fields: content, category (short label), weight (0–2), optional keywords (strings),
+emotional_note, related_ids (other supplied fact IDs), retention_reason.
+subject: user, self (character), or shared. kind: stable, address, experience, event, or temporary.
+Dates: YYYY-MM-DD. event: event_date, event_status (planned/completed/cancelled/postponed/unconfirmed).
+event/experience: optional occurred_from, occurred_to. temporary: expires_on (inclusive).
+date_basis: explicit/relative/inferred/unknown. Omit missing dates.
+If a pending review is provided, return at most one separate operation with its retry_id and
+at least one exact reference from its sources. Omit retry_id on ordinary operations.
+Example: [{"op":"add","kind":"stable","subject":"user","category":"preference","content":"用户喝茶不加糖",
+"weight":1.2,"evidence":["single:42"]}]."""
 
 _KINDS = {"stable", "address", "event", "temporary", "experience"}
 _CJK = re.compile(r"[\u3400-\u9fff]+")
@@ -88,7 +77,7 @@ def choose_candidates(facts, rows, *, vector_rows=(), vector_matches=None, max_d
     query = extraction_candidate_query(rows)
     eligible = {
         fact.id: fact for fact in sorted(facts, key=lambda fact: fact.id)
-        if _writable_target(fact, now)
+        if writable_target(fact, now)
     }
     addresses = [f for f in eligible.values() if f.kind == "address"]
     lexical = rank_related(eligible.values(), query, limit)
@@ -237,7 +226,7 @@ def _protected(fact):
     return fact.is_manual or fact.source == "manual" or fact.pinned or fact.curation_protected
 
 
-def _writable_target(fact, now):
+def writable_target(fact, now):
     return (not _protected(fact) and (fact.kind == "event" or fact.expires_at is None or fact.expires_at > now)
             and (fact.is_active(now) or _is_cold_experience(fact)))
 
@@ -246,7 +235,7 @@ def include_retry_targets(facts, candidates, operations):
     ids = {op["fact_id"] for op in operations if isinstance(op, dict)
            and op.get("op") in ("update", "confirm") and isinstance(op.get("fact_id"), str)}
     now = clock.time()
-    targets = [fact for fact in facts if fact.id in ids and _writable_target(fact, now)]
+    targets = [fact for fact in facts if fact.id in ids and writable_target(fact, now)]
     return list({fact.id: fact for fact in [*targets, *candidates]}.values())[:EXTRACTION_CANDIDATE_LIMIT]
 
 
@@ -288,7 +277,7 @@ def _validate_operation(op, allowed, by_id, rows):
         raise ValueError("unknown memory type")
     if op["op"] in ("confirm", "update"):
         target = by_id.get(op.get("fact_id"))
-        if target is None or target.id not in allowed or not _writable_target(target, clock.time()):
+        if target is None or target.id not in allowed or not writable_target(target, clock.time()):
             raise ValueError("unknown or protected target")
         version = op.get("expected_version", allowed[target.id])
         if type(version) is not int or version != allowed[target.id] or target.record_version != version:
@@ -466,7 +455,7 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
     if duplicate:
         if target or (kind == "event" and (duplicate.event_status or "planned") != status):
             raise ValueError("target conflicts with existing memory")
-        if _writable_target(duplicate, clock.time()) and not duplicate.archived:
+        if writable_target(duplicate, clock.time()) and not duplicate.archived:
             _merge_evidence(duplicate, evidence)
         return "duplicate", duplicate
     if target is None:

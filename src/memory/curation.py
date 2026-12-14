@@ -53,6 +53,7 @@ class DailyDialogue:
     next_offsets: dict[str, dict]
     is_current: Callable[[], bool]
     threshold: float
+    review: object = None
 
 
 @dataclass
@@ -878,7 +879,8 @@ class MemoryCuration:
 
     @staticmethod
     def _apply_daily_dialogue(dialogue, operations, facts, items, versions, state):
-        changed = reconcile(facts, operations, dialogue.rows, dialogue.candidates, dialogue.threshold, state)
+        changed = reconcile(facts, operations, dialogue.rows, dialogue.candidates, dialogue.threshold, state,
+                            review=dialogue.review)
         touched = {fact.id for fact in facts if fact.id in versions and _version(fact) != versions[fact.id]}
         targets = {item["fact_id"] for item in items if item["action"] != "keep"}
         targets.update(item["target_id"] for item in items if item["target_id"] is not None)

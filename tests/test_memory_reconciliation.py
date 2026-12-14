@@ -169,3 +169,130 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
         text = self.recall("读书会")
         self.assertEqual(text.count("读书会第"),3)
         self.assertIn("一直置顶",text)
+
+    async def test_carry_previous_changes_across_restart_even_without_matching_words(self):
+        self.chat.append("user","I plan to practice scales every morning.")
+        first, = await self.run_once([dict(op="add",content="Daily piano practice",category="music",
+                                           evidence=["single:1"])])
+        for n in range(22):
+            self.manager.facts.add("second attempt number " + str(n), source="auto")
+        self.manager = MemoryManager("fixture", self.root, profile_memory_cfg={
+            "enabled":True, "extraction_frequency":1, "vector_enabled":False})
+        self.model = self.enterContext(patch.object(self.manager, "_extract_facts_llm", new_callable=AsyncMock))
+        self.chat.append("user","Second attempt.")
+        items = await self.run_once([dict(op="update",fact_id=first.id,expected_version=1,
+                                     content="Daily piano practice, second session", evidence=["single:2"])])
+        candidates = self.model.call_args.kwargs["candidates"]
+        self.assertEqual(len({f.id for f in candidates}), 16)
+        self.assertIn(first.id, [f.id for f in candidates])
+        self.assertEqual(len(items), 23)
+        self.assertEqual(items[0].record_version, 2)
+        self.manager.facts.update(first.id, pinned=True)
+        self.chat.append("user","Again.")
+        await self.run_once([])
+        self.assertNotIn(first.id,[x.id for x in self.model.call_args.kwargs["candidates"]])
+
+    async def test_automatic_review_runs_inside_next_request_and_survives_ordinary_commit(self):
+        self.chat.append("user","The rehearsal is at Hall A.")
+        first, = await self.run_once([dict(op="add",content="Hall A rehearsal",evidence=["single:1"])])
+        self.chat.append("user","Rehearsal moved to Hall B.")
+        change = dict(op="update",fact_id=first.id,content="Hall B rehearsal",expected_version=1)
+        await self.run_once([change])
+        key, = self.audit()["pending"]
+        self.chat.append("user","Coffee without sugar.")
+        await self.run_once([dict(change,evidence=["single:2"],retry_id="R1"),
+                             dict(op="add",content="Unsweetened coffee",evidence=["single:3"])])
+        kw = self.model.call_args.kwargs
+        self.assertIn(first.id,[f.id for f in kw["candidates"]])
+        self.assertEqual(kw["review"].key,key)
+        self.assertEqual(self.model.await_count,3)
+        self.assertFalse(self.audit()["pending"])
+        self.assertEqual(self.store.get_by_id(first.id).content,"Hall B rehearsal")
+        self.assertEqual(self.store.source_cursors()["single"],3)
+        self.assertEqual(self.store.count(),2)
+
+    async def test_ignored_review_is_not_repeated_and_never_consumes_new_evidence(self):
+        self.chat.append("user","My old plan.")
+        await self.run_once([dict(op="add",content="My plan")])
+        key, = self.audit()["pending"]
+        self.chat.append("user","A different subject.")
+        await self.run_once([dict(op="add",content="Unrelated",evidence=["single:2"],retry_id="R1")])
+        self.assertEqual(self.model.call_args.kwargs["review"].key,key)
+        self.assertEqual(self.store.count(),0)
+        self.assertIn(key,self.audit()["pending"])
+        self.chat.append("user","Some more news.")
+        await self.run_once([])
+        self.assertIsNone(self.model.call_args.kwargs.get("review"))
+        self.assertEqual(self.audit()["pending"][key]["attempts"],2)
+        self.assertEqual(self.store.source_cursors()["single"],3)
+
+    async def test_deleted_retry_source_is_never_injected_or_applied(self):
+        message = self.chat.append("user", "Private former address")
+        await self.run_once([dict(op="add", content="missing reference")])
+        self.chat.delete_by_id(message)
+        self.chat.append("user", "Unrelated news")
+        await self.run_once([])
+        self.assertIsNone(self.model.call_args.kwargs.get("review"))
+        self.assertEqual(self.store.count(), 0)
+        self.assertEqual(len(self.audit()["pending"]), 1)
+
+    async def test_changed_review_source_does_not_block_independent_work(self):
+        mid = self.chat.append("user", "A previously expressed preference")
+        await self.run_once([dict(op="add", content="proposed")])
+        self.chat.append("user", "Another preference")
+        async def decide(*args, review, **kw):
+            self.chat.delete_by_id(mid)
+            return [dict(op="add", evidence=["single:1"], content="deleted proposal", retry_id=review.token),
+                    dict(op="add", evidence=["single:2"], content="Independent preference")]
+        self.model.side_effect = decide
+        item, = await self.run_once([])
+        self.assertEqual(item.content, "Independent preference")
+        self.assertEqual(len(self.audit()["pending"]), 1)
+
+    async def test_review_cannot_redirect_to_a_different_record(self):
+        self.chat.append("user", "Studio and orchestra")
+        a,b = await self.run_once([dict(op="add", content=text, evidence=["single:1"])
+                                    for text in ("Studio", "Orchestra")])
+        self.chat.append("user", "The studio moved")
+        await self.run_once([dict(op="update", fact_id=a.id, content="new studio")])
+        self.chat.append("user", "Other news")
+        await self.run_once([dict(op="update", fact_id=b.id, content="wrong record",
+                                  evidence=["single:2"], retry_id="R1")])
+        self.assertEqual(self.store.get_by_id(b.id).content,"Orchestra")
+        self.assertEqual(len(self.audit()["pending"]), 1)
+
+    async def test_revoked_group_material_is_not_reoffered(self):
+        group = ConversationStore(self.root + "/other", max_turns=0)
+        self.addCleanup(group.close)
+        membership = {"other"}
+        self.app.state.group_manager = SimpleNamespace(get_group_ids_for_profile=lambda _: membership)
+        group.append("user", "Private group statement")
+        src = {"group:other":group}
+        self.model.return_value = [dict(op="add",content="Missing evidence")]
+        await self.manager.auto_extract(src, {}, self.app, first_message=("group:other",1))
+        membership.clear()
+        self.chat.append("user","Separate topic")
+        self.model.return_value = []
+        await self.manager.auto_extract({**src, "single":self.chat}, {}, self.app, first_message=("single",1))
+        self.assertEqual(self.model.await_count,2)
+        self.assertIsNone(self.model.call_args.kwargs.get("review"))
+
+    async def test_current_version_wins_when_retry_and_new_update_overlap(self):
+        self.chat.append("user","First venue")
+        f, = await self.run_once([dict(op="add",content="First venue",evidence=["single:1"])])
+        self.chat.append("user","Moved to a second venue")
+        await self.run_once([dict(op="update",fact_id=f.id,content="Second venue")])
+        self.chat.append("user","It finally moved to the third venue")
+        fresh = dict(op="update",fact_id=f.id,content="Third venue",evidence=["single:3"])
+        await self.run_once([dict(fresh,content="Second venue",evidence=["single:2"],retry_id="R1"),fresh])
+        self.assertEqual(self.store.get_by_id(f.id).content,"Third venue")
+        self.assertEqual(self.store.get_by_id(f.id).record_version,2)
+        self.assertEqual(len(self.audit()["pending"]),1)
+
+    async def test_unoffered_review_cannot_write_and_null_field_is_ordinary(self):
+        self.chat.append("user","Observation")
+        op = dict(op="add", content="Unmarked", evidence=["single:1"])
+        items = await self.run_once([dict(op, retry_id="other"),dict(op, retry_id=None)])
+        self.assertEqual(len(items),1)
+        self.assertEqual(self.audit()["latest"]["failed"],1)
+        self.assertEqual(len(self.audit()["pending"]),1)

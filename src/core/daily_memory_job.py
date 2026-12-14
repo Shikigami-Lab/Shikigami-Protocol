@@ -351,9 +351,10 @@ async def _run_daily_curation(session, today: Optional[str], app, *, now: Option
         return
     try:
         profile = {}
+        sources = {}
 
         def prepare_dialogue(facts, cursors, offsets):
-            nonlocal profile
+            nonlocal profile, sources
             if not cursors:
                 return None
             from src.config.profile_loader import ProfileLoader
@@ -401,10 +402,14 @@ async def _run_daily_curation(session, today: Optional[str], app, *, now: Option
             return await request_batch_review(batch, preset, review_prompt=review_prompt)
 
         async def decide_dialogue(dialogue, facts):
-            dialogue.candidates = await manager.choose_extraction_candidates(facts, dialogue.rows)
+            from src.memory.extraction_review import extraction_context
+            ranked = await manager.choose_extraction_candidates(facts, dialogue.rows)
+            dialogue.candidates, dialogue.review = extraction_context(
+                facts, ranked, manager.facts.curation_snapshot()[-1], sources, profile, app, session.profile_id)
             if active_manager() is not manager or not dialogue.is_current():
                 raise CurationConflict("Memory extraction changed before the request")
-            messages = manager._extraction_messages(dialogue.rows, profile, app, dialogue.candidates)
+            messages = manager._extraction_messages(dialogue.rows, profile, app, dialogue.candidates,
+                                                  review=dialogue.review)
             return await request_daily_extraction(messages, preset)
 
         # Serialize with ordinary extraction so the same dialogue is not billed twice.

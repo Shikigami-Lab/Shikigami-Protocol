@@ -361,6 +361,24 @@ class DailyMemoryRequestTests(IsolatedAsyncioTestCase):
         self.assertFalse(self.manager.facts.get_by_id("old").archived)
         self.assertEqual(self.manager.facts.source_cursors(), {"single": self.assistant_id})
 
+    async def test_scheduled_extraction_retries_in_one_request_and_advances_only_new_rows(self):
+        self.seed(old=False)
+        self.reply({"operations":[dict(op="add",content="Tea without sugar")]})
+        await self.run_job()
+        self.assertEqual(len(self.manager.facts.curation_snapshot()[-1]["extraction"]["pending"]), 1)
+        fresh = self.store.append("user","I also enjoy long walks.")
+        self.reply({"operations":[{**self.add(), "retry_id":"R1"},
+                                  dict(op="add",content="Enjoys walking",evidence=[f"single:{fresh}"])]})
+        await self.run_job("2026-11-08")
+        self.assertEqual(len(self.calls),2)
+        self.assertIn("Pending review", self.calls[-1][-1]["content"])
+        self.assertIn("unsweetened tea", self.calls[-1][-1]["content"])
+        self.assertEqual(self.manager.facts.source_cursors(),{"single":fresh})
+        state = self.manager.facts.curation_snapshot()[-1]
+        self.assertFalse(state["extraction"]["pending"])
+        self.assertEqual((state["daily"]["requests"],state["daily"]["dialogue_messages"],
+                          state["daily"]["added"]),(1,1,2))
+
     async def test_daily_alternates_dialogue_and_fixed_review_when_both_have_work(self):
         self.seed()
         self.reply({"operations": [self.add()]})

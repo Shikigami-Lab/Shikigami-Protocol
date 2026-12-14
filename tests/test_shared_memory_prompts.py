@@ -98,6 +98,24 @@ class SharedMemoryPromptsTests(IsolatedAsyncioTestCase):
                         self.assertNotIn(key, text)
                         self.assertNotIn(value, text)
 
+    async def test_all_semantic_guidance_is_replaceable_without_losing_the_schema(self):
+        from src.memory.fact_operations import FORMAT
+        from src.config.prompt_loader import get_prompt
+        for lang, text in (("zh","同一件事有新进展"), ("en","A short reply")):
+            self.assertIn(text, get_prompt("memory.extraction_task",locale=lang))
+            self.assertNotIn(text, FORMAT)
+        self.config.memory["task_prompts"] = {"extraction_prompt":"CUSTOM EXTRACTION ONLY"}
+        messages = self.manager._extraction_messages(
+            [{"id":1,"role":"user","timestamp":1700000000,"content":"Hello"}],{},self.app)
+        system = messages[0]["content"]
+        self.assertIn("CUSTOM EXTRACTION ONLY",system)
+        self.assertIn("expected_version",system)
+        self.assertIn("retry_id",system)
+        self.assertNotIn("同一件事有新进展",system)
+        self.assertNotIn("One instance is not a habit",system)
+        self.assertNotIn("不得将",messages[1]["content"])
+        self.assertNotIn("Do not persist floating dates",messages[1]["content"])
+
     async def test_retired_fields_are_absent_from_profile_apis_and_cannot_be_resaved(self):
         from src.config import profile_loader
         stale = dict(extraction_prompt="old extraction", day_summary_prompt="old diary")

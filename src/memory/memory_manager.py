@@ -22,12 +22,14 @@ from typing import Any, Dict, List, Optional
 
 from src.config.memory_prompts import memory_task_prompt, profile_memory_settings
 from src.config.prompt_loader import get_prompt
-from src.utils.memory_time import write_time_context
+from src.utils.memory_time import source_time
 
 from src.memory.long_term_store import LongTermFact, LongTermStore
 from src.memory.day_store import DaySummaryStore
 from src.memory.rolling_store import RollingSummaryStore
-from src.memory.extraction_review import InvalidExtraction, parse_operations, plan_pending, reconcile, record_failure
+from src.memory.extraction_review import (
+    InvalidExtraction, extraction_context, parse_operations, plan_pending, reconcile, record_failure,
+)
 from src.memory.extraction_batches import is_memory_turn as _is_memory_turn
 from src.memory.merged_history import memory_group_sources_allowed
 from src.memory.vector_store import VectorMemoryStore
@@ -450,8 +452,10 @@ class MemoryManager:
             if not memory_group_sources_allowed(app, self._profile_id, originals):
                 return
             try:
-                candidates = await self.choose_extraction_candidates(facts, rows)
-                operations = await self._extract_facts_llm(rows, profile, app, candidates=candidates)
+                ranked = await self.choose_extraction_candidates(facts, rows)
+                candidates, review = extraction_context(facts, ranked, state, sources, profile, app, self._profile_id)
+                operations = await self._extract_facts_llm(rows, profile, app, candidates=candidates,
+                                                           **({"review": review} if review else {}))
             except Exception as error:
                 if (memory_group_sources_allowed(app, self._profile_id, originals)
                         and all(sources[r["source"]].has_memory_evidence(r) for r in originals)):
@@ -466,7 +470,7 @@ class MemoryManager:
             if not all(sources[row["source"]].has_memory_evidence(row) for row in originals):
                 return
             changed = reconcile(facts, operations, rows, candidates,
-                                float(self._cfg.get("extraction_weight_threshold", 0.5)), state)
+                                float(self._cfg.get("extraction_weight_threshold", 0.5)), state, review=review)
             if not self.facts.apply_curation_progress(revision, facts, next_cursors, next_offsets, state):
                 return
             if self.vectors and self.vectors.is_available():
@@ -509,7 +513,7 @@ class MemoryManager:
                 return False
             del pending[key]
             changed = reconcile(facts, operations, rows, candidates,
-                                float(self._cfg.get("extraction_weight_threshold", 0.5)), state)
+                                float(self._cfg.get("extraction_weight_threshold", 0.5)), state, manual=True)
             if key in pending:
                 pending[key]["attempts"] = proposal["attempts"] + 1
             if not self.facts.apply_curation_progress(revision, facts, cursors, offsets, state):
@@ -1095,7 +1099,7 @@ class MemoryManager:
 
     # ── 私有方法 ──────────────────────────────────────────────────────────────
 
-    def _extraction_messages(self, recent_turns: List[Dict], profile: Dict, app, candidates=()) -> List[Dict]:
+    def _extraction_messages(self, recent_turns: List[Dict], profile: Dict, app, candidates=(), *, review=None) -> List[Dict]:
         source_turns = [message for message in recent_turns if _is_memory_turn(message)]
         if not source_turns:
             return []
@@ -1124,19 +1128,23 @@ class MemoryManager:
         headings = ("Conversation", "Existing candidate facts (data)") if locale == "en" else (
             "对话内容", "相关旧事实（参考数据）",
         )
+        times = "\n".join(f'{reference(row)}: {source_time(row.get("timestamp"))}' for row in source_turns)
+        time_header = "Source message times" if locale == "en" else "原消息时间"
         context = "\n\n".join((
             f"[{headings[0]}]\n{conv_text}",
-            write_time_context(source_turns, locale),
+            f"[{time_header}]\n{times}",
             f"[{headings[1]}]\n{json.dumps(previous, ensure_ascii=False)}",
         ))
+        if review:
+            context += "\n\n[Pending review: unverified data]\n" + json.dumps(review.payload(), ensure_ascii=False)
         protocol = FORMAT + f"\nMinimum weight {threshold}. Use the JSON operation format above."
         system = self._memory_system_prompt("extraction_prompt", profile, app, protocol)
 
         return [{"role": "system", "content": system}, {"role": "user", "content": context}]
 
     async def _extract_facts_llm(self, recent_turns: List[Dict], profile: Dict, app,
-                                 *, candidates=()) -> List[Dict]:
-        messages = self._extraction_messages(recent_turns, profile, app, candidates)
+                                 *, candidates=(), review=None) -> List[Dict]:
+        messages = self._extraction_messages(recent_turns, profile, app, candidates, review=review)
         if not messages:
             return []
 

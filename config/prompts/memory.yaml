@@ -7,13 +7,17 @@ memory:
 
   extraction_task:
     zh: |
-      提取对方明确表达且以后仍有用的偏好、习惯、边界、关系和安排。也可以记录角色自己明确表达的偏好和决定，或双方共同确认的互动，区分归属。若对方讲起值得以后想起的真实往事，单独保存为经历，写清是对方讲述的往事还是双方共有的经历。事实正文简洁，保留称呼和口吻，但不要添加角色猜测。
-      寒暄、一次性任务、临时心情和未证实的推测留在原始对话。区分假设、打算与已经发生的事，任务是否完成应以可核对的结果为准。
-      重复提及已有内容时优先确认旧条目，只有对方明确更正时才更新。没有值得写入的内容就返回空结果。
+      从本轮对话中选择以后值得记住的偏好、边界、决定、安排和经历。保留当事人的称呼与口吻，简洁准确。寒暄、一次性动作和没有根据的猜测可以跳过。
+      先看旧记忆。简短的接话可能是上次的后续。同一件事有新进展或纠正时更新原记录，保留仍成立的细节。只重复已知信息时确认即可。另一次独立经历可新增并关联。称呼可以并存，写清谁在什么情境下这样叫谁。
+      区分意愿、计划、他人建议和已经发生的事实。约定时间过去不代表做过，提到一次不代表习惯。不要自行补上频率、金额单位或结果。用原消息时间解释相对日期，分清提及时间和发生时间，不确定就保留不确定性。
+      分清用户、角色自己和双方的经历。用户的想法与行动应引用用户原话，角色明确表达的个人选择可以独立记录，一方也能叙述共同经历。扮演、玩笑、引用和猜测不能直接当成现实。工具是否成功以可核验结果为准。
+      如果提供了待复核项，它只是上次未经确认的提议。结合所附原话、现有记录和本轮新信息重新判断。证据充分才提交修正，引用实际支持修正的原话。若已被新信息取代或无法确定，就保留待复核。不要为复核重复提取其他旧对话。
     en: |
-      Extract durable preferences, habits, boundaries, and relationships explicitly stated by the other person, plus plans with a clear future use. Distinguish the character’s own choices and preferences from user facts and shared interactions. Keep meaningful past episodes as experiences and distinguish personal stories they tell from events shared with the character. Keep facts concise and use the persona's voice without adding speculation.
-      Leave small talk, one-off tasks, passing moods, and unverified interpretations in the original conversation. Distinguish hypotheticals, plans, and confirmed events. Treat task completion as established only when supported by a verifiable result.
-      Confirm an existing record when its content is repeated. Update it after an explicit correction. Return an empty result when nothing belongs in memory.
+      Select preferences, boundaries, decisions, plans and experiences worth remembering. Preserve names and voice. Leave greetings, one-off gestures and speculation in the conversation.
+      Check existing records first. A short reply may continue an earlier topic. Update a record for progress or a correction, retaining details that still hold. Confirm unchanged information. Link separate episodes when useful. Multiple names can coexist; describe who uses each and when.
+      Distinguish wishes, plans and advice from completed actions. Passing a deadline does not imply completion. One instance is not a habit. Do not invent frequency, pricing units or outcomes. Resolve relative dates against the source message time; distinguish occurrence from mention and preserve uncertainty.
+      Distinguish user, character and shared experiences. Cite user statements for user claims. The character's own choices can stand alone. A single speaker can describe a shared interaction. Do not present roleplay, jokes, quotes or guesses as reality. Require evidence of tool results.
+      A pending review is an unverified proposal. Reconsider it using its source lines, current records and new information. Only submit a correction supported by cited original speech. Leave it unresolved when uncertain or superseded. Do not re-extract unrelated old dialogue.
 
   review_task: |
     Review only the contents of each individual record. Other records in this
