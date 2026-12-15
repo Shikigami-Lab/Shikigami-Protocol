@@ -345,6 +345,21 @@ class TestRegistry(unittest.TestCase):
 
 
 class TestGeminiSDKWire(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_recovery_never_surfaces_a_tool_call_or_broken_envelope(self):
+        provider = _patched_provider()
+        for response in (
+            pytypes.SimpleNamespace(function_calls=[object()], text='{"reply":"Called."}'),
+            _FakeChunk('{"reply":"unfinished'),
+            _FakeChunk('{"function_call":{"name":"fixture"}}'),
+            _FakeChunk('{"reply":{"text":"nested"}}'),
+            _FakeChunk('{"reply":"draft","command":"run"}'),
+        ):
+            with self.subTest(response=response), _patch_import(), mock.patch.object(
+                _FakeModels, "generate_content", return_value=response
+            ) as generate, mock.patch("src.llm.gemini_native.log_debug"):
+                self.assertEqual(await provider.recover_reply([{"role": "user", "content": "hi"}]), "")
+                generate.assert_awaited_once()
+
     async def test_installed_sdk_serializes_native_chat_and_stream_through_fake_http(self):
         try:
             from google import genai

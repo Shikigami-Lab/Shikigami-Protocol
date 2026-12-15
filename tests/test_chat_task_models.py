@@ -564,6 +564,87 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         finally:
             reopened.close()
 
+    async def test_no_action_then_native_call_only_recovers_as_speech(self):
+        # Real prompt assembly and Gemini SDK. Only the network and worker are fake.
+        import httpx
+        try:
+            from google import genai
+        except ImportError:
+            self.skipTest("Optional google-genai SDK is not installed")
+        from src.llm.gemini_native import GeminiNativeProvider
+        from src.prompt import pipeline
+        from src.prompt.segment_config import SegmentConfig
+        from src.prompt.segments.history import HistorySegment
+        from src.prompt.segments.tool_capability import ToolCapabilitySegment
+        from src.prompt.segments.workspace_catalog import WorkspaceCatalogSegment
+
+        self.session.get_segment_last_fired = lambda _: 0
+        self.session.set_segment_last_fired = Mock()
+        self.history.append("user", "Earlier question")
+        self.history.append("assistant", "Earlier answer")
+        self.app.state.config.agent.update(todo_enabled=True, workspace_enabled=True)
+        sent = []
+        speech = "I like the blue cover."
+        def respond(request):
+            body = json.loads(request.content)
+            sent.append(body)
+            cfg = body.get("generationConfig", {})
+            if len(sent) == 1:
+                part = {"text": HANDOFF}
+            elif cfg.get("responseMimeType") == "application/json" and cfg.get("responseSchema"):
+                part = {"text": json.dumps({"reply": speech})}
+            else:
+                part = {"functionCall": {"name": "fixture", "args": {}}}
+            data = {"candidates": [{"content": {"role": "model", "parts": [part]},
+                                    "finishReason": "STOP"}]}
+            if ":streamGenerateContent" in request.url.path:
+                return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                      content="data: " + json.dumps(data) + "\n\n")
+            return httpx.Response(200, json=data)
+
+        async def no_action(run):
+            await self.runtime._publish(run, {"type": "completed"})
+            await run.queue.put(None)
+
+        provider = GeminiNativeProvider(api_key="synthetic-key", model="gemini-2.5-flash")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            provider._client = genai.Client(api_key="synthetic-key", vertexai=False,
+                http_options=genai.types.HttpOptions(httpx_async_client=client))
+            try:
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(pipeline, "get_registered", return_value=[
+                        ToolCapabilitySegment, WorkspaceCatalogSegment, HistorySegment]))
+                    stack.enter_context(patch.object(pipeline, "_segment_instances", {}))
+                    stack.enter_context(patch.object(pipeline._profile_loader, "load", return_value={}))
+                    stack.enter_context(patch.object(pipeline, "load_segment_config", return_value=SegmentConfig()))
+                    stack.enter_context(patch.object(self.runtime, "workspace_context", return_value="Catalog fixture"))
+                    drive = stack.enter_context(patch.object(self.runtime, "_drive", side_effect=no_action))
+                    chat.build_messages.side_effect = lambda *a, **k: pipeline.build_messages(
+                        *a, **k, extra_system="Character {{char}}")
+                    chat.get_provider.side_effect = lambda _: provider
+                    frames = await self.send(message="What about the book cover?")
+            finally:
+                await provider._client.aio.aclose()
+                provider._client.close()
+
+        self.assertEqual("".join(frame.get("token", "") for frame in frames), speech, frames)
+        self.assertEqual(self.history.get_recent()[-1]["content"], speech)
+        drive.assert_awaited_once()
+        self.assertEqual(len(sent), 3)
+        prompts = [body["systemInstruction"]["parts"][0]["text"] for body in sent]
+        self.assertIn("Use todo tools", prompts[0])
+        self.assertIn("Catalog fixture", prompts[0])
+        for prompt in prompts[1:]:
+            self.assertIn("Character Fixture", prompt)
+            self.assertIn("历史消息时间索引", prompt)
+            self.assertIn("[Task result.", prompt)
+            self.assertNotIn("Use todo tools", prompt)
+            self.assertNotIn("Catalog fixture", prompt)
+            self.assertNotIn("<shikigami-task>", prompt)
+        self.assertEqual(sent[0]["contents"], sent[-1]["contents"])
+        self.assertNotIn("tools", sent[-1])
+        self.assertEqual(sent[-1]["generationConfig"]["responseSchema"]["required"], ["reply"])
+
     async def test_repeated_handoff_recovers_without_rerunning_task(self):
         self.chat_replies = [[HANDOFF], [HANDOFF], ["Recovered reply."]]
         frames = await self.send()

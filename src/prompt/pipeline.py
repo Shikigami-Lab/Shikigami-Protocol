@@ -27,7 +27,7 @@ from src.llm.message_normalization import PromptMessage, normalize_messages
 from src.prompt.base import (HISTORY_PRIORITY, BuildContext, PromptSegment, SegmentResult,
                              evaluate_trigger_mode, targets_chat, targets_ase)
 from src.prompt.dependencies import unavailable_reason
-from src.prompt.macros import build_macro_table, expand_messages
+from src.prompt.macros import build_macro_table, expand_macros, expand_messages
 from src.prompt.registry import discover_segments, get_registered
 from src.prompt.segment_config import CustomSegmentDef, SegmentMeta, effective_segment_enabled, load_segment_config
 
@@ -144,8 +144,8 @@ def build_messages(
         extras=extras,
     )
 
-    # (priority, msg) for every system message — 0 = 最先出现，90 = 最靠近 user message
-    sys_with_priority: List[tuple] = []  # List[Tuple[int, Dict[str, str]]]
+    # Keep built-in segment identity until the routing and reply prompts diverge.
+    sys_with_priority: List[tuple] = []  # (priority, message, built-in id or None)
     prefix_non_system: List[Dict[str, str]] = []
     suffix_non_system: List[Dict[str, str]] = []
     history_msgs: List[Dict[str, str]] = []
@@ -219,7 +219,7 @@ def build_messages(
                 # Segment requests its content go into the final user message
                 user_seg_parts.append((eff_priority, m.get("content", "")))
             elif m.get("role") == "system":
-                sys_with_priority.append((eff_priority, m))
+                sys_with_priority.append((eff_priority, m, seg.segment_id))
             elif eff_priority < HISTORY_PRIORITY:
                 prefix_non_system.append(m)
             elif eff_priority == HISTORY_PRIORITY:
@@ -240,7 +240,7 @@ def build_messages(
         if not content:
             continue
         msg = {"role": "system", "content": content}
-        sys_with_priority.append((custom.priority, msg))
+        sys_with_priority.append((custom.priority, msg, None))
         if getattr(custom, "trigger_mode", None) == "once_per_day":
             session.set_segment_last_fired_date(custom.segment_id, today_str)
 
@@ -250,7 +250,7 @@ def build_messages(
     messages: List[Dict[str, str]] = []
 
     sys_with_priority.sort(key=lambda x: x[0])
-    sys_parts: List[str] = [m["content"] for _, m in sys_with_priority]
+    sys_parts: List[str] = [m["content"] for _, m, _ in sys_with_priority]
 
     if extra_system:
         sys_parts.append(extra_system.strip())
@@ -258,7 +258,7 @@ def build_messages(
     time_index_parts = None
     if sys_parts:
         system_message = PromptMessage({"role": "system", "content": "\n\n".join(sys_parts)})
-        for index, (_, part) in enumerate(sys_with_priority):
+        for index, (_, part, _) in enumerate(sys_with_priority):
             if getattr(part, "time_index_span", None) is not None:
                 time_index_parts = (
                     "\n\n".join(sys_parts[:index]) + ("\n\n" if index else ""),
@@ -333,6 +333,22 @@ def build_messages(
     _last_build_timings["total_build_ms"] = round((time.perf_counter() - build_start) * 1000, 2)
     if out_extras is not None:
         out_extras.update(ctx.extras)
+        # Reuse this turn's snapshot. Running segments again would consume
+        # cooldowns and could select a different history or set of memories.
+        routing = {"tool_capability", "workspace_catalog"}
+        if any(sid in routing for _, _, sid in sys_with_priority):
+            parts = []
+            for _, part, sid in sys_with_priority:
+                if sid in routing:
+                    continue
+                if getattr(part, "time_index_span", None) is not None:
+                    start, end = system_message.time_index_span
+                    parts.append(system_message["content"][start:end])
+                else:
+                    parts.append(expand_macros(part["content"], macro_table))
+            if extra_system:
+                parts.append(expand_macros(extra_system.strip(), macro_table))
+            out_extras["reply_system"] = "\n\n".join(parts)
     return messages
 
 
