@@ -213,9 +213,9 @@ class LongTermFactsSegment(PromptSegment):
 
         has_emotional = any(getattr(f, "emotional_note", "") for f in top_facts)
         header = (
-            "【长期认知与记忆】以下记忆中带「情感注记」的条目是角色特别在意的，回复时可酌情呼应。\n\n以下是与你当前最相关的记忆："
+            "【长期认知与记忆】以下记忆中带「情感注记」的条目是角色特别在意的，回复时可酌情呼应。\n\n以下记忆可能相关。仅有相似措辞不能证明是同一件事，也不能把自己的猜测当作对方说过的话。"
             if has_emotional
-            else "【长期认知与记忆】以下是与你当前最相关的记忆："
+            else "【长期认知与记忆】以下记忆可能相关。仅有相似措辞不能证明是同一件事，也不能把自己的猜测当作对方说过的话。"
         )
         content = header + "\n" + read_time_notice() + "\n" + "\n".join(lines)
         return SegmentResult(messages=[{"role": "system", "content": content}])

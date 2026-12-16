@@ -50,6 +50,59 @@ class BusinessToolsTests(unittest.IsolatedAsyncioTestCase):
             self.store._conn.execute("UPDATE messages SET timestamp=? WHERE id=?", (when, mid))
         return mid
 
+    async def test_topic_search_ranks_rare_clues_and_reads_neighboring_turns(self):
+        lead = self.add("The seal is on the back", 10)
+        original = self.add("Museum shelf: cobalt / kite", 11)
+        echo = self.add("That cobalt kite", 12, "assistant")
+        for i in range(12):
+            self.add("Another kite", 13 + i)
+        rare = self.add("cobalt", 30)
+        # Existing literal and date-browsing modes keep their original contract.
+        self.assertEqual([m["id"] for m in (await self.call(query="cobalt kite"))["messages"]], [echo])
+        args = dict(query="kite cobalt absent cobalt", order="relevance", limit=2)
+        first = await self.call(**args)
+        self.assertEqual([m["id"] for m in first["messages"]], [original, echo])
+        second = await self.call(offset=first["next_offset"], **args)
+        self.assertEqual(second["messages"][0]["id"], rare)
+        window = await self.call("history_context", message_id=original, before=1, after=1)
+        self.assertEqual([m["id"] for m in window["messages"]], [lead, original, echo])
+
+    async def test_ranked_search_reaches_before_session_window_after_new_input(self):
+        anchor = self.add("Initial blueprint: freighter, hull 41B", 1)
+        for i in range(150):
+            self.add("A different hull", 2 + i)
+        self.add("freighter, hull", 152)
+        self.add("Which blueprint?", 153)
+        result = await self.call(query="hull", order="relevance")
+        self.assertIn(anchor, [m["id"] for m in result["messages"]])
+        self.assertFalse((await self.call(query="unlisted", order="relevance"))["messages"])
+
+    async def test_ranked_history_uses_recent_phrasing_only_to_boost_requested_hits(self):
+        old = self.add("Archive label: cobaltblue, stencil pattern", 1)
+        unrelated = self.add("stencil pattern", 2)
+        for i in range(15):
+            self.add("cobalt", 3 + i)
+        self.add("cobaltblue, stencil", 25)
+        self.add("different topic", 26)
+        self.add("Which label?", 27)
+        results = await self.call(query="cobalt", order="relevance", limit=20)
+        ids = [m["id"] for m in results["messages"]]
+        self.assertIn(old, ids[:2])
+        self.assertNotIn(unrelated, ids)
+        self.assertNotIn(old, [m["id"] for m in (await self.call(query="cobalt"))["messages"]])
+
+    async def test_ranked_history_bounds_dates_and_literal_characters(self):
+        self.add("tray 19x", datetime(2025, 2, 1).timestamp())
+        self.add("tray %_", datetime(2025, 2, 2).timestamp())
+        target = self.add("x" * 5100 + " %_", datetime(2025, 2, 1).timestamp())
+        result = await self.call(query="%_ missing", order="relevance", end_date="2025-02-01")
+        self.assertEqual([m["id"] for m in result["messages"]], [target])
+        self.assertIn("%_", result["messages"][0]["content"])
+        self.assertTrue(result["messages"][0]["content_truncated"])
+        for query in ("  ", "1 2 3 4 5 6 7 8 9"):
+            result = await self.call(query=query, order="relevance")
+            self.assertEqual(result["error"]["code"], "invalid_arguments")
+
     async def call(self, name="history_search", **args):
         result = await self.call_business_tool(self.app, self.session, name, args)
         json.dumps(result, allow_nan=False)
@@ -747,7 +800,8 @@ class BusinessMCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tools["task_context"].inputSchema["properties"]["run_id"]["default"], "")
             cases = [("history_search", {}), ("history_context", {"message_id": 12}),
                      ("web_search", {"query": "synthetic"}), ("task_context", {}),
-                     ("task_context", {"run_id": "prior"})]
+                     ("task_context", {"run_id": "prior"}),
+                     ("history_search", {"order": "relevance", "query": "stencil cobalt"})]
             for name, args in cases:
                 self.assertFalse((await client.call_tool(name, args)).isError)
             self.assertEqual(callback.await_args_list[0].args[:2],
@@ -756,9 +810,11 @@ class BusinessMCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(callback.await_args_list[1].args[:2],
                              ("history_context", {"message_id": 12, "before": 3, "after": 3}))
             self.assertEqual(callback.await_args_list[3].args[:2], ("task_context", {"run_id": ""}))
+            self.assertEqual(callback.await_args_list[5].args[1]["order"], "relevance")
             self.assertTrue(all(isinstance(c.args[2], str) for c in callback.await_args_list))
             callback.reset_mock()
-            invalid = [("history_search", {"limit": True}), ("history_search", {"limit": "2"}),
+            invalid = [("history_search", {"order": "relevance", "query": ""}),
+                       ("history_search", {"limit": True}), ("history_search", {"limit": "2"}),
                        ("history_search", {"start_date": "2025-1-1"}),
                        ("history_search", {"start_date": "2025-02-29"}),
                        ("history_search", {"start_date": "2025-02-02", "end_date": "2025-02-01"}),
