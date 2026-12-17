@@ -1,14 +1,16 @@
+import asyncio
 import json
 import logging
 import os
+from contextlib import suppress
 from typing import Optional
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from src.tts.registry import get_tts_provider
 from src.tts.text_preprocessor import preprocess_for_tts
 from src.tts.instruct_builder import build_instruct
-from src.utils.debug_logger import log_tts_request, log_tts_response, log_error
+from src.utils.debug_logger import log_tts_request, log_tts_response
 from src.utils.paths import get_project_root
 
 logger = logging.getLogger(__name__)
@@ -31,109 +33,42 @@ def _build_tts_config(websocket: WebSocket, profile_id_override: Optional[str] =
     When profile_id_override is set (e.g. group chat replay), use that profile's
     TTS overrides; otherwise use the current session's profile.
     """
-    tts_cfg = {"type": "edge_tts", "voice": "zh-CN-XiaoxiaoNeural"}
-    try:
-        app = websocket.scope.get("app")
-        if not (app and hasattr(app, "state")):
-            return tts_cfg
-
-        config = app.state.config
-        tts_type = config.default_tts
-        tts_cfg["type"] = tts_type
-
-        if tts_type == "edge_tts":
-            tts_cfg["voice"] = config.get_tts_voice()
-
-        elif tts_type == "gpt_sovits":
-            # Start with global YAML params
-            tts_cfg.update(config.tts_config.get("gpt_sovits", {}))
-            tts_cfg["type"] = "gpt_sovits"   # ensure type is not overwritten
-
-            # Override ref_text / ref_audio_path from profile (override or current session)
-            try:
-                from src.config.profile_loader import ProfileLoader
-                loader = ProfileLoader()
-                profile_id = profile_id_override
-                if not profile_id:
-                    sm = app.state.session_manager
-                    session = sm.get_current()
-                    if session:
-                        profile_id = session.profile_id
-                if profile_id:
-                    profile = loader.load(profile_id)
-                    if profile.get("gpt_sovits_ref_text"):
-                        tts_cfg["prompt_text"] = profile["gpt_sovits_ref_text"]
-                    if profile.get("gpt_sovits_ref_audio_path"):
-                        tts_cfg["ref_audio_path"] = _resolve_ref_audio_path(profile["gpt_sovits_ref_audio_path"])
-            except Exception as e:
-                logger.warning(f"[ws/tts] profile load failed: {e}")
-
-            # Resolve and validate global/profile ref_audio_path: if file missing, drop it
-            if tts_cfg.get("ref_audio_path"):
-                resolved = _resolve_ref_audio_path(tts_cfg["ref_audio_path"])
-                if resolved and os.path.isfile(resolved):
-                    tts_cfg["ref_audio_path"] = resolved
-                else:
-                    logger.warning(f"[ws/tts] gpt_sovits ref_audio_path not found, disabling voice clone: {tts_cfg['ref_audio_path']}")
-                    tts_cfg.pop("ref_audio_path", None)
-
-        elif tts_type == "kokoro":
-            tts_cfg.update(config.tts_config.get("kokoro", {}))
-            tts_cfg["type"] = "kokoro"
-            try:
-                from src.config.profile_loader import ProfileLoader
-                loader = ProfileLoader()
-                profile_id = profile_id_override
-                if not profile_id:
-                    sm = app.state.session_manager
-                    session = sm.get_current()
-                    if session:
-                        profile_id = session.profile_id
-                if profile_id:
-                    profile = loader.load(profile_id)
-                    if profile.get("kokoro_voice"):
-                        tts_cfg["voice"] = profile["kokoro_voice"]
-                    if profile.get("kokoro_lang"):
-                        tts_cfg["lang"] = profile["kokoro_lang"]
-            except Exception as e:
-                logger.warning(f"[ws/tts] kokoro profile load failed: {e}")
-
-        elif tts_type == "qwen3_tts":
-            tts_cfg.update(config.tts_config.get("qwen3_tts", {}))
-            tts_cfg["type"] = "qwen3_tts"
-            try:
-                from src.config.profile_loader import ProfileLoader
-                loader = ProfileLoader()
-                profile_id = profile_id_override
-                if not profile_id:
-                    sm = app.state.session_manager
-                    session = sm.get_current()
-                    if session:
-                        profile_id = session.profile_id
-                if profile_id:
-                    profile = loader.load(profile_id)
-                    ref_audio = profile.get("qwen3_tts_ref_audio_path") or profile.get("gpt_sovits_ref_audio_path")
-                    ref_text = profile.get("qwen3_tts_ref_text") or profile.get("gpt_sovits_ref_text")
-                    if ref_audio:
-                        tts_cfg["ref_audio_path"] = _resolve_ref_audio_path(ref_audio)
-                    if ref_text:
-                        tts_cfg["ref_text"] = ref_text
-                    if profile.get("qwen3_tts_instruct"):
-                        tts_cfg["instruct"] = profile["qwen3_tts_instruct"]
-                    if profile.get("qwen3_tts_voice_description"):
-                        tts_cfg["voice_description"] = profile["qwen3_tts_voice_description"]
-                    if profile.get("qwen3_tts_speaker"):
-                        tts_cfg["speaker"] = profile["qwen3_tts_speaker"]
-            except Exception as e:
-                logger.warning(f"[ws/tts] profile load failed: {e}")
-            # 全局默认的 ref_audio_path 也按项目根解析
-            if tts_cfg.get("ref_audio_path"):
-                tts_cfg["ref_audio_path"] = _resolve_ref_audio_path(tts_cfg["ref_audio_path"])
-
-    except Exception as e:
-        logger.warning(f"[ws/tts] config build failed: {e}")
-
-    return tts_cfg
+    app = websocket.scope["app"]
+    config = app.state.config
+    profile_id = profile_id_override
+    if not profile_id:
+        session = app.state.session_manager.get_current()
+        profile_id = session.profile_id if session else None
+    profile = {}
+    if profile_id:
+        from src.config.profile_loader import ProfileLoader
+        if not isinstance(profile_id, str) or any(c in profile_id for c in "/\\:"):
+            raise ValueError("Invalid voice profile")
+        profile = ProfileLoader().load(profile_id)
+    engine = profile.get("tts_engine") or config.default_tts
+    cfg = {**config.tts_config.get(engine, {}), "type": engine}
+    if engine == "edge_tts":
+        cfg["voice"] = config.get_tts_voice()
+    elif engine == "gpt_sovits":
+        if profile.get("gpt_sovits_ref_text"):
+            cfg["prompt_text"] = profile["gpt_sovits_ref_text"]
+        if profile.get("gpt_sovits_ref_audio_path"):
+            cfg["ref_audio_path"] = profile["gpt_sovits_ref_audio_path"]
+        cfg.setdefault("streaming_mode", 2)
+    elif engine == "kokoro":
+        for key in ("voice", "lang"):
+            if profile.get("kokoro_" + key):
+                cfg[key] = profile["kokoro_" + key]
+    elif engine == "qwen3_tts":
+        for key in ("speaker", "instruct", "voice_description", "ref_text", "ref_audio_path"):
+            value = profile.get("qwen3_tts_" + key)
+            if not value and key.startswith("ref_"):
+                value = profile.get("gpt_sovits_" + key)
+            if value:
+                cfg[key] = value
+    if cfg.get("ref_audio_path"):
+        cfg["ref_audio_path"] = _resolve_ref_audio_path(cfg["ref_audio_path"])
+    return cfg
 
 
 def _get_emotion_instruct_override(websocket: WebSocket) -> str:
@@ -168,75 +103,137 @@ def _get_emotion_instruct_override(websocket: WebSocket) -> str:
         return ""
 
 
+async def _synthesize(ws, cfg, text, turn):
+    engine = cfg["type"]
+    if engine not in ("edge_tts", "gpt_sovits", "kokoro", "qwen3_tts"):
+        raise ValueError("Speech disabled")
+    provider = get_tts_provider(cfg)
+    mode = cfg.get("streaming_mode", 2)
+    if engine == "gpt_sovits" and turn and mode in (2, 3):
+        size = 0
+        async for rate, pcm in provider.stream_pcm(text, mode):
+            if not size:
+                await ws.send_json({"turn": turn, "type": "audio", "rate": rate})
+            await ws.send_bytes(pcm)
+            size += len(pcm)
+        return size
+
+    kwargs = {}
+    if engine == "qwen3_tts":
+        kwargs["instruct_override"] = _get_emotion_instruct_override(ws)
+    audio = await provider.synthesize(text, **kwargs)
+    if audio:
+        if turn:
+            await ws.send_json({"turn": turn, "type": "audio", "rate": 0})
+        await ws.send_bytes(audio)
+    return len(audio or b"")
+
+
+async def _render(ws, turn, profile, queue):
+    try:
+        cfg = _build_tts_config(ws, profile)
+        voice = cfg.get("ref_audio_path") or cfg.get("voice") or cfg["type"]
+        while True:
+            raw = await queue.get()
+            if raw is None:
+                break
+            text = preprocess_for_tts(raw)
+            if not text:
+                continue
+            log_tts_request(text=text, voice=voice)
+            try:
+                size = await _synthesize(ws, cfg, text, turn)
+                if not size:
+                    raise ValueError("No audio returned")
+            except Exception as exc:
+                log_tts_response(text=text, voice=voice, audio_bytes=0, success=False, error=str(exc))
+                raise
+            log_tts_response(text=text, voice=voice, audio_bytes=size, success=True)
+        if turn:
+            await ws.send_json({"turn": turn, "type": "done"})
+    except Exception as exc:
+        logger.warning("[ws/tts] synthesis error: %s", exc)
+        if turn:
+            await ws.send_json({"turn": turn, "type": "error"})
+
+
+async def _warm_local(ws):
+    # Never send a warm-up sample to an external service.
+    cfg = _build_tts_config(ws)
+    if cfg["type"] != "gpt_sovits" or cfg.get("host", "127.0.0.1") not in ("127.0.0.1", "localhost", "::1"):
+        return
+    provider = get_tts_provider(cfg)
+    for _ in range(45):
+        try:
+            _, writer = await asyncio.open_connection(cfg.get("host", "127.0.0.1"), int(cfg.get("port", 9880)))
+            writer.close()
+            await writer.wait_closed()
+            break
+        except OSError:
+            await asyncio.sleep(1)
+    else:
+        raise RuntimeError("Local speech server unavailable")
+    if not await provider.synthesize("你好。"):
+        raise RuntimeError("Warm-up failed")
+
+
 @router.websocket("/ws/tts")
 async def tts_websocket(websocket: WebSocket):
-    """
-    WebSocket TTS endpoint.
-    Client sends: text string
-    Server sends: MP3 audio bytes
-    """
+    """One cancellable utterance per connection. Legacy clients receive whole files."""
     await websocket.accept()
-    logger.info("[ws/tts] client connected")
+    worker = warmup = None
+    turn = None
+    queue = None
+
+    async def cancel(task):
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def warm():
+        try:
+            await _warm_local(websocket)
+        except Exception as exc:
+            logger.warning("[ws/tts] preheat: %s", exc)
+
+    async def run(current, profile, parts):
+        if warmup:
+            await asyncio.shield(warmup)
+        await _render(websocket, current, profile, parts)
 
     try:
         while True:
             raw = await websocket.receive_text()
-            # Group chat replay sends JSON: {"text": "...", "profile_id": "..."}; single chat sends plain text
-            profile_id_override = None
-            if raw and raw.strip().startswith("{"):
-                try:
-                    data = json.loads(raw)
-                    if isinstance(data, dict) and "text" in data and "profile_id" in data:
-                        raw = data.get("text") or ""
-                        profile_id_override = data.get("profile_id")
-                except (json.JSONDecodeError, TypeError):
-                    pass
-            text = preprocess_for_tts(raw or "")
-            if not text:
-                continue
-
-            # Rebuild per message so profile switches take effect immediately
-            tts_cfg = _build_tts_config(websocket, profile_id_override=profile_id_override)
-            tts = get_tts_provider(tts_cfg)
-            voice_label = tts_cfg.get("ref_audio_path", tts_cfg.get("voice", tts_cfg.get("type", "unknown")))
-
-            # ── log: text entering TTS ───────────────────────────
-            log_tts_request(text=text, voice=voice_label)
-
-            kwargs = {}
-            if tts_cfg.get("type") == "qwen3_tts":
-                emotion_instruct = _get_emotion_instruct_override(websocket)
-                if emotion_instruct:
-                    kwargs["instruct_override"] = emotion_instruct
-
-            try:
-                audio_bytes = await tts.synthesize(text, **kwargs)
-                if audio_bytes:
-                    await websocket.send_bytes(audio_bytes)
-                    log_tts_response(
-                        text=text,
-                        voice=voice_label,
-                        audio_bytes=len(audio_bytes),
-                        success=True,
-                    )
-                else:
-                    log_tts_response(
-                        text=text,
-                        voice=voice_label,
-                        audio_bytes=0,
-                        success=False,
-                        error="synthesize returned empty bytes",
-                    )
-            except Exception as e:
-                logger.warning(f"[ws/tts] synthesis error: {e}")
-                log_tts_response(
-                    text=text,
-                    voice=voice_label,
-                    audio_bytes=0,
-                    success=False,
-                    error=str(e),
-                )
-                log_error("ws_tts/synthesize", str(e))
-
-    except Exception:
-        logger.info("[ws/tts] client disconnected")
+            msg = {}
+            if raw.lstrip().startswith("{"):
+                with suppress(ValueError):
+                    msg = json.loads(raw)
+            op = msg.get("op")
+            if op == "warm":
+                if (not warmup or warmup.done()) and (not worker or worker.done()):
+                    warmup = asyncio.create_task(warm())
+            elif op in ("start", "cancel"):
+                await cancel(worker)
+                worker = turn = queue = None
+                if op == "start" and msg.get("turn"):
+                    turn = msg["turn"]
+                    queue = asyncio.Queue(maxsize=128)
+                    worker = asyncio.create_task(run(turn, msg.get("profile_id"), queue))
+            elif op in ("text", "finish"):
+                if turn and msg.get("turn") == turn and not worker.done():
+                    if queue.full():
+                        await cancel(worker)
+                        await websocket.send_json({"turn": turn, "type": "error"})
+                    else:
+                        queue.put_nowait(msg.get("text", "") if op == "text" else None)
+            elif not op:
+                legacy = asyncio.Queue()
+                legacy.put_nowait(msg["text"] if "profile_id" in msg else raw)
+                legacy.put_nowait(None)
+                await _render(websocket, None, msg.get("profile_id"), legacy)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await cancel(worker)
+        await cancel(warmup)

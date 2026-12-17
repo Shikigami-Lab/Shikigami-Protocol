@@ -291,21 +291,16 @@ const App = {
 
       // TTS WebSocket
       _ttsWs: null,
-      _audioQueue: [],
       isPlayingAudio: false,
       _audioCtx: null,
       _audioUnlockAttached: false,
       _audioUnlockRef: null,       // ref for removing unlock listener on unmount
-      _currentAudioSource: null,   // P5: track playing source for interrupt
 
-      // TTS audio cache — key=message content, value=ArrayBuffer[] (raw chunks)
+      // Completed replays are scoped to the speaking profile and message.
       // Only committed to _ttsCache on natural playback completion (not on interrupt).
       _ttsCache: {},
-      _ttsCachingKey: null,         // content key being accumulated during current playback
-      _ttsCacheAccumulator: [],     // temporary chunks for the in-progress stream
+      _voiceSequence: 0,
       _ttsCacheOrder: [],           // insertion order for LRU eviction (max 10 entries)
-      _ttsStopRequested: false,     // true after stop: discard any further segments (e.g. GPT-SoVITS) until next sendToTTS
-      _ttsPendingReplayText: null,  // { text, profileId } when replay (no cache) needs to send after reconnect
 
       // SSE broadcast subscription (multi-client sync)
       _sseSource: null,
@@ -403,7 +398,7 @@ const App = {
       _bargeInCtx: null,
       sttNoSpeechThreshold: 0.9,
       sttLogProbThreshold: -2.0,
-      voiceSilenceTimeoutMs: 1500,
+      voiceSilenceTimeoutMs: 500,
       voiceMaxDurationMs: 30000,
       voiceMinDurationMs: 500,
       voiceVadEnabled: true,
@@ -480,13 +475,13 @@ const App = {
     if (savedTts === 'true') this.ttsEnabled = true;
     const savedVoiceMode = localStorage.getItem('voiceInputResultMode');
     if (savedVoiceMode === 'send' || savedVoiceMode === 'fill') this.voiceInputResultMode = savedVoiceMode;
-    this.voiceConversationMode = localStorage.getItem('voiceConversationMode') === 'true';
+    // Continuous capture always starts from the conversation button or an active call.
     const resumeDelay = localStorage.getItem('voiceConversationResumeDelayMs');
     if (resumeDelay != null) this.voiceConversationResumeDelayMs = Math.max(2000, Math.min(30000, parseInt(resumeDelay, 10) || 3500));
-    const v = localStorage.getItem('voiceInputLang'); if (v === 'zh' || v === 'en') this.voiceInputLang = v;
+    const v = localStorage.getItem('voiceInputLang'); if (['zh','en','ja','ko','auto'].includes(v)) this.voiceInputLang = v;
     const ns = localStorage.getItem('sttNoSpeechThreshold'); if (ns != null) this.sttNoSpeechThreshold = Math.max(0.5, Math.min(0.95, parseFloat(ns) || 0.9));
     const lp = localStorage.getItem('sttLogProbThreshold'); if (lp != null) this.sttLogProbThreshold = Math.max(-3, Math.min(0, parseFloat(lp) || -2));
-    const t = localStorage.getItem('voiceSilenceTimeoutMs'); if (t != null) this.voiceSilenceTimeoutMs = Math.max(500, parseInt(t, 10) || 1500);
+    const t = localStorage.getItem('voiceSilenceTimeoutMs'); if (t != null) this.voiceSilenceTimeoutMs = Math.max(300, parseInt(t, 10) || 500);
     const m = localStorage.getItem('voiceMaxDurationMs'); if (m != null) this.voiceMaxDurationMs = Math.max(5000, parseInt(m, 10) || 30000);
     const n = localStorage.getItem('voiceMinDurationMs'); if (n != null) this.voiceMinDurationMs = Math.max(200, parseInt(n, 10) || 500);
     this.voiceVadEnabled = localStorage.getItem('voiceVadEnabled') !== 'false';
@@ -1553,6 +1548,7 @@ const App = {
       const hasImage = !!this.pendingScreenshot;
       if ((!text && !hasImage) || this.isStreaming) return;
       const backgroundReply = this.agentOwnTaskActive || this.agentChatReplyPending;
+      if (this._speechTurn) this.stopTTSPlayback();
       if (this.agentContinueRunId && (backgroundReply || text.startsWith('/'))) { this.statusText = this.t('agentContinueBlocked'); return; }
       if (text.startsWith('/')) this._recordRecentCommand(text);
 
@@ -1671,6 +1667,7 @@ const App = {
 
               if (data.token) {
                 this.streamingText += data.token;
+                if (this.ttsEnabled && this.speakChat) this.speakChat(context, this.streamingText, false);
                 await this.$nextTick();
                 this.scrollToBottom();
               }
@@ -1694,7 +1691,10 @@ const App = {
                 this.statusText = run ? this.agentStateLabel(run) : this.t('statusReady');
 
                 if (this.ttsEnabled && !partial && !reply?.partial && finalText.trim()) {
-                  this.sendToTTS(finalText);
+                  if (this.speakChat) this.speakChat(context, finalText, true);
+                  else this.sendToTTS(finalText);
+                } else if (context.voice && this._speechTurn === context.voice) {
+                  this.stopTTSPlayback();
                 }
 
                 // Refresh status panel after reply (engines may have updated state)
@@ -1710,7 +1710,7 @@ const App = {
         if (e && e.name === 'AbortError') {
           const run = this.agentRuns[context.runKey];
           this.statusText = run ? this.agentStateLabel(run) : this.t('statusAborted');
-          // 对话模式下用户取消回复：TTS 不会播放，_playNext 不会触发，需手动调度下一轮
+          // Cancelled replies have no playback completion event.
           if (this.voiceConversationMode && !this.voiceRecording) {
             this._scheduleVoiceConversationNext();
           }
@@ -1720,6 +1720,7 @@ const App = {
         this.isStreaming = false;
         this.streamingText = '';
       } finally {
+        if (!context.replyDone && context.voice && context.voice === this._speechTurn) this.stopTTSPlayback();
         delete this.agentPendingChatReplies[context.requestId];
         if (this.agentChatIsVisible(context)) {
           if (!context.replyDone) this.preserveChatReply(context);
@@ -2052,7 +2053,7 @@ const App = {
     /* ─────────────────── TTS ─────────────────── */
 
     connectTTS() {
-      if (this._ttsWs && this._ttsWs.readyState === WebSocket.OPEN) return;
+      if (this._ttsWs && this._ttsWs.readyState <= WebSocket.OPEN) return;
 
       // Create AudioContext if needed; do NOT resume here — page may have loaded without user gesture (e.g. HTTPS tunnel).
       // Resume on first user interaction so autoplay policy doesn't block (see _attachAudioUnlock).
@@ -2065,33 +2066,19 @@ const App = {
         this._ttsWs = new WebSocket(`${getWsUrl()}/ws/tts`);
         this._ttsWs.binaryType = 'arraybuffer';
 
-        this._ttsWs.onopen = () => {
-          this.statusText = 'TTS 已连接';
-          const pending = this._ttsPendingReplayText;
-          if (pending) {
-            this._ttsPendingReplayText = null;
-            this.sendToTTS(pending.text, 0, pending.profileId);
-          }
-        };
 
-        this._ttsWs.onmessage = (event) => {
-          if (this._ttsStopRequested) return; // user clicked stop — discard all in-flight segments (e.g. GPT-SoVITS)
-          if (event.data && event.data.byteLength > 0) {
-            this._audioQueue.push(event.data);
-            // Accumulate a copy for the cache (slice avoids shared-buffer issues)
-            if (this._ttsCachingKey) {
-              this._ttsCacheAccumulator.push(event.data.slice(0));
-            }
-            if (!this.isPlayingAudio) this._playNext();
-          }
-        };
 
-        this._ttsWs.onerror = () => {
+        const socket = this._ttsWs;
+        socket.onmessage = event => { if (socket === this._ttsWs) this.receiveVoice(event); };
+        socket.onerror = () => {
+          if (socket !== this._ttsWs) return;
           this.statusText = this.locale === 'en' ? 'TTS connection failed' : 'TTS 连接失败';
           this.ttsEnabled = false;
         };
 
-        this._ttsWs.onclose = () => {
+        socket.onclose = () => {
+          if (socket !== this._ttsWs) return;
+          if (this._speechTurn) this.voiceFailed(this._speechTurn);
           if (this.ttsEnabled) this.statusText = this.locale === 'en' ? 'TTS disconnected' : 'TTS 已断开';
         };
       } catch (e) {
@@ -2117,11 +2104,11 @@ const App = {
     },
 
     disconnectTTS() {
+      this.stopTTSPlayback();
       if (this._ttsWs) {
         this._ttsWs.close();
         this._ttsWs = null;
       }
-      this._audioQueue = [];
       this.isPlayingAudio = false;
       if (this._audioCtx) {
         this._audioCtx.close();
@@ -2137,17 +2124,15 @@ const App = {
     },
 
     stopTTSPlayback() {
-      this._ttsStopRequested = true;
-      // Clear queue and stop current audio source immediately
-      this._audioQueue = [];
-      if (this._currentAudioSource) {
-        try { this._currentAudioSource.stop(); } catch (_) {}
-        this._currentAudioSource = null;
+      const state = this._speechTurn;
+      this._speechTurn = null;
+      this.voiceBusy = this.isPlayingAudio = false;
+      if (!state) return;
+      if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify({op:'cancel'}));
+      for (const source of state.sources) {
+        source.onended = null;
+        source.stop();
       }
-      this.isPlayingAudio = false;
-      // Discard any partial cache accumulation on interrupt
-      this._ttsCachingKey = null;
-      this._ttsCacheAccumulator = [];
     },
 
     /** 群聊下根据消息的 sender 显示名解析出 profile_id，供 TTS 按人选音色。 */
@@ -2163,65 +2148,19 @@ const App = {
     sendToTTS(text, retryCount, profileId) {
       // 群聊下仅当带 profile_id（播放键）时才播；单聊无 profile_id 照常播
       if (this.currentGroupId && profileId == null) return;
-      if (retryCount === undefined) retryCount = 0;
-      const maxRetries = 5;
-      if (!this._ttsWs || this._ttsWs.readyState !== WebSocket.OPEN) {
-        if (retryCount >= maxRetries) {
-          this.statusText = this.t('statusTTSFailed');
-          return;
-        }
-        this.connectTTS();
-        setTimeout(() => this.sendToTTS(text, retryCount + 1, profileId), 600);
-        return;
-      }
-      // Interrupt any currently playing audio before starting new speech
-      this.stopTTSPlayback();
-      this._ttsStopRequested = false; // allow new segments to be queued
-      // Begin caching for this text
-      this._ttsCachingKey = text.trim();
-      this._ttsCacheAccumulator = [];
-
-      // ── Pre-strip multi-line constructs BEFORE sentence splitting ──
-      // Code fences (```...```) span multiple lines; if we split first,
-      // each line becomes its own sentence and the fence regex never matches.
-      text = text
-        .replace(/```[\s\S]*?```/g, '')     // fenced code blocks
-        .replace(/^\|.*\|[ \t]*$/gm, '')    // markdown table rows
-        .replace(/^[ \t]*[-=*_]{3,}[ \t]*$/gm, ''); // horizontal rules
-
-      if (!text.trim()) return;
-
-      // Split on sentence-ending punctuation first, then re-split long clauses on commas.
-      // Deliberately exclude ".", "!", "?" to avoid cutting decimal numbers like "99.9%".
-      // Second pass: clauses longer than 20 chars get split further on ，、； for faster synthesis.
-      const rawSentences = text.match(/[^。！？\n]+[。！？\n]?/g) || [text];
-      const sentences = [];
-      for (const raw of rawSentences) {
-        if (raw.length > 20) {
-          const sub = raw.match(/[^，、；]+[，、；]?/g) || [raw];
-          for (const s of sub) { if (s.trim()) sentences.push(s); }
-        } else {
-          if (raw.trim()) sentences.push(raw);
-        }
-      }
-      for (const s of sentences) {
-        if (!s.trim()) continue;
-        if (profileId) {
-          this._ttsWs.send(JSON.stringify({ text: s.trim(), profile_id: profileId }));
-        } else {
-          this._ttsWs.send(s.trim());
-        }
-      }
+      const state = this.startVoiceTurn(profileId);
+      if (!state) return;
+      state.cacheKey = this.voiceCacheKey(text, profileId);
+      this.voicePacket(state, {op:'text', text});
+      this.voicePacket(state, {op:'finish'});
     },
-
-    /* ─────────────────── STT 语音输入（方案 B：服务端 faster-whisper）────────────────── */
 
     async loadSttConfig() {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.sttConfig());
         if (res.ok) {
           const d = await res.json();
-          this.sttConfig = { enabled: !!d.enabled, language: d.language || 'zh' };
+          this.sttConfig = { silero: !!d.silero, enabled: !!d.enabled, language: d.language || 'zh' };
         }
       } catch (e) {
         this.sttConfig = { enabled: true, language: 'zh' };
@@ -2254,6 +2193,7 @@ const App = {
     },
 
     async toggleVoiceInput() {
+      if (this._liveMic) return;
       if (!this.toolbarConfig.voiceInput || !this.toolbarConfig.voiceInput.enabled) return;
       if (!this.sttConfig.enabled) {
         this.showToast?.(this.t('toastSTTNotEnabled'), 'error') || (this.statusText = this.t('toastSTTNotEnabled'));
@@ -2267,18 +2207,21 @@ const App = {
     },
 
     async _startVoiceRecording() {
+      if (this._liveMic) return;
       this._voiceChunks = [];
       this._voiceVadSilenceStart = null;
       this._voiceHadSpeech = false;
       this._voiceRecordStartTime = Date.now();
       this._sttBaseText = this.inputText;
-      const silenceTimeoutMs = this.voiceSilenceTimeoutMs || 1500;
+      const silenceTimeoutMs = this.voiceSilenceTimeoutMs || 500;
       const maxDurationMs = this.voiceMaxDurationMs || 30000;
       const minDurationMs = this.voiceMinDurationMs || 500;
       const vadEnabled = this.voiceVadEnabled;
 
       try {
         this._voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const track = this._voiceStream.getAudioTracks?.()[0];
+        if (track?.applyConstraints) await track.applyConstraints(this.voiceConstraints().audio).catch(() => {});
         const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
         this._voiceMime = mime;
         this._mediaRecorder = new MediaRecorder(this._voiceStream);
@@ -2335,7 +2278,7 @@ const App = {
     },
 
     _stopVoiceRecording() {
-      if (!this.voiceRecording) return;
+      if (this._liveMic || !this.voiceRecording) return;
       this.voiceRecording = false;
       if (this._voiceConversationTimerId) {
         clearTimeout(this._voiceConversationTimerId);
@@ -2385,9 +2328,14 @@ const App = {
 
     /** 开启 barge-in 监听器：TTS 播放期间检测到麦克风有声音就立即打断。 */
     async _startBargeInMonitor() {
+      if (this.voicePrefs.live && this.voiceLiveAvailable && this.voiceVadEnabled) {
+        await this.openLiveMic();
+        return;
+      }
+      if (!this.voicePrefs.interrupt) return;
       if (this._bargeInMonitorId) return; // 已在运行
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        const stream = await navigator.mediaDevices.getUserMedia(this.voiceConstraints());
         this._bargeInStream = stream;
         const ctx = new (window.AudioContext || window.webkitAudioContext)();
         const src = ctx.createMediaStreamSource(stream);
@@ -2422,6 +2370,7 @@ const App = {
     },
 
     _stopBargeInMonitor() {
+      this.closeLiveMic();
       if (this._bargeInMonitorId) {
         clearInterval(this._bargeInMonitorId);
         this._bargeInMonitorId = null;
@@ -2461,7 +2410,7 @@ const App = {
           this.statusText = this.locale === 'en' ? 'Tip: enable TTS for best conversation experience' : '提示：建议同时开启 TTS 以获得最佳对话体验';
         }
         await this._startBargeInMonitor();
-        if (!this.voiceRecording && this.currentSessionId) {
+        if (this.voiceConversationMode && !this.voiceRecording && this.currentSessionId) {
           await this._startVoiceRecording();
         }
       } else {
@@ -2513,7 +2462,7 @@ const App = {
     async _sendAudioToStt(blob) {
       this.statusText = this.t('statusRecognizing');
       const lang = this.voiceInputLang || this.sttConfig.language || 'zh';
-      const params = new URLSearchParams({ lang });
+      const params = new URLSearchParams({ lang, short: '1' });
 
       // SenseVoice 需要 WAV；用 Web Audio API 在前端转换
       let audioBlob;
@@ -2554,7 +2503,7 @@ const App = {
         if (mode === 'send') {
           this.inputText = text;
           await this.sendMessage();
-          // 对话模式 + TTS 开启：不用固定延迟，等 _playNext() 队列清空后自动恢复录音
+          // TTS completion resumes listening after the last scheduled source ends.
           // 对话模式 + TTS 关闭：用固定延迟（给 AI 一些时间回答）
           if (this.voiceConversationMode && !this.ttsEnabled) this._scheduleVoiceConversationNext();
         } else {
@@ -2565,56 +2514,6 @@ const App = {
       } catch (e) {
         this.showToast?.('语音识别请求失败: ' + e.message, 'error') || (this.statusText = '识别失败');
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
-      }
-    },
-
-    async _playNext() {
-      if (this._audioQueue.length === 0) {
-        this.isPlayingAudio = false;
-        // Natural playback end — commit accumulated chunks to cache
-        if (this._ttsCachingKey && this._ttsCacheAccumulator.length > 0) {
-          const key = this._ttsCachingKey;
-          this._ttsCache[key] = this._ttsCacheAccumulator.slice();
-          this._ttsCacheOrder = this._ttsCacheOrder.filter(k => k !== key);
-          this._ttsCacheOrder.push(key);
-          // LRU eviction — keep max 10 entries
-          while (this._ttsCacheOrder.length > 10) {
-            delete this._ttsCache[this._ttsCacheOrder.shift()];
-          }
-        }
-        this._ttsCachingKey = null;
-        this._ttsCacheAccumulator = [];
-        // 对话模式：TTS 播完后立即开始下一轮录音（无需等待固定延迟）
-        if (this.voiceConversationMode && !this.voiceRecording && !this.isStreaming &&
-            this.sttConfig && this.sttConfig.enabled && this.currentSessionId) {
-          this._startVoiceRecording();
-        }
-        return;
-      }
-      this.isPlayingAudio = true;
-      const data = this._audioQueue.shift();
-
-      try {
-        if (!this._audioCtx) {
-          this._audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        }
-        // Re-resume in case context was auto-suspended (e.g. page went to background)
-        if (this._audioCtx.state === 'suspended') {
-          await this._audioCtx.resume();
-        }
-        const buffer = await this._audioCtx.decodeAudioData(data.slice(0));
-        const source = this._audioCtx.createBufferSource();
-        source.buffer = buffer;
-        source.connect(this._audioCtx.destination);
-        this._currentAudioSource = source;
-        source.onended = () => {
-          this._currentAudioSource = null;
-          this._playNext();
-        };
-        source.start();
-      } catch (e) {
-        // Skip this chunk, play next
-        this._playNext();
       }
     },
 
@@ -3320,25 +3219,16 @@ const App = {
       const absIdx = this._absoluteIdx(displayIdx);
       const msg = this.messages[absIdx];
       if (!msg || msg.partial) return;
-      const cacheKey = msg.content.trim();
-      const cached = this._ttsCache[cacheKey];
-      if (cached && cached.length > 0) {
-        // Cache hit — replay from stored chunks without calling TTS model
-        this.stopTTSPlayback();
-        this._ttsCachingKey = null; // don't re-cache a replay
-        cached.forEach(chunk => this._audioQueue.push(chunk.slice(0)));
-        if (!this.isPlayingAudio) this._playNext();
-      } else {
-        // 无缓存重播：先断连再重连并发送，避免后端仍在发「上一批」残留句子的音频导致听起来从「下一句」开始（Qwen / GPT-SoVITS 同逻辑）
-        const profileId = this.currentGroupId && msg.sender ? this._getProfileIdForSender(msg.sender) : undefined;
-        this.stopTTSPlayback();
-        if (this._ttsWs && this._ttsWs.readyState === WebSocket.OPEN) {
-          this._ttsWs.close();
-          this._ttsWs = null;
-        }
-        this._ttsPendingReplayText = { text: msg.content.trim(), profileId };
-        this.connectTTS();
-      }
+      const profile = this.currentGroupId && msg.sender ? this._getProfileIdForSender(msg.sender) : undefined;
+      if (this.currentGroupId && !profile) return;
+      const cached = this._ttsCache[this.voiceCacheKey(msg.content,profile)];
+      if (!cached?.length) return this.sendToTTS(msg.content, 0, profile);
+      this.stopTTSPlayback();
+      const state = Vue.markRaw({sources:new Set(), frames:[], ready:Promise.resolve(), time:0});
+      this._speechTurn = state;
+      this.voiceBusy = true;
+      for (const frame of cached) this.queueVoice(state, frame);
+      state.ready.then(() => { state.done = true; this.finishVoice(state); });
     },
   },
 
@@ -3603,6 +3493,7 @@ const App = {
   },
 };
 
+if (typeof VoiceMixin !== "undefined") App.mixins.push(VoiceMixin);
 const vueApp = Vue.createApp(App);
 // 注册全局组件（定义见 components.js）
 Object.entries(window.SK_COMPONENTS || {}).forEach(([name, def]) => vueApp.component(name, def));

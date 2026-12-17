@@ -57,6 +57,7 @@
         pendingAfterPipUninstall: null,
         _lastPipTarget: null,
         _unsub: null,
+        voicePlan: 'custom',
         gptsovitsDir: '',
         gptsovitsSaveMsg: '',
         /** @type {'zh'|'en'} 与 localStorage locale 一致，供语言按钮高亮 */

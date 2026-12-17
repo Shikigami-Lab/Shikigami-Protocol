@@ -423,11 +423,23 @@
       </div>
 
       <!-- TTS -->
-      <div class="setup-guide-section" v-if="g.tts">
+      <div class="setup-guide-section">
+        <h3 class="setup-guide-h3">{{ tw('voiceChoose') }}</h3>
+        <select class="form-select" v-model="voicePlan" :aria-label="tw('voiceChoose')">
+          <option value="text">{{ tw('voiceText') }}</option>
+          <option value="basic">{{ tw('voiceBasic') }}</option>
+          <option value="local">{{ tw('voiceLocal') }}</option>
+          <option value="custom">{{ tw('voiceCustom') }}</option>
+        </select>
+        <p class="setup-tts-desc">{{ tw('voiceGuide') }}</p>
+        <p v-if="voicePlan === 'local'" class="setup-tts-desc">{{ tw('voiceLocalGuide') }}</p>
+        <p v-if="voicePlan === 'basic'" class="setup-tts-desc">{{ tw('voiceBasicGuide') }}</p>
+      </div>
+      <div class="setup-guide-section" v-if="g.tts && voicePlan !== 'text'">
         <h3 class="setup-guide-h3">{{ tw('onboardingTtsTitle') }}</h3>
         <p class="muted" style="margin-bottom:10px;">{{ tw('onboardingTtsActive') }}：<strong>{{ g.tts.active }}</strong></p>
 
-        <div class="setup-tts-card">
+        <div v-if="voicePlan !== 'local'" class="setup-tts-card">
           <div class="setup-tts-head">
             <span class="setup-tts-name">Edge TTS</span>
             <span class="setup-bundle-badge installed">{{ tw('onboardingTtsReady') }}</span>
@@ -435,11 +447,11 @@
           <p class="setup-tts-desc">{{ tw('onboardingTtsEdge') }}</p>
         </div>
 
-        <div class="setup-tts-card" style="margin-top:10px;">
+        <div v-if="voicePlan !== 'basic'" class="setup-tts-card" style="margin-top:10px;">
           <div class="setup-tts-head">
             <span class="setup-tts-name">GPT-SoVITS</span>
             <span class="setup-bundle-badge" :class="{ installed: g.tts.gpt_sovits_port_open }">
-              {{ g.tts.gpt_sovits_port_open ? tw('onboardingTtsReady') : tw('onboardingTtsNotReady') }}
+              {{ g.tts.gpt_sovits_port_open ? tw('ttsStatusRunning') : tw('onboardingTtsNotReady') }}
             </span>
           </div>
           <p class="setup-tts-desc">{{ tw('onboardingTtsGptSoVits') }}</p>
@@ -472,7 +484,7 @@
           </div>
         </div>
 
-        <div class="setup-tts-card" style="margin-top:10px;">
+        <div v-if="voicePlan === 'custom'" class="setup-tts-card" style="margin-top:10px;">
           <div class="setup-tts-head">
             <span class="setup-tts-name">KokoroTTS</span>
             <span class="setup-bundle-badge" :class="{ installed: g.tts.kokoro_installed && g.tts.kokoro_models_ready }">
@@ -517,7 +529,7 @@
           </div>
         </div>
 
-        <div class="setup-tts-card" style="margin-top:10px;">
+        <div v-if="voicePlan === 'custom'" class="setup-tts-card" style="margin-top:10px;">
           <div class="setup-tts-head">
             <span class="setup-tts-name">Qwen3-TTS</span>
             <span class="setup-bundle-badge" :class="{ installed: g.qwen_tts_installed && g.tts.qwen3_model_ready }">
@@ -586,8 +598,18 @@
       </div>
 
       <!-- STT -->
-      <div class="setup-guide-section">
+      <div v-if="voicePlan !== 'text'" class="setup-guide-section">
         <h3 class="setup-guide-h3">{{ tw('onboardingSttTitle') }}</h3>
+        <div v-if="voicePlan !== 'basic'">
+          <div v-for="b in (g.bundles || []).filter(item => item.id === 'silero_vad')" :key="b.id" class="setup-tts-card" style="margin-bottom:10px">
+            <div class="setup-tts-head">
+              <span class="setup-tts-name">Silero VAD · {{ b.size_hint }}</span>
+              <span class="setup-bundle-badge" :class="{installed:b.installed}">{{ tw(b.installed ? 'onboardingInstalled' : 'onboardingNotInstalled') }}</span>
+            </div>
+            <p class="setup-tts-desc">{{ tw('voiceLocalGuide') }}</p>
+            <button type="button" v-if="!b.installed" class="s-btn s-btn-small s-btn-primary" :disabled="busy" @click="doDownload(b.id, 'direct')">{{ tw('onboardingBtnGitHubDirect') }}</button>
+          </div>
+        </div>
         <div class="setup-tts-card">
           <div class="setup-tts-head">
             <span class="setup-tts-name">SenseVoice</span>

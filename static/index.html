@@ -16,7 +16,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=20261214thoughts"></script>
+  <script src="js/i18n.js?v=20261217voice"></script>
 </head>
 <body>
 
@@ -681,9 +681,9 @@
         <app-icon :name="ttsEnabled ? 'volume-2' : 'volume-x'"></app-icon>
       </div>
 
-      <!-- 语音输入（STT，方案 B：服务端 faster-whisper） -->
+      <!-- 语音输入（STT） -->
       <button v-if="toolbarConfig.voiceInput && toolbarConfig.voiceInput.enabled"
-              class="toolbar-btn voice-input-btn" :class="{ on: voiceRecording }"
+              class="toolbar-btn voice-input-btn" :disabled="voiceProbe || voiceConversationMode" :class="{ on: voiceRecording }"
               @click="toggleVoiceInput"
               :title="voiceRecording ? t('voiceInputRecording') : t('voiceInputIdle')">
         <app-icon :name="voiceRecording ? 'square' : 'mic'"></app-icon>
@@ -693,7 +693,7 @@
       <button v-if="toolbarConfig.convMode && toolbarConfig.convMode.enabled && sttConfig && sttConfig.enabled"
               class="toolbar-btn conv-mode-btn"
               :class="{ on: voiceConversationMode, recording: voiceConversationMode && voiceRecording, speaking: voiceConversationMode && isPlayingAudio }"
-              @click="toggleConversationMode"
+              :disabled="voiceProbe" @click="toggleConversationMode"
               :title="voiceConversationMode ? t('convModeOff') : t('convModeOn')">
         <app-icon :name="voiceConversationMode && voiceRecording ? 'mic' : (voiceConversationMode && isPlayingAudio ? 'volume-2' : 'audio-lines')"></app-icon>
         <span v-if="voiceConversationMode" class="conv-mode-dot" aria-hidden="true"
@@ -800,7 +800,7 @@
         <button type="button" class="agent-continue-clear" :title="t('agentContinueClear')" :aria-label="t('agentContinueClear')" @click="agentContinueRunId = ''"><app-icon name="x" :size="14"></app-icon></button>
       </span>
       <span class="toolbar-status" role="status" :class="{ 'agent-warning': engineWarning && statusText === t('statusReady') }"
-            :title="toolbarStatus.text"><app-icon v-if="toolbarStatus.icon" :name="toolbarStatus.icon" :size="14"></app-icon> {{ toolbarStatus.text }}</span>
+            :title="toolbarStatus.text"><app-icon v-if="toolbarStatus.icon" :name="toolbarStatus.icon" :size="14"></app-icon> {{ (!voiceProbe && voiceTranscript) || toolbarStatus.text }}</span>
 
     </div>
 
@@ -1271,11 +1271,23 @@
             </div>
           </div>
 
-          <div class="setup-guide-section" v-if="setupGuide.tts">
+          <div class="setup-guide-section">
+            <h3 class="setup-guide-h3">{{ t('voiceChoose') }}</h3>
+            <select class="form-select" v-model="voicePlan" :aria-label="t('voiceChoose')">
+              <option value="text">{{ t('voiceText') }}</option>
+              <option value="basic">{{ t('voiceBasic') }}</option>
+              <option value="local">{{ t('voiceLocal') }}</option>
+              <option value="custom">{{ t('voiceCustom') }}</option>
+            </select>
+            <p class="setup-tts-desc">{{ t('voiceGuide') }}</p>
+            <p v-if="voicePlan === 'local'" class="setup-tts-desc">{{ t('voiceLocalGuide') }}</p>
+            <p v-if="voicePlan === 'basic'" class="setup-tts-desc">{{ t('voiceBasicGuide') }}</p>
+          </div>
+          <div class="setup-guide-section" v-if="setupGuide.tts && voicePlan !== 'text'">
             <h3 class="setup-guide-h3">{{ t('onboardingTtsTitle') }}</h3>
             <p class="muted" style="margin-bottom:10px;">{{ t('onboardingTtsActive') }}：<strong>{{ setupGuide.tts.active }}</strong></p>
 
-            <div class="setup-tts-card">
+            <div v-if="voicePlan !== 'local'" class="setup-tts-card">
               <div class="setup-tts-head">
                 <span class="setup-tts-name">Edge TTS</span>
                 <span class="setup-bundle-badge installed">{{ t('onboardingTtsReady') }}</span>
@@ -1283,11 +1295,11 @@
               <p class="setup-tts-desc">{{ t('onboardingTtsEdge') }}</p>
             </div>
 
-            <div class="setup-tts-card" style="margin-top:10px;">
+            <div v-if="voicePlan !== 'basic'" class="setup-tts-card" style="margin-top:10px;">
               <div class="setup-tts-head">
                 <span class="setup-tts-name">GPT-SoVITS</span>
                 <span class="setup-bundle-badge" :class="{ installed: setupGuide.tts.gpt_sovits_port_open }">
-                  {{ setupGuide.tts.gpt_sovits_port_open ? t('onboardingTtsReady') : t('onboardingTtsNotReady') }}
+                  {{ setupGuide.tts.gpt_sovits_port_open ? t('ttsStatusRunning') : t('onboardingTtsNotReady') }}
                 </span>
               </div>
               <p class="setup-tts-desc">{{ t('onboardingTtsGptSoVits') }}</p>
@@ -1312,12 +1324,12 @@
                 <p class="muted" style="font-size:10px;line-height:1.45;margin:0 0 8px;">{{ t('hintGptSovitsDir') }}</p>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
                   <button type="button" class="s-btn s-btn-small s-btn-secondary" @click="saveOnboardingGptsovitsDir">{{ t('onboardingGptsovitsSaveDir') }}</button>
-                  <button type="button" class="s-btn s-btn-small" :disabled="setupGuide.tts.gpt_sovits_port_open" @click="launchOnboardingGptsovits">{{ setupGuide.tts.gpt_sovits_port_open ? t('onboardingTtsGptSoVitsRunning') : t('onboardingTtsGptSoVitsLaunch') }}</button>
+                  <button type="button" class="s-btn s-btn-small s-btn-primary" :disabled="setupGuide.tts.gpt_sovits_port_open" @click="launchOnboardingGptsovits">{{ setupGuide.tts.gpt_sovits_port_open ? t('onboardingTtsGptSoVitsRunning') : t('onboardingTtsGptSoVitsLaunch') }}</button>
                 </div>
               </div>
             </div>
 
-            <div class="setup-tts-card" style="margin-top:10px;">
+            <div v-if="voicePlan === 'custom'" class="setup-tts-card" style="margin-top:10px;">
               <div class="setup-tts-head">
                 <span class="setup-tts-name">KokoroTTS</span>
                 <span class="setup-bundle-badge" :class="{ installed: setupGuide.tts.kokoro_installed && setupGuide.tts.kokoro_models_ready }">
@@ -1345,7 +1357,7 @@
               </div>
             </div>
 
-            <div class="setup-tts-card" style="margin-top:10px;">
+            <div v-if="voicePlan === 'custom'" class="setup-tts-card" style="margin-top:10px;">
               <div class="setup-tts-head">
                 <span class="setup-tts-name">Qwen3-TTS</span>
                 <span class="setup-bundle-badge" :class="{ installed: setupGuide.qwen_tts_installed && setupGuide.tts.qwen3_model_ready }">
@@ -1400,9 +1412,18 @@
             </div>
           </div>
 
-          <div class="setup-guide-section">
+          <div v-if="voicePlan !== 'text'" class="setup-guide-section">
             <h3 class="setup-guide-h3">{{ t('onboardingSttTitle') }}</h3>
-            <p class="muted" style="font-size:11px;margin-bottom:8px;">{{ t('onboardingSttWhisperDesc') }}</p>
+            <div v-if="voicePlan !== 'basic'">
+              <div v-for="b in (setupGuide.bundles || []).filter(item => item.id === 'silero_vad')" :key="b.id" class="setup-tts-card" style="margin-bottom:10px">
+                <div class="setup-tts-head">
+                  <span class="setup-tts-name">Silero VAD · {{ b.size_hint }}</span>
+                  <span class="setup-bundle-badge" :class="{installed:b.installed}">{{ t(b.installed ? 'onboardingInstalled' : 'onboardingNotInstalled') }}</span>
+                </div>
+                <p class="setup-tts-desc">{{ t('voiceLocalGuide') }}</p>
+                <button type="button" class="s-btn s-btn-small s-btn-secondary" @click="activeTab='tts';ttsSubTab='conversation';loadSttConfig()">{{ t('voiceGuideTest') }}</button>
+              </div>
+            </div>
             <div class="setup-tts-card">
               <div class="setup-tts-head">
                 <span class="setup-tts-name">SenseVoice</span>
@@ -1944,6 +1965,7 @@
 
         <!-- 子 Tab 导航 -->
         <div class="memory-panel-tabs">
+          <button type="button" :aria-pressed="ttsSubTab === 'conversation'" :class="{ active: ttsSubTab === 'conversation' }" @click="ttsSubTab='conversation'; loadSttConfig()">{{ t('voiceDialog') }}</button>
           <button type="button" :aria-pressed="ttsSubTab === 'tts'" :class="{ active: ttsSubTab === 'tts' }" @click="ttsSubTab='tts'">{{ t('ttsSubTabTts') }}</button>
           <button type="button" :aria-pressed="ttsSubTab === 'stt'" :class="{ active: ttsSubTab === 'stt' }" @click="ttsSubTab='stt'; loadSttConfig()">{{ t('ttsSubTabStt') }}</button>
         </div>
@@ -2061,6 +2083,23 @@
             <!-- 合成参数 & 参考音频 -->
             <div class="s-card">
               <div class="s-card-title">{{ t('secGptSovitsParams') }}</div>
+              <label class="form-field">
+                <span class="form-label">{{ t('voiceMode') }}</span>
+                <select class="form-select" v-model.number="ttsForm.gptsovits_stream">
+                  <option :value="2">{{ t('voiceBalanced') }}</option>
+                  <option :value="3">{{ t('voiceFast') }}</option>
+                  <option :value="0">{{ t('voiceFull') }}</option>
+                </select>
+              </label>
+              <p class="form-hint">{{ t('voiceStreamHint') }}</p>
+              <div class="param-row">
+                <span class="param-label">{{ t('voiceHalf') }}</span>
+                <label class="toggle-switch">
+                  <input type="checkbox" v-model="ttsForm.gptsovits_half" :aria-label="t('voiceHalf')" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+              <p class="form-hint">{{ t('voiceHalfHelp') }}</p>
               <div class="param-row">
                 <span class="param-label">{{ t('lblSpeed') }}</span>
                 <input type="range" class="param-slider" min="0.5" max="2" step="0.05"
@@ -2257,14 +2296,21 @@
             </div>
           </template>
 
-          <!-- 按钮行 -->
+          <div class="s-card" v-if="currentSessionId">
+            <div class="s-card-title">{{ currentSessionName }} · {{ activeVoiceEngine }}</div>
+            <p class="form-hint" style="overflow-wrap:anywhere">{{ effectiveVoice }}</p>
+            <button type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="voiceBusy" @click="previewVoice(currentSessionId)">
+              <app-icon name="play" :size="14"></app-icon> {{ t('voicePreview') }}
+            </button>
+            <span class="form-hint" role="status"> {{ voicePreview }}</span>
+          </div>
           <div class="btn-row" style="margin-top:16px;align-items:center;">
             <button class="s-btn s-btn-secondary" @click="testTTSVoice"
                     :disabled="ttsTestState === 'loading' || ttsForm.engine === 'none'">
               <span v-if="ttsTestState === 'loading'">{{ t('ttsTestTesting') }}</span>
               <span v-else-if="ttsTestState === 'ok'"><app-icon name="check" :size="14"></app-icon> {{ t('ttsTestOk') }}</span>
               <span v-else-if="ttsTestState === 'error'"><app-icon name="x" :size="14"></app-icon> {{ t('ttsTestFail') }}</span>
-              <span v-else>{{ t('btnTestTts') }}</span>
+              <span v-else>{{ t('voiceGlobal') }}</span>
             </button>
             <span v-if="ttsSaveState === 'saved'" class="form-hint ok" style="margin-left:8px;"><app-icon name="check" :size="14"></app-icon> {{ t('ttsAutoSaved') }}</span>
             <span v-else-if="ttsSaveState === 'saving'" class="form-hint muted" style="margin-left:8px;">…</span>
@@ -2276,7 +2322,7 @@
         <!-- ══ STT 子页 ══ -->
         <div v-show="ttsSubTab === 'stt'">
 
-          <!-- ── STT 语音识别卡片 ── -->
+          <p class="form-hint">SenseVoice · sherpa-onnx · CPU</p>
           <div class="s-card">
             <div class="s-card-title">{{ t('secStt') }}</div>
             <p class="form-hint" style="margin-bottom:8px;">{{ t('hintSttDesc') }}</p>
@@ -2314,6 +2360,21 @@
             </div>
           </div>
 
+        </div><!-- end STT 子页 -->
+
+        <div v-show="ttsSubTab === 'conversation'">
+          <div class="s-card">
+            <div class="s-card-title">{{ t('voiceDialog') }}</div>
+            <div v-for="(label,key) in {live:'voiceLive',interrupt:'voiceInterrupt',echo:'voiceEcho',noise:'voiceNoise',warm:'voiceWarm'}" :key="key" class="param-row">
+              <span class="param-label" style="flex:1">{{ t(label) }}</span>
+              <label class="toggle-switch">
+                <input type="checkbox" :aria-label="t(label)" v-model="voicePrefs[key]" :disabled="key==='live' && !voiceLiveAvailable"/>
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+            <p class="form-hint">{{ t('voiceListenHint') }}</p>
+            <p v-if="!voiceLiveAvailable || !voicePrefs.live || !voiceVadEnabled" class="form-hint">{{ t('voiceFallback') }}</p>
+          </div>
           <!-- ── VAD 静音检测卡片 ── -->
           <div class="s-card">
             <div class="s-card-title">{{ t('secVad') }}</div>
@@ -2326,7 +2387,7 @@
             </div>
             <div class="param-row">
               <span class="param-label">{{ t('lblVadSilenceTimeout') }}</span>
-              <input type="range" class="param-slider" min="500" max="5000" step="100" v-model.number="voiceSilenceTimeoutMs"
+              <input type="range" class="param-slider" min="300" max="5000" step="100" v-model.number="voiceSilenceTimeoutMs"
                      @change="localStorage.setItem('voiceSilenceTimeoutMs', voiceSilenceTimeoutMs)" />
               <span class="param-val">{{ (voiceSilenceTimeoutMs / 1000).toFixed(1) }}s</span>
             </div>
@@ -2336,15 +2397,31 @@
                      @change="localStorage.setItem('voiceMaxDurationMs', voiceMaxDurationMs)" />
               <span class="param-val">{{ Math.round(voiceMaxDurationMs / 1000) }}s</span>
             </div>
-            <div class="param-row" style="margin-bottom:0;">
+            <div v-if="!voiceLiveAvailable || !voicePrefs.live || !voiceVadEnabled" class="param-row">
               <span class="param-label">{{ t('lblVoiceMinDuration') }}</span>
               <input type="range" class="param-slider" min="200" max="3000" step="100" v-model.number="voiceMinDurationMs"
                      @change="localStorage.setItem('voiceMinDurationMs', voiceMinDurationMs)" />
               <span class="param-val">{{ (voiceMinDurationMs / 1000).toFixed(1) }}s</span>
             </div>
           </div>
-
-        </div><!-- end STT 子页 -->
+          <div class="s-card">
+            <div class="s-card-title">{{ t('voiceProbeTitle') }}</div>
+            <p class="form-hint">SenseVoice · {{ voiceLiveAvailable ? 'Silero VAD' : t('voiceBasic') }} · {{ activeVoiceEngine }}</p>
+            <p v-if="!voiceLiveAvailable" class="form-hint">{{ t('voiceInstall') }}</p>
+            <p v-else-if="!sttConfig.enabled || voiceConversationMode" class="form-hint">{{ t('voiceProbeHelp') }}</p>
+            <template v-else>
+              <p class="form-hint">{{ t('voicePrivate') }}</p>
+              <div class="btn-row" style="flex-wrap:wrap">
+                <button class="s-btn s-btn-small s-btn-primary" @click="voiceProbe ? closeLiveMic() : openLiveMic(true)">
+                  <app-icon :name="voiceProbe ? 'square' : 'mic'" :size="14"></app-icon>
+                  {{ t(voiceProbe ? 'voiceProbeStop' : 'voiceProbeMic') }}
+                </button>
+                <button class="s-btn s-btn-small s-btn-secondary" :disabled="voiceBusy || voiceProbe || !currentSessionId" @click="openLiveMic(true,true)">{{ t('voiceProbeBoth') }}</button>
+              </div>
+              <p class="form-hint" role="status">{{ voiceReport }} {{ voiceTranscript }} {{ voicePreview }}</p>
+            </template>
+          </div>
+        </div>
       </div><!-- end TTS tab -->
 
       <!-- ── Tab: 人格 ── -->
@@ -3385,25 +3462,36 @@
               <!-- ─── 语音配置 ─── -->
               <div v-if="profileSubTab === 'tts'" class="profile-subtab-panel">
 
-                <!-- 当前全局引擎提示 -->
-                <p class="form-hint" style="margin-bottom:12px;">
-                  {{ t('lblTtsEngine') }}：<strong>{{ ttsForm.engine === 'none' ? t('optTtsNone') : ttsForm.engine }}</strong>
-                  <span v-if="setupGuide && setupGuide.tts">
-                    <span v-if="ttsForm.engine === 'edge_tts'" class="ok" role="img" :aria-label="t('onboardingTtsReady')"><app-icon name="check" :size="14"></app-icon></span>
-                    <span v-else-if="ttsForm.engine === 'gpt_sovits'" :class="setupGuide.tts.gpt_sovits_port_open ? 'ok' : 'warn'" role="img" :aria-label="t(setupGuide.tts.gpt_sovits_port_open ? 'onboardingTtsReady' : 'onboardingTtsNotReady')">
-                      <app-icon :name="setupGuide.tts.gpt_sovits_port_open ? 'check' : 'circle'" :size="14"></app-icon>
-                    </span>
-                    <span v-else-if="ttsForm.engine === 'kokoro'" :class="(setupGuide.tts.kokoro_installed && setupGuide.tts.kokoro_models_ready) ? 'ok' : 'warn'" role="img" :aria-label="t((setupGuide.tts.kokoro_installed && setupGuide.tts.kokoro_models_ready) ? 'onboardingTtsReady' : 'onboardingTtsNotReady')">
-                      <app-icon :name="(setupGuide.tts.kokoro_installed && setupGuide.tts.kokoro_models_ready) ? 'check' : 'circle'" :size="14"></app-icon>
-                    </span>
-                    <span v-else-if="ttsForm.engine === 'qwen3_tts'" :class="setupGuide.tts.qwen3_model_ready ? 'ok' : 'warn'" role="img" :aria-label="t(setupGuide.tts.qwen3_model_ready ? 'onboardingTtsReady' : 'onboardingTtsNotReady')">
-                      <app-icon :name="setupGuide.tts.qwen3_model_ready ? 'check' : 'circle'" :size="14"></app-icon>
-                    </span>
-                  </span>
-                </p>
-
+                <div class="s-card">
+                  <div class="s-card-title">{{ t('lblTtsEngine') }}</div>
+                  <select class="form-select" v-model="profileForm.tts_engine" :aria-label="t('lblTtsEngine')">
+                    <option value="">{{ t('voiceInherited') }} · {{ ttsForm.engine }}</option>
+                    <option value="gpt_sovits">GPT-SoVITS</option>
+                    <option value="qwen3_tts">Qwen3-TTS</option>
+                    <option value="edge_tts">Edge TTS</option>
+                    <option value="kokoro">Kokoro</option>
+                  </select>
+                  <div class="btn-row" style="margin-top:12px;flex-wrap:wrap">
+                    <button class="s-btn s-btn-small s-btn-secondary" :disabled="voiceBusy || !selectedProfileId" @click="previewVoice(selectedProfileId)">
+                      <app-icon name="play" :size="14"></app-icon> {{ t('voiceSaved') }}
+                    </button>
+                    <span role="status" class="form-hint">{{ voicePreview }}</span>
+                  </div>
+                </div>
+                <details class="s-card" v-if="profileForm.gpt_sovits_ref_audio_path || profileForm.qwen3_tts_ref_audio_path">
+                  <summary class="s-card-title">{{ t('voiceCompare') }}</summary>
+                  <select class="form-select" v-model="compareEngine" :aria-label="t('voiceCompare')">
+                    <option value="gpt_sovits">GPT-SoVITS</option>
+                    <option value="qwen3_tts">Qwen3-TTS Base</option>
+                  </select>
+                  <div class="btn-row" style="margin-top:12px">
+                    <button class="s-btn s-btn-small s-btn-secondary" :disabled="voiceBusy || ttsTestState === 'loading'" @click="compareVoice">
+                      <app-icon name="play" :size="14"></app-icon> {{ t(ttsTestState === 'loading' ? 'ttsTestTesting' : 'btnTestTts') }}
+                    </button>
+                  </div>
+                </details>
                 <!-- GPT-SoVITS overrides -->
-                <div class="s-card" v-if="ttsForm.engine === 'gpt_sovits'">
+                <div class="s-card" v-if="voiceProfileEngine === 'gpt_sovits'">
                   <div class="s-card-title">{{ t('secGptSovitsOverride') }}</div>
                   <div class="form-field">
                     <div class="form-label">{{ t('lblRefAudioPath') }}</div>
@@ -3416,7 +3504,7 @@
                 </div>
 
                 <!-- Qwen3-TTS overrides -->
-                <div class="s-card" v-if="ttsForm.engine === 'qwen3_tts'">
+                <div class="s-card" v-if="voiceProfileEngine === 'qwen3_tts'">
                   <div class="s-card-title">{{ t('secQwen3Override') }}</div>
                   <div class="form-field">
                     <div class="form-label">{{ t('lblQwen3SpeakerOverride') }}</div>
@@ -3452,7 +3540,7 @@
                 </div>
 
                 <!-- KokoroTTS overrides -->
-                <div class="s-card" v-if="ttsForm.engine === 'kokoro'">
+                <div class="s-card" v-if="voiceProfileEngine === 'kokoro'">
                   <div class="s-card-title">{{ t('secKokoroOverride') }}</div>
                   <div class="form-field" style="margin-bottom:0;display:flex;gap:8px;">
                     <div style="flex:1">
@@ -3480,7 +3568,7 @@
                 </div>
 
                 <!-- Edge TTS / none: no per-profile overrides -->
-                <div class="s-card" v-if="ttsForm.engine === 'edge_tts' || ttsForm.engine === 'none'">
+                <div class="s-card" v-if="voiceProfileEngine === 'edge_tts' || voiceProfileEngine === 'none'">
                   <p class="form-hint" style="margin:0;">{{ t('hintNoProfileTtsOverride') }}</p>
                 </div>
 
@@ -6038,9 +6126,10 @@
 <script src="js/api-paths.js?v=20261214memory"></script>
 <script src="js/icons.js?v=20261105lucide1"></script>
 <script src="js/components.js?v=20261213todo"></script>
-<script src="js/settings.js?v=20261214thoughts"></script>
+<script src="js/settings.js?v=20261217voice"></script>
 <script src="js/agent-ui.js?v=20261108dailyReport"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
-<script src="js/app.js?v=20261217composer"></script>
+<script src="js/voice.js?v=20261217voice"></script>
+<script src="js/app.js?v=20261217voice"></script>
 </body>
 </html>

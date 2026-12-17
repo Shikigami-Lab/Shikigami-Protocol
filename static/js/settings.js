@@ -163,7 +163,7 @@ const SettingsMixin = {
         // GPT-SoVITS
         gptsovits_host: '127.0.0.1', gptsovits_port: 9880, gptsovits_dir: '',
         gptsovits_text_lang: 'zh', gptsovits_prompt_lang: 'zh',
-        gptsovits_speed: 1.0, gptsovits_temperature: 1.0,
+        gptsovits_half: false, gptsovits_stream: 2, gptsovits_speed: 1.0, gptsovits_temperature: 1.0,
         gptsovits_top_p: 1.0, gptsovits_top_k: 15, gptsovits_repetition_penalty: 1.35,
         gptsovits_ref_audio_path: '', gptsovits_prompt_text: '',
         // KokoroTTS
@@ -179,7 +179,7 @@ const SettingsMixin = {
         qwen3_use_sentence_chunking: false, qwen3_sentence_max_chars: 0,
       },
       ttsLoading: false,
-      ttsSubTab: 'tts',   // 'tts' | 'stt'
+      ttsSubTab: 'conversation',
       ttsAdvancedOpen: { gptsovits: false, qwen3: false },
       ttsTestState: null, // null | 'loading' | 'ok' | 'error'
       ttsSaveState: null, // null | 'saving' | 'saved'
@@ -190,6 +190,7 @@ const SettingsMixin = {
       profiles: [],
       selectedProfileId: '',
       profileForm: {
+        tts_engine: '',
         profile_id: '', display_name: '', base_prompt: '',
         style_constraint: '', avatar: '',
         lorebook_ref: '',  // lorebooks/<id>.json，空=不绑定文件（可用内嵌世界书）
@@ -1915,6 +1916,8 @@ const SettingsMixin = {
         if (gs.dir != null)        this.ttsForm.gptsovits_dir = gs.dir || '';
         if (gs.text_lang)          this.ttsForm.gptsovits_text_lang = gs.text_lang;
         if (gs.prompt_lang)        this.ttsForm.gptsovits_prompt_lang = gs.prompt_lang;
+        this.ttsForm.gptsovits_half = !!gs.half_precision;
+        this.ttsForm.gptsovits_stream = gs.streaming_mode ?? 2;
         if (gs.speed_factor != null) this.ttsForm.gptsovits_speed = gs.speed_factor;
         if (gs.temperature != null)  this.ttsForm.gptsovits_temperature = gs.temperature;
         if (gs.top_p != null)        this.ttsForm.gptsovits_top_p = gs.top_p;
@@ -1999,6 +2002,8 @@ const SettingsMixin = {
         gptsovits_dir:               this.ttsForm.gptsovits_dir || '',
         gptsovits_text_lang:         this.ttsForm.gptsovits_text_lang,
         gptsovits_prompt_lang:       this.ttsForm.gptsovits_prompt_lang,
+        gptsovits_half:              !!this.ttsForm.gptsovits_half,
+        gptsovits_stream:            this.ttsForm.gptsovits_stream,
         gptsovits_speed:             parseFloat(this.ttsForm.gptsovits_speed) || 1.0,
         gptsovits_temperature:       parseFloat(this.ttsForm.gptsovits_temperature) || 1.0,
         gptsovits_top_p:             parseFloat(this.ttsForm.gptsovits_top_p) || 1.0,
@@ -2062,7 +2067,7 @@ const SettingsMixin = {
       }
     },
 
-    async testTTSVoice() {
+    async testTTSVoice(override) {
       if (this.ttsTestState === 'loading') return;
       clearTimeout(this._ttsTestStateTimer);
       this.ttsTestState = 'loading';
@@ -2070,7 +2075,7 @@ const SettingsMixin = {
         const res = await fetch(getBaseUrl() + API_PATHS.settingsTtsTest(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(this.buildTtsSavePayload()),
+          body: JSON.stringify(override?.engine ? override : this.buildTtsSavePayload()),
         });
         const data = await this._readSettingsResult(res, true);
         if (!data.mime || !data.audio) throw new Error(this.t('ttsTestFail'));
@@ -2252,6 +2257,7 @@ const SettingsMixin = {
           name:         (p.user_persona || {}).name         || '',
           introduction: (p.user_persona || {}).introduction || '',
         },
+        tts_engine: p.tts_engine || '',
         gpt_sovits_ref_audio_path: p.gpt_sovits_ref_audio_path || '',
         gpt_sovits_ref_text: p.gpt_sovits_ref_text || '',
         qwen3_tts_ref_audio_path: p.qwen3_tts_ref_audio_path || '',
@@ -2601,6 +2607,7 @@ const SettingsMixin = {
         base_prompt: this.profileForm.base_prompt,
         style_constraint: this.profileForm.style_constraint,
         avatar: this.profileForm.avatar,
+        tts_engine: this.profileForm.tts_engine,
         gpt_sovits_ref_audio_path: this.profileForm.gpt_sovits_ref_audio_path,
         gpt_sovits_ref_text: this.profileForm.gpt_sovits_ref_text,
         qwen3_tts_ref_audio_path: this.profileForm.qwen3_tts_ref_audio_path,

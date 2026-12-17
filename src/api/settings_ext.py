@@ -22,7 +22,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path, PureWindowsPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Literal, Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
@@ -727,6 +727,8 @@ class TTSSaveBody(BaseModel):
     gptsovits_dir: str = ""
     gptsovits_text_lang: str = "zh"
     gptsovits_prompt_lang: str = "zh"
+    gptsovits_half: bool = False
+    gptsovits_stream: Literal[0, 2, 3] = 2
     gptsovits_speed: float = 1.0
     gptsovits_temperature: float = 1.0
     gptsovits_top_p: float = 1.0
@@ -839,6 +841,8 @@ async def save_tts_config(request: Request, body: TTSSaveBody):
     gs["dir"] = body.gptsovits_dir
     gs["text_lang"] = body.gptsovits_text_lang
     gs["prompt_lang"] = body.gptsovits_prompt_lang
+    gs["half_precision"] = body.gptsovits_half
+    gs["streaming_mode"] = body.gptsovits_stream
     gs["speed_factor"] = body.gptsovits_speed
     gs["temperature"] = body.gptsovits_temperature
     gs["top_p"] = body.gptsovits_top_p
@@ -882,6 +886,8 @@ async def save_tts_config(request: Request, body: TTSSaveBody):
         "dir": body.gptsovits_dir,
         "text_lang": body.gptsovits_text_lang,
         "prompt_lang": body.gptsovits_prompt_lang,
+        "half_precision": body.gptsovits_half,
+        "streaming_mode": body.gptsovits_stream,
         "speed_factor": body.gptsovits_speed,
         "temperature": body.gptsovits_temperature,
         "top_p": body.gptsovits_top_p,
@@ -1021,6 +1027,9 @@ async def test_tts_config(request: Request):
         if tts_type not in ("edge_tts", "gpt_sovits", "kokoro", "qwen3_tts"):
             return {"ok": False, "error": f"Unknown TTS type: {tts_type}"}
 
+        if tts_cfg.get("ref_audio_path"):
+            from src.api.ws_tts import _resolve_ref_audio_path
+            tts_cfg["ref_audio_path"] = _resolve_ref_audio_path(tts_cfg["ref_audio_path"])
         provider = get_tts_provider(tts_cfg)
 
         # Pick test text that matches the voice language to avoid synthesis failure
@@ -1110,6 +1119,7 @@ class ProfileUpdateBody(BaseModel):
     chaos_enabled: bool = False
     avatar: str = ""
     # Per-profile GPT-SoVITS overrides (None = don't modify; "" = clear/use global default)
+    tts_engine: Optional[Literal["", "edge_tts", "gpt_sovits", "qwen3_tts", "kokoro"]] = None
     gpt_sovits_ref_audio_path: Optional[str] = None
     gpt_sovits_ref_text: Optional[str] = None
     # Per-profile Qwen3-TTS overrides
@@ -1210,6 +1220,11 @@ async def update_profile(profile_id: str, body: ProfileUpdateBody):
     if body.avatar is not None:
         card["avatar"] = body.avatar
     # Per-profile GPT-SoVITS overrides: None = don't touch; "" = clear; non-empty = set
+    if body.tts_engine is not None:
+        if body.tts_engine:
+            card["tts_engine"] = body.tts_engine
+        else:
+            card.pop("tts_engine", None)
     if body.gpt_sovits_ref_audio_path is not None:
         if body.gpt_sovits_ref_audio_path:
             card["gpt_sovits_ref_audio_path"] = body.gpt_sovits_ref_audio_path

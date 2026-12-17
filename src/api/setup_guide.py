@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
@@ -57,7 +58,10 @@ def _load_bundle_list() -> List[Dict[str, Any]]:
     try:
         with open(_BUNDLES_PATH, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
-        return list(data.get("bundles") or [])
+        bundles = list(data.get("bundles") or [])
+        existing = {b["id"] for b in bundles}
+        bundles.extend(b for b in data.get("voice_bundles", []) if b["id"] not in existing)
+        return bundles
     except Exception as e:
         logger.warning("[setup] model_bundles load failed: %s", e)
         return []
@@ -1351,9 +1355,49 @@ def wizard_apply_stt_model_cli(model_path: str) -> int:
     return 0
 
 
+def _half_launch_args(config):
+    """Optional bundled CUDA launcher. Keep upstream settings untouched."""
+    options = config.tts_config.get("gpt_sovits") or {}
+    if not options.get("half_precision"):
+        return None
+    if options.get("host", "127.0.0.1") not in ("localhost", "127.0.0.1"):
+        raise ValueError("FP16 launch requires a local GPT-SoVITS service")
+    directory = Path(options.get("dir") or "tools/GPT-SoVITS").resolve()
+    python = directory / "runtime/python.exe"
+    original = directory / "GPT_SoVITS/configs/tts_infer.yaml"
+    if not all(p.is_file() for p in (python, directory / "api_v2.py", original)):
+        raise ValueError("GPT-SoVITS API v2, bundled Python and tts_infer.yaml required")
+    data = yaml.safe_load(original.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("custom"), dict):
+        raise ValueError("Missing GPT-SoVITS custom configuration")
+    if str(data["custom"].get("device", "")).split(":")[0] != "cuda":
+        raise ValueError("FP16 requires a CUDA engine configuration")
+    data["custom"]["is_half"] = True
+    target = Path(get_project_root()) / "data" / "voice" / "tts_fp16.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    port = str(int(options.get("port", 9880)))
+    return [str(python), "api_v2.py", "-a", "127.0.0.1", "-p", port, "-c", str(target)], directory
+
+
+def _launch_half(config):
+    launch = _half_launch_args(config)
+    if not launch:
+        return False
+    args, directory = launch
+    subprocess.Popen(args, cwd=directory, shell=False)
+    return True
+
+
 def wizard_launch_gptsovits_cli(config: Any) -> int:
     import platform
 
+    try:
+        if _launch_half(config):
+            return 0
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        logger.error("FP16 launch failed: %s", exc)
+        return 1
     is_win = platform.system() == "Windows"
     script = "scripts/start_gptsovits.bat" if is_win else "scripts/start_gptsovits.sh"
     if not os.path.isfile(script):
@@ -1981,6 +2025,11 @@ async def pip_uninstall(body: PipUninstallBody) -> Dict[str, Any]:
 
 @router.post("/launch-gptsovits")
 async def launch_gptsovits(request: Request) -> Dict[str, Any]:
+    try:
+        if _launch_half(request.app.state.config):
+            return {"ok": True}
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
     import subprocess
     import platform
     is_win = platform.system() == "Windows"
