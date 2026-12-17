@@ -47,7 +47,8 @@ let SERVER_PORT   = 8000;
 let SERVER_URL    = '';           // set after reading app.yaml
 
 const POLL_INTERVAL  = 500;      // ms between readiness checks
-const POLL_MAX_TRIES = 60;       // 30 s total wait
+const STARTUP_WAIT_MAX_MS = 5 * 60 * 1000;
+const PROBE_TIMEOUT_MS = 3000;
 
 let mainWindow       = null;
 let setupWizardWindow = null;
@@ -586,37 +587,47 @@ function readStartupProgress() {
 }
 
 /**
- * Poll GET /sessions until HTTP 200 or retries exhausted.
- * Progress updates now come via stdout (SPLASH: lines) — no file polling needed.
+ * Keep the splash visible until the local API is actually serving requests.
+ * Count connection time as well as retry delays against the startup deadline.
  */
 function serverReady() {
+  const deadline = serverStartedAt + STARTUP_WAIT_MAX_MS;
+  const remaining = () => deadline - process.uptime() * 1000;
   return new Promise((resolve, reject) => {
-    let tries = 0;
-
     function attempt() {
-      tries += 1;
-      http.get(`${SERVER_URL}/sessions`, (res) => {
-        res.resume();
-        if (res.statusCode === 200) {
+      if (isQuitting || serverExited) {
+        reject(new Error('Local service exited before it became ready'));
+        return;
+      }
+      const left = remaining();
+      if (left <= 0) {
+        reject(new Error('Local service did not become ready in time'));
+        return;
+      }
+      // Each attempt settles exactly once, even when destroy() emits an error.
+      let settled = false;
+      function finish(ready) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (ready && !serverExited && !isQuitting) {
           setSplashProgress(100, 'Opening window...');
           resolve();
+        } else if (serverExited || isQuitting || remaining() <= 0) {
+          attempt();
         } else {
-          scheduleRetry();
+          setTimeout(attempt, Math.min(POLL_INTERVAL, remaining()));
         }
-      }).on('error', scheduleRetry);
-    }
-
-    function scheduleRetry() {
-      if (serverExited) {
-        reject(new Error(`Python server process exited before it became ready (${serverExitDetail})`));
-        return;
       }
-      if (tries >= POLL_MAX_TRIES) {
-        setSplashProgress(100, 'Connection timed out, opening window...');
-        reject(new Error('Python server did not become ready in time'));
-        return;
-      }
-      setTimeout(attempt, POLL_INTERVAL);
+      const req = http.get(`${SERVER_URL}/sessions`, res => {
+        res.resume();
+        finish(res.statusCode === 200);
+      });
+      req.on('error', () => finish(false));
+      const timer = setTimeout(() => {
+        finish(false);
+        req.destroy();
+      }, Math.min(PROBE_TIMEOUT_MS, left));
     }
 
     attempt();
@@ -863,15 +874,8 @@ function createWindow() {
     openExternalHttp(url);
   });
 
-  // Startup race fallback: after a serverReady() poll timeout we still get here and call loadURL
-  // while the Python side may still be importing modules with its port not yet listening. The
-  // first load then fails with ERR_CONNECTION_REFUSED and the window would stay blank for good,
-  // even though the service usually comes up a few seconds later. Failed loads are retried here
-  // so the window recovers by itself.
-  const RELOAD_MAX = 60;          // at a 1 s interval: wait up to 60 more seconds
-  // A slow first run (heavy imports) can outlast RELOAD_MAX. While the process spawned by
-  // startServer() is still alive, startup keeps retrying until this long after the spawn.
-  const STARTUP_WAIT_MAX_MS = 5 * 60 * 1000;
+  // The backend can still restart between the successful probe and navigation.
+  const RELOAD_MAX = 60;
   // Once the page has loaded, only these connection-level failures are retried
   const RETRIABLE = new Set([
     -102,  // ERR_CONNECTION_REFUSED
@@ -1302,16 +1306,10 @@ app.whenReady().then(async () => {
     await serverReady();
     console.log('[electron] server ready — opening main window');
   } catch (e) {
-    // A poll timeout does not mean startup failed: the Python side is often just slow to import
-    // modules. Keep the splash; did-fail-load in createWindow() keeps retrying, ready-to-show
-    // closes the splash once the page renders, and an error box appears if retries run out.
-    if (serverExited) {
-      // Nothing to wait for: the first failed load in createWindow() reports the exit
-      console.error('[electron]', e.message);
-    } else {
-      console.error('[electron]', e.message, '— still retrying the connection');
-      setSplashProgress(95, 'Service is slow to start, still waiting…');
-    }
+    if (isQuitting) return;
+    console.error('[electron]', e.message);
+    reportServerUnreachable(true, serverExited);
+    return;
   }
 
   createWindow();
