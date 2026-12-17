@@ -28,6 +28,8 @@
     "files": [
       "main.js",
       "preload.js",
+      "desktop-pet/**",
+      "!desktop-pet/live2dcubismcore.min.js",
       "package.json"
     ],
     "extraResources": [

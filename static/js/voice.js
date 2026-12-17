@@ -200,6 +200,7 @@ const VoiceMixin = {
       const state = Vue.markRaw({ id:String(++this._voiceSequence), profile, ws, preview,
         at:performance.now(), sources:new Set(), frames:[], ready:Promise.resolve(), time:0, rate:0 });
       this._speechTurn = state;
+      this.petFeed?.track(state, profile);
       this.voiceBusy = true;
 
       this.voicePacket(state, {op:'start', profile_id:profile || this.currentSessionId});
@@ -247,10 +248,15 @@ const VoiceMixin = {
         const source = ctx.createBufferSource();
         source.buffer = buffer;
         source.connect(ctx.destination);
-        source.onended = () => { state.sources.delete(source); this.finishVoice(state); };
+        source.onended = () => {
+          state.sources.delete(source);
+          this.petFeed?.ended(state);
+          this.finishVoice(state);
+        };
         state.sources.add(source);
         const start = Math.max(state.time, ctx.currentTime + 0.015);
         source.start(start);
+        this.petFeed?.scheduled(state, source, start);
         state.time = start + buffer.duration;
         this.isPlayingAudio = true;
         if (state.preview && !state.first) {

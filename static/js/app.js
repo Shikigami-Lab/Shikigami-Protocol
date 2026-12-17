@@ -1445,13 +1445,17 @@ const App = {
             }
             return;
           }
-          if (sessionId !== this.currentSessionId || this.currentGroupId) return;
+          if (sessionId !== this.currentSessionId || this.currentGroupId ||
+              (data.session_id != null && data.session_id !== sessionId) ||
+              (data.profile_id != null && data.profile_id !== sessionId)) return;
 
           if (data.type === 'proactive_stream_discard') {
+            const discarded = this._aseStreaming;
             const index = this.messages.findLastIndex(message => message._streaming);
             if (this._aseStreaming && index >= 0) this.messages.splice(index, 1);
             this._aseStreaming = false;
             this._aseStreamBuf = '';
+            if (discarded) this.petFeed?.reset(sessionId);
             return;
           }
 
@@ -1468,6 +1472,7 @@ const App = {
                 if (this.ttsEnabled && this._aseStreamBuf.trim()) {
                   this.sendToTTS(this._aseStreamBuf);
                 }
+                this.petFeed?.bubble(sessionId, this._aseStreamBuf);
                 this._aseStreaming = false;
                 this._aseStreamBuf = '';
                 this.$nextTick(() => this.scrollToBottom());
@@ -1518,9 +1523,10 @@ const App = {
               return;
             }
             const reconciled = this.reconcileChatMessage(message, true);
-            // TTS for server-originated messages (system_trigger, etc.) not streamed as tokens
-            if (reconciled.added && data.role === 'assistant' && data.client_id === '' && !data.partial && this.ttsEnabled && data.content?.trim()) {
-              this.sendToTTS(data.content);
+            if (reconciled.added && message.role === 'assistant' && !message.partial && message.content?.trim()) {
+              // Only server-originated messages start playback here. Our own stream owns its final bubble.
+              if (data.client_id === '' && this.ttsEnabled) this.sendToTTS(message.content);
+              if (!own) this.petFeed?.bubble(sessionId, message.content);
             }
             this.$nextTick(() => this.scrollToBottom());
           } else if (data.type === 'message_deleted') {
@@ -1651,7 +1657,7 @@ const App = {
                 continue;
               }
               if (context.detached) { this.receiveDetachedChatFrame(context, data); continue; }
-              if (!this.agentChatIsVisible(context)) continue;
+              if (!this.agentChatIsVisible(context) || controller.signal.aborted || context.replyDone) continue;
 
               if (data.message_role === 'user' && data.message_id != null) {
                 localUserMessage.id = data.message_id;
@@ -1690,12 +1696,15 @@ const App = {
                 this.isStreaming = false;
                 this.statusText = run ? this.agentStateLabel(run) : this.t('statusReady');
 
-                if (this.ttsEnabled && !partial && !reply?.partial && finalText.trim()) {
+                const complete = !partial && !reply?.partial && !controller.signal.aborted && finalText.trim();
+                if (this.ttsEnabled && complete) {
                   if (this.speakChat) this.speakChat(context, finalText, true);
                   else this.sendToTTS(finalText);
                 } else if (context.voice && this._speechTurn === context.voice) {
                   this.stopTTSPlayback();
                 }
+                if (complete) this.petFeed?.bubble(context.sessionId, finalText);
+                else this.petFeed?.reset(context.sessionId);
 
                 // Refresh status panel after reply (engines may have updated state)
                 setTimeout(() => { this.fetchStatus(); if (this.showCadencePanel) this.fetchUserActivity(); }, 1500);
@@ -1727,6 +1736,7 @@ const App = {
           this._chatAbortController = null;
           this.isStreaming = false;
           this.streamingText = '';
+          if (!context.replyDone) this.petFeed?.reset(context.sessionId);
         }
       }
     },
@@ -2128,6 +2138,7 @@ const App = {
       this._speechTurn = null;
       this.voiceBusy = this.isPlayingAudio = false;
       if (!state) return;
+      this.petFeed?.ended(state, true);
       if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify({op:'cancel'}));
       for (const source of state.sources) {
         source.onended = null;
@@ -2739,11 +2750,14 @@ const App = {
     async fetchStatus() {
       const sid = this.currentGroupId ? this.selectedStatusProfileId : this.currentSessionId;
       if (!sid) return;
+      const request = this._statusRequest = Symbol();
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.sessionStatus(sid));
         if (!res.ok) return;
         const data = await res.json();
+        if (request !== this._statusRequest || sid !== (this.currentGroupId ? this.selectedStatusProfileId : this.currentSessionId)) return;
         this.currentStatus = data;
+        if (!this.currentGroupId) this.petFeed?.status(sid);
         const es = data.emotion_state;
         if (es) {
           this.editEnergy = Math.round(es.energy_level ?? 80);
@@ -3226,6 +3240,7 @@ const App = {
       this.stopTTSPlayback();
       const state = Vue.markRaw({sources:new Set(), frames:[], ready:Promise.resolve(), time:0});
       this._speechTurn = state;
+      this.petFeed?.track(state, profile);
       this.voiceBusy = true;
       for (const frame of cached) this.queueVoice(state, frame);
       state.ready.then(() => { state.done = true; this.finishVoice(state); });
@@ -3494,6 +3509,7 @@ const App = {
 };
 
 if (typeof VoiceMixin !== "undefined") App.mixins.push(VoiceMixin);
+if (typeof PetBridgeMixin !== "undefined" && window.electronAPI?.pet) App.mixins.push(PetBridgeMixin);
 const vueApp = Vue.createApp(App);
 // 注册全局组件（定义见 components.js）
 Object.entries(window.SK_COMPONENTS || {}).forEach(([name, def]) => vueApp.component(name, def));

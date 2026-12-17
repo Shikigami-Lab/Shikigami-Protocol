@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; img-src data:; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shikigami</title>
+<link rel="stylesheet" href="pet.css">
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="bubble" hidden><div id="speech"></div><button type="button" id="dismiss" aria-label="关闭">×</button></div>
+<div id="tools" hidden>
+  <button id="quick" type="button">回复</button><button id="chat" type="button">聊天</button><button id="hide" type="button">隐藏</button>
+</div>
+<form id="compose" hidden autocomplete="off">
+  <textarea rows="2" maxlength="2000" placeholder="输入消息"></textarea>
+  <div id="actions"><span id="note" role="status"></span><button id="back" type="button">收起</button><button id="send">发送</button></div>
+</form>
+<script src="chain.js"></script>
+<script src="cubism.js"></script>
+<script src="rig.js"></script>
+<script src="renderer.js"></script>
+</body></html>

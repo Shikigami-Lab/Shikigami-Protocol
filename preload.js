@@ -11,6 +11,19 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  pet: {
+    getSettings: () => ipcRenderer.invoke('pet:get-settings'),
+    saveSettings: (settings) => ipcRenderer.invoke('pet:save-settings', settings),
+    importModel: () => ipcRenderer.invoke('pet:import-model'),
+    importScene: () => ipcRenderer.invoke('pet:import-scene'),
+    emit: (event) => ipcRenderer.send('pet:emit', event),
+    onCommand: (handler) => {
+      const listener = (_event, command) => handler(command);
+      ipcRenderer.on('pet:command', listener);
+      return () => ipcRenderer.removeListener('pet:command', listener);
+    },
+  },
+
   /**
    * Capture the primary screen.
    * Returns a base64 PNG data URL string, or null on failure.

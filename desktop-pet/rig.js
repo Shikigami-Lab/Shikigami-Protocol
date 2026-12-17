@@ -1,0 +1,193 @@
+'use strict';
+(function(api) {
+  const limit=(v,lo,hi,def=0)=>typeof v==='number' && Number.isFinite(v)? Math.min(hi,Math.max(lo,v)):def;
+  const entry=(map,k)=>map && typeof k==='string' && Object.hasOwn(map,k) ? map[k] : undefined;
+  const rad=Math.PI/180;
+  const pair=(v,def)=>Array.isArray(v) && v.length===2 && v.every(n=>Number.isFinite(n)&&Math.abs(n)<=32768)?v:def;
+
+  async function image(url){
+    if(typeof url!=='string' || !/^data:image\/(?:png|jpeg);base64,/.test(url))throw Error('Invalid texture');
+    const img=new Image();
+    img.src=url;
+    await img.decode();
+    return img;
+  }
+
+  // Smooth competing expressions by their relative intensities. Unmapped
+  // layers do not dilute explicit mappings, and zero intensity has no effect.
+  function mapped(model,settings,layers){
+    const weights=new Map();
+    for(const item of layers.slice(0,3)){
+      const name=entry(settings.expressions,item.emotion)||entry(model.manifest?.emotionMap,item.emotion)||item.emotion;
+      const w=limit(item.intensity,0,1);
+      if(w && model.expressions.includes(name))weights.set(name,(weights.get(name)||0)+w);
+    }
+    const sum=Math.max(1,[...weights.values()].reduce((a,b)=>a+b,0));
+    return Array.from(weights,([name,w])=>({name,weight:w/sum}));
+  }
+
+  function sample(model,settings,state){
+    const expressions=mapped(model,settings,state.layers);
+    const m=model.manifest;
+    const event=state.tap || state.activity;
+    const motion=entry(settings.actions,event)||entry(m?.actionMap,event)||event;
+    const effects={};
+    const add=(obj,k)=>{
+      for(const key of ['tilt','lookX','lookY','brow','arch','squint','flutter','sway','nod','blush','breath']){
+        effects[key]=(effects[key]||0)+limit(obj?.[key],-10,10)*k;
+      }
+    };
+    for(const e of expressions)add(entry(m?.expressions,e.name),e.weight);
+    add(entry(m?.motions,motion),1);
+    return {expressions,motion:typeof motion==='string'?motion:'',effects};
+  }
+
+  function spring(){
+    let p=0,v=0;
+    return (target,dt,frequency=17)=>{
+      const n=Math.ceil(120*dt);
+      for(let i=0;i<n;i++){
+        v+=((target-p)*frequency*frequency-1.7*frequency*v)*dt/n;
+        p+=v*dt/n;
+      }
+      return p;
+    };
+  }
+
+  function camera(m,view){
+    const spec=entry(m.cameras,view);
+    const fraction=view==='face'?.31:view==='bust'?.59:1;
+    const w=m.width,h=m.height*fraction;
+    return {
+      x:limit(spec?.x,-w,2*w,w/2),y:limit(spec?.y,-m.height,m.height*2,h/2),
+      width:limit(spec?.width,1,65536,Math.max(w*fraction,h*.7)),
+      height:limit(spec?.height,1,65536,h)
+    };
+  }
+
+  function transform(c,pivot,degrees,dx=0,dy=0,sx=1,sy=1){
+    c.translate(pivot[0]+dx,pivot[1]+dy);
+    c.rotate(degrees*rad);c.scale(sx,sy);c.translate(-pivot[0],-pivot[1]);
+  }
+  function paint(c,p,color){
+    if(typeof color==='string' && /^#[a-f0-9]{8}$/i.test(color)){
+      if(p.tintColor!==color){
+        const canvas=document.createElement('canvas');
+        const factor=Math.min(1,1536/Math.max(p.img.width,p.img.height));
+        canvas.width=Math.ceil(p.img.width*factor);
+        canvas.height=Math.ceil(p.img.height*factor);
+        const g=canvas.getContext('2d');
+        g.drawImage(p.img,0,0,canvas.width,canvas.height);
+        g.globalCompositeOperation='source-atop';g.fillStyle=color;
+        g.fillRect(0,0,canvas.width,canvas.height);
+        p.tinted=canvas;p.tintColor=color;
+      }
+      c.drawImage(p.tinted,p.x,p.y,p.w,p.h);
+    }else c.drawImage(p.img,p.x,p.y,p.w,p.h);
+  }
+
+  function eyeLayer(list,parts,eye) {
+    if(!Array.isArray(eye.mask) || !Array.isArray(eye.moving))return;
+    const layers=eye.mask.slice(0,12).map(k=>parts.get(k)).filter(Boolean);
+    const moving=eye.moving.slice(0,12).map(k=>parts.get(k)).filter(Boolean);
+    if(!layers.length||!moving.length)return;
+    const x=Math.min(...layers.map(p=>p.x)),y=Math.min(...layers.map(p=>p.y));
+    const w=Math.max(...layers.map(p=>p.x+p.w))-x,h=Math.max(...layers.map(p=>p.y+p.h))-y;
+    const s=Math.min(4,512/Math.max(w,h));
+    const make=()=>{const a=document.createElement('canvas');a.width=Math.ceil(w*s);a.height=Math.ceil(h*s);return a.getContext('2d')};
+    const mask=make(),g=make();
+    mask.setTransform(s,0,0,s,-s*x,-s*y);
+    layers.forEach(p=>paint(mask,p));
+    mask.globalCompositeOperation='source-in';
+    const shade=mask.createLinearGradient(x,y,x,y+h);
+    shade.addColorStop(0,'#997f7f');shade.addColorStop(1,'#fffaf6');
+    mask.fillStyle=shade;mask.fillRect(x,y,w,h);
+    g.setTransform(s,0,0,s,-s*x,-s*y);
+    const travel=pair(eye.travel,[w*.06,h*.06]);
+    const slot=list.findIndex(o=>layers.includes(o));
+    if(slot<0)return;
+    for(const p of layers)p.skip=true;
+    list[slot].eye=(c,input)=>{
+      g.clearRect(x,y,w+1,h+1);
+      g.globalCompositeOperation='source-over';g.drawImage(mask.canvas,x,y,w,h);
+      g.globalCompositeOperation='source-atop';g.save();
+      g.translate(travel[0]*input.x,travel[1]*input.y);
+      moving.forEach(p=>paint(g,p));g.restore();c.drawImage(g.canvas,x,y,w,h);
+    };
+  }
+
+  async function prepare(model){
+    let m=model.manifest;
+    if(model.kind==='png'){
+      const img=await image(model.files['image.png']);
+      m={width:img.width,height:img.height,parts:[{img,x:0,y:0,w:img.width,h:img.height,bone:'static'}]};
+    }
+    let native=null;
+    if(model.kind==='cubism'){
+      native=await window.PetCubism.create(model);
+      m={width:native.canvas.width,height:native.canvas.height,parts:[]};
+    }
+    const meshes=[],items=[],index=new Map();
+    try {
+      for(const p of m.parts){
+        if(p.w<=0||p.h<=0||[p.x,p.y,p.w,p.h].some(v=>Math.abs(v)>65536))throw Error('Invalid part geometry');
+        const q={...p,img:p.img instanceof Image?p.img:await image(entry(model.files,p.file)),skip:false,mesh:null,eye:null};
+        if(q.spine && meshes.length<2){
+          q.mesh=window.PetChain.makeMesh(q.img,q,q.spine,q.radius);
+          if(q.mesh)meshes.push(q.mesh);
+        }
+        items.push(q);index.set(q.id,q);
+      }
+      if(Array.isArray(m.eyes))for(const eye of m.eyes.slice(0,2))eyeLayer(items,index,eye);
+    }catch(e){meshes.forEach(mesh=>mesh.destroy());native?.destroy();throw e}
+    const root=pair(m.anchor,[m.width/2,m.height*.6]),neck=pair(m.neck,[m.width/2,m.height*.25]);
+    function render(c,width,height,settings,input){
+      const view=camera(m,settings.view);
+      const s=Math.min(width/view.width,height/view.height);
+      const dx=width/2-view.x*s,dy=height/2-view.y*s;
+      c.save();c.translate(dx,dy);c.scale(s,s);
+      const costume=entry(m.outfits,settings.outfit);
+      if(native){
+        native.draw(input);c.drawImage(native.canvas,0,0,m.width,m.height);
+      }
+      for(const p of items){
+        if(p.skip&&!p.eye)continue;
+        const eye=p.side==='right'?input.otherEye:input.eye;
+        if(p.bone==='blink' && eye>.14 || p.bone==='eye' && eye<=.14)continue;
+        if(p.bone==='lips' && input.mouth>.06 || p.bone==='open' && input.mouth<=.06)continue;
+        if(p.outfit && p.outfit!==settings.outfit)continue;
+        if(p.hidden&&!p.outfit&&!['open','blink'].includes(p.bone))continue;
+        if(costume?.hide?.includes?.(p.id))continue;
+        c.save();
+        if(p.bone!=='fixed' && p.bone!=='static' && !p.spine){
+          transform(c,root,0,0,0,1,1+input.breath*.0045);
+        }
+        if(['head','ear','eye','brow','blink','lips','open','cheek'].includes(p.bone)){
+          transform(c,neck,input.tilt,0,input.y*m.height*.00045+input.nod*m.height*.0015);
+        }
+        const a=pair(p.pivot,[p.x+p.w/2,p.y+p.h/2]);
+        const side=p.side==='right'?-1:1;
+        switch(p.bone){
+          case 'ear':transform(c,a,side*(side===1?input.earL:input.earR));break;
+          case 'eye': {
+            const roll=limit(p.angle,-90,90);
+            transform(c,a,roll);transform(c,a,-roll,0,0,1,eye);break;
+          }
+          case 'open':transform(c,a,0,0,0,.86+.14*input.mouth,.22+.78*input.mouth);break;
+          case 'brow':transform(c,a,input.arch*side,0,-input.brow*m.height*.001);break;
+          case 'ribbon':transform(c,a,input.drift*.65);break;
+          case 'cheek':c.globalAlpha=limit(input.blush,0,1);break;
+          case 'static':transform(c,root,input.tilt*.34,0,-input.breath*m.height*.003);break;
+        }
+        if(p.mesh)p.mesh.draw(c,input.dt,input.drive);
+        else if(p.eye)p.eye(c,input);
+        else paint(c,p,entry(costume?.tints,p.id));
+        c.restore();
+      }
+      c.restore();
+      return {x:dx,y:dy,s,headY:dy+s*neck[1]};
+    }
+    return {render,destroy(){for(const mesh of meshes)mesh.destroy();native?.destroy()}};
+  }
+  Object.assign(api,{prepare,sample,mapped,camera,spring,image,limit});
+})(typeof module==='object'?module.exports:(window.PetRig={}));

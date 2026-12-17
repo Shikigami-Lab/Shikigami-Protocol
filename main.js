@@ -51,6 +51,7 @@ const STARTUP_WAIT_MAX_MS = 5 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 3000;
 
 let mainWindow       = null;
+let petHost          = null;
 let setupWizardWindow = null;
 let splashWindow     = null;
 let tray             = null;
@@ -823,6 +824,17 @@ function createWindow() {
     },
   });
 
+  if (typeof petHost !== 'undefined') {
+    try {
+      petHost = require('./desktop-pet/host').createPetHost({
+        chat: mainWindow, serverUrl: SERVER_URL, refreshTray: refreshTrayMenu,
+        getLocale: () => getWizardInitialLocale(getAppRoot()),
+      });
+    } catch (_) {
+      console.warn('[electron] desktop pet unavailable');
+    }
+  }
+
   // Load failures (e.g. the server is still starting) are handled by did-fail-load below.
   mainWindow.loadURL(SERVER_URL).catch(() => {});
   mainWindow.setMenuBarVisibility(false);
@@ -964,18 +976,24 @@ function createTray() {
   tray = new Tray(icon);
   tray.setToolTip('Shikigami Protocol');
 
+  refreshTrayMenu();
+
+  tray.on('double-click', () => {
+    if (mainWindow) { mainWindow.show(); mainWindow.focus(); }
+  });
+}
+
+function refreshTrayMenu() {
+  if (!tray) return;
   tray.setContextMenu(Menu.buildFromTemplate([
     {
       label: '显示窗口',
       click: () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } },
     },
+    ...(typeof petHost !== 'undefined' && petHost ? petHost.trayItems() : []),
     { type: 'separator' },
     { label: '退出 Shikigami', click: () => quitApp() },
   ]));
-
-  tray.on('double-click', () => {
-    if (mainWindow) { mainWindow.show(); mainWindow.focus(); }
-  });
 }
 
 // ─────────────────── Clean quit ───────────────────
@@ -1357,6 +1375,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  if (typeof petHost !== 'undefined') petHost?.dispose();
   isQuitting = true;
   killServer();
 });

@@ -12,6 +12,7 @@
 
   <link rel="stylesheet" href="css/styles.css?v=20261217composer" />
   <link rel="stylesheet" href="css/settings.css?v=20261214globalMemory" />
+  <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet1" />
 
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
@@ -2520,6 +2521,7 @@
                 <button type="button" :aria-pressed="profileSubTab === 'lorebook'" :class="['profile-subtab-btn', { active: profileSubTab === 'lorebook' }]" @click="openProfileLorebookTab()">{{ t('profileSubTabLorebook') }}</button>
                 <button type="button" :aria-pressed="profileSubTab === 'behavior'" :class="['profile-subtab-btn', { active: profileSubTab === 'behavior' }]" @click="profileSubTab = 'behavior'">{{ locale === 'en' ? 'Behavior' : '行为' }}</button>
                 <button type="button" :aria-pressed="profileSubTab === 'tts'" :class="['profile-subtab-btn', { active: profileSubTab === 'tts' }]" @click="profileSubTab = 'tts'">{{ t('profileSubTabTts') }}</button>
+                <button v-if="isElectron" type="button" :aria-pressed="profileSubTab === 'pet'" :class="['profile-subtab-btn', { active: profileSubTab === 'pet' }]" @click="profileSubTab = 'pet'">{{ locale === 'en' ? 'Desktop pet' : '桌宠' }}</button>
                 <button type="button" :aria-pressed="profileSubTab === 'tools'" :class="['profile-subtab-btn', { active: profileSubTab === 'tools' }]" @click="profileSubTab = 'tools'">{{ t('profileSubTabTools') }}</button>
               </template>
             </div>
@@ -3664,6 +3666,10 @@
                 </div><!-- end 生成参考音色 s-card -->
 
               </div><!-- end 语音配置 -->
+
+              <pet-settings v-if="isElectron && settingsOpen && profileSubTab === 'pet'"
+                            :key="selectedProfileId" :profile-id="selectedProfileId"
+                            :locale="locale" :emotion-keys="emotionKeyList"></pet-settings>
 
               <!-- ─── 世界书（lorebooks/ 文件库 + 人格绑定）─── -->
               <div v-if="profileSubTab === 'lorebook'" class="profile-subtab-panel">
@@ -6129,7 +6135,9 @@
 <script src="js/settings.js?v=20261217voice"></script>
 <script src="js/agent-ui.js?v=20261108dailyReport"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
-<script src="js/voice.js?v=20261217voice"></script>
-<script src="js/app.js?v=20261217voice"></script>
+<script src="js/voice.js?v=20261218pet1"></script>
+<script src="js/pet-bridge.js?v=20261218pet1"></script>
+<script src="js/pet-settings.js?v=20261218pet1"></script>
+<script src="js/app.js?v=20261218pet1"></script>
 </body>
 </html>
