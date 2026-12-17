@@ -292,6 +292,8 @@
 !static/js/icons.js
 !static/js/settings.js
 !static/js/setup_wizard.js
+!static/js/voice-pcm.js
+!static/js/voice.js
 !static/libs/marked.min.js
 !static/libs/vue.global.prod.js
 !static/licenses/lucide.txt
