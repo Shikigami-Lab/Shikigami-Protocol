@@ -1549,13 +1549,17 @@ const App = {
 
     /* ─────────────────── Chat ─────────────────── */
 
-    async sendMessage() {
-      const text = (this.inputText || '').trim();
-      const hasImage = !!this.pendingScreenshot;
+    async sendMessage(options) {
+      // A desktop reply shares the conversation, never the main composer's draft.
+      const quick = typeof options?.petText === 'string';
+      const text = (quick ? options.petText : this.inputText || '').trim();
+      if (quick && (this.currentGroupId || text.startsWith('/'))) return;
+      const hasImage = !quick && !!this.pendingScreenshot;
+      const continueRunId = quick ? undefined : this.agentContinueRunId || undefined;
       if ((!text && !hasImage) || this.isStreaming) return;
       const backgroundReply = this.agentOwnTaskActive || this.agentChatReplyPending;
       if (this._speechTurn) this.stopTTSPlayback();
-      if (this.agentContinueRunId && (backgroundReply || text.startsWith('/'))) { this.statusText = this.t('agentContinueBlocked'); return; }
+      if (continueRunId && (backgroundReply || text.startsWith('/'))) { this.statusText = this.t('agentContinueBlocked'); return; }
       if (text.startsWith('/')) this._recordRecentCommand(text);
 
       if (this.currentGroupId) {
@@ -1567,11 +1571,11 @@ const App = {
       // must reuse context.requestId rather than minting an ID per fetch attempt.
       const context = { sessionId: this.currentSessionId, viewVersion: this.agentViewVersion,
         runKey: null, requestId: createChatRequestId(),
-        continueRunId: this.agentContinueRunId || undefined, conversationOnly: backgroundReply || undefined };
+        continueRunId, conversationOnly: backgroundReply || undefined };
       this.agentChatContext = context;
       const controller = new AbortController();
       const displayText = text || '请根据当前画面回复';
-      this.inputText = '';
+      if (!quick) this.inputText = '';
       this.isStreaming = true;
       this.streamingText = '';
       this.statusText = this.t('statusThinking');
@@ -1586,7 +1590,7 @@ const App = {
 
       // VLM: if screenshot/image is pending, describe it and append context to the message
       let messageToSend = displayText;
-      if (this.pendingScreenshot) {
+      if (hasImage && this.pendingScreenshot) {
         const screenshotB64 = this.pendingScreenshot.split(',')[1]; // strip data: prefix
         const imageType = this.pendingImageType || 'screenshot';
         this.pendingScreenshot = null;
@@ -1635,7 +1639,7 @@ const App = {
 
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-        if (this.agentChatIsVisible(context) && this.agentContinueRunId === context.continueRunId) this.agentContinueRunId = '';
+        if (continueRunId && this.agentChatIsVisible(context) && this.agentContinueRunId === continueRunId) this.agentContinueRunId = '';
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';

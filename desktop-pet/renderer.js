@@ -48,15 +48,23 @@ function bubble(text,notice=false) {
 function closeInput(){
   $('compose').hidden=true;input.blur();host.interactive(false);
 }
-function settle(ok) {
+function settle(ok,reason) {
   clearTimeout(pendingTimer);
   if(ok) {
     if(input.value===pending)input.value='';
     closeInput();
   }
-  $('note').textContent=ok?'':tr('请在聊天窗口确认','Check the chat window');
+  const hints={
+    session:tr('当前人格不同步，请先在主窗口重新选择人格','Reselect the active profile in chat'),
+    recording:tr('正在录音，请先结束录音','Finish recording first'),
+    busy:tr('正在回复，请稍后发送','A reply is in progress'),
+    duplicate:tr('刚刚已发送相同内容','Message already sent'),
+    timeout:tr('未收到发送确认，请先核对聊天记录','No confirmation. Check chat before retrying'),
+  };
+  $('note').textContent=ok?'':(Object.hasOwn(hints,reason)?hints[reason]:tr('聊天暂不可用，消息未发送','Chat unavailable. Message not sent'));
   $('send').disabled=input.readOnly=false;
   pending=null;
+  if(!ok && !$('compose').hidden)input.focus();
 }
 async function load(event){
   const revision=++generation;
@@ -112,7 +120,7 @@ host.onEvent(event=>{
     case 'voice':pose.volume=event.level;pose.voiceAt=clock();break;
     case 'bubble':bubble(event.text);break;
     case 'reset':reset();break;
-    case 'sent':if(pending!==null && event.text===pending.trim())settle(event.ok);break;
+    case 'sent':if(pending!==null && event.text===pending.trim())settle(event.ok,event.reason);break;
   }
 });
 function animate(time,dt){
@@ -234,7 +242,7 @@ $('compose').onsubmit=async e=>{
   pending=input.value;
   $('note').textContent='';$('send').disabled=input.readOnly=true;
   const value=pending;
-  pendingTimer=setTimeout(()=>{if(pending===value)settle(false)},4000);
+  pendingTimer=setTimeout(()=>{if(pending===value)settle(false,'timeout')},4000);
   if(!await host.send(text,current.profileId)&&pending===value)settle(false);
 };
 input.onkeydown=e=>{

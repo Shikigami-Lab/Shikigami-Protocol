@@ -111,24 +111,21 @@ const PetBridgeMixin = {
       }
       if (message.type !== 'send') return;
       const { profileId: target, text: original } = message;
-      const ack = ok => emit('sent', { profileId: target, text: original, ok });
+      const ack = (ok, reason) => emit('sent', { profileId: target, text: original, ok, ...(reason && { reason }) });
       const text = typeof original === 'string' ? original.trim() : '';
-      if (!enabled() || target !== profileId || app.outOfSyncWithServer ||
-          (app._sseSessionId && app._sseSessionId !== target) ||
-          app.isStreaming || app.inputText || app.pendingScreenshot || app.agentContinueRunId ||
-          app.composeAssistOpen || app.voiceRecording || app.settingsOpen ||
-          !text || text.startsWith('/') || lastSend?.pending ||
-          (lastSend?.text === text && Date.now() - lastSend.at < 1000)) return ack(false);
+      if (!enabled() || target !== profileId || !text || text.startsWith('/')) return ack(false);
+      if (app.outOfSyncWithServer || (app._sseSessionId && app._sseSessionId !== target)) return ack(false, 'session');
+      if (app.voiceRecording) return ack(false, 'recording');
+      if (app.isStreaming || app.composeAssistBusy || lastSend?.pending) return ack(false, 'busy');
+      if (lastSend?.text === text && Date.now() - lastSend.at < 1000) return ack(false, 'duplicate');
 
-      // sendMessage consumes input and allocates its context before the first await.
+      // sendMessage allocates its context before the first await.
       // Acknowledge admission now, never retry or wait for a generated response.
       const send = lastSend = { text, at: Date.now(), pending: true };
       const previous = app.agentChatContext;
       let accepted = false;
       try {
-        app.inputText = text;
-        if (selected() !== target || lastSend !== send || app.inputText !== text) return;
-        const result = app.sendMessage();
+        const result = app.sendMessage({ petText: text });
         accepted = app.agentChatContext !== previous && app.agentChatContext?.sessionId === target;
         if (accepted) ack(true);
         await result;
@@ -137,7 +134,6 @@ const PetBridgeMixin = {
       } finally {
         send.pending = false;
         if (!accepted) {
-          if (selected() === target && app.inputText === text) app.inputText = '';
           if (lastSend === send) lastSend = null;
           ack(false);
         }
