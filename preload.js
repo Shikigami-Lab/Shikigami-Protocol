@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     saveSettings: (settings) => ipcRenderer.invoke('pet:save-settings', settings),
     windows: typeof process !== 'undefined' && process.platform === 'win32',
     preview: request => ipcRenderer.invoke('pet:preview', request),
+    modelLabels: id => ipcRenderer.invoke('pet:model-labels', id),
     updateModel: id => ipcRenderer.invoke('pet:update-model', id),
     removeModel: id => ipcRenderer.invoke('pet:remove-model', id),
     importModel: () => ipcRenderer.invoke('pet:import-model'),

@@ -17,7 +17,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=20261217voice"></script>
+  <script src="js/i18n.js?v=20261218appearance"></script>
 </head>
 <body>
 
@@ -200,7 +200,7 @@
       <label class="create-group-label">{{ t('groupSettingsParticipantsLabel') }}</label>
       <div class="create-group-participants">
         <div v-for="(p, pIdx) in groupSettingsParticipants" :key="p.profile_id" class="create-group-participant-row">
-          <div class="group-participant-order-btns" role="group" aria-label="调整发言顺序">
+          <div class="group-participant-order-btns" role="group" :aria-label="locale==='en' ? 'Change speaking order' : '调整发言顺序'">
             <button type="button" class="session-move-btn" :title="t('sessionMoveUp')" :disabled="pIdx === 0" @click.stop="moveGroupParticipantUp(pIdx)"><app-icon name="arrow-up" :size="14"></app-icon></button>
             <button type="button" class="session-move-btn" :title="t('sessionMoveDown')" :disabled="pIdx === groupSettingsParticipants.length - 1" @click.stop="moveGroupParticipantDown(pIdx)"><app-icon name="arrow-down" :size="14"></app-icon></button>
           </div>
@@ -243,7 +243,7 @@
         <button v-if="groupSettingsRecordList.length < groupSettingsRecordTotal && !groupSettingsRecordLoading" type="button" class="s-btn s-btn-secondary" style="font-size:12px;margin-left:8px;" @click="loadGroupSettingsRecordsMore()">{{ t('groupSettingsLoadMore') }}</button>
         <div v-if="filteredGroupSettingsRecordResults.length" class="mem-list group-record-edit-list">
           <div v-for="msg in filteredGroupSettingsRecordResults" :key="msg.id" class="mem-fact-row" :style="{ opacity: msg.role === 'user' ? 0.75 : 1 }">
-            <span class="mem-cat-badge" :style="{ minWidth:'28px', background: msg.role === 'user' ? 'var(--bg-elevated)' : 'var(--accent-muted,#3d3a6e)' }">{{ (msg.sender && msg.sender.trim()) ? msg.sender : (msg.role === 'user' ? t('groupSettingsRoleUser') : t('groupSettingsRoleAI')) }}</span>
+            <span class="mem-cat-badge" :style="{ minWidth:'28px', background: msg.role === 'user' ? 'var(--bg-elevated)' : 'var(--accent-muted,#3d3a6e)' }">{{ (msg.sender && msg.sender.trim()) ? displaySender(msg) : (msg.role === 'user' ? t('groupSettingsRoleUser') : t('groupSettingsRoleAI')) }}</span>
             <span class="mem-msg-time">{{ msg.timestamp ? new Date(msg.timestamp * 1000).toLocaleString() : '—' }}</span>
             <span class="mem-fact-content" style="white-space:pre-wrap;word-break:break-all;">{{ msg.content }}</span>
           </div>
@@ -472,7 +472,7 @@
                     <span class="ase-gate-val">
                       {{ aseStatus.next_check_in != null ? aseStatus.next_check_in + 's' : '—' }}
                       <span v-if="aseStatus.this_round_sleep_secs && aseStatus.this_round_sleep_secs < aseStatus.check_interval"
-                            style="color:var(--text-secondary);font-size:10px;margin-left:2px;" title="本轮缩短等待，约满沉默时长即检测">(本轮{{ aseStatus.this_round_sleep_secs }}s)</span>
+                            style="color:var(--text-secondary);font-size:10px;margin-left:2px;" :title="locale==='en' ? 'Shorter wait until the inactivity check' : '本轮缩短等待，约满沉默时长即检测'">({{ locale==='en' ? 'This check in ' : '本轮' }}{{ aseStatus.this_round_sleep_secs }}s)</span>
                     </span>
                   </div>
                   <div class="ase-gate-row" v-if="aseStatus.max_consecutive > 0">
@@ -581,7 +581,7 @@
         </div>
         <!-- 群聊用户消息头像（占位首字） -->
         <div v-else-if="msg.role === 'user' && isGroupChat" class="msg-avatar group-user-avatar">
-          <span>{{ (msg.sender || '用户').charAt(0) }}</span>
+          <span>{{ displaySender(msg).charAt(0) }}</span>
         </div>
 
         <!-- 气泡列（气泡 + 时间戳） -->
@@ -592,7 +592,7 @@
           <div v-else-if="msg.role === 'timer_notice'" class="system-notice-bubble timer-notice-bubble"><app-icon name="timer" :size="14"></app-icon> {{ msg.content }}</div>
           <!-- 普通消息气泡（群聊时显示 sender） -->
           <template v-else>
-            <span v-if="msg.sender" class="msg-sender">{{ msg.sender }}</span>
+            <span v-if="msg.sender" class="msg-sender">{{ displaySender(msg) }}</span>
             <div class="bubble" :class="{ 'cmd-bubble': msg.is_command }">
               <span v-if="msg.is_command" class="cmd-badge" aria-hidden="true"><app-icon name="command" :size="14"></app-icon></span>
               <!-- P5-B: collapsed content with fade mask -->
@@ -858,7 +858,7 @@
           @click="sendMessage"
           :disabled="isStreaming || (!inputText.trim() && !pendingScreenshot)"
         >
-          {{ isStreaming ? '…' : '发送' }}
+          {{ isStreaming ? '…' : t('sendBtn') }}
         </button>
       </div>
     </div>
@@ -2717,7 +2717,7 @@
                       <div v-for="entry in personaEvolutionForm.changelog" :key="entry.version"
                            style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                          <span style="font-weight:600;">第 {{ entry.version }} 次 · {{ fmtEvolutionDate(entry.evolved_at) }}</span>
+                          <span style="font-weight:600;">{{ locale === 'en' ? 'Version ' + entry.version : '第 ' + entry.version + ' 次' }} · {{ fmtEvolutionDate(entry.evolved_at) }}</span>
                           <button class="s-btn s-btn-secondary" style="font-size:11px;padding:2px 8px;"
                                   @click="rollbackPersonaEvolution(entry.version)">{{ t('btnRollback') }}</button>
                         </div>
@@ -5483,7 +5483,7 @@
               <div v-if="chatHistoryLoading && chatHistory.length === 0" class="mem-empty">{{ t('memLoadingHistory') }}</div>
               <div v-else-if="chatHistory.length === 0" class="mem-empty">{{ t('memEmptyHistory') }}</div>
               <div v-for="msg in chatHistory" :key="msg.id" class="mem-fact-row" :style="{ opacity: msg.role === 'user' ? 0.75 : 1 }">
-                <span class="mem-cat-badge" :style="{ minWidth:'28px', background: msg.role === 'user' ? 'var(--bg-elevated)' : 'var(--accent-muted,#3d3a6e)' }">{{ (msg.sender && msg.sender.trim()) ? msg.sender : (msg.role === 'user' ? t('lblMsgSenderYou') : 'AI') }}</span>
+                <span class="mem-cat-badge" :style="{ minWidth:'28px', background: msg.role === 'user' ? 'var(--bg-elevated)' : 'var(--accent-muted,#3d3a6e)' }">{{ (msg.sender && msg.sender.trim()) ? displaySender(msg) : (msg.role === 'user' ? t('lblMsgSenderYou') : 'AI') }}</span>
                 <span class="mem-msg-time">{{ new Date(msg.timestamp * 1000).toLocaleString() }}</span>
                 <span class="mem-fact-content" style="white-space:pre-wrap;word-break:break-all;">{{ msg.content }}</span>
                 <button class="icon-btn danger" :title="t('titleDeleteFact')" @click="deleteChatMessage(msg.id)"><app-icon name="x" :size="14"></app-icon></button>
@@ -6025,7 +6025,7 @@
             {{ t('profileWizardLead') }}
           </p>
           <p style="font-size:12px;color:var(--text-secondary);margin:0 0 10px;">
-            {{ t('wizardUsingPreset') }}：<strong>{{ setupGuide && setupGuide.default_llm ? (setupGuide.default_llm + ' (analysis → 主模型)') : t('wizardPresetUnknown') }}</strong>
+            {{ t('wizardUsingPreset') }}{{ locale==='en' ? ': ' : '：' }}<strong>{{ setupGuide && setupGuide.default_llm ? (setupGuide.default_llm + (locale==='en' ? ' (analysis → main model)' : ' (analysis → 主模型)')) : t('wizardPresetUnknown') }}</strong>
           </p>
           <textarea class="form-input" rows="5" v-model="profileWizardDesc" data-settings-initial-focus
             :aria-label="t('phProfileWizardDesc')"
@@ -6132,12 +6132,12 @@
 <script src="js/api-paths.js?v=20261214memory"></script>
 <script src="js/icons.js?v=20261105lucide1"></script>
 <script src="js/components.js?v=20261213todo"></script>
-<script src="js/settings.js?v=20261217voice"></script>
+<script src="js/settings.js?v=20261218appearance"></script>
 <script src="js/agent-ui.js?v=20261108dailyReport"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice.js?v=20261218pet1"></script>
-<script src="js/pet-bridge.js?v=20261218pet2"></script>
-<script src="js/pet-settings.js?v=20261218pet2"></script>
-<script src="js/app.js?v=20261218pet2"></script>
+<script src="js/pet-bridge.js?v=20261218appearance"></script>
+<script src="js/pet-settings.js?v=20261218appearance"></script>
+<script src="js/app.js?v=20261218appearance"></script>
 </body>
 </html>

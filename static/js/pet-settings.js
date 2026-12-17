@@ -22,7 +22,7 @@
   };
 
   function profileFor(cfg, id) {
-    const saved = Object.hasOwn(cfg.profiles, id) ? cfg.profiles[id] : {};
+    const saved = cfg && Object.hasOwn(cfg.profiles, id) ? cfg.profiles[id] : {};
     return { ...defaults, ...saved };
   }
 
@@ -67,7 +67,7 @@
     data() {
       return {
         cfg: null, status: 'loading', custom: '', previews: {},
-        frame: '', previewHint: '', frameTimer: null, tuning: false,
+        labels: {}, frame: '', previewHint: '', frameTimer: null, tuning: false,
         unsubscribe: null, disposed: false, revision: 0,
       };
     },
@@ -128,6 +128,15 @@
         }[this.status] || '';
       },
     },
+    watch: {
+      async 'profile.modelId'(id) {
+        this.frame = this.previewHint = '';
+        this.labels = {};
+        if (!id || !window.electronAPI.pet.modelLabels) return;
+        const labels = await window.electronAPI.pet.modelLabels(id).catch(() => ({}));
+        if (!this.disposed && this.profile.modelId === id) this.labels = labels;
+      },
+    },
     mounted() {
       const api = window.electronAPI?.pet;
       if (!api?.getSettings || !this.profileId) {
@@ -155,6 +164,17 @@
     },
     methods: {
       tr(en, zh) { return this.locale === 'en' ? en : zh; },
+      modelLabel(kind, value) {
+        const names = this.labels[this.locale] || {};
+        if (Object.hasOwn(names,value)) return names[value];
+        if (this.locale !== 'en' || !/\p{Script=Han}/u.test(value)) return value;
+        const map = this.labels[kind] || {};
+        const key = Object.keys(map).find(k => map[k] === value && /^[a-z][a-z_]*$/i.test(k));
+        if (key && kind === 'motions' && Object.hasOwn(events,key)) return events[key][0];
+        if (key) return key.replace(/_/g,' ').replace(/^./,c => c.toUpperCase());
+        const category = { outfits:'Outfit', expressions:'Expression', motions:'Motion' }[kind];
+        return category + ' ' + (this.model[kind].indexOf(value) + 1);
+      },
       async reload() {
         this.status = 'loading';
         try {
@@ -290,7 +310,7 @@
                 {{ tr('Outfit', '服装') }}
                 <select class="form-select" :value="profile.outfit" @change="change('outfit', $event.target.value)">
                   <option value="">{{ tr('Model default', '模型默认') }}</option>
-                  <option v-for="item in model.outfits" :key="item" :value="item">{{ item }}</option>
+                  <option v-for="item in model.outfits" :key="item" :value="item" :title="item">{{ modelLabel('outfits',item) }}</option>
                 </select>
               </label>
             </div>
@@ -327,7 +347,7 @@
                     <div v-if="model[kind].length" class="pet-choices">
                       <small>{{ kind==='motions' ? tr('Try action', '试播动作') : tr('Try expression', '试播表情') }}</small>
                       <button type="button" v-for="v in model[kind]" :key="v" class="s-btn s-btn-secondary"
-                              @click="kind==='motions'?preview('',v):preview(v)">{{ v }}</button>
+                              :title="v" @click="kind==='motions'?preview('',v):preview(v)">{{ modelLabel(kind,v) }}</button>
                     </div>
                   </template>
                 </div>
@@ -351,7 +371,7 @@
                     <select class="form-select" :value="profile[group.key][key] || ''"
                             @change="change(group.key, $event.target.value, false, key)">
                       <option value="">{{ tr('Automatic', '自动') }}</option>
-                      <option v-for="item in group.options" :key="item" :value="item">{{ item }}</option>
+                      <option v-for="item in group.options" :key="item" :value="item" :title="item">{{ modelLabel(group.key==='actions'?'motions':'expressions',item) }}</option>
                     </select>
                   </label>
                 </div>
@@ -363,7 +383,7 @@
                     <select class="form-select" :disabled="!customKey"
                             @change="mapCustom($event.target.value); $event.target.value = ''">
                       <option value="">{{ tr('Choose to assign', '选择后绑定') }}</option>
-                      <option v-for="item in group.options" :key="item" :value="item">{{ item }}</option>
+                      <option v-for="item in group.options" :key="item" :value="item" :title="item">{{ modelLabel(group.key==='actions'?'motions':'expressions',item) }}</option>
                     </select>
                   </label>
                 </div>

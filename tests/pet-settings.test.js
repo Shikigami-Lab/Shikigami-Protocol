@@ -113,6 +113,18 @@ test('import binds model object and scene ID, supports bilingual mappings and cu
   assert.equal(state.profile.sceneId, 's1');
 });
 
+test('localized options preserve the original keys for selection and preview', async () => {
+  const { state, nodes, current } = await harness();
+  await nodes('button')[0].props.onClick();
+  state.model.motions = ['弹跳'];
+  state.labels = { motions: { idle:'弹跳' }, en: { '弹跳':'Bounce' } };
+  assert.equal(state.modelLabel('motions','弹跳'),'Bounce');
+  await state.change('actions','弹跳',false,'idle');
+  assert.equal(current().profiles.p1.actions.idle,'弹跳');
+  state.locale = 'zh';
+  assert.equal(state.modelLabel('motions','弹跳'),'弹跳');
+});
+
 test('cancellation, host updates, and late imports stay scoped to the mounted profile', async () => {
   const { state, api, notify, close, subscribed, saves, current } = await harness();
   api.importModel = async () => null;

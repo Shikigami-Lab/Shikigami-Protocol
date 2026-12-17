@@ -47,6 +47,8 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en', f
   const positionFile = path.join(base, 'position.json');
   const origin = new URL(serverUrl).origin;
   let settings = store.getSettings();
+  let locale = getLocale(), tokens = {};
+  const tr = (zh, en) => locale === 'en' ? en : zh;
   let profileId = '';
   let pet = null;
   let load = null;
@@ -164,7 +166,7 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en', f
 
   function config() {
     const { locked, passthrough } = settings;
-    return { locked, passthrough, locale: getLocale() };
+    return { locked, passthrough, locale, tokens };
   }
 
   function loadAssets() {
@@ -252,6 +254,20 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en', f
 
   function receive(event) {
     if (typeof event?.profileId !== 'string') return;
+    if (event.type === 'appearance') {
+      if (!['zh','en'].includes(event.locale) || !event.tokens || typeof event.tokens !== 'object') return;
+      const changed = event.locale !== locale;
+      locale = event.locale;
+      tokens = Object.fromEntries(Object.entries(event.tokens).filter(([name,value]) =>
+        /^[a-z-]{1,32}$/.test(name) && typeof value === 'string' && value.length <= 220 &&
+        !/[;{}]|url\s*\(/i.test(value)));
+      if (load) {
+        load.config = config();
+        forward({ type:'config', config:load.config, settings:load.settings });
+      }
+      if (changed) refreshTray();
+      return;
+    }
     if (event.type === 'active') return activate(event.profileId);
     if (!pet || event.profileId !== profileId || !validEvent(event)) return;
     if (ready) return forward(event);
@@ -272,8 +288,8 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en', f
       const result = await dialog.showOpenDialog(chat, {
         properties: ['openFile'],
         filters: [model
-          ? { name: '桌宠模型 (*.pet.json, *.model3.json, *.png, *.zip)', extensions: ['json', 'png', 'zip'] }
-          : { name: '场景图片', extensions: ['png', 'jpg', 'jpeg'] }],
+          ? { name: tr('桌宠模型','Desktop pet models') + ' (*.pet.json, *.model3.json, *.png, *.zip)', extensions: ['json', 'png', 'zip'] }
+          : { name: tr('场景图片','Scene images'), extensions: ['png', 'jpg', 'jpeg'] }],
       });
       if (result.canceled || !trusted(chat, event) || frame !== chat.webContents.mainFrame) return null;
       const file = result.filePaths[0];
@@ -311,6 +327,7 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en', f
   handle('pet:get-settings', () => settings);
   handle('pet:save-settings', (_event, value) => save(value));
   handle('pet:import-model', event => pick(event, true));
+  handle('pet:model-labels', (_event,id) => store.modelLabels(id));
   handle('pet:update-model', (event, id) => {
     if (!id || !settings.models?.some(m => m.id === id)) throw Error('Unknown model');
     return pick(event, true, id);
@@ -433,8 +450,8 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en', f
   function trayItems() {
     return [
       { type: 'separator' },
-      { label: settings.enabled && sessionVisible ? '隐藏桌宠' : '显示桌宠', click: toggleVisible },
-      { label: '重置桌宠位置', click: () => {
+      { label: settings.enabled && sessionVisible ? tr('隐藏桌宠','Hide desktop pet') : tr('显示桌宠','Show desktop pet'), click: toggleVisible },
+      { label: tr('重置桌宠位置','Reset pet position'), click: () => {
         position = null;
         if (pet) {
           pet.setBounds(windowBounds(profile().scale, null));
@@ -443,14 +460,14 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en', f
           try { fs.rmSync(positionFile, { force: true }); } catch (_) { /* Best effort. */ }
         }
       } },
-      { label: '锁定桌宠位置', type: 'checkbox', checked: settings.locked,
+      { label: tr('锁定桌宠位置','Lock pet position'), type: 'checkbox', checked: settings.locked,
         click: () => control({ locked: !settings.locked }) },
-      { label: '桌宠透明区域穿透', type: 'checkbox', checked: settings.passthrough,
+      { label: tr('桌宠透明区域穿透','Click through transparent areas'), type: 'checkbox', checked: settings.passthrough,
         click: () => control({ passthrough: !settings.passthrough }) },
     ];
   }
 
-  return { trayItems, dispose };
+  return { trayItems, dispose, getLocale: () => locale };
 }
 
 module.exports = { createPetHost };

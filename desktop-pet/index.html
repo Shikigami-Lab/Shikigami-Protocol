@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh"><head>
+<html lang="en"><head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; img-src data:; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -8,17 +8,24 @@
 </head>
 <body>
 <canvas id="stage"></canvas>
-<div id="bubble" hidden><div id="speech"></div><button type="button" id="dismiss" aria-label="关闭">×</button></div>
+<div id="bubble" hidden><div id="speech"></div><button type="button" id="dismiss" aria-label="Dismiss">×</button></div>
 <div id="tools" hidden>
-  <button id="quick" type="button">回复</button><button id="chat" type="button">聊天</button><button id="hide" type="button">隐藏</button>
+  <button id="quick" type="button">Reply</button><button id="chat" type="button">Chat</button><button id="hide" type="button">Hide</button>
 </div>
 <form id="compose" hidden autocomplete="off">
   <div id="recent" role="log" hidden></div>
   <button type="button" id="attachment" hidden><img alt="" id="thumb"> ×</button>
-  <textarea rows="1" maxlength="2000" placeholder="输入消息"></textarea>
+
   <div id="note" role="status"></div>
   <div id="actions">
-    <button type="button" id="mic">语音</button><button type="button" id="interrupt" hidden>中断</button><button id="back" type="button">收起</button><button id="send">发送</button></div>
+    <button type="button" id="mic" aria-label="Dictate"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/></svg></button>
+    <button type="button" id="interrupt" aria-label="Stop" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/></svg></button>
+    <button type="button" id="back" aria-label="Collapse"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+  </div>
+  <div class="input-row">
+    <textarea rows="1" maxlength="2000" placeholder="Message"></textarea>
+    <button id="send" disabled>Send</button>
+  </div>
 </form>
 <script src="chain.js"></script>
 <script src="cubism.js"></script>

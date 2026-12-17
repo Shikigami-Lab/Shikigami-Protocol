@@ -428,7 +428,7 @@ function createSetupWizardWindow() {
     show: false,
     backgroundColor: approxWizardBackgroundColor(themeVal),
     icon: getAppIcon(),
-    title: 'Shikigami Protocol — 启动器',
+    title: getWizardInitialLocale(appRoot) === 'en' ? 'Shikigami Protocol — Launcher' : 'Shikigami Protocol — 启动器',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -985,14 +985,15 @@ function createTray() {
 
 function refreshTrayMenu() {
   if (!tray) return;
+  const en = (petHost?.getLocale?.() || getWizardInitialLocale(getAppRoot())) === 'en';
   tray.setContextMenu(Menu.buildFromTemplate([
     {
-      label: '显示窗口',
+      label: en ? 'Show window' : '显示窗口',
       click: () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } },
     },
     ...(typeof petHost !== 'undefined' && petHost ? petHost.trayItems() : []),
     { type: 'separator' },
-    { label: '退出 Shikigami', click: () => quitApp() },
+    { label: en ? 'Quit Shikigami' : '退出 Shikigami', click: () => quitApp() },
   ]));
 }
 
@@ -1112,7 +1113,8 @@ ipcMain.handle('setup-wizard:pick-stt-model', async (event) => {
     : (setupWizardWindow && !setupWizardWindow.isDestroyed() ? setupWizardWindow : BrowserWindow.getFocusedWindow());
   if (!parent) return { path: '' };
   const r = await dialog.showOpenDialog(parent, {
-    title: 'Select SenseVoice model folder (tokens.txt + model.onnx) / 选择模型文件夹',
+    title: (petHost?.getLocale?.() || getWizardInitialLocale(getAppRoot())) === 'en'
+      ? 'Select the SenseVoice model folder (tokens.txt + model.onnx)' : '选择 SenseVoice 模型文件夹（tokens.txt 和 model.onnx）',
     properties: ['openDirectory'],
   });
   if (r.canceled || !r.filePaths || !r.filePaths[0]) return { path: '' };

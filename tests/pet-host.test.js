@@ -330,6 +330,22 @@ test('startup, manual tray hide and temporary fullscreen are independent', async
   assert.equal((await pet.getSettings()).showOnStartup, false);
 });
 
+test('changing appearance updates tray and current pet without reloading the model', () => {
+  const { active, pet, windows, host } = fixture();
+  active('p1');
+  windows[0].api.ready();
+  pet.emit({ type: 'appearance', profileId: 'p1', locale: 'en',
+    tokens: { accent: '#123456', border: 'url(file:///unsafe)', '1': 'bad' } });
+  const last = windows[0].events.at(-1);
+  assert.equal(last.type, 'config');
+  assert.equal(last.config.locale, 'en');
+  assert.deepEqual(last.config.tokens, { accent: '#123456' });
+  assert.equal(host.trayItems()[1].label, 'Hide desktop pet');
+  pet.emit({ type: 'appearance', profileId: 'p1', locale: 'zh', tokens: {} });
+  assert.equal(host.trayItems()[1].label, '隐藏桌宠');
+  assert.equal(windows.length, 1);
+});
+
 test('navigation, renderer exit and shutdown revoke IPC and window state', () => {
   const { chat, active, windows, handles, ipcMain, host } = fixture();
   active('p1');

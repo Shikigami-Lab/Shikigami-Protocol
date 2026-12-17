@@ -664,7 +664,11 @@ const App = {
     /* ─────────────────── i18n ─────────────────── */
 
     t(key) {
-      return (window.LOCALES && window.LOCALES[this.locale] && window.LOCALES[this.locale][key]) || key;
+      return window.LOCALES?.[this.locale]?.[key] ?? key;
+    },
+    displaySender(message) {
+      if (message.role === 'user' && (!message.sender || message.sender === '用户')) return this.t('groupSettingsRoleUser');
+      return message.sender || '';
     },
     setLocale(lang) {
       this.locale = lang;
@@ -1159,7 +1163,7 @@ const App = {
         this.groupSettingsRecordTotal = data.total ?? 0;
         this.groupSettingsRecordOffset = this.groupSettingsRecordList.length;
       } catch (e) {
-        this.showToast('加载记录失败: ' + (e.message || '未知错误'), 'error');
+        this.showToast(this.t('uiChatLoadFailed') + ': ' + (e.message || this.t('uiUnknownError')), 'error');
       } finally {
         this.groupSettingsRecordLoading = false;
       }
@@ -1184,7 +1188,7 @@ const App = {
         this.groupSettingsRecordSearchResults = data.items || [];
       } catch (e) {
         this.groupSettingsRecordSearchResults = [];
-        this.showToast('搜索失败: ' + (e.message || '未知错误'), 'error');
+        this.showToast(this.t('uiSearchFailed') + ': ' + (e.message || this.t('uiUnknownError')), 'error');
       }
     },
     deleteCurrentGroup() {
@@ -1248,7 +1252,7 @@ const App = {
     },
     async clearGroupHistory() {
       if (!this.currentGroupId) return;
-      if (!confirm('确定清空本群全部聊天记录？无法恢复。')) return;
+      if (!confirm(this.t('uiGroupErase'))) return;
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.groupMessagesClear(this.currentGroupId), { method: 'DELETE' });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
@@ -1387,7 +1391,7 @@ const App = {
         this.msgDisplayCount = 60;
         if (total > msgs.length) {
           this.messages = [
-            { role: 'system_notice', content: `── 仅显示最近 ${msgs.length} 条，共 ${total} 条历史记录 ──` },
+            { role: 'system_notice', content: this.locale === 'en' ? `Showing the latest ${msgs.length} of ${total} messages` : `── 仅显示最近 ${msgs.length} 条，共 ${total} 条历史记录 ──` },
             ...msgs,
           ];
         } else {
@@ -1906,7 +1910,7 @@ const App = {
     async _sendSystemTrigger(label) {
       if (!this.currentSessionId) return;
       // Insert a timer_notice bubble (frontend-only, not saved to history)
-      this.messages.push({ role: 'timer_notice', content: `计时器「${label}」时间到了！`, timestamp: this._now() });
+      this.messages.push({ role: 'timer_notice', content: this.locale === 'en' ? `Timer finished · ${label}` : `计时器「${label}」时间到了！`, timestamp: this._now() });
       await this.$nextTick();
       this.scrollToBottom();
 
@@ -1980,7 +1984,7 @@ const App = {
           uiLog('heartbeat', 'Electron screenshot captured');
         } catch (e) {
           uiLog('heartbeat', 'Electron capture failed', e.message);
-          this._setCaptureErrorStatus('主动发言截图失败：屏幕捕获不可用。可尝试更新显卡驱动或使用工具栏「上传图片」。');
+          this._setCaptureErrorStatus(this.t('uiCaptureProactive'));
         }
       } else if (this._screenStream) {
         // Browser path — use pre-authorized getDisplayMedia stream
@@ -1990,7 +1994,7 @@ const App = {
 
       if (!b64) {
         uiLog('heartbeat', 'no screenshot available (enable screen share in toolbar)');
-        this._setCaptureErrorStatus('主动发言截图失败：屏幕捕获不可用。可尝试更新显卡驱动或使用工具栏「上传图片」。');
+        this._setCaptureErrorStatus(this.t('uiCaptureProactive'));
         return;
       }
 
@@ -2033,7 +2037,7 @@ const App = {
       } catch (e) {
         this.screenShareActive = false;
         uiLog('VLM', 'screen capture failed', e.message);
-        this._setCaptureErrorStatus('屏幕共享失败：无法获取画面。可尝试更新显卡驱动、关闭多余显示器，或使用「上传图片」代替。');
+        this._setCaptureErrorStatus(this.t('uiScreenShare'));
       }
     },
 
@@ -2111,7 +2115,7 @@ const App = {
           if (this.ttsEnabled) this.statusText = this.locale === 'en' ? 'TTS disconnected' : 'TTS 已断开';
         };
       } catch (e) {
-        this.statusText = `TTS WebSocket 错误: ${e.message}`;
+        this.statusText = `${this.t('uiTtsSocket')}: ${e.message}`;
       }
     },
 
@@ -2312,7 +2316,7 @@ const App = {
         }
       } catch (e) {
         if (clip) { this._cleanupVoiceStream(); clip.finish(null); return; }
-        this.showToast?.('无法访问麦克风: ' + e.message, 'error') || (this.statusText = '麦克风不可用');
+        this.showToast?.(this.t('uiMicAccess') + ': ' + e.message, 'error') || (this.statusText = this.t('uiMicUnavailable'));
       } finally { this._startingVoice = false; }
     },
 
@@ -2510,7 +2514,7 @@ const App = {
       } catch (e) {
         if (transcribeOnly) return '';
         uiLog('stt', 'wav convert failed', e.message);
-        this.showToast?.('语音识别失败: 音频转换错误，请重试', 'error');
+        this.showToast?.(this.t('uiAudioConversion'), 'error');
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
         return;
       }
@@ -2526,7 +2530,7 @@ const App = {
         if (!res.ok) {
           if (transcribeOnly) return '';
           const err = data.error || res.statusText;
-          this.showToast?.('语音识别失败: ' + err, 'error') || (this.statusText = err);
+          this.showToast?.(this.t('uiSttFailed') + ': ' + err, 'error') || (this.statusText = err);
           if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
           return;
         }
@@ -2555,7 +2559,7 @@ const App = {
         this.statusText = this.t('statusReady');
       } catch (e) {
         if (transcribeOnly) return '';
-        this.showToast?.('语音识别请求失败: ' + e.message, 'error') || (this.statusText = '识别失败');
+        this.showToast?.(this.t('uiSttRequestFailed') + ': ' + e.message, 'error') || (this.statusText = this.t('uiSttError'));
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
       }
     },
@@ -2577,7 +2581,7 @@ const App = {
       try {
         const dataUrl = await window.electronAPI.captureScreen();
         if (!dataUrl) {
-          this._setCaptureErrorStatus('截图失败：屏幕捕获不可用。可尝试更新显卡驱动、关闭多余显示器，或使用「上传图片」代替。');
+          this._setCaptureErrorStatus(this.t('uiCaptureScreen'));
           return;
         }
         // Store screenshot for VLM; description appended to next message automatically
@@ -2586,7 +2590,7 @@ const App = {
         uiLog('VLM', 'screenshot captured', {size: dataUrl.length});
         this.statusText = this.locale === 'en' ? 'Screenshot captured, will analyze on send' : '截图已捕获，发送消息时将自动分析画面';
       } catch (e) {
-        this._setCaptureErrorStatus('截图失败：屏幕捕获不可用。可尝试更新显卡驱动、关闭多余显示器，或使用「上传图片」代替。');
+        this._setCaptureErrorStatus(this.t('uiCaptureScreen'));
       }
     },
 
@@ -2841,10 +2845,10 @@ const App = {
           this.editAffinityDelta = 0;
           await this.fetchStatus();
         } else {
-          this.statusText = `更新失败: ${data.error || ''}`;
+          this.statusText = `${this.t('uiUpdateFailed')}: ${data.error || ''}`;
         }
       } catch (e) {
-        this.statusText = `更新失败: ${e.message}`;
+        this.statusText = `${this.t('uiUpdateFailed')}: ${e.message}`;
       }
     },
 
@@ -3440,14 +3444,14 @@ const App = {
     /** 上次聊天时间文案（与 time_context 一致），放 computed 避免模板里当方法引用显示成 function） */
     lastUserActivityLabel() {
       const ts = this.userActivity && this.userActivity.last_user_ts;
-      if (ts == null) return '尚未有过对话记录';
+      if (ts == null) return this.locale === 'en' ? 'No messages yet' : '尚未有过对话记录';
       const s = (Date.now() / 1000) - ts;
       const min = Math.floor(s / 60);
-      if (min < 2) return '刚刚';
-      if (min < 60) return min + ' 分钟前';
+      if (min < 2) return this.locale === 'en' ? 'Just now' : '刚刚';
+      if (min < 60) return min + (this.locale === 'en' ? ' min ago' : ' 分钟前');
       const h = Math.floor(min / 60);
-      if (h < 24) return h + ' 小时前';
-      return Math.floor(h / 24) + ' 天前';
+      if (h < 24) return h + (this.locale === 'en' ? ' hr ago' : ' 小时前');
+      return Math.floor(h / 24) + (this.locale === 'en' ? ' d ago' : ' 天前');
     },
     hasMessages() {
       return this.messages.length > 0 || this.isStreaming;
@@ -3498,7 +3502,7 @@ const App = {
     },
     statusSummary() {
       const es = this.currentStatus.emotion_state;
-      if (!es) return '状态';
+      if (!es) return this.locale === 'en' ? 'Status' : '状态';
       const topEmotion = this.emotionLayers[0] ? this.emotionLayers[0].emotion : '-';
       return `${topEmotion} E:${Math.round(es.energy_level ?? 80)}`;
     },

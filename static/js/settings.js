@@ -1792,7 +1792,7 @@ const SettingsMixin = {
         });
         await this._readSettingsResult(res, true);
       } catch (e) {
-        this.showToast(`创建失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiCreateFailed')}: ${e.message}`, 'error');
         return;
       }
       if (await this.loadLLMPresets()) this.selectPreset(name);
@@ -1822,7 +1822,7 @@ const SettingsMixin = {
         );
         await this._readSettingsResult(res, true);
       } catch (e) {
-        this.showToast(`删除失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiDeleteFailed')}: ${e.message}`, 'error');
         return;
       }
       delete this.llmPresets[presetName];
@@ -1843,11 +1843,11 @@ const SettingsMixin = {
         });
         await this._readSettingsResult(res, true);
       } catch (e) {
-        this.showToast(`激活失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiActivateFailed')}: ${e.message}`, 'error');
         return;
       }
       this.llmActivePreset = name;
-      this.showToast(`已激活 ${name}`, 'success');
+      this.showToast(this.locale === 'en' ? `Activated ${name}` : `已激活 ${name}`, 'success');
       await this.loadLLMPresets();
     },
 
@@ -2119,7 +2119,7 @@ const SettingsMixin = {
           if (typeof this.loadSessions === 'function') await this.loadSessions();
         }
       } catch (e) {
-        this.showToast(`保存顺序失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiSortFailed')}: ${e.message}`, 'error');
       }
     },
     async saveProfileLoadIntoChat(profileId, loadIntoChat) {
@@ -2139,11 +2139,11 @@ const SettingsMixin = {
           // 只刷 loadSessions 会出现「标题切到 B、气泡还是 A」
           if (typeof this.syncSessionsFromServer === 'function') await this.syncSessionsFromServer();
           else if (typeof this.loadSessions === 'function') await this.loadSessions();
-          this.showToast(loadIntoChat ? '已加入侧栏，可与其对话' : '已从侧栏移除，仅作储存（群聊用到时会按需加载）', 'success');
-        } else { p.load_into_chat = prev; this.showToast(`保存失败: ${data.detail || data.error || ''}`, 'error'); }
+          this.showToast(loadIntoChat ? this.t('uiAddSidebar') : this.t('uiRemoveSidebar'), 'success');
+        } else { p.load_into_chat = prev; this.showToast(`${this.t('uiSaveFailed')}: ${data.detail || data.error || ''}`, 'error'); }
       } catch (e) {
         p.load_into_chat = prev;
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
       }
     },
     /** 与主界面侧栏 session 列表相同的 HTML5 拖拽（桌面） */
@@ -2657,11 +2657,11 @@ const SettingsMixin = {
           await this.loadSessions(); // refresh sidebar display names
         } else {
           if (skipToast) this.setAutoSaveState('profile', 'error', profileId);
-          if (!skipToast) this.showToast(`保存失败: ${data.error || ''}`, 'error');
+          if (!skipToast) this.showToast(`${this.t('uiSaveFailed')}: ${data.error || ''}`, 'error');
         }
       } catch (e) {
         if (skipToast) this.setAutoSaveState('profile', 'error', profileId);
-        if (!skipToast) this.showToast(`保存失败: ${e.message}`, 'error');
+        if (!skipToast) this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
       } finally {
         this.profileSaving = false;
       }
@@ -2842,9 +2842,9 @@ const SettingsMixin = {
         );
         const data = res.ok ? await res.json().catch(() => null) : null;
         if (data && data.ok) { if (skipToast) this.setAutoSaveState('profileEngine', 'saved', profileId); else this.showToast(this.t('toastEngineConfigSaved'), 'success'); }
-        else { if (skipToast) this.setAutoSaveState('profileEngine', 'error', profileId); else this.showToast('保存失败', 'error'); }
+        else { if (skipToast) this.setAutoSaveState('profileEngine', 'error', profileId); else this.showToast(this.t('uiSaveFailed'), 'error'); }
       } catch (e) {
-        if (skipToast) this.setAutoSaveState('profileEngine', 'error', profileId); else this.showToast(`保存失败: ${e.message}`, 'error');
+        if (skipToast) this.setAutoSaveState('profileEngine', 'error', profileId); else this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
       } finally {
         this.profileEnginesSaving = false;
       }
@@ -2879,7 +2879,7 @@ const SettingsMixin = {
           }
         );
         if (r.ok) { if (!skipToast) this.showToast(this.t('toastSpecialDatesSaved'), 'success'); }
-        else { if (!skipToast) this.showToast('保存失败', 'error'); }
+        else { if (!skipToast) this.showToast(this.t('uiSaveFailed'), 'error'); }
       } catch (e) { if (!skipToast) this.showToast(`${e.message}`, 'error'); }
     },
 
@@ -2901,10 +2901,10 @@ const SettingsMixin = {
           await this.loadSessions();
           this.showToast(this.t('toastAvatarUpdated'), 'success');
         } else {
-          this.showToast(data.error || '上传失败', 'error');
+          this.showToast(data.error || this.t('uiUploadFailed'), 'error');
         }
       } catch (e) {
-        this.showToast(`上传失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiUploadFailed')}: ${e.message}`, 'error');
       }
       // Reset file input so the same file can be reselected
       event.target.value = '';
@@ -2962,7 +2962,7 @@ const SettingsMixin = {
         const file = e.target.files[0];
         if (!file) return;
         this.importingTavern = true;
-        this.showToast('正在导入角色卡…', '');
+        this.showToast(this.t('uiCardImporting'), '');
         const formData = new FormData();
         formData.append('file', file);
         try {
@@ -2974,10 +2974,10 @@ const SettingsMixin = {
           try {
             data = await res.json();
           } catch (_) {
-            throw new Error(`服务器返回了非 JSON 响应 (HTTP ${res.status})`);
+            throw new Error(this.locale === 'en' ? `Expected JSON from the server (HTTP ${res.status})` : `服务器返回了非 JSON 响应 (HTTP ${res.status})`);
           }
           if (res.ok) {
-            this.showToast(data.message || '导入成功', 'success');
+            this.showToast(data.message || this.t('uiCardImported'), 'success');
             await this.loadProfiles();
             this.selectProfile(data.profile_id);
             // 有世界书条目时自动切到 Prompt 子标签并展开世界书区块
@@ -2989,10 +2989,10 @@ const SettingsMixin = {
             await this.loadSessions();
           } else {
             const detail = data.detail || data.error || `HTTP ${res.status}`;
-            this.showToast(`导入失败: ${detail}`, 'error');
+            this.showToast(`${this.t('uiImportFailed')}: ${detail}`, 'error');
           }
         } catch (err) {
-          this.showToast(`导入失败: ${err.message}`, 'error');
+          this.showToast(`${this.t('uiImportFailed')}: ${err.message}`, 'error');
         } finally {
           this.importingTavern = false;
         }
@@ -3041,10 +3041,10 @@ const SettingsMixin = {
             );
           }
         } else {
-          this.showToast(data.error || '删除失败', 'error');
+          this.showToast(data.error || this.t('uiDeleteFailed'), 'error');
         }
       } catch (e) {
-        this.showToast(`删除失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiDeleteFailed')}: ${e.message}`, 'error');
       }
     },
 
@@ -3096,7 +3096,7 @@ const SettingsMixin = {
           this.chatHistoryContextSince = this.chatHistoryContextStart = 0;
           await this.loadChatHistory(profileId, true, this.chatHistoryAppliedSearch);
         }
-      } catch (e) { this.showToast(`清空失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToast(`${this.t('uiClearFailed')}: ${e.message}`, 'error'); }
     },
 
     async _readResetResult(res, profileId) {
@@ -3184,7 +3184,7 @@ const SettingsMixin = {
           this.chatHistoryContextStart = data.context_start_ts || 0;
         }
       } catch (e) {
-        if (current()) this.showToast(`加载历史失败: ${e.message}`, 'error');
+        if (current()) this.showToast(`${this.t('uiHistoryFailed')}: ${e.message}`, 'error');
       } finally {
         if (current()) this.chatHistoryLoading = false;
       }
@@ -3203,7 +3203,7 @@ const SettingsMixin = {
           this.chatHistoryContextStart = data.context_start_ts || 0;
         }
       } catch (e) {
-        if (current()) this.showToast(`加载历史失败: ${e.message}`, 'error');
+        if (current()) this.showToast(`${this.t('uiHistoryFailed')}: ${e.message}`, 'error');
       }
     },
 
@@ -3237,22 +3237,24 @@ const SettingsMixin = {
         if (!res.ok) throw new Error(await res.text());
         this._applyMessageDeleted(msgId, profileId);
       } catch (e) {
-        this.showToast(`删除失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiDeleteFailed')}: ${e.message}`, 'error');
       }
     },
 
     async _doBackupMemory(profileId) {
-      if (!profileId) { this.showToast('请先在下拉框中选择一个人格', 'error'); return; }
+      if (!profileId) { this.showToast(this.t('uiSelectProfile'), 'error'); return; }
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.sessionBackup(profileId), { method: 'POST' });
         const data = await res.json();
         if (res.ok && data.ok) {
-          const warn = data.warnings && data.warnings.length ? `（${data.warnings.length} 个文件跳过）` : '';
-          this.showToast(`已备份 ${data.files.length} 个文件至 ${data.path}${warn}`, 'success');
+          const skipped = data.warnings?.length || 0;
+          this.showToast(this.locale === 'en'
+            ? `Backup saved to ${data.path} (${data.files.length} saved, ${skipped} skipped)`
+            : `已备份 ${data.files.length} 个文件至 ${data.path}${skipped ? '（' + skipped + ' 个文件跳过）' : ''}`, 'success');
         } else {
-          this.showToast(`备份失败: ${data.detail || data.error || '未知错误'}`, 'error');
+          this.showToast(`${this.t('uiBackupFailed')}: ${data.detail || data.error || this.t('uiUnknownError')}`, 'error');
         }
-      } catch (e) { this.showToast(`备份失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToast(`${this.t('uiBackupFailed')}: ${e.message}`, 'error'); }
     },
 
     async _doClearFacts(profileId) {
@@ -3267,12 +3269,12 @@ const SettingsMixin = {
             this.replaceMemoryFacts([]);
             this.memoryEditingFact = null;
           }
-          this.showToast(`已清空事实库（${data.deleted} 条）`, 'success');
+          this.showToast(this.locale === 'en' ? `Facts removed: ${data.deleted}` : `已清空事实库（${data.deleted} 条）`, 'success');
           await Promise.all([this.loadMemoryFacts(profileId), this.loadMemoryStatus(profileId), this.loadMemoryChangelog(profileId)]);
         } else {
-          this.showToast(`清空失败: ${data.detail || data.error || ''}`, 'error');
+          this.showToast(`${this.t('uiClearFailed')}: ${data.detail || data.error || ''}`, 'error');
         }
-      } catch (e) { this.showToast(`清空失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToast(`${this.t('uiClearFailed')}: ${e.message}`, 'error'); }
     },
 
     async _doClearSummaries(profileId) {
@@ -3286,11 +3288,11 @@ const SettingsMixin = {
           if (profileId === this.memoryProfileId) this.memorySummaries = [];
           await this.loadMemorySummaries(profileId);
           await this.loadMemoryStatus(profileId);
-          this.showToast(`已清空摘要（${data.deleted ?? 0} 条）`, 'success');
+          this.showToast(this.locale === 'en' ? `Summaries removed: ${data.deleted ?? 0}` : `已清空摘要（${data.deleted ?? 0} 条）`, 'success');
         } else {
-          this.showToast(`清空失败: ${data.detail || data.error || ''}`, 'error');
+          this.showToast(`${this.t('uiClearFailed')}: ${data.detail || data.error || ''}`, 'error');
         }
-      } catch (e) { this.showToast(`清空失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToast(`${this.t('uiClearFailed')}: ${e.message}`, 'error'); }
     },
 
     /* ─────────────── Segment Config ─────────────── */
@@ -3382,7 +3384,7 @@ const SettingsMixin = {
         if (!skipToast) this.showToast(this.t('toastSegmentSaved'), 'success');
         return true;
       } catch (e) {
-        this.showToast(`段落保存失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiSegmentFailed')}: ${e.message}`, 'error');
         return false;
       } finally {
         this.segmentSaving = false;
@@ -3416,7 +3418,7 @@ const SettingsMixin = {
         }
         this.showToast(this.t('toastProfileAllSaved'), 'success');
       } catch (e) {
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
       } finally {
         this.profileAllSaving = false;
       }
@@ -3593,10 +3595,10 @@ const SettingsMixin = {
           };
           this.profileWizardPresetUsed = data.preset_used || '';
         } else {
-          this.profileWizardError = data.error || data.detail || '生成失败，请重试';
+          this.profileWizardError = data.error || data.detail || this.t('uiGenerateFailed');
         }
       } catch (e) {
-        this.profileWizardError = `请求失败：${e.message}`;
+        this.profileWizardError = `${this.t('uiRequestFailed')}: ${e.message}`;
       } finally {
         this.profileWizardGenerating = false;
       }
@@ -3676,16 +3678,16 @@ const SettingsMixin = {
           body: JSON.stringify({ display_name: name, profile_id: profileId }),
         });
         const data = await res.json();
-        if (!data.ok) { this.showToast(`创建失败：${data.error || ''}`, 'error'); return; }
+        if (!data.ok) { this.showToast(`${this.t('uiCreateFailed')}: ${data.error || ''}`, 'error'); return; }
         const pid = data.profile_id || profileId;
         await this._saveWizardToProfile(pid);
         await this.loadProfiles();
         this.selectProfile(pid);
         this.profileWizardOpen = false;
         this.profileSubTab = 'prompts';
-        this.showToast('新人格已创建并保存', 'success');
+        this.showToast(this.t('uiProfileCreated'), 'success');
       } catch (e) {
-        this.showToast(`创建失败：${e.message}`, 'error');
+        this.showToast(`${this.t('uiCreateFailed')}: ${e.message}`, 'error');
       }
     },
 
@@ -3699,9 +3701,9 @@ const SettingsMixin = {
         this.selectProfile(this.selectedProfileId);
         this.profileWizardOpen = false;
         this.profileSubTab = 'prompts';
-        this.showToast('已覆盖当前人格并保存', 'success');
+        this.showToast(this.t('uiProfileReplaced'), 'success');
       } catch (e) {
-        this.showToast(`保存失败：${e.message}`, 'error');
+        this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
       }
     },
 
@@ -3720,11 +3722,11 @@ const SettingsMixin = {
     confirmAddCustomSeg() {
       if (!this.newCustomSeg || this.segmentFormProfileId !== this.selectedProfileId) return;
       if (!this.newCustomSeg.label.trim()) {
-        this.showToast('请填写段落名称', 'error');
+        this.showToast(this.t('uiNeedSegmentName'), 'error');
         return;
       }
       if (!this.newCustomSeg.content.trim()) {
-        this.showToast('请填写注入内容', 'error');
+        this.showToast(this.t('uiNeedSegmentContent'), 'error');
         return;
       }
       this.customSegmentList.push({ ...this.newCustomSeg, inject_into: this.newCustomSeg.inject_into || 'chat' });
@@ -3948,10 +3950,10 @@ const SettingsMixin = {
         const data = await res.json();
         if (res.ok && data.ok) { if (silent) this.setAutoSaveState('engines', 'saved'); else this.showToast(this.t('toastEnginesSaved'), 'success'); }
         else if (silent) this.setAutoSaveState('engines', 'error');
-        else this.showToast(`保存失败: ${data.error || ''}`, 'error');
+        else this.showToast(`${this.t('uiSaveFailed')}: ${data.error || ''}`, 'error');
       } catch (e) {
         if (silent) this.setAutoSaveState('engines', 'error');
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
       } finally {
         this.enginesSaving = false;
       }
@@ -4111,10 +4113,10 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (res.ok && data.ok) { if (silent) this.setAutoSaveState('portraitContent', 'saved', pid); }
-        else { if (silent) this.setAutoSaveState('portraitContent', 'error', pid); this.showToast('画像保存失败', 'error'); }
+        else { if (silent) this.setAutoSaveState('portraitContent', 'error', pid); this.showToast(this.t('uiPortraitFailed'), 'error'); }
       } catch (e) {
         if (silent) this.setAutoSaveState('portraitContent', 'error', pid);
-        this.showToast(`画像保存失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiPortraitFailed')}: ${e.message}`, 'error');
       }
     },
 
@@ -4163,7 +4165,7 @@ const SettingsMixin = {
           this.showToast(data.reason || (this.locale === 'en' ? 'Refresh skipped' : '刷新被跳过'), 'info');
         }
       } catch (e) {
-        this.showToast(`刷新失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiRefreshFailed')}: ${e.message}`, 'error');
       } finally {
         this.userPortraitRefreshing = false;
       }
@@ -4187,7 +4189,7 @@ const SettingsMixin = {
           this.showToast(this.locale === 'en' ? 'Portrait cleared' : '画像已清空', 'success');
         }
       } catch (e) {
-        this.showToast(`重置失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiResetFailed')}: ${e.message}`, 'error');
       } finally {
         this.userPortraitResetting = false;
       }
@@ -4231,7 +4233,7 @@ const SettingsMixin = {
           this.showToast(this.locale === 'en' ? 'Rolled back' : '已回滚', 'success');
         }
       } catch (e) {
-        this.showToast(`回滚失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiRollbackFailed')}: ${e.message}`, 'error');
       }
     },
 
@@ -4404,11 +4406,11 @@ const SettingsMixin = {
           return true;
         } else {
           this.memGlobalSaveState = null;
-          this.showToast(`保存失败: ${data.error || ''}`, 'error');
+          this.showToast(`${this.t('uiSaveFailed')}: ${data.error || ''}`, 'error');
         }
       } catch (e) {
         this.memGlobalSaveState = null;
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
       } finally {
         this.memoryGlobalSaving = false;
       }
@@ -4708,7 +4710,7 @@ const SettingsMixin = {
         return true;
       } catch (e) {
         if (current()) this.memProfileSaveState = null;
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
         return false;
       } finally {
         if (current()) this.memoryTabProfileSaving = false;
@@ -4969,7 +4971,7 @@ const SettingsMixin = {
           return;
         }
         if (!res.ok) {
-          this.diaryMessage = (typeof data.detail === 'string' ? data.detail : data.error) || '请求失败';
+          this.diaryMessage = (typeof data.detail === 'string' ? data.detail : data.error) || this.t('uiRequestFailed');
           this.diaryMessageOk = false;
           return;
         }
@@ -4979,26 +4981,27 @@ const SettingsMixin = {
         const perDate = data.per_date || [];
         this.diaryResultPerDate = perDate;
 
+        const en = this.locale === 'en';
         if (gen.length > 0) {
-          let msg = `已生成 ${gen.length} 天：${gen.join('、')}`;
-          if (noMsg.length > 0) msg += `；其中 ${noMsg.length} 天无对话未生成：${noMsg.join('、')}`;
-          if (perDate.some(p => p.truncated)) msg += '（部分日期对话过多已截断至前100条）';
+          let msg = en ? `Summaries generated for ${gen.join(', ')}.` : `已生成 ${gen.length} 天：${gen.join('、')}`;
+          if (noMsg.length > 0) msg += en ? ` No messages for ${noMsg.join(', ')}.` : `；其中 ${noMsg.length} 天无对话未生成：${noMsg.join('、')}`;
+          if (perDate.some(p => p.truncated)) msg += en ? ' Some dates were limited to the first 100 messages.' : '（部分日期对话过多已截断至前100条）';
           this.diaryMessage = msg;
           this.diaryMessageOk = true;
           await this.loadMemorySummaries(profileId, 90);
         } else if (noMsg.length > 0 && gen.length === 0 && skip.length === 0) {
-          this.diaryMessage = '所选日期范围内无对话记录';
+          this.diaryMessage = this.t('uiNoDiary');
           this.diaryMessageOk = false;
         } else {
           const parts = [];
-          if (skip.length > 0) parts.push(`${skip.length} 天已跳过（已有摘要或生成失败）`);
-          if (noMsg.length > 0) parts.push(`${noMsg.length} 天无对话`);
-          this.diaryMessage = parts.length ? parts.join('；') : '未生成新摘要';
+          if (skip.length > 0) parts.push(en ? `Dates skipped due to existing summaries or generation errors: ${skip.length}` : `${skip.length} 天已跳过（已有摘要或生成失败）`);
+          if (noMsg.length > 0) parts.push(en ? `Dates with no messages: ${noMsg.length}` : `${noMsg.length} 天无对话`);
+          this.diaryMessage = parts.length ? parts.join(en ? '. ' : '；') : this.t('uiNoNewSummary');
           this.diaryMessageOk = false;
         }
       } catch (e) {
         if (!current()) return;
-        this.diaryMessage = (e && e.message) ? e.message : '网络或服务器错误';
+        this.diaryMessage = (e && e.message) ? e.message : this.t('uiNetworkError');
         this.diaryMessageOk = false;
       } finally {
         if (current()) this.diaryLoading = false;
@@ -5006,9 +5009,9 @@ const SettingsMixin = {
     },
 
     diaryResultStatusLabel(row) {
-      if (row.status === 'generated') return row.truncated ? '已生成（已截断）' : '已生成';
-      if (row.status === 'no_messages') return '无对话';
-      return row.note || '已跳过';
+      if (row.status === 'generated') return row.truncated ? this.t('uiDiaryTruncated') : this.t('uiDiaryGenerated');
+      if (row.status === 'no_messages') return this.t('uiDiaryEmpty');
+      return row.note || this.t('uiDiarySkipped');
     },
 
     memoryFactExpired(fact) {
@@ -5269,12 +5272,12 @@ const SettingsMixin = {
               && draft.content === content && draft.category === category && draft.weight === weight) {
             this.memoryFactForm = { content: '', category: 'other', weight: 1.0 };
           }
-          this.showToast('事实已添加', 'success');
+          this.showToast(this.t('uiFactAdded'), 'success');
           await Promise.all([this.loadMemoryFacts(profileId), this.loadMemoryStatus(profileId)]);
         } else {
-          this.showToast(`添加失败: ${data.detail || data.error || ''}`, 'error');
+          this.showToast(`${this.t('uiAddFailed')}: ${data.detail || data.error || ''}`, 'error');
         }
-      } catch (e) { this.showToast(`添加失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToast(`${this.t('uiAddFailed')}: ${e.message}`, 'error'); }
     },
 
     startEditMemoryFact(fact) {
@@ -5311,12 +5314,12 @@ const SettingsMixin = {
           if (this.memoryEditingFact === draft && draft.content === content
               && draft.category === category && draft.weight === weight) this.memoryEditingFact = null;
           await this.loadMemoryFacts(profileId);
-          if (current()) this.showToast('事实已更新', 'success');
+          if (current()) this.showToast(this.t('uiFactSaved'), 'success');
         } else {
-          this.showToast(`更新失败: ${data.error || ''}`, 'error');
+          this.showToast(`${this.t('uiUpdateFailed')}: ${data.error || ''}`, 'error');
         }
       } catch (e) {
-        if (current()) this.showToast(`更新失败: ${e.message}`, 'error');
+        if (current()) this.showToast(`${this.t('uiUpdateFailed')}: ${e.message}`, 'error');
       } finally {
         if (current()) this.memoryCurationPending = '';
       }
@@ -5332,12 +5335,12 @@ const SettingsMixin = {
         );
         const data = await res.json();
         if (res.ok && data.ok) {
-          this.showToast('事实已删除', 'success');
+          this.showToast(this.t('uiFactRemoved'), 'success');
           await Promise.all([this.loadMemoryFacts(profileId), this.loadMemoryStatus(profileId)]);
         } else {
-          this.showToast(`删除失败: ${data.error || ''}`, 'error');
+          this.showToast(`${this.t('uiDeleteFailed')}: ${data.error || ''}`, 'error');
         }
-      } catch (e) { this.showToast(`删除失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToast(`${this.t('uiDeleteFailed')}: ${e.message}`, 'error'); }
     },
 
     async toggleMemoryFactPin(fact) {
@@ -5361,13 +5364,13 @@ const SettingsMixin = {
         const data = await res.json();
         if (!current()) return;
         if (res.ok && data.ok) {
-          this.showToast(newPinned ? '已设为永久显示' : '已取消永久显示', 'success');
+          this.showToast(newPinned ? this.t('uiFactPinned') : this.t('uiFactUnpinned'), 'success');
           await this.loadMemoryFacts(profileId);
         } else {
-          this.showToast(`操作失败: ${data.error || ''}`, 'error');
+          this.showToast(`${this.t('uiActionFailed')}: ${data.error || ''}`, 'error');
         }
       } catch (e) {
-        if (current()) this.showToast(`操作失败: ${e.message}`, 'error');
+        if (current()) this.showToast(`${this.t('uiActionFailed')}: ${e.message}`, 'error');
       } finally {
         if (current()) this.memoryCurationPending = '';
       }
@@ -5379,7 +5382,7 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'syncFacts');
       if (!current) return;
       this.syncFactsLoading = true;
-      this.syncFactsResult = { text: '同步中…', ok: false };
+      this.syncFactsResult = { text: this.t('uiSyncing'), ok: false };
       try {
         const res = await fetch(
           getBaseUrl() + API_PATHS.memoryVectorsSyncFacts(profileId),
@@ -5394,10 +5397,10 @@ const SettingsMixin = {
           await this.loadMemoryVectors(profileId);
           await this.loadMemoryStatus(profileId);
         } else if (current()) {
-          this.syncFactsResult = { text: `同步失败: ${data.detail || ''}`, ok: false };
+          this.syncFactsResult = { text: `${this.t('uiSyncFailed')}: ${data.detail || ''}`, ok: false };
         }
       } catch (e) {
-        if (current()) this.syncFactsResult = { text: `同步失败: ${e.message}`, ok: false };
+        if (current()) this.syncFactsResult = { text: `${this.t('uiSyncFailed')}: ${e.message}`, ok: false };
       } finally {
         if (current()) this.syncFactsLoading = false;
       }
@@ -5691,12 +5694,12 @@ const SettingsMixin = {
         );
         const data = await res.json();
         if (res.ok && data.ok) {
-          this.showToast('摘要已删除', 'success');
+          this.showToast(this.t('uiSummaryRemoved'), 'success');
           await Promise.all([this.loadMemorySummaries(profileId), this.loadMemoryStatus(profileId)]);
         } else {
-          this.showToast(`删除失败: ${data.error || ''}`, 'error');
+          this.showToast(`${this.t('uiDeleteFailed')}: ${data.error || ''}`, 'error');
         }
-      } catch (e) { this.showToast(`删除失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToast(`${this.t('uiDeleteFailed')}: ${e.message}`, 'error'); }
     },
 
     /* ─────────────── Reflection / ASE / VLM ─────────────── */
@@ -5976,14 +5979,14 @@ const SettingsMixin = {
         );
         const data = res.ok ? await res.json().catch(() => null) : null;
         if (data && data.ok) {
-          if (skipToast) this.setAutoSaveState('profileReflection', 'saved', profileId); else this.showToast('该人格自省 Prompt 已保存', 'success');
+          if (skipToast) this.setAutoSaveState('profileReflection', 'saved', profileId); else this.showToast(this.t('uiReflectionSaved'), 'success');
         } else {
           if (skipToast) this.setAutoSaveState('profileReflection', 'error', profileId);
-          this.showToast('保存失败', 'error');
+          this.showToast(this.t('uiSaveFailed'), 'error');
         }
       } catch (e) {
         if (skipToast) this.setAutoSaveState('profileReflection', 'error', profileId);
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
       } finally {
         this.reflectionProfileSaving = false;
       }
@@ -6074,12 +6077,12 @@ const SettingsMixin = {
         const data = res.ok ? await res.json().catch(() => null) : null;
         if (data && data.ok) {
           this.personaEvolutionForm.core_anchor = data.core_anchor || '';
-          this.showToast('核心锚点已提炼', 'success');
+          this.showToast(this.t('uiAnchorsReady'), 'success');
         } else {
-          this.showToast('提炼失败', 'error');
+          this.showToast(this.t('uiExtractFailed'), 'error');
         }
       } catch (e) {
-        this.showToast(`提炼失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiExtractFailed')}: ${e.message}`, 'error');
       } finally {
         this.personaEvolutionExtracting = false;
       }
@@ -6097,13 +6100,13 @@ const SettingsMixin = {
         });
         const data = res.ok ? await res.json().catch(() => null) : null;
         if (data && data.ok) {
-          this.showToast('已回滚', 'success');
+          this.showToast(this.t('uiRolledBack'), 'success');
           await this.loadPersonaEvolution(profileId);
         } else {
-          this.showToast('回滚失败', 'error');
+          this.showToast(this.t('uiRollbackFailed'), 'error');
         }
       } catch (e) {
-        this.showToast(`回滚失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiRollbackFailed')}: ${e.message}`, 'error');
       }
     },
 
@@ -6192,12 +6195,12 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (data.ok) {
-          this.showToast('VLM 设置已保存', 'success');
+          this.showToast(this.t('uiVlmSaved'), 'success');
         } else {
-          this.showToast(`保存失败: ${data.detail || ''}`, 'error');
+          this.showToast(`${this.t('uiSaveFailed')}: ${data.detail || ''}`, 'error');
         }
       } catch (e) {
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToast(`${this.t('uiSaveFailed')}: ${e.message}`, 'error');
       } finally {
         this.vlmSaving = false;
       }

@@ -404,6 +404,18 @@ function createStore(baseDir) {
     return id;
   }
 
+  // Read labels from the original cached entry, including pre-localization imports.
+  // Do not rewrite identifiers or copy translated values into profile settings.
+  function modelLabels(id) {
+    const item = getSettings().models.find(m => m.id === id);
+    if (!item || item.kind !== 'rig') return {};
+    const m = parse(read(path.join(base, item.id, 'entry'), MAX_JSON));
+    const strings = value => Object.fromEntries(Object.entries(object(value) ? value : {})
+      .filter(([k,v]) => label(k) && label(v)));
+    return { expressions:strings(m.emotionMap), motions:strings(m.actionMap),
+      en:strings(m.labels?.en), zh:strings(m.labels?.zh) };
+  }
+
   function loadModel(id) {
     const model = getSettings().models.find(m => m.id === id);
     if (!model) return null;
@@ -423,7 +435,7 @@ function createStore(baseDir) {
     return dataURL(sceneType(bytes), bytes);
   }
 
-  return { getSettings, saveSettings, removeModel, importModel, importScene, loadModel, loadScene };
+  return { getSettings, saveSettings, removeModel, importModel, importScene, modelLabels, loadModel, loadScene };
 }
 
 module.exports = { createStore };

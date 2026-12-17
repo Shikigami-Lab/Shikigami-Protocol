@@ -14,6 +14,18 @@ const tr = (zh,en) => current?.config?.locale === 'en' ? en : zh;
 const panel = quickPanel(host,$,input,tr,()=>current?.profileId);
 const empty = () => ({activity:'idle',layers:[],energy:80,volume:0,voiceAt:-1,tap:'',tapAt:-5});
 
+function appearance() {
+  const root=document.documentElement;
+  root.lang=current.config.locale;
+  for(const name of applied)root.style.removeProperty('--'+name);
+  applied=Object.keys(current.config.tokens||{});
+  for(const key of applied)root.style.setProperty('--'+key,current.config.tokens[key]);
+  for (const [id,zh,en] of [['quick','回复','Reply'],['chat','聊天','Chat'],['hide','隐藏','Hide'],['send','发送','Send']]){
+    $(id).textContent=tr(zh,en);
+  }
+  panel.localize();
+}
+let applied=[];
 function reset() {
   pose=empty();
   spring=Object.fromEntries(['x','y','tilt','earL','earR','brow','arch','lid','mouth','sway','blush','lean','hair','cloth','smile','pupil']
@@ -61,8 +73,9 @@ function settle(ok,reason) {
     timeout:tr('未收到发送确认，请先核对聊天记录','No confirmation. Check chat before retrying'),
   };
   $('note').textContent=ok?'':(Object.hasOwn(hints,reason)?hints[reason]:tr('聊天暂不可用，消息未发送','Chat unavailable. Message not sent'));
-  $('send').disabled=input.readOnly=false;
+  input.readOnly=false;
   pending=null;
+  panel.refresh();
   if(!$('compose').hidden)input.focus();
 }
 async function load(event){
@@ -70,6 +83,7 @@ async function load(event){
   const switched=current?.profileId!==event.profileId;
   const reuse=!switched && painter && current.model.id===event.model.id;
   current=event;
+  appearance();
   if(reuse){
     if(!event.settings.bubble)$('bubble').hidden=true;
     const nextRoom=event.scene ? await api.image(event.scene).catch(()=>null) : null;
@@ -87,10 +101,7 @@ async function load(event){
   ignoring=undefined;setIgnore(false);
   painter?.destroy();painter=null;room=null;
   ctx.clearRect(0,0,stage.width,stage.height);
-  for(const [id,zh,en] of [['quick','回复','Reply'],['chat','聊天','Chat'],['hide','隐藏','Hide'],['send','发送','Send'],['back','收起','Close']]){
-    $(id).textContent=tr(zh,en);
-  }
-  input.placeholder=tr('输入消息','Message');
+
   try {
     const next=await api.prepare(event.model);
     if(revision!==generation){next.destroy();return}
@@ -110,7 +121,7 @@ host.onEvent(event=>{
   if(event.type==='load'){load(event);return}
   if(!current)return;
   if(event.type==='config'){
-    current.settings=event.settings;current.config=event.config;ignoring=undefined;return;
+    current.settings=event.settings;current.config=event.config;appearance();ignoring=undefined;return;
   }
   if(event.profileId!==current.profileId)return;
   panel.event(event);

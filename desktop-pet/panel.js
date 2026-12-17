@@ -4,9 +4,32 @@ function quickPanel(host, $, input, tr, profile) {
   const recent = $('recent'), note = $('note'), mic = $('mic');
   const control = action => host.control(action, profile());
   let image = '', serial = 0, saved, recording = false;
+  function refresh() {
+    $('send').disabled = input.readOnly || recording || (!input.value.trim() && !image);
+  }
+  function localize() {
+    for (const [id,label] of [
+      ['mic',recording ? tr('结束录音','Finish recording') : tr('语音输入','Dictate')],
+      ['back',tr('收起','Collapse')], ['interrupt',tr('中断','Stop')],
+      ['attachment',tr('移除图片','Remove image')], ['dismiss',tr('关闭','Dismiss')],
+    ]) {
+      $(id).title = label;
+      $(id).setAttribute('aria-label',label);
+    }
+    input.placeholder = tr('输入消息…','Message…');
+    input.setAttribute('aria-label', tr('输入消息','Message'));
+    input.title = tr('Enter 发送，Shift+Enter 换行，可粘贴或拖入图片','Enter to send, Shift+Enter for a new line. Paste or drop an image.');
+    if (note.dataset.lang !== document.documentElement.lang) {
+      note.textContent = recording ? tr('正在录音…','Listening…') : '';
+      note.dataset.lang = document.documentElement.lang;
+    }
+    refresh();
+  }
+  input.addEventListener('input',refresh);
   function attach(url) {
     serial++;
     image = url;
+    refresh();
     $('attachment').hidden = !url;
     if (url) $('thumb').src = url;
     else $('thumb').removeAttribute('src');
@@ -43,7 +66,7 @@ function quickPanel(host, $, input, tr, profile) {
   function feedback(value) {
     recording = value === 'recording';
     mic.classList.toggle('active', recording);
-    mic.textContent = recording ? tr('结束','Done') : tr('语音','Mic');
+    localize();
     const hints = {
       recording:tr('正在录音…','Listening…'), processing:tr('识别中…','Transcribing…'),
       unavailable:tr('请检查语音输入设置，或等当前操作结束','Check voice settings or wait until idle'),
@@ -58,12 +81,11 @@ function quickPanel(host, $, input, tr, profile) {
     if (value === 'failed') saved = null;
   }
   return {
+    refresh, localize,
     get image() { return image; },
     open() {
       control('open');
-      mic.textContent = tr('语音','Mic');
-      $('interrupt').textContent = tr('中断','Stop');
-      input.placeholder = tr('输入消息，粘贴或拖入图片','Message, paste or drop image');
+      localize();
     },
     close() {
       control('close');
@@ -80,9 +102,10 @@ function quickPanel(host, $, input, tr, profile) {
     event(e) {
       if (e.type === 'bubble') saved = null;
       if (e.type === 'activity') $('interrupt').hidden = !['speaking','thinking','working'].includes(e.value);
-      if (e.type === 'feedback') feedback(e.value);
+      if (e.type === 'feedback') { feedback(e.value); refresh(); }
       if (e.type === 'dictation' && !$('compose').hidden) {
         input.value = [input.value,e.text].filter(Boolean).join(' ');
+        refresh();
         input.focus();
       }
       if (e.type === 'recent' && !$('compose').hidden) {

@@ -74,7 +74,29 @@ const PetBridgeMixin = {
       activity();
     }
 
+    // The isolated window has no access to the app stylesheet or preferences.
+    // Send only the resolved design tokens, including custom bubble sizing.
+    const root = document.documentElement;
+    let observer;
+    function appearance() {
+      if (disposed || !root || typeof getComputedStyle !== 'function') return;
+      const css = getComputedStyle(root);
+      const tokens = {};
+      for (const name of ['bg-app','bg-panel','bg-bubble-user','bg-bubble-ai','border','bubble-user-border',
+        'accent','accent-hover','accent-dim','text-primary','text-secondary','red','font-size-bubble',
+        'bubble-max-width','fs-base','fs-md','fs-sm','font-ui','radius-md','radius-xl','shadow-1']) {
+        const value = css.getPropertyValue('--' + name).trim();
+        if (value) tokens[name] = value;
+      }
+      emit('appearance', { locale:app.locale, tokens });
+    }
+    if (root && typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(appearance);
+      observer.observe(root, { attributes:true, attributeFilter:['data-theme','style','lang'] });
+    }
+    this.$watch(() => app.locale, appearance);
     function sync() {
+      appearance();
       emit('active');
       if (!enabled()) return;
       if (snapshot) emit('state', snapshot);
@@ -245,6 +267,7 @@ const PetBridgeMixin = {
       app.voiceRecording, app.voiceProbe], () => activity());
     const unsubscribe = host.onCommand(command);
     this.petFeed.dispose = () => {
+      observer?.disconnect();
       switchView('');
       disposed = true;
       unsubscribe?.();
