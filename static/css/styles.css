@@ -1406,6 +1406,15 @@ html, body {
   overflow-y: auto;
 }
 
+.input-area .input-row > textarea {
+  /* Two lines plus the existing padding and borders, capped at ten lines. */
+  min-width: 0;
+  min-height: calc(3em + 22px);
+  max-height: min(30vh, 15em + 22px);
+  max-height: min(30dvh, 15em + 22px);
+  field-sizing: content;
+}
+
 .input-area textarea:focus {
   border-color: var(--accent);
 }
@@ -1648,6 +1657,11 @@ html, body {
   .input-area textarea {
     font-size: var(--fs-lg); /* prevents iOS auto-zoom on focus */
     max-height: 90px;
+  }
+
+  .input-area .input-row > textarea {
+    max-height: min(28vh, 9em + 22px);
+    max-height: min(28dvh, 9em + 22px);
   }
 
   .send-btn {

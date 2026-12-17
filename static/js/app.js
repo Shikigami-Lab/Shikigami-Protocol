@@ -27,6 +27,40 @@ function getWsUrl() {
 window.getBaseUrl = getBaseUrl;
 window.getWsUrl = getWsUrl;
 
+function observeChatInput(vm) {
+  const input = vm.$refs.chatTextarea;
+  const messages = vm.$refs.messagesArea;
+  const nativeSizing = window.CSS?.supports('field-sizing', 'content');
+  // Older browsers need explicit sizing, including drafts inserted by Vue.
+  const fit = () => {
+    const top = messages.scrollTop;
+    input.style.height = 'auto';
+    if (!input.value) return;
+    const border = input.offsetHeight - input.clientHeight;
+    input.style.height = (input.scrollHeight + border) + 'px';
+    // The temporary shrink can clamp the scroll offset while we measure.
+    if (messages.scrollTop !== top) messages.scrollTop = top;
+  };
+  if (!nativeSizing) vm.$watch('inputText', fit, { flush: 'post' });
+  if (!window.ResizeObserver) return;
+  let width = 0;
+  let height = input.offsetHeight;
+  const observer = new ResizeObserver(() => {
+    if (!nativeSizing && width !== input.clientWidth) {
+      fit();
+      width = input.clientWidth;
+    }
+    const growth = input.offsetHeight - height;
+    height = input.offsetHeight;
+    // Keep the latest bubble in view without pulling a reader out of history.
+    if (growth > 0 && messages.scrollHeight - messages.clientHeight - messages.scrollTop <= growth + 2) {
+      messages.scrollTop = messages.scrollHeight;
+    }
+  });
+  observer.observe(input);
+  return observer;
+}
+
 // ── Chat command registry: the single source for the ⌘ panel and inline "/" suggestions ──
 // Trailing space in insert = takes an argument; run: true = no argument, runs on click; kw = zh/en search words
 const CHAT_COMMANDS = [
@@ -377,6 +411,7 @@ const App = {
   },
 
   async mounted() {
+    this._composerObserver = observeChatInput(this);
     this._sidebarMedia = window.matchMedia('(max-width: 768px)');
     this._sidebarMedia.addEventListener('change', this.onSidebarMediaChange);
     // Locale 优先级：服务端 ui_prefs > localStorage > 浏览器语言推断（仅当两者皆无有效值）
@@ -602,6 +637,7 @@ const App = {
   },
 
   unmounted() {
+    this._composerObserver?.disconnect();
     this._sidebarMedia?.removeEventListener('change', this.onSidebarMediaChange);
     if (this._captureErrorResetTimer) clearTimeout(this._captureErrorResetTimer);
     if (this._audioUnlockRef) {
