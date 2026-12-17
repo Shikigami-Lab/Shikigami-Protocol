@@ -13,18 +13,21 @@
   <button id="quick" type="button">Reply</button><button id="chat" type="button">Chat</button><button id="hide" type="button">Hide</button>
 </div>
 <form id="compose" hidden autocomplete="off">
+  <div id="last" hidden>
+    <div id="answer" role="status"></div>
+    <button id="clear" type="button" aria-label="Dismiss">×</button>
+  </div>
   <div id="recent" role="log" hidden></div>
   <button type="button" id="attachment" hidden><img alt="" id="thumb"> ×</button>
 
   <div id="note" role="status"></div>
-  <div id="actions">
+  <div class="input-row">
+    <button type="button" id="history" aria-label="Recent messages" aria-expanded="false" aria-controls="recent"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/></svg></button>
+    <textarea rows="1" maxlength="2000" placeholder="Message"></textarea>
     <button type="button" id="mic" aria-label="Dictate"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/></svg></button>
     <button type="button" id="interrupt" aria-label="Stop" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/></svg></button>
+    <button id="send" type="submit" aria-label="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
     <button type="button" id="back" aria-label="Collapse"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-  </div>
-  <div class="input-row">
-    <textarea rows="1" maxlength="2000" placeholder="Message"></textarea>
-    <button id="send" disabled>Send</button>
   </div>
 </form>
 <script src="chain.js"></script>

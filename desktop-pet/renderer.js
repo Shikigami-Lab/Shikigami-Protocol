@@ -20,7 +20,7 @@ function appearance() {
   for(const name of applied)root.style.removeProperty('--'+name);
   applied=Object.keys(current.config.tokens||{});
   for(const key of applied)root.style.setProperty('--'+key,current.config.tokens[key]);
-  for (const [id,zh,en] of [['quick','回复','Reply'],['chat','聊天','Chat'],['hide','隐藏','Hide'],['send','发送','Send']]){
+  for (const [id,zh,en] of [['quick','回复','Reply'],['chat','聊天','Chat'],['hide','隐藏','Hide']]){
     $(id).textContent=tr(zh,en);
   }
   panel.localize();
@@ -265,6 +265,7 @@ stage.addEventListener('dblclick',()=>host.openChat());
 stage.addEventListener('contextmenu',e=>{e.preventDefault();openInput()});
 function openInput(){
   clearTimeout(toolTimer);$('tools').hidden=true;$('compose').hidden=false;
+  if(!$('bubble').hidden)panel.answer($('speech').textContent);
   $('bubble').hidden=true;
   setIgnore(false);host.interactive(true);panel.open();input.focus();
 }

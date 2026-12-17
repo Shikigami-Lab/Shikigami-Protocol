@@ -1,8 +1,8 @@
-/* Theme values arrive from the main window, including its bubble settings. */
+/* Compact sizing is independent from the main chat's reading preferences. */
 * { box-sizing:border-box }
 html,body {
   margin:0; height:100%; overflow:hidden; background:transparent;
-  font:var(--fs-base,14px)/1.5 var(--font-ui,system-ui); color:var(--text-primary,CanvasText);
+  font:12px/1.5 var(--font-ui,system-ui); color:var(--text-primary,CanvasText);
   user-select:none; -webkit-font-smoothing:antialiased;
 }
 canvas { display:block; width:100%; height:100%; touch-action:none }
@@ -12,50 +12,51 @@ canvas { display:block; width:100%; height:100%; touch-action:none }
   background:var(--bg-panel,Canvas); color:inherit; border:1px solid var(--border);
   border-radius:var(--radius-xl,12px); box-shadow:var(--shadow-1);
 }
-#bubble { top:5px; padding:9px 27px 9px 12px; border-radius:18px 18px 18px 4px; background:var(--bg-bubble-ai,Canvas) }
-#speech,#recent div { white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--font-size-bubble,var(--fs-base)); line-height:1.65 }
-#speech { max-height:22vh; overflow:auto; user-select:text }
-#dismiss { position:absolute; top:3px; right:3px; padding:0; min-width:22px; font-size:17px; border:none }
-#tools { width:max-content; max-width:99%; display:flex; bottom:5px; padding:4px; gap:2px }
+#bubble { top:5px; padding:8px 24px 8px 11px; background:var(--bg-bubble-ai,Canvas) }
+#speech,#recent div,#answer { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55; user-select:text }
+#speech,#answer { max-height:min(22vh,9.3em); overflow:auto }
+#tools { width:max-content; max-width:99%; display:flex; bottom:5px; padding:3px; gap:2px }
 button {
-  background:transparent; color:var(--text-secondary); border:1px solid var(--border);
-  padding:4px clamp(4px,2vw,11px); font:inherit; font-size:var(--fs-md); border-radius:var(--radius-md,6px);
-  white-space:nowrap; cursor:pointer; transition:background .15s,color .15s,border-color .15s;
+  display:grid; place-items:center; background:transparent; color:var(--text-secondary);
+  padding:4px clamp(4px,2vw,11px); font:inherit; border-radius:var(--radius-md,6px); border:0;
+  white-space:nowrap; cursor:pointer; transition:background .15s,color .15s;
 }
-button:hover:not(:disabled) { color:var(--text-primary); background:var(--accent-dim); border-color:var(--accent) }
-button:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
-button:disabled { opacity:.45; cursor:not-allowed }
-#compose { bottom:5px; padding:8px; max-height:calc(100% - 10px); overflow:auto }
-.input-row { display:flex; gap:7px; align-items:flex-end }
+button:hover:not(:disabled),#history[aria-expanded="true"] { color:var(--accent); background:var(--accent-dim) }
+button:focus-visible { outline:1px solid var(--accent); outline-offset:1px }
+#compose { bottom:5px; padding:4px; max-height:calc(100% - 10px); overflow:auto; background:var(--bg-app,Canvas) }
+#compose:focus-within { border-color:color-mix(in srgb,var(--accent) 55%,var(--border)); box-shadow:0 0 0 1px var(--accent-dim) }
+.input-row { display:flex; gap:2px; align-items:flex-end }
+.input-row button { flex:none; width:28px; height:28px; padding:0; border-radius:50% }
+.input-row svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
 textarea {
-  display:block; flex:1; resize:none; min-width:0; min-height:44px; max-height:30vh; overflow-y:auto;
-  font:inherit; padding:10px 12px; background:var(--bg-app,Canvas); color:inherit;
-  border:1px solid var(--border); border-radius:var(--radius-xl,12px); field-sizing:content;
-  outline:none; transition:border-color .2s,box-shadow .2s;
+  flex:1; min-width:0; min-height:28px; max-height:min(25vh,100px); overflow-y:auto;
+  font:inherit; padding:5px 4px; background:transparent; color:inherit; field-sizing:content;
+  border:0; outline:none; resize:none;
 }
-textarea:focus { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-dim) }
 textarea::placeholder { color:var(--text-secondary) }
-#actions { display:flex; align-items:center; gap:5px; margin:0 0 7px }
-#actions button { display:grid; place-items:center; width:34px; height:28px; padding:0 }
-#actions svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round }
-#send { flex:none; height:42px; background:var(--accent); color:white; font:inherit; font-weight:600; border:0;
-  border-radius:var(--radius-xl,12px); padding:0 clamp(8px,4vw,20px) }
-#send:hover:not(:disabled) { background:var(--accent-hover); box-shadow:0 3px 10px var(--accent-dim) }
-#recent { max-height:29vh; overflow:auto; user-select:text; margin:0 -8px 8px; padding:0 8px 6px; border-bottom:1px solid var(--border) }
-#recent,#compose,#speech,textarea { scrollbar-width:thin; scrollbar-color:var(--border) transparent }
-#recent div { width:fit-content; max-width:var(--bubble-max-width,85%); padding:6px 11px; margin:5px 1px;
-  border:1px solid var(--border); background:var(--bg-bubble-ai); border-radius:16px 16px 16px 4px }
-#recent .user { margin-left:auto; border-radius:16px 16px 4px 16px; background:var(--bg-bubble-user); border-color:var(--bubble-user-border) }
-#thumb { width:34px; height:34px; vertical-align:middle; object-fit:cover }
-#back { margin-left:auto }
-#attachment { margin-bottom:6px }
-#interrupt,#mic.active { color:var(--red); border-color:currentColor }
-#note { font-size:var(--fs-sm); color:var(--text-secondary); overflow-wrap:anywhere }
-#note:not(:empty) { margin-bottom:6px }
-@media(max-width:235px) {
-  #compose { padding:6px }
-  .input-row { gap:4px }
-  #send,textarea { font-size:12px; padding-inline:7px }
-  #recent { margin-inline:-6px; max-height:24vh; padding-inline:6px }
-  #recent div { font-size:12px; padding:4px 8px; margin-block:3px }
+#send { background:var(--accent); color:white }
+#send svg { stroke-width:2.35 }
+#send:disabled { background:var(--accent-dim); color:var(--text-secondary); cursor:default }
+#send:hover:not(:disabled) { background:var(--accent-hover) }
+#last,#recent { position:relative; margin:-4px -4px 4px; background:var(--bg-panel); border-bottom:1px solid var(--border) }
+#last { padding:8px 24px 8px 11px }
+#dismiss,#clear { position:absolute; top:3px; right:3px; padding:0; width:19px; height:19px; font-size:15px }
+#recent { max-height:min(35vh,230px); overflow:auto; padding:5px 9px; user-select:text }
+#recent:empty::before { content:attr(data-empty); display:block; color:var(--text-secondary); padding:5px; text-align:center }
+#recent div { width:fit-content; max-width:96%; padding:4px 8px; margin:4px 0;
+  border:1px solid var(--border); background:var(--bg-bubble-ai); border-radius:12px 12px 12px 3px }
+#recent .user { margin-left:auto; border-radius:12px 12px 3px 12px; background:var(--bg-bubble-user); border-color:var(--bubble-user-border) }
+::-webkit-scrollbar { width:4px }
+::-webkit-scrollbar-thumb { border-radius:4px; background:var(--border) }
+#thumb { width:26px; height:26px; object-fit:cover }
+#attachment { display:flex; gap:6px; align-items:center; margin-bottom:3px }
+#interrupt,#mic.active { color:var(--red) }
+#note { font-size:11px; color:var(--text-secondary); overflow-wrap:anywhere }
+#note:not(:empty) { padding:3px 6px }
+@media(max-width:255px) {
+  .input-row { gap:0 }
+  .input-row button { width:23px }
+  .input-row:has(#interrupt:not([hidden])) #send:disabled { display:none }
+  textarea { padding-inline:2px }
+  #recent { padding-inline:5px }
 }

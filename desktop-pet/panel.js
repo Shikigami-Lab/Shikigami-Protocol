@@ -3,12 +3,31 @@
 function quickPanel(host, $, input, tr, profile) {
   const recent = $('recent'), note = $('note'), mic = $('mic');
   const control = action => host.control(action, profile());
+  const history = $('history'), last = $('last'), answer = $('answer');
   let image = '', serial = 0, saved, recording = false;
+  let expanded = false, loaded = false;
+  function showAnswer(text) {
+    answer.textContent = text || '';
+    answer.scrollTop = 0;
+    last.hidden = expanded || !text;
+  }
+  function showHistory(open) {
+    expanded = open;
+    recent.hidden = !open;
+    last.hidden = open || !answer.textContent;
+    history.setAttribute('aria-expanded', String(open));
+    if (open) recent.scrollTop = recent.scrollHeight;
+    localize();
+  }
+  history.onclick = () => { showHistory(!expanded); input.focus(); };
+  $('clear').onclick = () => { showAnswer(''); input.focus(); };
   function refresh() {
     $('send').disabled = input.readOnly || recording || (!input.value.trim() && !image);
   }
   function localize() {
     for (const [id,label] of [
+      ['history',expanded ? tr('收起记录','Hide history') : tr('最近消息','Recent messages')],
+      ['clear',tr('关闭回复','Dismiss reply')], ['send',tr('发送','Send')],
       ['mic',recording ? tr('结束录音','Finish recording') : tr('语音输入','Dictate')],
       ['back',tr('收起','Collapse')], ['interrupt',tr('中断','Stop')],
       ['attachment',tr('移除图片','Remove image')], ['dismiss',tr('关闭','Dismiss')],
@@ -16,6 +35,7 @@ function quickPanel(host, $, input, tr, profile) {
       $(id).title = label;
       $(id).setAttribute('aria-label',label);
     }
+    recent.dataset.empty = tr('暂无消息','No messages yet');
     input.placeholder = tr('输入消息…','Message…');
     input.setAttribute('aria-label', tr('输入消息','Message'));
     input.title = tr('Enter 发送，Shift+Enter 换行，可粘贴或拖入图片','Enter to send, Shift+Enter for a new line. Paste or drop an image.');
@@ -81,7 +101,7 @@ function quickPanel(host, $, input, tr, profile) {
     if (value === 'failed') saved = null;
   }
   return {
-    refresh, localize,
+    refresh, localize, answer:showAnswer,
     get image() { return image; },
     open() {
       control('open');
@@ -90,17 +110,23 @@ function quickPanel(host, $, input, tr, profile) {
     close() {
       control('close');
       recent.replaceChildren();
-      recent.hidden = true;
+      loaded = false;
+      showAnswer('');
+      showHistory(false);
       feedback('idle');
     },
     sent() {
       saved = { text:input.value, image };
+      showAnswer('');
       attach('');
       input.value = '';
       input.focus();
     },
     event(e) {
-      if (e.type === 'bubble') saved = null;
+      if (e.type === 'bubble') {
+        saved = null;
+        if (!$('compose').hidden) showAnswer(e.text);
+      }
       if (e.type === 'activity') $('interrupt').hidden = !['speaking','thinking','working'].includes(e.value);
       if (e.type === 'feedback') { feedback(e.value); refresh(); }
       if (e.type === 'dictation' && !$('compose').hidden) {
@@ -110,14 +136,25 @@ function quickPanel(host, $, input, tr, profile) {
       }
       if (e.type === 'recent' && !$('compose').hidden) {
         const bottom = recent.scrollHeight - recent.clientHeight - recent.scrollTop < 24;
+        const latest = e.items.at(-1);
+        const previous = recent.lastElementChild;
+        // When floating bubbles are off, replies still belong in the open chat.
+        if (loaded && latest?.role === 'assistant' && previous?.className === 'user') {
+          showAnswer(latest.text);
+          saved = null;
+        }
+        loaded = true;
         recent.replaceChildren(...e.items.map(m => {
           const line = document.createElement('div');
           line.className = m.role;
           line.textContent = m.text;
           return line;
         }));
-        recent.hidden = !e.items.length;
-        if (bottom) recent.scrollTop = recent.scrollHeight;
+        if (expanded && bottom) {
+          const end = recent.lastElementChild;
+          recent.scrollTop = end && end.offsetHeight > recent.clientHeight
+            ? end.offsetTop : recent.scrollHeight;
+        }
       }
     },
   };
