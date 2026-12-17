@@ -13,7 +13,9 @@ contextBridge.exposeInMainWorld('petHost', {
   drag: (phase) => ipcRenderer.send('pet:drag', phase),
   zoom: (delta) => ipcRenderer.send('pet:zoom', delta),
   // Acknowledges forwarding only. Chat still owns admission and generation.
-  send: (text, profileId) => ipcRenderer.invoke('pet:send', { text, profileId }).catch(() => false),
+  frame: (profileId, modelId, data) => ipcRenderer.send('pet:frame', { profileId, modelId, data }),
+  control: (action, profileId) => ipcRenderer.send('pet:control', { action, profileId }),
+  send: (text, profileId, image) => ipcRenderer.invoke('pet:send', { text, profileId, image }).catch(() => false),
   openChat: () => ipcRenderer.send('pet:open-chat'),
   hide: () => ipcRenderer.send('pet:hide'),
   interactive: (value) => ipcRenderer.send('pet:interactive', value),

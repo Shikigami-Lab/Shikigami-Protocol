@@ -22,4 +22,17 @@ textarea { display:block; resize:none; font:inherit; width:100%; min-height:48px
   field-sizing:content; outline-color:#b5a6f9 }
 #actions { display:flex; align-items:center; gap:4px; margin-top:6px; flex-wrap:wrap; justify-content:flex-end }
 #send { background:#6953c3 }
+#compose { max-height:calc(100% - 10px); overflow:auto; scrollbar-width:thin }
+#recent { max-height:29vh; overflow:auto; scrollbar-width:thin; margin:0 0 8px; user-select:text }
+#recent::-webkit-scrollbar,#compose::-webkit-scrollbar { width:5px }
+#recent::-webkit-scrollbar-thumb,#compose::-webkit-scrollbar-thumb { background:#a997d45e; border-radius:6px }
+#recent,#compose { scrollbar-color:#a997d45e transparent }
+#recent div { width:fit-content; max-width:92%; border-radius:11px; white-space:pre-wrap;
+  overflow-wrap:anywhere; padding:6px 10px; margin:4px 2px; background:#ffffff10 }
+#recent .user { margin-left:auto; background:#7857b477 }
+#thumb { width:34px; height:34px; vertical-align:middle; object-fit:cover }
+#mic { margin-right:auto }
+#interrupt,#mic.active { color:#ffb4be; background:#92294d50 }
+#actions { gap:1px }
+@media(max-width:265px){#actions button{font-size:12px;padding:4px 5px}}
 #note { font-size:12px; margin-right:auto; color:#ffeca7 }

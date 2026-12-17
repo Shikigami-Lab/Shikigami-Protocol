@@ -42,6 +42,7 @@
 !docs/GETTING_STARTED.zh.md
 !docs/SETUP_FIRST_RUN.en.md
 !docs/SETUP_FIRST_RUN.zh.md
+!docs/desktop-models.md
 !docs/profile_prompts.en.md
 !docs/profile_prompts.zh.md
 !integrations/deepseek-harness/Dockerfile

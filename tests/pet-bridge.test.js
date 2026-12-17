@@ -171,6 +171,57 @@ test('quick input uses ordinary chat once and never consumes drafts, attachments
   assert.deepEqual(all('sent').map(e => e.ok), [false, false, false, false, false, true, false, false, false]);
 });
 
+test('panel history is profile scoped; dictation never sends or overwrites the main draft', async t => {
+  const { app, command, all, last } = await fixture(t);
+  const panel = action => command({ type:'panel', profileId:'p1', action });
+  app.messages = [
+    { role:'user', session_id:'p2', content:'old' }, { role:'assistant', session_id:'p1', partial:true, content:'partial' },
+    { role:'user', session_id:'p1', content:'new' },
+  ];
+  app.sttConfig = { enabled:true };
+  app.toolbarConfig = { voiceInput:{ enabled:true } };
+  app.inputText = 'draft';
+  let ticket;
+  app._startVoiceRecording = next => { ticket = next; app.voiceRecording = true; };
+  app._stopVoiceRecording = () => { app.voiceRecording = false; };
+  app._sendAudioToStt = async (_, only) => { assert.equal(only,true); return 'transcript'; };
+  await panel('open');
+  assert.deepEqual(last('recent').items,[{ role:'user',text:'new' }]);
+  await panel('mic');
+  await panel('mic');
+  await ticket.finish({size:10});
+  assert.equal(last('dictation').text,'transcript');
+  assert.equal(app.inputText,'draft');
+  await panel('mic');
+  await panel('close');
+  assert.equal(app.voiceRecording,false);
+  await ticket.finish({size:10});
+  assert.equal(all('dictation').length,1);
+  assert.equal(all('sent').length,0);
+  app.currentSessionId = 'p2';
+  await panel('open');
+  assert.equal(last('recent').profileId,'p1');
+});
+
+test('panel image failures never send a text-only request or touch the main attachment', async t => {
+  const { app, command, sandbox, last } = await fixture(t);
+  app.pendingScreenshot = 'retained';
+  sandbox.uiLog = () => {};
+  let calls = 0;
+  sandbox.fetch = async (url, options) => {
+    calls++;
+    assert.ok(url.endsWith('/vlm'));
+    assert.equal(JSON.parse(options.body).image_b64,'AQ==');
+    return {ok:false};
+  };
+  await command({type:'send', profileId:'p1', text:'', image:'data:image/png;base64,AQ=='});
+  assert.equal(calls,1);
+  assert.equal(last('feedback').value,'failed');
+  assert.equal(app.pendingScreenshot,'retained');
+  assert.equal(app.messages.length,0);
+  assert.equal(app.isStreaming,false);
+});
+
 test('scheduled PCM drives lips only during playback, with one output and immediate silence', async t => {
   const { app, timers, all, last, command } = await fixture(t);
   const sources = [], outputs = [];

@@ -55,6 +55,12 @@
 }
 .pet-settings .form-select,
 .pet-settings .form-input { box-sizing: border-box; min-width: 0; text-overflow: ellipsis; }
+.pet-audition { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+.pet-audition img { width:min(100%,160px); border-radius:12px; margin:10px auto 0; background:var(--bg-secondary) }
+.pet-audition > div { flex:1 1 180px; min-width:0 }
+.pet-choices { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-top:10px }
+.pet-choices small { color:var(--text-secondary) }
+.pet-choices .s-btn { padding:4px 8px; font-size:inherit; max-width:100%; white-space:normal; overflow-wrap:anywhere }
 .pet-settings [role="alert"] { color: var(--red, #c34444); }
 .pet-settings :is(summary, input, select, button):focus-visible {
   outline: 2px solid var(--accent);

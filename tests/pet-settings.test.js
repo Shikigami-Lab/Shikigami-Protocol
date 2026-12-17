@@ -30,7 +30,7 @@ async function harness() {
     importModel: async () => { cfg.models.push({ ...model, id: 'm2', name: 'M2' }); return cfg.models.at(-1); },
   };
   const window = { electronAPI: { pet: api }, SK_COMPONENTS: { existing: {} } };
-  vm.runInNewContext(script, { window });
+  vm.runInNewContext(script, { window, setTimeout, clearTimeout });
   assert.ok(window.SK_COMPONENTS.existing);
   const def = window.SK_COMPONENTS['pet-settings'];
   const render = context.Vue.compile(def.template);
@@ -67,10 +67,10 @@ test('rendered global and profile edits merge with host changes without touching
   assert.equal(saves.length, 0);
   assert.equal(state.profile.enabled, true);
   const checks = nodes('input').filter(el => el.props.type === 'checkbox');
-  assert.equal(checks.length, 9);
+  assert.equal(checks.length, 10);
   current().profiles.p1 = { scale: 1.45 };
   checks[0].props.onChange({ target: { checked: true } });
-  checks[4].props.onChange({ target: { checked: false } });
+  checks[5].props.onChange({ target: { checked: false } });
   await tick();
   assert.equal(current().enabled, true);
   assert.equal(current().profiles.p1.enabled, false);
@@ -93,7 +93,7 @@ test('import binds model object and scene ID, supports bilingual mappings and cu
   assert.equal(state.profile.sceneId, 's1');
   assert.equal(state.cfg.scenes[0].name, 'S1');
   assert.equal(state.cfg.enabled, false);
-  assert.equal(state.groups[0].rows.map(row => row[0]).join(','), 'idle,listening,thinking,working,speaking,tapHead,tapBody');
+  assert.equal(state.groups[0].rows.map(row => row[0]).join(','), 'idle,listening,thinking,working,speaking,tapHead,tapBody,tapEarLeft,tapEarRight,tapTail');
   assert.equal(state.groups[1].rows[1][0], 'key1');
   assert.match(nodes('summary')[0].children[0].children, /Actions/);
   state.locale = 'zh';

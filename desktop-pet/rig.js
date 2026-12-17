@@ -27,13 +27,13 @@
   }
 
   function sample(model,settings,state){
-    const expressions=mapped(model,settings,state.layers);
+    const expressions=state.preview?.expression ? [{name:state.preview.expression,weight:1}] : mapped(model,settings,state.layers);
     const m=model.manifest;
     const event=state.tap || state.activity;
-    const motion=entry(settings.actions,event)||entry(m?.actionMap,event)||event;
+    const motion=state.preview?.motion||entry(settings.actions,event)||entry(m?.actionMap,event)||event;
     const effects={};
     const add=(obj,k)=>{
-      for(const key of ['tilt','lookX','lookY','brow','arch','squint','flutter','sway','nod','blush','breath']){
+      for(const key of ['tilt','lookX','lookY','brow','arch','squint','flutter','sway','nod','blush','breath','smile','pupil']){
         effects[key]=(effects[key]||0)+limit(obj?.[key],-10,10)*k;
       }
     };
@@ -112,8 +112,41 @@
       g.globalCompositeOperation='source-over';g.drawImage(mask.canvas,x,y,w,h);
       g.globalCompositeOperation='source-atop';g.save();
       g.translate(travel[0]*input.x,travel[1]*input.y);
+      const iris=moving[0],cx=iris.x+iris.w/2,cy=iris.y+iris.h/2;
+      const size=limit(input.pupil,.85,1.15,1);
+      transform(g,[cx,cy],0,0,0,size,size);
       moving.forEach(p=>paint(g,p));g.restore();c.drawImage(g.canvas,x,y,w,h);
     };
+  }
+
+  function blush(c,eyes,amount){
+    if(!amount)return;
+    for(const eye of eyes){
+      const r=eye.w*.72;
+      c.save();
+      c.translate(eye.x+eye.w*.5,eye.y+eye.h*1.64);
+      c.scale(1,.48);
+      const shade=c.createRadialGradient(0,0,0,0,0,r);
+      shade.addColorStop(0,'#f15569aa');shade.addColorStop(1,'#ea5a7000');
+      c.fillStyle=shade;c.globalAlpha=limit(amount,0,1);
+      c.fillRect(-r,-r,r*2,r*2);c.restore();
+    }
+  }
+
+  // Test the actual painted pixels front to back, including deformed meshes.
+  function hitLayers(layers,x,y,fallback,probe){
+    for(let i=layers.length-1;i>=0;i--){
+      const {matrix,part:p,zone}=layers[i];
+      const pt=matrix.inverse().transformPoint({x,y});
+      const margin=p.mesh?Math.max(p.w,p.h)*.32:0;
+      const image=p.mesh?.canvas||p.img;
+      const u=(pt.x-p.x+margin)/(p.w+2*margin),v=(pt.y-p.y+margin)/(p.h+2*margin);
+      if(!(u>=0&&u<1&&v>=0&&v<1))continue;
+      probe.clearRect(0,0,1,1);
+      probe.drawImage(image,Math.floor(u*image.width),Math.floor(v*image.height),1,1,0,0,1,1);
+      if(probe.getImageData(0,0,1,1).data[3]>32)return zone||fallback;
+    }
+    return fallback;
   }
 
   async function prepare(model){
@@ -142,13 +175,25 @@
           spines++;
           q.mesh=window.PetChain.makeMesh(q.img,q,q.spine,q.radius);
         }
+        q.zone=q.bone==='ear' ? (q.side==='right'?'tapEarRight':'tapEarLeft') :
+          q.spine?'tapTail':['eye','head','brow','lips','blink','open','cheek'].includes(q.bone)?'tapHead':
+          ['torso','fixed','ribbon'].includes(q.bone)?'tapBody':null;
+        q.flex=q.flex || (q.bone==='head' && /^(hair|fringe|lock)/i.test(q.id) ? 'hair' :
+          q.bone==='torso' && /^(sleeve|cuff)/i.test(q.id) ? 'cloth' : '');
         if(q.mesh)meshes.push(q.mesh);
         items.push(q);index.set(q.id,q);
       }
       if(Array.isArray(m.eyes))for(const eye of m.eyes.slice(0,2))eyeLayer(items,index,eye);
     }catch(e){meshes.forEach(mesh=>mesh.destroy());native?.destroy();throw e}
     const root=pair(m.anchor,[m.width/2,m.height*.6]),neck=pair(m.neck,[m.width/2,m.height*.25]);
+    const cheeks=items.some(p=>p.bone==='cheek')||!Array.isArray(m.eyes)?[]:m.eyes.slice(0,2)
+      .map(e=>index.get(e?.mask?.[0])).filter(Boolean);
+    const layers=[],sampleCanvas=document.createElement('canvas');
+    sampleCanvas.width=sampleCanvas.height=1;
+    const probe=sampleCanvas.getContext('2d',{willReadFrequently:true});
     function render(c,width,height,settings,input){
+      layers.length=0;
+      let shaded=false;
       const view=camera(m,settings.view);
       const s=Math.min(width/view.width,height/view.height);
       const dx=width/2-view.x*s,dy=height/2-view.y*s;
@@ -167,10 +212,20 @@
         if(costume?.hide?.includes?.(p.id))continue;
         c.save();
         if(p.bone!=='fixed' && p.bone!=='static' && !p.spine){
+          const lean=limit(input.lean,-.014,.014);
+          c.transform(1,0,lean,1,-lean*root[1],0);
           transform(c,root,0,0,0,1,1+input.breath*.0045);
         }
         if(['head','ear','eye','brow','blink','lips','open','cheek'].includes(p.bone)){
           transform(c,neck,input.tilt,0,input.y*m.height*.00045+input.nod*m.height*.0015);
+        }
+        if(!shaded && ['eye','blink'].includes(p.bone)){
+          blush(c,cheeks,input.blush);
+          shaded=true;
+        }
+        if(p.flex){
+          const swing=limit(p.flex==='hair'?input.hair:input.cloth,-.06,.06);
+          c.transform(1,0,swing,1,-swing*p.y,0);
         }
         const a=pair(p.pivot,[p.x+p.w/2,p.y+p.h/2]);
         const side=p.side==='right'?-1:1;
@@ -179,12 +234,14 @@
             const roll=limit(p.angle,-90,90);
             transform(c,a,roll);transform(c,a,-roll,0,0,1,eye);break;
           }
-          case 'open':transform(c,a,0,0,0,.86+.14*input.mouth,.22+.78*input.mouth);break;
+          case 'lips':transform(c,a,0,0,0,1+.12*(input.smile||0),1+.3*(input.smile||0));break;
+          case 'open':transform(c,a,0,0,0,.76+.24*Math.sqrt(input.mouth)+.1*(input.smile||0),.18+.82*input.mouth);break;
           case 'brow':transform(c,a,input.arch*side,0,-input.brow*m.height*.001);break;
-          case 'ribbon':transform(c,a,input.drift*.65);break;
+          case 'ribbon':transform(c,[a[0],p.y],input.drift*.65+(input.cloth||0)*100);break;
           case 'cheek':c.globalAlpha=limit(input.blush,0,1);break;
           case 'static':transform(c,root,input.tilt*.34,0,-input.breath*m.height*.003);break;
         }
+        layers.push({matrix:c.getTransform(),part:p,zone:p.zone});
         if(p.mesh){
           const drive=p.bone==='ear' ? side*(side===1?input.earL:input.earR)*rad : input.drive;
           p.mesh.draw(c,input.dt,drive);
@@ -196,7 +253,7 @@
       c.restore();
       return {x:dx,y:dy,s,headY:dy+s*neck[1]};
     }
-    return {render,destroy(){for(const mesh of meshes)mesh.destroy();native?.destroy()}};
+    return {render,hit:(x,y,fallback)=>hitLayers(layers,x,y,fallback,probe),destroy(){for(const mesh of meshes)mesh.destroy();native?.destroy()}};
   }
   Object.assign(api,{prepare,sample,mapped,camera,spring,image,limit});
 })(typeof module==='object'?module.exports:(window.PetRig={}));

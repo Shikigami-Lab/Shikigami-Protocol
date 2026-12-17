@@ -83,7 +83,63 @@ const PetBridgeMixin = {
       emit('voice', { level });
     }
 
+    let panel = false, clip = null;
+    function closePanel() {
+      panel = false;
+      const recording = clip?.recording;
+      clip = null;
+      if (recording && app.voiceRecording) app._stopVoiceRecording();
+    }
+    function recent() {
+      if (!panel || !enabled()) return;
+      const items = app.messages.slice(-20).filter(m => m.session_id === profileId &&
+        ['user','assistant'].includes(m.role) && m.content && !m._streaming && !m.partial && !m.is_command)
+        .map(m => ({ role:m.role, text:String(m.content).slice(0,5000) }));
+      emit('recent', { items });
+    }
+    async function panelAction(action) {
+      if (action === 'close') return closePanel();
+      if (!enabled()) return;
+      if (action === 'open') { panel = true; recent(); activity(true); return; }
+      if (!panel) return;
+      if (action === 'stop') {
+        if (app._speechTurn && turns.has(app._speechTurn)) app.stopTTSPlayback();
+        if (app.agentOwnTaskActive || (app.isStreaming && app.agentChatIsVisible(app.agentChatContext))) await app.abortChat();
+        return;
+      }
+      if (action !== 'mic') return;
+      if (clip) {
+        if (clip.recording && app.voiceRecording) app._stopVoiceRecording();
+        return;
+      }
+      if (!app.sttConfig?.enabled || !app.toolbarConfig?.voiceInput?.enabled ||
+          app.voiceRecording || app.voiceConversationMode || app._liveMic || app.isStreaming) {
+        emit('feedback', { value:'unavailable' }); return;
+      }
+      const ticket = clip = {
+        recording:true,
+        current:() => clip === ticket && panel && enabled(),
+        async finish(blob) {
+          if (!ticket.current()) return;
+          ticket.recording = false;
+          emit('feedback', { value:'processing' });
+          let text = '';
+          try { if (blob?.size) text = await app._sendAudioToStt(blob, true); }
+          finally {
+            if (ticket.current()) {
+              clip = null;
+              app.statusText = app.t('statusReady');
+              emit('feedback', { value:text ? 'idle' : 'empty' });
+              if (text) emit('dictation', { text });
+            }
+          }
+        },
+      };
+      emit('feedback', { value:'recording' });
+      await app._startVoiceRecording(ticket);
+    }
     function switchView(id) {
+      closePanel();
       if (profileId) {
         silence();
         emit('reset');
@@ -109,15 +165,16 @@ const PetBridgeMixin = {
         sync();
         return;
       }
+      if (message.type === 'panel' && message.profileId === profileId) return panelAction(message.action);
       if (message.type !== 'send') return;
       const { profileId: target, text: original } = message;
       const ack = (ok, reason) => emit('sent', { profileId: target, text: original, ok, ...(reason && { reason }) });
       const text = typeof original === 'string' ? original.trim() : '';
-      if (!enabled() || target !== profileId || !text || text.startsWith('/')) return ack(false);
+      if (!enabled() || target !== profileId || (!text && !message.image) || text.startsWith('/')) return ack(false);
       if (app.outOfSyncWithServer || (app._sseSessionId && app._sseSessionId !== target)) return ack(false, 'session');
-      if (app.voiceRecording) return ack(false, 'recording');
+      if (app.voiceRecording || clip) return ack(false, 'recording');
       if (app.isStreaming || app.composeAssistBusy || lastSend?.pending) return ack(false, 'busy');
-      if (lastSend?.text === text && Date.now() - lastSend.at < 1000) return ack(false, 'duplicate');
+      if (!message.image && lastSend?.text === text && Date.now() - lastSend.at < 1000) return ack(false, 'duplicate');
 
       // sendMessage allocates its context before the first await.
       // Acknowledge admission now, never retry or wait for a generated response.
@@ -125,10 +182,14 @@ const PetBridgeMixin = {
       const previous = app.agentChatContext;
       let accepted = false;
       try {
-        const result = app.sendMessage({ petText: text });
+        const result = app.sendMessage({ petText: text, petImage: message.image });
+        const context = app.agentChatContext;
         accepted = app.agentChatContext !== previous && app.agentChatContext?.sessionId === target;
         if (accepted) ack(true);
         await result;
+        if (accepted && lastSend === send && app.agentChatIsVisible(context) && !context.petComplete) {
+          emit('feedback', { value:'failed' });
+        }
       } catch (_) {
         // The chat owns error reporting after admission.
       } finally {
@@ -178,6 +239,7 @@ const PetBridgeMixin = {
       },
     };
 
+    this.$watch(() => app.messages.slice(-20).map(m => [m.session_id,m.content,m.partial,m._streaming]), recent);
     this.$watch(selected, switchView, { immediate: true, flush: 'sync' });
     this.$watch(() => [app.isStreaming, app.agentOwnTaskActive, app._aseStreaming,
       app.voiceRecording, app.voiceProbe], () => activity());

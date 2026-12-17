@@ -27,6 +27,10 @@ function windowBounds(scale, point) {
 function validEvent(event) {
   switch (event.type) {
     case 'reset': return true;
+    case 'recent': return Array.isArray(event.items) && event.items.length <= 20 &&
+      event.items.every(m => ['assistant','user'].includes(m.role) && typeof m.text === 'string');
+    case 'dictation': return typeof event.text === 'string';
+    case 'feedback': return ['failed','unavailable','recording','processing','empty','idle'].includes(event.value);
     case 'activity': return ['idle', 'listening', 'thinking', 'working', 'speaking'].includes(event.value);
     case 'voice': return Number.isFinite(event.level) && event.level >= 0 && event.level <= 1;
     case 'sent': return typeof event.text === 'string' && typeof event.ok === 'boolean';
@@ -37,7 +41,7 @@ function validEvent(event) {
   }
 }
 
-function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' }) {
+function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en', fullscreenWatcher }) {
   const base = path.join(app.getPath('userData'), 'desktop-pet');
   const store = createStore(base);
   const positionFile = path.join(base, 'position.json');
@@ -51,6 +55,40 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
   let ready = false;
   let disposed = false;
   let importing = false;
+  let sessionVisible = settings.showOnStartup !== false;
+  let fullscreen = false, stopWatching;
+  function visibility() {
+    if (!ready || !pet) return;
+    if (fullscreen || !sessionVisible) {
+      forward({ type:'collapse', profileId });
+      command({ type:'panel', action:'close', profileId });
+      pet.hide();
+    }
+    else if (!pet.isVisible?.()) pet.showInactive();
+  }
+  function monitor() {
+    if (!settings.hideFullscreen || !pet || !sessionVisible) {
+      stopWatching?.();
+      stopWatching = null;
+      fullscreen = false;
+    } else if (!stopWatching && (fullscreenWatcher || process.platform === 'win32')) {
+      const watch = fullscreenWatcher || require('./fullscreen').watchFullscreen;
+      stopWatching = watch((value, failed) => {
+        fullscreen = value;
+        if (failed) console.warn('[desktop-pet] fullscreen detection unavailable');
+        visibility();
+      });
+    }
+    visibility();
+  }
+  function toggleVisible() {
+    if (!settings.enabled) return control({ enabled: true });
+    sessionVisible = !sessionVisible;
+    if (!sessionVisible) closePet();
+    else if (!pet) syncWindow();
+    monitor();
+    refreshTray();
+  }
   const pending = new Map();
   const cleanup = [];
 
@@ -113,8 +151,10 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
 
   function closePet() {
     const old = pet;
+    if (old) command({ type:'panel', action:'close', profileId });
     if (old) forward({ type: 'reset', profileId });
     pet = null;
+    monitor();
     load = null;
     drag = null;
     ready = false;
@@ -172,13 +212,14 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
 
   function syncWindow(zoomOnly = false) {
     const current = profile();
-    if (!settings.enabled || !current?.enabled || !current.modelId || !trusted(chat)) {
+    if (!sessionVisible || !settings.enabled || !current?.enabled || !current.modelId || !trusted(chat)) {
       closePet();
       return;
     }
     load = loadAssets();
     if (!load) return closePet();
     if (!pet) return openPet();
+    monitor();
     drag = null;
     pet.setAlwaysOnTop(settings.alwaysOnTop);
     if (!settings.passthrough) pet.setIgnoreMouseEvents(false);
@@ -187,7 +228,9 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
   }
 
   function save(next, zoomOnly = false) {
+    const enabled = settings.enabled;
     settings = store.saveSettings(next);
+    if (!enabled && settings.enabled) sessionVisible = true;
     syncWindow(zoomOnly);
     refreshTray();
     command({ type: 'settings', settings });
@@ -221,7 +264,7 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
     pending.set(event.type, event);
   }
 
-  async function pick(event, model) {
+  async function pick(event, model, replaceId) {
     if (importing) return null;
     importing = true;
     const frame = event.senderFrame;
@@ -229,15 +272,16 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
       const result = await dialog.showOpenDialog(chat, {
         properties: ['openFile'],
         filters: [model
-          ? { name: '桌宠模型 (*.pet.json, *.model3.json, *.png)', extensions: ['json', 'png'] }
+          ? { name: '桌宠模型 (*.pet.json, *.model3.json, *.png, *.zip)', extensions: ['json', 'png', 'zip'] }
           : { name: '场景图片', extensions: ['png', 'jpg', 'jpeg'] }],
       });
       if (result.canceled || !trusted(chat, event) || frame !== chat.webContents.mainFrame) return null;
       const file = result.filePaths[0];
-      const suffix = model ? /\.(?:(?:pet|model3)\.json|png)$/i : /\.(?:png|jpe?g)$/i;
+      const suffix = model ? /\.(?:(?:pet|model3)\.json|png|zip)$/i : /\.(?:png|jpe?g)$/i;
       if (!file || !suffix.test(file)) return null;
-      const item = model ? store.importModel(file) : store.importScene(file);
+      const item = model ? store.importModel(file, replaceId) : store.importScene(file);
       settings = store.getSettings();
+      if (replaceId) syncWindow();
       command({ type: 'settings', settings });
       return model ? item : (typeof item === 'string' ? item : item?.id ?? null);
     } finally {
@@ -267,6 +311,16 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
   handle('pet:get-settings', () => settings);
   handle('pet:save-settings', (_event, value) => save(value));
   handle('pet:import-model', event => pick(event, true));
+  handle('pet:update-model', (event, id) => {
+    if (!id || !settings.models?.some(m => m.id === id)) throw Error('Unknown model');
+    return pick(event, true, id);
+  });
+  handle('pet:remove-model', (_event, id) => {
+    if (importing) throw Error('Busy');
+    settings = store.removeModel(id);
+    command({ type: 'settings', settings });
+    return settings;
+  });
   handle('pet:import-scene', event => pick(event, false));
   listen(ipcMain, 'pet:emit', (event, payload) => {
     if (trusted(chat, event)) receive(payload);
@@ -278,7 +332,7 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
     forward(load);
     for (const event of pending.values()) forward(event);
     pending.clear();
-    pet.showInactive();
+    monitor();
     command({ type: 'sync' });
   });
   fromPet('pet:ignore', value => {
@@ -319,11 +373,36 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
     try { save({ ...settings, profiles }, true); }
     catch (_) { console.warn('[desktop-pet] zoom failed'); }
   });
+  let previewUntil = 0;
+  handle('pet:preview', (_event, request) => {
+    if (!ready || !pet || fullscreen || !sessionVisible || request?.profileId !== profileId ||
+        request.modelId !== load?.model.id) return false;
+    const { expression, motion } = request;
+    if ((expression && !load.model.expressions.includes(expression)) ||
+        (motion && !load.model.motions.includes(motion))) return false;
+    previewUntil = Date.now() + 5500;
+    forward({ type:'preview', profileId, expression, motion });
+    return true;
+  });
+  fromPet('pet:frame', frame => {
+    if (Date.now() < previewUntil && !fullscreen && frame?.profileId === profileId &&
+        frame.modelId === load?.model.id && typeof frame.data === 'string' &&
+        frame.data.startsWith('data:image/webp;base64,') && frame.data.length < 350000) {
+      command({ type:'frame', profileId, modelId:frame.modelId, data:frame.data });
+    }
+  });
+  fromPet('pet:control', payload => {
+    if (!fullscreen && payload?.profileId === profileId && ['open','close','stop','mic'].includes(payload.action)) {
+      command({ type:'panel', action:payload.action, profileId });
+    }
+  });
   ipcMain.handle('pet:send', (event, payload) => {
     if (!ready || !trusted(pet, event) || !trusted(chat) || payload?.profileId !== profileId) return false;
-    const text = payload.text;
-    if (typeof text !== 'string' || !text.trim() || text.trimStart().startsWith('/')) return false;
-    command({ type: 'send', profileId, text });
+    const { text, image } = payload;
+    if (image && (typeof image !== 'string' || image.length > 12 * 1024 * 1024 ||
+      !/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/.test(image))) return false;
+    if (fullscreen || typeof text !== 'string' || text.length > 2000 || (!text.trim() && !image) || text.trimStart().startsWith('/')) return false;
+    command({ type: 'send', profileId, text, ...(image && { image }) });
     return true;
   });
   cleanup.push(() => ipcMain.removeHandler('pet:send'));
@@ -333,7 +412,7 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
     chat.show();
     chat.focus();
   });
-  fromPet('pet:hide', () => control({ enabled: false }));
+  fromPet('pet:hide', toggleVisible);
 
   listen(screen, 'display-removed', fitWindow);
   listen(screen, 'display-metrics-changed', fitWindow);
@@ -354,7 +433,7 @@ function createPetHost({ chat, serverUrl, refreshTray, getLocale = () => 'en' })
   function trayItems() {
     return [
       { type: 'separator' },
-      { label: settings.enabled ? '隐藏桌宠' : '显示桌宠', click: () => control({ enabled: !settings.enabled }) },
+      { label: settings.enabled && sessionVisible ? '隐藏桌宠' : '显示桌宠', click: toggleVisible },
       { label: '重置桌宠位置', click: () => {
         position = null;
         if (pet) {

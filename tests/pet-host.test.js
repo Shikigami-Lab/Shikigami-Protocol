@@ -19,7 +19,7 @@ function preload(file, ipcRenderer) {
   return exposed;
 }
 
-function fixture(enabled = true, disk = new Map()) {
+function fixture(enabled = true, disk = new Map(), flags = {}, fullscreenWatcher) {
   const ipcMain = new EventEmitter();
   const handles = new Map();
   ipcMain.handle = (name, handler) => handles.set(name, handler);
@@ -72,6 +72,7 @@ function fixture(enabled = true, disk = new Map()) {
     isMinimized() { return true; }
     restore() { this.restored = true; }
     show() { this.visible = true; }
+    hide() { this.visible = false; }
     showInactive() { this.visible = true; }
     isDestroyed() { return !!this.destroyed; }
     destroy() { this.destroyed = true; this.emit('closed'); }
@@ -81,7 +82,7 @@ function fixture(enabled = true, disk = new Map()) {
   const { pet } = preload('preload.js', chat.renderer).electronAPI;
   const stop = pet.onCommand(data => chat.events.push(data));
   const profile = { enabled: true, scale: 1, modelId: 'm1', sceneId: 's1' };
-  let settings = { enabled, alwaysOnTop: true, locked: false, passthrough: true,
+  let settings = { enabled, ...flags, alwaysOnTop: true, locked: false, passthrough: true,
     profiles: { p1: profile, p2: { ...profile, modelId: 'm2' },
       p3: { ...profile, enabled: false }, p4: { ...profile, modelId: 'missing' } } };
   const imports = [];
@@ -114,7 +115,7 @@ function fixture(enabled = true, disk = new Map()) {
   vm.runInNewContext(source('desktop-pet/host.js'), {
     __dirname: dir, module, URL, console, require: name => mocks[name] ?? require(name),
   });
-  const host = module.exports.createPetHost({ chat, serverUrl: 'http://localhost', getLocale: () => 'zh', refreshTray() {} });
+  const host = module.exports.createPetHost({ chat, fullscreenWatcher, serverUrl: 'http://localhost', getLocale: () => 'zh', refreshTray() {} });
   const active = profileId => pet.emit({ type: 'active', profileId });
   const click = pattern => host.trayItems().find(item => pattern.test(item.label)).click();
   return { active, chat, pet, click, stop, windows, screen, handles, ipcMain, dialog, imports, host, disk };
@@ -301,11 +302,32 @@ test('window input, tray, locked drag, clamped bounds, persisted scale and posit
   assert.equal(win.top, false);
   api.hide();
   assert.ok(win.destroyed);
-  assert.equal((await pet.getSettings()).enabled, false);
+  assert.equal((await pet.getSettings()).enabled, true);
   click(/显示/);
   assert.equal(windows.length, 2);
   click(/隐藏/);
   assert.ok(windows[1].destroyed);
+});
+
+test('startup, manual tray hide and temporary fullscreen are independent', async () => {
+  let change, stopped = 0;
+  const { active, windows, click, pet } = fixture(true, new Map(),
+    { showOnStartup: false, hideFullscreen: true }, fn => { change = fn; return () => stopped++; });
+  active('p1');
+  assert.equal(windows.length, 0);
+  click(/显示/);
+  const [win] = windows;
+  win.api.ready();
+  change(true);
+  assert.equal(win.visible, false);
+  change(false);
+  assert.equal(win.visible, true);
+  change(true);
+  click(/隐藏/);
+  assert.equal(stopped, 1);
+  active('p2');
+  assert.equal(windows.length, 1);
+  assert.equal((await pet.getSettings()).showOnStartup, false);
 });
 
 test('navigation, renderer exit and shutdown revoke IPC and window state', () => {

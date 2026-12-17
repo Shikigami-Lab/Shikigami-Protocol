@@ -13,11 +13,16 @@
   <button id="quick" type="button">回复</button><button id="chat" type="button">聊天</button><button id="hide" type="button">隐藏</button>
 </div>
 <form id="compose" hidden autocomplete="off">
-  <textarea rows="2" maxlength="2000" placeholder="输入消息"></textarea>
-  <div id="actions"><span id="note" role="status"></span><button id="back" type="button">收起</button><button id="send">发送</button></div>
+  <div id="recent" role="log" hidden></div>
+  <button type="button" id="attachment" hidden><img alt="" id="thumb"> ×</button>
+  <textarea rows="1" maxlength="2000" placeholder="输入消息"></textarea>
+  <div id="note" role="status"></div>
+  <div id="actions">
+    <button type="button" id="mic">语音</button><button type="button" id="interrupt" hidden>中断</button><button id="back" type="button">收起</button><button id="send">发送</button></div>
 </form>
 <script src="chain.js"></script>
 <script src="cubism.js"></script>
 <script src="rig.js"></script>
+<script src="panel.js"></script>
 <script src="renderer.js"></script>
 </body></html>

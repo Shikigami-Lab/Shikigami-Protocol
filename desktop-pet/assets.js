@@ -112,9 +112,12 @@ function pngPixels(bytes) {
 
 function rig(data, add) {
   check(data.schemaVersion === 1 && [data.width, data.height].every(n => n > 0 && n <= 16384 && Number.isFinite(n)));
-  check(Array.isArray(data.parts) && data.parts.length <= 150);
+  check(Array.isArray(data.parts) && data.parts.length > 0 && data.parts.length <= 150);
   for (const p of data.parts) {
     check(object(p) && label(p.id) && /^\w+$/.test(p.id) && [p.x, p.y, p.w, p.h].every(Number.isFinite));
+    check(p.w > 0 && p.h > 0 && [p.x,p.y,p.w,p.h].every(n => Math.abs(n) <= 65536));
+    if (p.spine) check(Array.isArray(p.spine) && p.spine.length >= 3 && p.spine.length <= 32 &&
+      p.spine.every(point => Array.isArray(point) && point.length === 2 && point.every(v => Number.isFinite(v) && Math.abs(v) <= 32768)));
     p.file = add(p.file, '.png');
   }
   function names(map) {
@@ -225,13 +228,16 @@ function normalize(input, models, scenes) {
       modelId: modelIds.has(p.modelId) ? p.modelId : '',
       view: ['full', 'bust', 'face'].includes(p.view) ? p.view : 'full',
       scale: bound(p.scale, 0.5, 2), follow: flag(p.follow), idle: flag(p.idle),
+      gaze: bound(p.gaze, 0, 1.5), lips: bound(p.lips, 0, 2), blush: bound(p.blush, 0, 2),
+      physics: bound(p.physics, 0, 1.5), ears: bound(p.ears, 0, 1.5), tail: bound(p.tail, 0, 1.5),
       motion: bound(p.motion, 0, 1.5), touches: flag(p.touches), bubble: flag(p.bubble),
       sceneId: sceneIds.has(p.sceneId) ? p.sceneId : '',
       outfit: label(p.outfit) ? p.outfit : '',
       expressions: mapping(p.expressions), actions: mapping(p.actions),
     };
   }
-  return { enabled: flag(input.enabled, false), alwaysOnTop: flag(input.alwaysOnTop),
+  return { enabled: flag(input.enabled, false), showOnStartup: flag(input.showOnStartup),
+    hideFullscreen: flag(input.hideFullscreen, false), alwaysOnTop: flag(input.alwaysOnTop),
     passthrough: flag(input.passthrough), locked: flag(input.locked, false), profiles, models, scenes };
 }
 
@@ -305,7 +311,7 @@ function createStore(baseDir) {
 
   // A single settings rename publishes the new catalog entry only after all
   // its bytes are present. Failed imports never replace a previous asset.
-  function publish(item, collection, entry, files) {
+  function publish(item, collection, entry, files, replaceId) {
     const cfg = getSettings();
     const dir = path.join(base, item.id);
     fs.mkdirSync(dir, { mode: 0o700 });
@@ -314,7 +320,19 @@ function createStore(baseDir) {
       if (files) {
         for (const [name, { bytes }] of files) writeNew(path.join(dir, cachedName(name)), bytes);
       }
-      cfg[collection].push(item);
+      if (replaceId) {
+        const index = cfg.models.findIndex(m => m.id === replaceId);
+        check(index >= 0);
+        cfg.models[index] = item;
+        for (const profile of Object.values(cfg.profiles)) {
+          if (profile.modelId !== replaceId) continue;
+          profile.modelId = item.id;
+          if (!item.outfits.includes(profile.outfit)) profile.outfit = '';
+          for (const [key, list] of [['actions', item.motions], ['expressions', item.expressions]]) {
+            profile[key] = Object.fromEntries(Object.entries(profile[key]).filter(([, v]) => list.includes(v)));
+          }
+        }
+      } else cfg[collection].push(item);
       persist(cfg);
     } catch (error) {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -322,18 +340,54 @@ function createStore(baseDir) {
     }
   }
 
-  function importModel(source) {
-    const file = localPath(source);
+  // Keep the previous immutable package outside the active catalog for recovery.
+  function retire(id) {
+    check(validId(id));
+    try {
+      const dir = path.join(base, id);
+      directory(dir);
+      fs.renameSync(dir, path.join(base, 'retired-' + id));
+    } catch (_) { /* An unavailable cache cannot invalidate a published catalog. */ }
+  }
+
+  function removeModel(id) {
+    const cfg = getSettings();
+    check(cfg.models.some(m => m.id === id) && !Object.values(cfg.profiles).some(p => p.modelId === id));
+    cfg.models = cfg.models.filter(m => m.id !== id);
+    persist(cfg);
+    // Only unlink generated cache names. The selected source is never stored.
+    const dir = path.join(base, id);
+    try {
+      directory(dir);
+      for (const name of fs.readdirSync(dir)) {
+        if (/^(entry|[a-f0-9]{64})$/.test(name)) fs.unlinkSync(path.join(dir, name));
+      }
+      fs.rmdirSync(dir);
+    } catch (_) { /* Missing or locked files do not restore a deleted binding. */ }
+    return cfg;
+  }
+
+  function importModel(source, replaceId) {
+    const selected = localPath(source);
+    const zip = /\.zip$/i.test(selected)
+      ? require('./archive').archive(read(selected, MAX_PACKAGE), segment, MAX_FILES, MAX_PACKAGE) : null;
+    const file = zip ? zip.file : selected;
     const suffix = /\.(png|pet\.json|model3\.json)$/i.exec(file);
     check(suffix, 'Unsupported desktop pet model');
     const kind = { png: 'png', 'pet.json': 'rig', 'model3.json': 'cubism' }[suffix[1].toLowerCase()];
-    const entry = read(file, kind === 'png' ? MAX_FILE : MAX_JSON);
-    const { manifest, files, names } = inspect(kind, entry, (name, limit) =>
-      read(path.join(path.dirname(file), name), limit));
+    const max = kind === 'png' ? MAX_FILE : MAX_JSON;
+    const entry = zip ? zip.read(path.posix.basename(file), max) : read(file, max);
+    const { manifest, files, names } = inspect(kind, entry, zip ? zip.read :
+      (name, limit) => read(path.join(path.dirname(file), name), limit));
+    if (replaceId) {
+      const previous = getSettings().models.find(m => m.id === replaceId);
+      check(previous && previous.kind === kind, 'Select a model of the same type for a shared update');
+    }
     const name = manifest.name ?? path.basename(file, suffix[0]);
     check(label(name));
     const item = { id: randomUUID(), name, kind, ...names };
-    publish(item, 'models', entry, kind === 'png' ? null : files);
+    publish(item, 'models', entry, kind === 'png' ? null : files, replaceId);
+    if (replaceId) retire(replaceId);
     return item;
   }
 
@@ -369,7 +423,7 @@ function createStore(baseDir) {
     return dataURL(sceneType(bytes), bytes);
   }
 
-  return { getSettings, saveSettings, importModel, importScene, loadModel, loadScene };
+  return { getSettings, saveSettings, removeModel, importModel, importScene, loadModel, loadScene };
 }
 
 module.exports = { createStore };

@@ -25,7 +25,7 @@ function fixture(t) {
 test('settings keep exact profile ids, normalize values and protect the import catalog', t => {
   const { base, store, write } = fixture(t);
   const initial = store.getSettings();
-  assert.deepEqual(initial, { enabled: false, alwaysOnTop: true, passthrough: true, locked: false,
+  assert.deepEqual(initial, { enabled: false, showOnStartup: true, hideFullscreen: false, alwaysOnTop: true, passthrough: true, locked: false,
     profiles: {}, models: [], scenes: [] });
   const source = write('01.png', png);
   const model = store.importModel(source);
@@ -35,6 +35,7 @@ test('settings keep exact profile ids, normalize values and protect the import c
     profiles: { 'p.1': { modelId: model.id, sceneId: scene, scale: 7, motion: -1, view: 'face',
       follow: false, expressions: { e: '01' }, actions: { tapBody: '02' } }, P: { view: 'invalid' } } });
   assert.deepEqual(saved.profiles['p.1'], { enabled: true, modelId: model.id, sceneId: scene,
+    gaze: 1, lips: 1, blush: 1, physics: 1, ears: 1, tail: 1,
     scale: 2, motion: 0, view: 'face', follow: false, idle: true, touches: true, bubble: true,
     outfit: '', expressions: { e: '01' }, actions: { tapBody: '02' } });
   assert.equal(saved.profiles.P.view, 'full');
@@ -47,6 +48,73 @@ test('settings keep exact profile ids, normalize values and protect the import c
   assert.equal(reopened.loadModel('../data'), null);
   assert.equal(reopened.loadScene(model.id), '');
   assert.ok(!JSON.stringify(saved).includes(base));
+});
+
+function zip(entries) {
+  const { crc32 } = require('../desktop-pet/archive');
+  const records = [], directory = [];
+  let offset = 0;
+  for (const [filename, data] of entries) {
+    const name = Buffer.from(filename), body = Buffer.from(data);
+    const packed = require('node:zlib').deflateRawSync(body);
+    const record = Buffer.alloc(30), header = Buffer.alloc(46);
+    record.writeUInt32LE(0x04034b50);
+    record.writeUInt16LE(8, 8);
+    record.writeUInt32LE(crc32(body), 14);
+    record.writeUInt32LE(packed.length, 18);
+    record.writeUInt32LE(body.length, 22);
+    record.writeUInt16LE(name.length, 26);
+    header.writeUInt32LE(0x02014b50);
+    record.copy(header, 6, 4);
+    header.writeUInt32LE(offset, 42);
+    records.push(record, name, packed);
+    directory.push(header, name);
+    offset += record.length + name.length + packed.length;
+  }
+  const end = Buffer.alloc(22), index = Buffer.concat(directory);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(index.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...records,index,end]);
+}
+
+test('ZIP resolves only a single model in memory, rejects ambiguous or corrupt packages', t => {
+  const { store, write, base } = fixture(t);
+  const entry = ['a/b.pet.json', JSON.stringify(rig)], layer = ['a/' + part.file, png];
+  const load = bytes => store.importModel(write('m.zip', bytes));
+  const good = zip([entry, layer]);
+  const model = load(good);
+  assert.equal(store.loadModel(model.id).files[part.file], image);
+  write('a/' + part.file, png);
+  for (const extra of [[entry], [entry, layer, ['../bad', png]], [entry, layer, layer],
+    [entry, layer, ['c.pet.json', entry[1]]]]) assert.throws(() => load(zip(extra)));
+  const corrupt = Buffer.from(good);
+  corrupt[45] ^= 15;
+  assert.throws(() => load(corrupt));
+  assert.throws(() => load(good.subarray(0, -1)));
+  assert.equal(store.getSettings().models.length, 1);
+  store.removeModel(model.id);
+  assert.equal(fs.existsSync(path.join(base, model.id)), false);
+});
+
+test('updates migrate references only after validation and removal protects linked models', t => {
+  const { store, write } = fixture(t);
+  const file = write('a.png', png);
+  const old = store.importModel(file);
+  const b = store.importModel(file);
+  const cfg = store.saveSettings({ profiles: { first: { modelId: old.id }, second: { modelId: old.id }, third: { modelId: b.id } } });
+  assert.throws(() => store.removeModel(old.id));
+  assert.throws(() => store.importModel(write('bad.png', 'bad'), old.id));
+  assert.deepEqual(store.getSettings(), cfg);
+  const next = store.importModel(file, old.id);
+  const updated = store.getSettings();
+  assert.deepEqual(Object.values(updated.profiles).map(p => p.modelId), [next.id, next.id, b.id]);
+  assert.equal(store.loadModel(old.id), null);
+  store.saveSettings({ profiles: {} });
+  assert.equal(store.removeModel(b.id).models.length, 1);
+  assert.ok(fs.existsSync(file));
 });
 
 test('failed settings replacement preserves previous file and cleans up temp files', t => {

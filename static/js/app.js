@@ -1554,7 +1554,8 @@ const App = {
       const quick = typeof options?.petText === 'string';
       const text = (quick ? options.petText : this.inputText || '').trim();
       if (quick && (this.currentGroupId || text.startsWith('/'))) return;
-      const hasImage = !quick && !!this.pendingScreenshot;
+      const attachment = quick ? options.petImage : this.pendingScreenshot;
+      const hasImage = !!attachment;
       const continueRunId = quick ? undefined : this.agentContinueRunId || undefined;
       if ((!text && !hasImage) || this.isStreaming) return;
       const backgroundReply = this.agentOwnTaskActive || this.agentChatReplyPending;
@@ -1590,11 +1591,13 @@ const App = {
 
       // VLM: if screenshot/image is pending, describe it and append context to the message
       let messageToSend = displayText;
-      if (hasImage && this.pendingScreenshot) {
-        const screenshotB64 = this.pendingScreenshot.split(',')[1]; // strip data: prefix
-        const imageType = this.pendingImageType || 'screenshot';
-        this.pendingScreenshot = null;
-        this.pendingImageType = 'screenshot';
+      if (hasImage) {
+        const screenshotB64 = attachment.split(',')[1];
+        const imageType = quick ? 'upload' : this.pendingImageType || 'screenshot';
+        if (!quick) {
+          this.pendingScreenshot = null;
+          this.pendingImageType = 'screenshot';
+        }
         try {
           uiLog('VLM', 'image pending, requesting description...', { imageType });
           const vlmResp = await fetch(getBaseUrl() + API_PATHS.vlm(), {
@@ -1608,8 +1611,10 @@ const App = {
               image_type: imageType,
             }),
           });
+          if (quick && !vlmResp.ok) throw Error('Image request failed');
           if (vlmResp.ok) {
             const vlmData = await vlmResp.json();
+            if (quick && !vlmData.description) throw Error('No image description');
             if (vlmData.description) {
               messageToSend = `${messageToSend}\n[当前屏幕：${vlmData.description}]`;
               uiLog('VLM', 'description received', vlmData.description.slice(0, 80));
@@ -1617,6 +1622,15 @@ const App = {
           }
         } catch (e) {
           uiLog('VLM', 'description request failed', e.message);
+          if (quick) {
+            if (this.agentChatIsVisible(context)) {
+              this.messages = this.messages.filter(m => m.request_id !== context.requestId);
+              this._chatAbortController = null;
+              this.isStreaming = false;
+              this.statusText = this.t('statusSendFailed');
+            }
+            return;
+          }
         }
       }
 
@@ -1696,6 +1710,7 @@ const App = {
                 }
                 const finalText = reply?.content || '';
                 context.replyDone = true;
+                if (quick) context.petComplete = !!finalText.trim() && !partial;
                 this.streamingText = '';
                 this.isStreaming = false;
                 this.statusText = run ? this.agentStateLabel(run) : this.t('statusReady');
@@ -2221,22 +2236,29 @@ const App = {
       await this._startVoiceRecording();
     },
 
-    async _startVoiceRecording() {
-      if (this._liveMic) return;
+    async _startVoiceRecording(clip) {
+      if (this._liveMic || this._startingVoice || this.voiceRecording) {
+        if (clip) clip.finish(null);
+        return;
+      }
+      this._startingVoice = true;
       this._voiceChunks = [];
       this._voiceVadSilenceStart = null;
       this._voiceHadSpeech = false;
       this._voiceRecordStartTime = Date.now();
-      this._sttBaseText = this.inputText;
+      if (!clip) this._sttBaseText = this.inputText;
       const silenceTimeoutMs = this.voiceSilenceTimeoutMs || 500;
       const maxDurationMs = this.voiceMaxDurationMs || 30000;
       const minDurationMs = this.voiceMinDurationMs || 500;
       const vadEnabled = this.voiceVadEnabled;
 
       try {
-        this._voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const track = this._voiceStream.getAudioTracks?.()[0];
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (clip && !clip.current()) { stream.getTracks().forEach(t => t.stop()); return; }
+        const track = stream.getAudioTracks?.()[0];
         if (track?.applyConstraints) await track.applyConstraints(this.voiceConstraints().audio).catch(() => {});
+        if (clip && !clip.current()) { stream.getTracks().forEach(t => t.stop()); return; }
+        this._voiceStream = stream;
         const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
         this._voiceMime = mime;
         this._mediaRecorder = new MediaRecorder(this._voiceStream);
@@ -2247,6 +2269,7 @@ const App = {
           this._cleanupVoiceStream();
           const blob = new Blob(this._voiceChunks, { type: mime });
           this._voiceChunks = [];
+          if (clip) { clip.finish(blob); return; }
           // 整段录音从未检测到声音：跳过 STT 请求，直接重启监听
           if (!this._voiceHadSpeech && this.voiceConversationMode) {
             this.statusText = this.t('statusReady');
@@ -2288,8 +2311,9 @@ const App = {
           this._voiceVadCtx = ctx;
         }
       } catch (e) {
+        if (clip) { this._cleanupVoiceStream(); clip.finish(null); return; }
         this.showToast?.('无法访问麦克风: ' + e.message, 'error') || (this.statusText = '麦克风不可用');
-      }
+      } finally { this._startingVoice = false; }
     },
 
     _stopVoiceRecording() {
@@ -2474,7 +2498,7 @@ const App = {
       return new Blob([buf], { type: 'audio/wav' });
     },
 
-    async _sendAudioToStt(blob) {
+    async _sendAudioToStt(blob, transcribeOnly = false) {
       this.statusText = this.t('statusRecognizing');
       const lang = this.voiceInputLang || this.sttConfig.language || 'zh';
       const params = new URLSearchParams({ lang, short: '1' });
@@ -2484,6 +2508,7 @@ const App = {
       try {
         audioBlob = await this._blobToWav(blob);
       } catch (e) {
+        if (transcribeOnly) return '';
         uiLog('stt', 'wav convert failed', e.message);
         this.showToast?.('语音识别失败: 音频转换错误，请重试', 'error');
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
@@ -2499,12 +2524,14 @@ const App = {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+          if (transcribeOnly) return '';
           const err = data.error || res.statusText;
           this.showToast?.('语音识别失败: ' + err, 'error') || (this.statusText = err);
           if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
           return;
         }
         const text = (data.text || '').trim();
+        if (transcribeOnly) return text;
         const baseText = this._sttBaseText ?? '';
         this._sttBaseText = '';
         if (!text) {
@@ -2527,6 +2554,7 @@ const App = {
         }
         this.statusText = this.t('statusReady');
       } catch (e) {
+        if (transcribeOnly) return '';
         this.showToast?.('语音识别请求失败: ' + e.message, 'error') || (this.statusText = '识别失败');
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
       }
