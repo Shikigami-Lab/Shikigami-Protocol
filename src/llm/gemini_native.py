@@ -167,6 +167,32 @@ class GeminiNativeProvider(LLMProvider):
         ]
         return system_instruction, contents
 
+    async def describe_image(self, image: bytes, mime: str, prompt: str, *, max_tokens: int) -> str:
+        """One native multimodal request with the same routing and safety options as chat."""
+        _, types = _lazy_import()
+        parts = [
+            types.Part.from_bytes(data=image, mime_type=mime),
+            types.Part.from_text(text=prompt),
+        ]
+        config = self._build_config(types, "", {"max_tokens": max_tokens})
+        client = self._get_client()
+        try:
+            response = await client.aio.models.generate_content(
+                model=self.model,
+                contents=[types.Content(role="user", parts=parts)],
+                config=config,
+            )
+            text = (response.text or "").strip()
+            if not text:
+                raise RuntimeError("Gemini returned no image description")
+            return text
+        finally:
+            self._client = None
+            try:
+                await client.aio.aclose()
+            finally:
+                client.close()
+
     async def list_models(self) -> List[str]:
         client = self._get_client()
         names = []
