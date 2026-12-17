@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {Chain}=require('../desktop-pet/chain');
+const {Chain,EarBend}=require('../desktop-pet/chain');
 const {sample,camera,spring}=require('../desktop-pet/rig');
 test('chain fixes root, preserves link lengths and delays tip response',()=>{
  const points=[[0,0],[30,0],[60,0],[90,-10],[100,-30],[100,-65]];
@@ -22,6 +22,31 @@ test('chain fixes root, preserves link lengths and delays tip response',()=>{
  chain.reset();chain.project(98,-58,w,out,0);assert.deepEqual(out,[98,-58]);
  assert.throws(()=>new Chain([[0,0],[1,1],[NaN,3]]));
 });
+test('ear roots keep a fixed contact band, with more bend near either tip',()=>{
+ for(const sign of [-1,1]){
+  const ear=new EarBend([0,0],[sign*60,-80]);
+  const project=(u,v=0)=>{
+   const x=sign*(60*u+80*v),y=-80*u+60*v;
+   const out=[];ear.project(x,y,ear.bind(x,y),out,0);
+   return {x:out[0],y:out[1],distance:Math.hypot(out[0]-x,out[1]-y)};
+  };
+  assert.equal(project(1).distance,0);
+  for(const angle of [-.38,-.05,.26,.42]){
+   ear.step(.016,sign*angle);
+   for(const u of [-.25,0,.1,.27,.31]){
+    for(const v of [-.5,0,.5])assert.equal(project(u,v).distance,0);
+   }
+   const tip=project(1),mid=project(.6);
+   assert(tip.distance>1 && tip.distance>mid.distance*2 && mid.distance>0);
+   assert.equal(Math.sign(tip.x-sign*60),Math.sign(angle*sign));
+   assert(tip.distance<30);
+   const a=project(.32),b=project(.3201);
+   assert(Math.abs(a.distance-b.distance)<.001);
+  }
+  ear.reset();assert.equal(project(1).distance,0);
+ }
+});
+
 test('custom assignments merge layers and ignore missing names',()=>{
  const m={expressions:['smile','frown'],manifest:{expressions:{smile:{tilt:2},frown:{tilt:-2}},emotionMap:{joy:'smile'},motions:{read:{nod:.5}}}};
  const s={actions:{working:'read'},expressions:{happy:'smile'}};

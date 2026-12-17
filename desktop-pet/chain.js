@@ -54,15 +54,54 @@
     }
   }
 
+  // A flexible ear is attached along a seam. Keep the proximal band rigid
+  // in head space, then bend the centre line along a constant-curvature
+  // arc. Rotating each cross-section by its local tangent preserves width.
+  class EarBend {
+    constructor(root,tip) {
+      const dx=tip[0]-root[0],dy=tip[1]-root[1];
+      this.length=Math.hypot(dx,dy);
+      if(!Number.isFinite(this.length)||this.length<1e-6)throw Error('Invalid ear axis');
+      this.root=root;
+      this.ux=dx/this.length;this.uy=dy/this.length;
+      this.reset();
+    }
+    reset(){this.angle=0}
+    step(_dt,drive) {
+      this.angle=Number.isFinite(drive)?Math.max(-.52,Math.min(.52,drive*1.65)):0;
+    }
+    bind(x,y) {
+      const dx=x-this.root[0],dy=y-this.root[1];
+      const along=dx*this.ux+dy*this.uy;
+      return [Math.max(0,along-this.length*.32),dy*this.ux-dx*this.uy];
+    }
+    project(x,y,[s,lateral],out,k) {
+      const angle=this.angle*s/(this.length*.68);
+      if(Math.abs(angle)<1e-6){out[k]=x;out[k+1]=y;return}
+      const sin=Math.sin(angle),cos=Math.cos(angle);
+      const forward=s*(sin/angle-1)-lateral*sin;
+      const across=s*(1-cos)/angle+lateral*(cos-1);
+      out[k]=x+forward*this.ux-across*this.uy;
+      out[k+1]=y+forward*this.uy+across*this.ux;
+    }
+  }
+
+  function makeEar(image,box,root,tip) {
+    if(Math.hypot(tip[0]-root[0],tip[1]-root[1])<1e-6)return null;
+    return surface(image,box,new EarBend(root,tip),0,4);
+  }
+
   // Draw a skinned mesh into its own transparent surface; all texture
   // coordinates and pivots are supplied by the model, not the application.
   function makeMesh(image,box,spine,radius=64) {
-    const chain=new Chain(spine);
+    return surface(image,box,new Chain(spine),radius,2.2);
+  }
+  function surface(image,box,chain,radius,density) {
     const {x,y,w,h}=box, margin=Math.max(w,h)*.32, n=32;
     const canvas=document.createElement('canvas');
     const gl=canvas.getContext('webgl',{alpha:true,premultipliedAlpha:true,antialias:true,preserveDrawingBuffer:true});
     if(!gl) return null;
-    const res=Math.min(2.2,1400/(Math.max(w,h)+margin*2));
+    const res=Math.min(density,1400/(Math.max(w,h)+margin*2));
     canvas.width=Math.ceil((w+margin*2)*res);
     canvas.height=Math.ceil((h+margin*2)*res);
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -111,5 +150,5 @@
       ctx.drawImage(canvas,x-margin,y-margin,w+margin*2,h+margin*2);
     },destroy(){gl.getExtension('WEBGL_lose_context')?.loseContext()}};
   }
-  Object.assign(exports,{Chain,makeMesh});
+  Object.assign(exports,{Chain,makeMesh,EarBend,makeEar});
 })(typeof module==='object'?module.exports:(window.PetChain={}));

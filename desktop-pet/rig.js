@@ -128,14 +128,21 @@
       m={width:native.canvas.width,height:native.canvas.height,parts:[]};
     }
     const meshes=[],items=[],index=new Map();
+    let ears=0,spines=0;
     try {
       for(const p of m.parts){
         if(p.w<=0||p.h<=0||[p.x,p.y,p.w,p.h].some(v=>Math.abs(v)>65536))throw Error('Invalid part geometry');
         const q={...p,img:p.img instanceof Image?p.img:await image(entry(model.files,p.file)),skip:false,mesh:null,eye:null};
-        if(q.spine && meshes.length<2){
+        if(q.bone==='ear' && ears<2){
+          ears++;
+          const root=pair(q.pivot,[q.x+q.w/2,q.y+q.h*.8]);
+          const tip=pair(q.tip,[q.x+(q.side==='right'?0:q.w),q.y]);
+          q.mesh=window.PetChain.makeEar(q.img,q,root,tip);
+        }else if(q.spine && spines<2){
+          spines++;
           q.mesh=window.PetChain.makeMesh(q.img,q,q.spine,q.radius);
-          if(q.mesh)meshes.push(q.mesh);
         }
+        if(q.mesh)meshes.push(q.mesh);
         items.push(q);index.set(q.id,q);
       }
       if(Array.isArray(m.eyes))for(const eye of m.eyes.slice(0,2))eyeLayer(items,index,eye);
@@ -168,7 +175,6 @@
         const a=pair(p.pivot,[p.x+p.w/2,p.y+p.h/2]);
         const side=p.side==='right'?-1:1;
         switch(p.bone){
-          case 'ear':transform(c,a,side*(side===1?input.earL:input.earR));break;
           case 'eye': {
             const roll=limit(p.angle,-90,90);
             transform(c,a,roll);transform(c,a,-roll,0,0,1,eye);break;
@@ -179,7 +185,10 @@
           case 'cheek':c.globalAlpha=limit(input.blush,0,1);break;
           case 'static':transform(c,root,input.tilt*.34,0,-input.breath*m.height*.003);break;
         }
-        if(p.mesh)p.mesh.draw(c,input.dt,input.drive);
+        if(p.mesh){
+          const drive=p.bone==='ear' ? side*(side===1?input.earL:input.earR)*rad : input.drive;
+          p.mesh.draw(c,input.dt,drive);
+        }
         else if(p.eye)p.eye(c,input);
         else paint(c,p,entry(costume?.tints,p.id));
         c.restore();
