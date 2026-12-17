@@ -383,11 +383,22 @@
       agentRunHadToolError(run) {
         return (run?.events || []).some(event => event.type === 'tool_result' && event.is_error === true);
       },
-      agentStateLabel(run) {
-        if (run.state === 'completed' && this.agentRunHadToolError(run)) return this.t('agentCompletedWithToolErrors');
+      agentStateKey(run) {
+        if (run.state === 'completed' && this.agentRunHadToolError(run)) return 'agentCompletedWithToolErrors';
         const state = !terminal(run.state) && run.cancelling ? 'cancelling' : run.state;
-        const key = 'agentState_' + state;
-        return this.t(key) === key ? state : this.t(key);
+        return 'agentState_' + state;
+      },
+      agentStateLabel(run) {
+        const key = this.agentStateKey(run);
+        const text = this.t(key);
+        return text === key ? key.slice('agentState_'.length) : text;
+      },
+      setAgentStatus(run, suffix = '') {
+        const key = this.agentStateKey(run);
+        if (this.t(key) === key) {
+          this.statusSource = null;
+          this.statusText = this.agentStateLabel(run) + suffix;
+        } else this.setStatus(key, {}, suffix);
       },
       agentRunTime(timestamp) {
         if (timestamp == null || timestamp === '') return '';
@@ -450,7 +461,7 @@
         const context = this.agentChatContext;
         if (context && context.runKey === key && this.agentChatIsVisible(context) && this.agentRuns[key]) {
           const run = this.agentRuns[key];
-          this.statusText = run.error ? `${this.agentStateLabel(run)}: ${run.error}` : this.agentStateLabel(run);
+          this.setAgentStatus(run, run.error ? `: ${run.error}` : '');
         }
       },
       async agentFetch(path, options) {
@@ -628,7 +639,7 @@
         this._chatAbortController = null;
         this.isStreaming = false;
         this.streamingText = '';
-        this.statusText = this.t('agentBackgroundHint');
+        this.setStatus('agentBackgroundHint');
         this.$nextTick(() => this.$refs?.chatTextarea?.focus());
       },
       receiveDetachedChatFrame(context, data) {

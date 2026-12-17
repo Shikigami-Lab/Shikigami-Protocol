@@ -138,7 +138,7 @@ const VoiceMixin = {
                 this.closeLiveMic();
                 this.voiceReport = this.t('voiceNoSpeech');
               }, 20000);
-            } else this.statusText = this.t('statusListening');
+            } else this.setStatus('statusListening');
             return;
           }
           if (type === 'speech') {

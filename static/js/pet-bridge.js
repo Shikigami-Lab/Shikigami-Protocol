@@ -150,7 +150,7 @@ const PetBridgeMixin = {
           finally {
             if (ticket.current()) {
               clip = null;
-              app.statusText = app.t('statusReady');
+              app.setStatus('statusReady');
               emit('feedback', { value:text ? 'idle' : 'empty' });
               if (text) emit('dictation', { text });
             }

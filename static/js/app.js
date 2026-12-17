@@ -283,6 +283,7 @@ const App = {
 
       // UI state
       statusText: '',
+      statusSource: null,
       ttsEnabled: false,
       isElectron: IS_ELECTRON,
       sidebarOpen: window.innerWidth >= 769,
@@ -459,7 +460,7 @@ const App = {
       await this.loadEmotionStandardKeys();
 
     // Set initial statusText with correct locale
-    this.statusText = this.t('statusConnecting');
+    this.setStatus('statusConnecting');
 
     // 移动端/触屏环境：HTML5 draggable 通常不可用 → 用 Pointer Events 自己做拖拽排序
     try {
@@ -528,7 +529,7 @@ const App = {
         this._statusPollTimer = setInterval(() => this.fetchStatus(), 30000);
       }
     }
-    this.statusText = this.t('statusReady');
+    this.setStatus('statusReady');
     this.loadSystemConfig();
     this.loadSttConfig();
     this._loadToolbarConfig();
@@ -670,16 +671,24 @@ const App = {
       if (message.role === 'user' && (!message.sender || message.sender === '用户')) return this.t('groupSettingsRoleUser');
       return message.sender || '';
     },
+    setStatus(key, params, suffix = '') {
+      // Preserve the string interface for integrations and keep the translation
+      // key separately. Never infer a key from chat text or an error string.
+      const source = { key, params, suffix };
+      this.statusText = params ? this.formatNotice(source) : this.t(key) + suffix;
+      this.statusSource = { ...source, text: this.statusText };
+    },
     setLocale(lang) {
       this.locale = lang;
       localStorage.setItem('locale', lang);
       document.documentElement.lang = lang;
       this.persistLocale(lang);
-      // Update statusText to reflect new locale if it is the "ready" state
-      if (this.statusText === this.t('statusReady') ||
-          (lang === 'zh' && this.statusText === 'Ready') ||
-          (lang === 'en' && this.statusText === '就绪')) {
-        this.statusText = (window.LOCALES[lang] && window.LOCALES[lang].statusReady) || '就绪';
+      const source = this.statusSource;
+      if (source && this.statusText === source.text) {
+        source.text = this.statusText = this.formatNotice(source);
+      }
+      for (const toast of this.toasts || []) {
+        if (toast.source) toast.msg = this.formatNotice(toast.source);
       }
     },
     persistLocale(lang) {
@@ -824,7 +833,7 @@ const App = {
         }
         this.outOfSyncWithServer = false;
       } catch (e) {
-        this.statusText = `${this.t('statusCannotConnect')}: ${e.message}`;
+        this.setStatus('statusCannotConnect', {}, `: ${e.message}`);
       }
     },
 
@@ -839,9 +848,9 @@ const App = {
         this.fetchStatus();
         this.fetchAseStatus();
         if (this.currentSessionId) await this.refreshTodos();
-        this.statusText = `${this.t('statusSyncedTo').replace('{name}', this.currentSessionName)}`;
+        this.setStatus('statusSyncedTo', { name: this.currentSessionName });
       } else {
-        this.statusText = this.t('statusSynced');
+        this.setStatus('statusSynced');
       }
     },
 
@@ -933,12 +942,12 @@ const App = {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok) {
-          this.statusText = this.t('statusOrderSaved');
+          this.setStatus('statusOrderSaved');
         } else {
-          this.statusText = res.ok ? this.t('statusOrderSaveFailed') : `${this.t('statusOrderSaveFailed')}: HTTP ${res.status}`;
+          this.setStatus('statusOrderSaveFailed', {}, res.ok ? '' : `: HTTP ${res.status}`);
         }
       } catch (e) {
-        this.statusText = `${this.t('statusOrderSaveFailed')}: ${e.message}`;
+        this.setStatus('statusOrderSaveFailed', {}, `: ${e.message}`);
       }
     },
 
@@ -992,7 +1001,7 @@ const App = {
           this.messages = [];
           this.streamingText = '';
           this.msgDisplayCount = 60;
-          this.statusText = this.t('statusSwitchedTo').replace('{name}', data.display_name);
+          this.setStatus('statusSwitchedTo', { name: data.display_name });
           this.sessions = this.sessions.map(s => ({
             ...s,
             is_current: s.id === sessionId,
@@ -1008,7 +1017,7 @@ const App = {
           if (this.sidebarMobile && this.sidebarOpen) this.closeSidebar();
         }
       } catch (e) {
-        this.statusText = `${this.t('statusSwitchFailed')}: ${e.message}`;
+        this.setStatus('statusSwitchFailed', {}, `: ${e.message}`);
       }
     },
 
@@ -1046,7 +1055,7 @@ const App = {
       this.showStatusPanel = false;
       this.showAsePanel = false;
       try { localStorage.setItem('currentGroupId', group.group_id); } catch (_) {}
-      this.statusText = this.t('statusGroupEntered').replace('{name}', group.display_name || group.group_id);
+      this.setStatus('statusGroupEntered', { name: group.display_name || group.group_id });
       this.selectedStatusProfileId = (group.participants && group.participants[0]) ? group.participants[0].profile_id : null;
       this.selectedCadenceProfileId = (group.participants && group.participants[0]) ? group.participants[0].profile_id : null;
       await this.loadGroupHistory(group.group_id);
@@ -1088,7 +1097,7 @@ const App = {
         this.subscribeEvents(this.currentSessionId);
         this.fetchStatus();
       }
-      this.statusText = this.t('statusGroupLeft');
+      this.setStatus('statusGroupLeft');
     },
     closeCreateGroupModal() {
       this.showCreateGroupModal = false;
@@ -1163,7 +1172,7 @@ const App = {
         this.groupSettingsRecordTotal = data.total ?? 0;
         this.groupSettingsRecordOffset = this.groupSettingsRecordList.length;
       } catch (e) {
-        this.showToast(this.t('uiChatLoadFailed') + ': ' + (e.message || this.t('uiUnknownError')), 'error');
+        this.showToastKey('uiChatLoadFailed', 'error', e.message ? ': ' + e.message : '');
       } finally {
         this.groupSettingsRecordLoading = false;
       }
@@ -1188,7 +1197,7 @@ const App = {
         this.groupSettingsRecordSearchResults = data.items || [];
       } catch (e) {
         this.groupSettingsRecordSearchResults = [];
-        this.showToast(this.t('uiSearchFailed') + ': ' + (e.message || this.t('uiUnknownError')), 'error');
+        this.showToastKey('uiSearchFailed', 'error', e.message ? ': ' + e.message : '');
       }
     },
     deleteCurrentGroup() {
@@ -1208,9 +1217,9 @@ const App = {
         this.showGroupSettingsModal = false;
         this.groups = (this.groups || []).filter(g => g.group_id !== groupId);
         if (this.currentGroupId === groupId) await this.leaveGroupChat();
-        this.statusText = this.t('statusGroupDeleted');
+        this.setStatus('statusGroupDeleted');
       } catch (e) {
-        this.statusText = `${this.t('statusGroupDeleteFailed')}: ${e.message}`;
+        this.setStatus('statusGroupDeleteFailed', {}, `: ${e.message}`);
       }
     },
     async saveGroupSettings() {
@@ -1239,9 +1248,9 @@ const App = {
         this.currentGroup = updated;
         await this.loadGroups();
         this.showGroupSettingsModal = false;
-        this.statusText = this.t('statusGroupSettingsSaved');
+        this.setStatus('statusGroupSettingsSaved');
       } catch (e) {
-        this.statusText = `${this.t('statusSaveFailed')}: ${e.message}`;
+        this.setStatus('statusSaveFailed', {}, `: ${e.message}`);
       }
     },
     removeGroupParticipant(profileId) {
@@ -1258,9 +1267,9 @@ const App = {
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
         this.showGroupSettingsModal = false;
         this.messages = [];
-        this.statusText = this.t('statusGroupHistoryCleared');
+        this.setStatus('statusGroupHistoryCleared');
       } catch (e) {
-        this.statusText = `${this.t('statusGroupClearFailed')}: ${e.message}`;
+        this.setStatus('statusGroupClearFailed', {}, `: ${e.message}`);
       }
     },
     async exportGroupHistory(format) {
@@ -1275,9 +1284,9 @@ const App = {
         a.download = `group_${this.currentGroupId}_${format || 'json'}.${format === 'txt' ? 'txt' : format === 'json' ? 'json' : 'txt'}`;
         a.click();
         URL.revokeObjectURL(url);
-        this.statusText = this.t('statusGroupHistoryExported');
+        this.setStatus('statusGroupHistoryExported');
       } catch (e) {
-        this.statusText = `${this.t('statusGroupExportFailed')}: ${e.message}`;
+        this.setStatus('statusGroupExportFailed', {}, `: ${e.message}`);
       }
     },
     groupChatMessageVisible(msg) {
@@ -1298,10 +1307,10 @@ const App = {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         this.groupSearchResults = data.items || [];
-        this.statusText = this.groupSearchResults.length ? this.t('statusSearchResults').replace('{n}', this.groupSearchResults.length) : this.t('statusNoMatch');
+        this.setStatus(this.groupSearchResults.length ? 'statusSearchResults' : 'statusNoMatch', { n: this.groupSearchResults.length });
       } catch (e) {
         this.groupSearchResults = [];
-        this.statusText = `${this.t('statusSearchFailed')}: ${e.message}`;
+        this.setStatus('statusSearchFailed', {}, `: ${e.message}`);
       }
     },
     addGroupParticipant(profile) {
@@ -1324,7 +1333,7 @@ const App = {
     async createGroupSubmit() {
       const name = (this.createGroupName || '').trim() || '未命名群组';
       if (this.createGroupSelectedIds.length === 0) {
-        this.statusText = this.t('statusSelectParticipant');
+        this.setStatus('statusSelectParticipant');
         return;
       }
       const profiles = this.createGroupProfiles.filter(p => this.createGroupSelectedIds.includes(p.profile_id));
@@ -1341,16 +1350,16 @@ const App = {
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          this.statusText = err.detail || `${this.t('statusGroupCreateFailed')}: HTTP ${res.status}`;
+          this.setStatus('statusGroupCreateFailed', {}, `: ${err.detail || 'HTTP ' + res.status}`);
           return;
         }
         const group = await res.json();
         this.closeCreateGroupModal();
         await this.loadGroups();
         this.switchToGroup(group);
-        this.statusText = this.t('statusGroupCreated').replace('{name}', name);
+        this.setStatus('statusGroupCreated', { name });
       } catch (e) {
-        this.statusText = `${this.t('statusGroupCreateFailed')}: ${e.message}`;
+        this.setStatus('statusGroupCreateFailed', {}, `: ${e.message}`);
       }
     },
 
@@ -1391,7 +1400,7 @@ const App = {
         this.msgDisplayCount = 60;
         if (total > msgs.length) {
           this.messages = [
-            { role: 'system_notice', content: this.locale === 'en' ? `Showing the latest ${msgs.length} of ${total} messages` : `── 仅显示最近 ${msgs.length} 条，共 ${total} 条历史记录 ──` },
+            { role: 'system_notice', notice: { key: 'noticeRecentMessages', params: { count: msgs.length, total } } },
             ...msgs,
           ];
         } else {
@@ -1564,7 +1573,7 @@ const App = {
       if ((!text && !hasImage) || this.isStreaming) return;
       const backgroundReply = this.agentOwnTaskActive || this.agentChatReplyPending;
       if (this._speechTurn) this.stopTTSPlayback();
-      if (continueRunId && (backgroundReply || text.startsWith('/'))) { this.statusText = this.t('agentContinueBlocked'); return; }
+      if (continueRunId && (backgroundReply || text.startsWith('/'))) { this.setStatus('agentContinueBlocked'); return; }
       if (text.startsWith('/')) this._recordRecentCommand(text);
 
       if (this.currentGroupId) {
@@ -1583,7 +1592,7 @@ const App = {
       if (!quick) this.inputText = '';
       this.isStreaming = true;
       this.streamingText = '';
-      this.statusText = this.t('statusThinking');
+      this.setStatus('statusThinking');
       this._chatAbortController = controller;
 
       // Show user bubble immediately (sender 与后端一致，单聊为「用户」)
@@ -1631,7 +1640,7 @@ const App = {
               this.messages = this.messages.filter(m => m.request_id !== context.requestId);
               this._chatAbortController = null;
               this.isStreaming = false;
-              this.statusText = this.t('statusSendFailed');
+              this.setStatus('statusSendFailed');
             }
             return;
           }
@@ -1687,7 +1696,7 @@ const App = {
 
               if (data.error) {
                 this.preserveChatReply(context);
-                this.statusText = `${this.t('statusError')}: ${data.error}`;
+                this.setStatus('statusError', {}, `: ${data.error}`);
                 this.isStreaming = false;
                 this.streamingText = '';
                 return;
@@ -1717,7 +1726,8 @@ const App = {
                 if (quick) context.petComplete = !!finalText.trim() && !partial;
                 this.streamingText = '';
                 this.isStreaming = false;
-                this.statusText = run ? this.agentStateLabel(run) : this.t('statusReady');
+                if (run) this.setAgentStatus(run);
+                else this.setStatus('statusReady');
 
                 const complete = !partial && !reply?.partial && !controller.signal.aborted && finalText.trim();
                 if (this.ttsEnabled && complete) {
@@ -1741,13 +1751,14 @@ const App = {
         this.preserveChatReply(context);
         if (e && e.name === 'AbortError') {
           const run = this.agentRuns[context.runKey];
-          this.statusText = run ? this.agentStateLabel(run) : this.t('statusAborted');
+          if (run) this.setAgentStatus(run);
+          else this.setStatus('statusAborted');
           // Cancelled replies have no playback completion event.
           if (this.voiceConversationMode && !this.voiceRecording) {
             this._scheduleVoiceConversationNext();
           }
         } else {
-          this.statusText = `${this.t('statusSendFailed')}: ${e.message}`;
+          this.setStatus('statusSendFailed', {}, `: ${e.message}`);
         }
         this.isStreaming = false;
         this.streamingText = '';
@@ -1782,7 +1793,10 @@ const App = {
         if (controller) controller.abort();
       } else if (context && this.agentChatIsVisible(context)) {
         const errors = runs.map(run => this.agentRuns[this.agentRunKey(run)]?.error).filter(Boolean);
-        this.statusText = errors.join('; ') || this.t('agentCancelRejected');
+        if (errors.length) {
+          this.statusSource = null;
+          this.statusText = errors.join('; ');
+        } else this.setStatus('agentCancelRejected');
       }
     },
 
@@ -1794,7 +1808,7 @@ const App = {
       this.streamingText = '';
       this.groupChatStreamingSender = '';
       this._groupChatAbortController = new AbortController();
-      this.statusText = this.t('statusGroupReplying');
+      this.setStatus('statusGroupReplying');
       const localUserMessage = { role: 'user', content: displayText, timestamp: this._now(), sender: userSender };
       this.messages.push(localUserMessage);
       await this.$nextTick();
@@ -1847,7 +1861,7 @@ const App = {
                 localUserMessage.id = data.message_id;
               }
               if (data.error) {
-                this.statusText = `${this.t('statusError')}: ${data.error}`;
+                this.setStatus('statusError', {}, `: ${data.error}`);
                 this.isStreaming = false;
                 this.streamingText = '';
                 this.groupChatStreamingSender = '';
@@ -1881,7 +1895,7 @@ const App = {
                 }
                 if (!data.sender) {
                   this.isStreaming = false;
-                  this.statusText = this.t('statusReady');
+                  this.setStatus('statusReady');
                 }
               }
             } catch (_) { /* ignore */ }
@@ -1890,12 +1904,12 @@ const App = {
         this.isStreaming = false;
         this.streamingText = '';
         this.groupChatStreamingSender = '';
-        this.statusText = this.t('statusReady');
+        this.setStatus('statusReady');
       } catch (e) {
         if (e.name === 'AbortError') {
-          this.statusText = this.t('statusAborted');
+          this.setStatus('statusAborted');
         } else {
-          this.statusText = `${this.t('statusGroupSendFailed')}: ${e.message}`;
+          this.setStatus('statusGroupSendFailed', {}, `: ${e.message}`);
         }
         this.isStreaming = false;
         this.streamingText = '';
@@ -1910,7 +1924,7 @@ const App = {
     async _sendSystemTrigger(label) {
       if (!this.currentSessionId) return;
       // Insert a timer_notice bubble (frontend-only, not saved to history)
-      this.messages.push({ role: 'timer_notice', content: this.locale === 'en' ? `Timer finished · ${label}` : `计时器「${label}」时间到了！`, timestamp: this._now() });
+      this.messages.push({ role: 'timer_notice', notice: { key: 'noticeTimerDone', params: { label } }, timestamp: this._now() });
       await this.$nextTick();
       this.scrollToBottom();
 
@@ -1984,7 +1998,7 @@ const App = {
           uiLog('heartbeat', 'Electron screenshot captured');
         } catch (e) {
           uiLog('heartbeat', 'Electron capture failed', e.message);
-          this._setCaptureErrorStatus(this.t('uiCaptureProactive'));
+          this._setCaptureErrorStatus('uiCaptureProactive');
         }
       } else if (this._screenStream) {
         // Browser path — use pre-authorized getDisplayMedia stream
@@ -1994,7 +2008,7 @@ const App = {
 
       if (!b64) {
         uiLog('heartbeat', 'no screenshot available (enable screen share in toolbar)');
-        this._setCaptureErrorStatus(this.t('uiCaptureProactive'));
+        this._setCaptureErrorStatus('uiCaptureProactive');
         return;
       }
 
@@ -2037,7 +2051,7 @@ const App = {
       } catch (e) {
         this.screenShareActive = false;
         uiLog('VLM', 'screen capture failed', e.message);
-        this._setCaptureErrorStatus(this.t('uiScreenShare'));
+        this._setCaptureErrorStatus('uiScreenShare');
       }
     },
 
@@ -2105,17 +2119,17 @@ const App = {
         socket.onmessage = event => { if (socket === this._ttsWs) this.receiveVoice(event); };
         socket.onerror = () => {
           if (socket !== this._ttsWs) return;
-          this.statusText = this.locale === 'en' ? 'TTS connection failed' : 'TTS 连接失败';
+          this.setStatus('statusTtsConnectError');
           this.ttsEnabled = false;
         };
 
         socket.onclose = () => {
           if (socket !== this._ttsWs) return;
           if (this._speechTurn) this.voiceFailed(this._speechTurn);
-          if (this.ttsEnabled) this.statusText = this.locale === 'en' ? 'TTS disconnected' : 'TTS 已断开';
+          if (this.ttsEnabled) this.setStatus('statusTtsDisconnected');
         };
       } catch (e) {
-        this.statusText = `${this.t('uiTtsSocket')}: ${e.message}`;
+        this.setStatus('uiTtsSocket', {}, `: ${e.message}`);
       }
     },
 
@@ -2219,7 +2233,7 @@ const App = {
         }
         await this.loadSttConfig();
         if (ev && ev.target) ev.target.checked = !!this.sttConfig.enabled;
-        if (this.showToast) this.showToast(this.t('toastSttEnabledSaved'), 'success');
+        if (this.showToast) this.showToastKey('toastSttEnabledSaved', 'success');
       } catch (e) {
         if (ev && ev.target) ev.target.checked = prev;
         if (this.showToast) this.showToast(String(e.message || e), 'error');
@@ -2230,7 +2244,7 @@ const App = {
       if (this._liveMic) return;
       if (!this.toolbarConfig.voiceInput || !this.toolbarConfig.voiceInput.enabled) return;
       if (!this.sttConfig.enabled) {
-        this.showToast?.(this.t('toastSTTNotEnabled'), 'error') || (this.statusText = this.t('toastSTTNotEnabled'));
+        this.showToastKey('toastSTTNotEnabled', 'error');
         return;
       }
       if (this.voiceRecording) {
@@ -2276,7 +2290,7 @@ const App = {
           if (clip) { clip.finish(blob); return; }
           // 整段录音从未检测到声音：跳过 STT 请求，直接重启监听
           if (!this._voiceHadSpeech && this.voiceConversationMode) {
-            this.statusText = this.t('statusReady');
+            this.setStatus('statusReady');
             this._scheduleVoiceConversationNext(0);
             return;
           }
@@ -2284,7 +2298,7 @@ const App = {
         };
         this._mediaRecorder.start(500);
         this.voiceRecording = true;
-        this.statusText = this.t('statusListening');
+        this.setStatus('statusListening');
 
         this._voiceMaxTimer = setTimeout(() => {
           if (this.voiceRecording) this._stopVoiceRecording();
@@ -2316,7 +2330,7 @@ const App = {
         }
       } catch (e) {
         if (clip) { this._cleanupVoiceStream(); clip.finish(null); return; }
-        this.showToast?.(this.t('uiMicAccess') + ': ' + e.message, 'error') || (this.statusText = this.t('uiMicUnavailable'));
+        this.showToastKey('uiMicAccess', 'error', ': ' + e.message);
       } finally { this._startingVoice = false; }
     },
 
@@ -2345,7 +2359,7 @@ const App = {
         this._cleanupVoiceStream();
       }
       this._mediaRecorder = null;
-      this.statusText = this.t('statusReady');
+      this.setStatus('statusReady');
     },
 
     _cleanupVoiceStream() {
@@ -2443,14 +2457,14 @@ const App = {
       localStorage.setItem('voiceConversationMode', String(this.voiceConversationMode));
       if (this.voiceConversationMode) {
         if (!this.sttConfig || !this.sttConfig.enabled) {
-          this.showToast?.(this.t('toastSTTNotEnabled'), 'error') || (this.statusText = this.t('toastSTTNotEnabled'));
+          this.showToastKey('toastSTTNotEnabled', 'error');
           this.voiceConversationMode = false;
           localStorage.setItem('voiceConversationMode', 'false');
           return;
         }
         // TTS 建议开启（barge-in 依赖 TTS 播放状态）
         if (!this.ttsEnabled) {
-          this.statusText = this.locale === 'en' ? 'Tip: enable TTS for best conversation experience' : '提示：建议同时开启 TTS 以获得最佳对话体验';
+          this.setStatus('statusTtsTip');
         }
         await this._startBargeInMonitor();
         if (this.voiceConversationMode && !this.voiceRecording && this.currentSessionId) {
@@ -2466,7 +2480,7 @@ const App = {
           clearTimeout(this._voiceConversationTimerId);
           this._voiceConversationTimerId = null;
         }
-        this.statusText = this.t('statusReady');
+        this.setStatus('statusReady');
       }
     },
 
@@ -2503,7 +2517,7 @@ const App = {
     },
 
     async _sendAudioToStt(blob, transcribeOnly = false) {
-      this.statusText = this.t('statusRecognizing');
+      this.setStatus('statusRecognizing');
       const lang = this.voiceInputLang || this.sttConfig.language || 'zh';
       const params = new URLSearchParams({ lang, short: '1' });
 
@@ -2514,7 +2528,7 @@ const App = {
       } catch (e) {
         if (transcribeOnly) return '';
         uiLog('stt', 'wav convert failed', e.message);
-        this.showToast?.(this.t('uiAudioConversion'), 'error');
+        this.showToastKey('uiAudioConversion', 'error');
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
         return;
       }
@@ -2530,7 +2544,7 @@ const App = {
         if (!res.ok) {
           if (transcribeOnly) return '';
           const err = data.error || res.statusText;
-          this.showToast?.(this.t('uiSttFailed') + ': ' + err, 'error') || (this.statusText = err);
+          this.showToastKey('uiSttFailed', 'error', ': ' + err);
           if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
           return;
         }
@@ -2541,7 +2555,7 @@ const App = {
         if (!text) {
           // 无识别结果（静默/噪声）：立即重新监听，不等 resumeDelay
           this.inputText = baseText;
-          this.statusText = this.t('statusReady');
+          this.setStatus('statusReady');
           if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
           return;
         }
@@ -2556,41 +2570,42 @@ const App = {
           // fill 模式：用 baseText + 最终识别结果（而非 partial+拼接）
           this.inputText = (baseText + (baseText && text ? ' ' : '') + text).trim();
         }
-        this.statusText = this.t('statusReady');
+        this.setStatus('statusReady');
       } catch (e) {
         if (transcribeOnly) return '';
-        this.showToast?.(this.t('uiSttRequestFailed') + ': ' + e.message, 'error') || (this.statusText = this.t('uiSttError'));
+        this.showToastKey('uiSttRequestFailed', 'error', ': ' + e.message);
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
       }
     },
 
     /* ─────────────────── Electron IPC ─────────────────── */
 
-    _setCaptureErrorStatus(message) {
-      this.statusText = message;
+    _setCaptureErrorStatus(key) {
+      this.setStatus(key);
+      const source = this.statusSource;
       if (this._captureErrorResetTimer) clearTimeout(this._captureErrorResetTimer);
       this._captureErrorResetTimer = setTimeout(() => {
         this._captureErrorResetTimer = null;
-        if (this.statusText === message) this.statusText = this.t('statusReady');
+        if (this.statusSource === source && this.statusText === source.text) this.setStatus('statusReady');
       }, 10000);
     },
 
     async takeScreenshot() {
       if (!IS_ELECTRON || !window.electronAPI) return;
-      this.statusText = this.t('statusScreenshotting');
+      this.setStatus('statusScreenshotting');
       try {
         const dataUrl = await window.electronAPI.captureScreen();
         if (!dataUrl) {
-          this._setCaptureErrorStatus(this.t('uiCaptureScreen'));
+          this._setCaptureErrorStatus('uiCaptureScreen');
           return;
         }
         // Store screenshot for VLM; description appended to next message automatically
         this.pendingScreenshot = dataUrl;
         this.pendingImageType = 'screenshot';
         uiLog('VLM', 'screenshot captured', {size: dataUrl.length});
-        this.statusText = this.locale === 'en' ? 'Screenshot captured, will analyze on send' : '截图已捕获，发送消息时将自动分析画面';
+        this.setStatus('statusScreenshotReady');
       } catch (e) {
-        this._setCaptureErrorStatus(this.t('uiCaptureScreen'));
+        this._setCaptureErrorStatus('uiCaptureScreen');
       }
     },
 
@@ -2607,12 +2622,12 @@ const App = {
         if (dataUrl) {
           this.pendingScreenshot = dataUrl;
           this.pendingImageType = imageType;
-          this.statusText = this.locale === 'en' ? 'Image attached, will analyze on send' : '已附加图片，发送消息时将一并分析';
+          this.setStatus('statusUploadReady');
           uiLog('VLM', 'image attached', { type: file.type, imageType });
         }
       };
       reader.onerror = () => {
-        this.statusText = this.locale === 'en' ? 'Failed to attach image' : '图片附加失败';
+        this.setStatus('statusUploadError');
       };
       reader.readAsDataURL(file);
     },
@@ -2841,14 +2856,14 @@ const App = {
         });
         const data = await res.json();
         if (data.ok) {
-          this.statusText = this.t('statusAdjustSaved');
+          this.setStatus('statusAdjustSaved');
           this.editAffinityDelta = 0;
           await this.fetchStatus();
         } else {
-          this.statusText = `${this.t('uiUpdateFailed')}: ${data.error || ''}`;
+          this.setStatus('uiUpdateFailed', {}, `: ${data.error || ''}`);
         }
       } catch (e) {
-        this.statusText = `${this.t('uiUpdateFailed')}: ${e.message}`;
+        this.setStatus('uiUpdateFailed', {}, `: ${e.message}`);
       }
     },
 
@@ -3071,7 +3086,7 @@ const App = {
       try { localStorage.setItem('datedReminderNotices', JSON.stringify([...this._seenDatedReminders].slice(-256))); }
       catch (_) {}
       const message = this.t('timerReminderNotice').replace('{label}', () => label);
-      this.showToast(message, 'timer');
+      this.showToastKey('timerReminderNotice', 'timer', '', { label });
       const payload = { id: String(id), label: String(label || ''), message };
       if (typeof window.electronAPI?.showReminderNotification === 'function') {
         Promise.resolve(window.electronAPI.showReminderNotification(payload)).catch(() => {});
@@ -3192,9 +3207,7 @@ const App = {
       if (msg.id == null) {
         if (this.currentGroupId) await this.loadGroupHistory(this.currentGroupId);
         else if (this.currentSessionId) await this.loadHistory(this.currentSessionId);
-        this.showToast(this.locale === 'en'
-          ? 'Chat history was refreshed. Please delete the message again.'
-          : '聊天记录已刷新，请重新点击删除。', 'error');
+        this.showToastKey('noticeHistoryRefreshed', 'error');
         return;
       }
 
@@ -3210,7 +3223,7 @@ const App = {
         }
         this._applyMessageDeleted(msg.id, channelId);
       } catch (e) {
-        this.showToast(`${this.locale === 'en' ? 'Delete failed' : '删除失败'}: ${e.message}`, 'error');
+        this.showToastKey('uiDeleteFailed', 'error', `: ${e.message}`);
       }
     },
 
@@ -3261,9 +3274,14 @@ const App = {
 
     replayTTS(displayIdx) {
       if (!this.ttsEnabled) {
-        const prev = this.statusText;
-        this.statusText = this.t('statusEnableTtsFirst');
-        setTimeout(() => { this.statusText = prev; }, 2000);
+        const previous = this.statusSource, text = this.statusText;
+        this.setStatus('statusEnableTtsFirst');
+        const hint = this.statusSource;
+        setTimeout(() => {
+          if (this.statusSource !== hint || this.statusText !== hint.text) return;
+          if (previous && previous.text === text) this.setStatus(previous.key, previous.params, previous.suffix);
+          else { this.statusSource = null; this.statusText = text; }
+        }, 2000);
         return;
       }
       const absIdx = this._absoluteIdx(displayIdx);
