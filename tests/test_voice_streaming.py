@@ -42,12 +42,19 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             http.return_value.__aenter__.return_value.stream = send
             send.return_value = Response()
             provider = GptSoVitsProvider(ref_audio_path="sample.wav", prompt_text="Sample")
-            out = [part async for part in provider.stream_pcm("Hello", 3)]
-            self.assertEqual(out, [(32000, b"12"), (32000, b"345678")])
-            args = send.call_args.kwargs["json"]
-            self.assertEqual(args["streaming_mode"], 3)
-            self.assertEqual(args["ref_audio_path"], "sample.wav")
-            self.assertEqual(args["prompt_text"], "Sample")
+            text = "The lighthouse comes on at dusk. The ferry is almost here. " * 6
+            for mode in (2, 3):
+                with self.subTest(mode=mode):
+                    send.reset_mock()
+                    out = [part async for part in provider.stream_pcm(text, mode)]
+                    self.assertEqual(out, [(32000, b"12"), (32000, b"345678")])
+                    send.assert_called_once()
+                    args = send.call_args.kwargs["json"]
+                    self.assertEqual(args["streaming_mode"], mode)
+                    self.assertEqual(args.get("batch_size"), 1)
+                    self.assertEqual(args["text"], text)
+                    self.assertEqual(args["ref_audio_path"], "sample.wav")
+                    self.assertEqual(args["prompt_text"], "Sample")
 
 
 class VoiceTests(unittest.TestCase):
