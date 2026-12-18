@@ -5,10 +5,11 @@
   --layout-tone: color-mix(in srgb,var(--accent) 64%,var(--text-primary));
   --layout-quiet: color-mix(in srgb,var(--text-secondary) 78%,var(--text-primary));
   --layout-card: color-mix(in srgb,var(--bg-panel) 94%,var(--text-primary));
-  --reading-width: 730px;
+  --reading-width: min(1140px, 87%);
 }
 .layout-brand { display:inline-flex; align-items:center; gap:9px; color:var(--layout-tone) }
-.layout-brand b { color:var(--text-primary); font:600 21px Georgia,serif; letter-spacing:-.6px }
+.layout-brand b { color:var(--text-primary); font:600 19px var(--font-ui); letter-spacing:-.35px }
+.layout-brand img { border-radius:8px }
 .app-shell .layout-search { display:block; border:1px solid transparent; color:var(--text-primary); font:inherit;
   font-size:13px; background:var(--layout-card); border-radius:10px; padding:9px 11px; min-width:0; width:100% }
 .layout-search::placeholder { color:var(--text-secondary) }
@@ -48,7 +49,7 @@
 .rail-caption b,.rail-caption small,#chat-sidebar .session-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500 }
 .rail-caption small { color:var(--text-secondary); font-weight:400; font-size:12px }
 .rail-stack { position:relative; display:grid; place-items:center; color:var(--layout-tone) }
-.rail-stack > :is(img,span) { position:absolute; top:0; right:0; height:24px; width:24px; border:2px solid var(--bg-sidebar); border-radius:50%; background:var(--layout-card); object-fit:cover; display:grid;place-items:center;font-size:11px }
+.rail-stack > :is(img,span) { position:absolute; top:0; right:0; height:24px; width:24px; border:2px solid var(--bg-sidebar); border-radius:50%; background:var(--layout-card); object-fit:cover; display:grid;place-items:center;font-size:12px }
 .rail-stack > :first-child { left:0; top:auto; bottom:0; z-index:1 }
 .rail-stack > :only-child { inset:0; margin:auto; height:30px; width:30px }
 #chat-sidebar .rail-foot { padding:10px 12px; border-top:1px solid var(--layout-edge); gap:6px }
@@ -64,18 +65,28 @@
 #app .detail-toggle { width:33px; color:var(--layout-quiet) }
 #app .detail-toggle[aria-expanded=true] { background:var(--layout-card);color:var(--layout-tone) }
 #app .chat-header :is(.toolbar-btn,.gear-btn,.hamburger-btn,.header-back-single-btn) { background:none;border:0;box-shadow:none;color:var(--layout-quiet) }
-#app .messages-area { padding:26px max(35px,calc((100% - var(--reading-width))/2)) 12px; gap:23px; scrollbar-width:thin; overflow-x:hidden; scrollbar-gutter:stable both-edges }
+#app .messages-area { padding:26px 0 12px; gap:23px; scrollbar-width:thin; overflow-x:hidden; scrollbar-gutter:stable both-edges }
 #app .message-row { flex:none; gap:13px; min-width:0 }
-#app .message-row.assistant,#app .group-view .message-row.user { align-self:flex-start; flex-direction:row; max-width:min(100%,calc(48px + var(--bubble-max-width,88%))) }
+#app .message-row.assistant,#app .group-view .message-row.user { align-self:flex-start; flex-direction:row; max-width:100% }
+/* Use the available chat pane for the percentage, then cap to the composer.
+   Applying the slider inside an already constrained column narrowed it twice. */
+@media(min-width:769px) {
+  #app .messages-area { --gutter:max(28px,calc((100% - var(--reading-width))/2)) }
+  #app .messages-area .message-row:is(.assistant,.user) {
+    margin-inline:var(--gutter);
+    max-width:min(calc(100% - 2 * var(--gutter)),calc(var(--bubble-max-width) + var(--avatar-space,0px)));
+  }
+  #app .message-row.assistant,#app .group-view .message-row.user { --avatar-space:48px }
+}
 #app .msg-avatar { align-self:flex-start; width:35px; height:35px; display:flex; border:none; margin:0; color:var(--layout-tone); padding:0; cursor:pointer }
 #app .group-user-avatar { cursor:default }
 #app .bubble-col { gap:3px; position:relative }
-#app .bubble { line-height:1.84; padding:9px 16px; border:0; border-radius:17px; font-size:var(--font-size-bubble,15px) }
+#app .bubble { line-height:1.72; padding:9px 16px; border:0; border-radius:17px; font-size:var(--font-size-bubble,15px) }
 #app .message-row.assistant .bubble,#app .group-view .message-row.user .bubble { padding:0; background:transparent; box-shadow:none; border:0; border-radius:0 }
 
 #app .message-attribution { display:flex; align-items:baseline; gap:10px; font-size:14px; min-width:0 }
 #app .msg-sender { margin:0; padding:0; font-size:14px; color:var(--text-primary); font-weight:600 }
-#app .message-attribution .msg-time { opacity:0; color:var(--text-secondary); margin:0; font-size:11px; padding:0 }
+#app .message-attribution .msg-time { opacity:0; color:var(--text-secondary); margin:0; font-size:12px; padding:0 }
 #app .message-row:is(:hover,:focus-within) time,#app .group-view time { opacity:1 }
 #app .group-view .assistant .msg-sender { color:var(--layout-tone) }
 #app .chat-main:not(.group-view) .user .message-attribution { position:absolute; right:0; top:-17px; pointer-events:none }
@@ -98,7 +109,7 @@
 #app .chat-toolbar .toolbar-btn { border:none; box-shadow:none; color:var(--layout-quiet); padding:5px 7px; min-width:30px; background:transparent }
 #app .chat-toolbar .toolbar-btn:is(:hover,.on) { background:var(--accent-dim); color:var(--layout-tone) }
 #app .composer-shell .tp-header { min-width:0 }
-#app .composer-shell .toolbar-status { font-size:11px; color:var(--text-secondary); margin-left:6px }
+#app .composer-shell .toolbar-status { font-size:12px; color:var(--text-secondary); margin-left:6px }
 #app .detail-panel { width:clamp(295px,22vw,350px); flex:none; height:100%; background:var(--bg-sidebar); border-left:1px solid var(--layout-edge);
   overflow-y:auto; overscroll-behavior:contain; padding:15px; scrollbar-width:thin; font-size:14px }
 .detail-cover { position:relative; height:125px; border-radius:14px; background:var(--layout-card) url('../coast.svg') center/cover }
@@ -112,7 +123,7 @@
 .detail-info p,.detail-body p { color:var(--layout-quiet); font-size:13px; line-height:1.8; margin:4px 9px 13px }
 .detail-tabs,#app .agent-workspace-tabs { display:flex; align-items:center; justify-content:space-between; padding:0 6px; gap:4px;
   border-bottom:1px solid var(--layout-edge); overflow-x:auto; flex:none; scrollbar-width:thin }
-.detail-tabs button,#app .agent-workspace-tabs button { white-space:nowrap; font:inherit; font-size:13px; border-radius:0; padding:10px 2px; color:var(--layout-quiet);
+.detail-tabs button,#app .agent-workspace-tabs button { white-space:nowrap; font:inherit; font-size:14px; border-radius:0; padding:10px 2px; color:var(--layout-quiet);
   background:none; border:0; min-height:40px; cursor:pointer }
 .detail-tabs button[aria-pressed=true],#app .agent-workspace-tabs button[aria-selected=true] { box-shadow:inset 0 -2px var(--layout-tone); color:var(--layout-tone) }
 .detail-body { padding:0 7px 22px }
@@ -135,7 +146,7 @@
 .detail-panel .create-group-footer { position:sticky; bottom:-15px; background:var(--bg-sidebar); border:0; flex-wrap:wrap; margin-top:10px; padding:9px 0 20px }
 .detail-panel .group-record-edit-row,.detail-panel .create-group-actions-row { flex-wrap:wrap }
 .detail-panel .group-record-edit-list { max-height:none }
-#app .agent-workspace-drawer { padding:0 20px; background:var(--bg-sidebar); border-color:var(--layout-edge); gap:0; font-size:13px }
+#app .agent-workspace-drawer { padding:0 20px; background:var(--bg-sidebar); border-color:var(--layout-edge); gap:0; font-size:15px; --fs-xs:13px; --fs-sm:14px; --fs-base:15px }
 #app .agent-workspace-header { justify-content:flex-start; flex:none; height:64px; gap:9px; padding:0; border:0 }
 #app .agent-workspace-header h2 { font-size:17px; white-space:nowrap }
 #app .agent-workspace-header .toolbar-btn { margin-left:auto; border:none }
@@ -150,7 +161,7 @@
 #app .agent-file-button { display:grid; grid-template-columns:36px 1fr; column-gap:11px; align-items:center; border:none; background:none; padding:11px 5px }
 #app .agent-file-button:hover { background:var(--layout-hover) }
 #app .agent-file-button :is(small,strong) { grid-column:2; text-align:left; overflow-wrap:anywhere }
-#app .agent-file-button small { font-size:12px }
+#app .agent-file-button small,#app .agent-workspace-drawer :is(.form-hint,.s-btn-small,.tp-time) { font-size:13px; line-height:1.55 }
 #app .work-icon { grid-column:1; grid-row:1/span 3; height:38px; background:var(--accent-dim); color:var(--layout-tone); display:grid; place-items:center;border-radius:9px }
 #app .agent-file-button.featured { position:relative; display:flex; flex-direction:column; align-items:flex-start; gap:5px; border-radius:13px; padding:0 14px 14px; background:var(--layout-card); margin-bottom:10px }
 #app .featured .work-icon { height:108px; background:var(--layout-card) url('../coast.svg') center/cover; width:calc(100% + 28px); margin:0 -14px 8px; border-radius:13px 13px 0 0; display:flex; justify-content:flex-end; align-items:start; padding:10px; color:#fff }
@@ -221,9 +232,8 @@
 #app .group-form .group-participant-name { min-width:76px; overflow-wrap:anywhere; white-space:normal }
 #app .group-form .create-group-participant-row span { overflow-wrap:anywhere; min-width:0 }
 #app .detail-icon:focus-visible,#app .detail-panel button:focus-visible,#app .chat-identity:focus-visible { outline:2px solid var(--layout-tone) }
-[data-theme="graphite"] :is(.send-btn,.s-btn-primary) { color:#191f35 }
-[data-theme="graphite"] #app .messages-area { color:#e3e4e9 }
-[data-theme="graphite"] #app .chat-identity { color:var(--text-primary) }
+#app .send-btn { color:var(--on-accent) }
+#app .chat-identity { color:var(--text-primary) }
 @media(max-width:768px){
  #app .composer-shell .toolbar-status:empty,#app .composer-shell .toolbar-status.quiet { display:none }
  #app .detail-panel { padding-bottom:max(20px,env(safe-area-inset-bottom)) }
@@ -249,8 +259,29 @@
 .rail-results button { display:block; background:none; border:0; font:inherit; font-size:13px; padding:8px 9px;
   width:100%; color:var(--text-primary); cursor:pointer; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .rail-results button:hover { background:var(--layout-hover) }
-#app .message-row time { font-size:11px }
+#app .message-row time { font-size:12px }
 #app .chat-toolbar { position:relative }
 #app .composer-shell .toolbar-panel-wrap { position:static }
 #app .composer-shell .toolbar-panel { left:0;right:auto;bottom:calc(100% + 46px) }
 #app .detail-body .group-form[aria-busy=true] { pointer-events:none; opacity:.75 }
+
+#app .agent-file-button strong { font-size:15px; font-weight:600 }
+#app .agent-workspace-drawer :is(.layout-search,.agent-file-text,.agent-file-markdown) { font-size:15px; line-height:1.65 }
+#app .detail-panel { --fs-xs:12px; --fs-sm:13px; --fs-md:14px }
+#app .detail-panel .sp-label { font-size:13px; font-weight:500 }
+#app .detail-panel .sp-val,#app .detail-panel .detail-quote { font-size:14px }
+#app .composer-shell textarea { font-family:var(--font-ui);font-size:16px }
+
+.activity-view { padding:16px 0;line-height:1.55;font-variant-numeric:tabular-nums }
+.activity-line { display:flex;align-items:baseline;justify-content:space-between;gap:3px 10px;margin:7px 0;flex-wrap:wrap }
+.activity-view :is(time,dt,p,.activity-line span) { color:var(--text-secondary);font-size:13px }
+.activity-counts { display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:18px 0;padding:15px 0;border-block:1px solid var(--layout-edge) }
+.activity-counts dd { font-size:21px;line-height:1.35;font-weight:600;margin-top:4px }
+.activity-week { display:grid;grid-template-columns:repeat(7,minmax(0,1fr));margin:16px 0;padding-bottom:18px;
+  border-bottom:1px solid var(--layout-edge);list-style:none;font-size:12px;text-align:center }
+.activity-week li div { height:70px;display:flex;align-items:end;justify-content:center;margin:4px 0;border-bottom:1px solid var(--layout-edge) }
+.activity-week i { width:48%;background:color-mix(in srgb,var(--accent) 52%,var(--bg-sidebar));border-radius:4px 4px 0 0 }
+.activity-week li:last-child i { background:var(--accent) }
+.activity-week li time { font-size:12px;letter-spacing:-.2px }
+.activity-view p { margin-top:16px;line-height:1.7 }
+.activity-view p[role=status] { color:var(--red) }

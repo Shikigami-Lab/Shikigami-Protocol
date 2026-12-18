@@ -147,6 +147,10 @@ const PreferencesMixin = (() => {
     },
     beforeUnmount() { this.disconnectPreferences(); },
     methods: {
+      factCategoryName(category) {
+        const builtIn = ['habit','preference','taboo','relationship','milestone','other'];
+        return builtIn.includes(category) ? this.t('optFact' + category[0].toUpperCase() + category.slice(1)) : category;
+      },
       chooseFirstPreference(e) {
         if (e.isComposing || e.keyCode === 229) return;
         if (this.prefPopup === 'profiles') {

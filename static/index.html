@@ -39,7 +39,7 @@
          :aria-modal="sidebarMobile && sidebarOpen ? 'true' : null"
          :inert="!sidebarOpen || detailModal || showCreateGroupModal || !!settingsDialogName || (agentWorkspaceOpen && agentDrawerNarrow && !currentGroupId && !!currentSessionId)"
          @keydown.esc="onSidebarEscape" @keydown.tab="trapSidebarFocus">
-    <div class="brand-line"><span class="layout-brand"><svg width="28" height="28" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M1 8 14 13 30 3 19 26 16 17 8 20Z"/><path d="M8 22l6-3-3 8Z" opacity=".6"/><path d="m9 18 16-11-10 10" fill="var(--bg-sidebar)"/></svg><b>Shikigami</b></span>
+    <div class="brand-line"><span class="layout-brand"><img src="icon.png" width="31" height="31" alt=""><b>Shikigami</b></span>
       <button type="button" ref="sidebarMobileClose" class="sidebar-shortcut sidebar-mobile-close"
               :title="t('headerToggleSidebar')" :aria-label="t('headerToggleSidebar')"
               aria-controls="chat-sidebar" aria-expanded="true" @click="closeSidebar">
@@ -773,24 +773,39 @@
               <button class="sp-save-btn" @click="saveStatusAdjust">{{ t('statusPanelSave') }}</button>
       </div>
       <p v-else-if="showStatusPanel">{{ t('layoutUnavailable') }}</p>
-      <div v-if="showCadencePanel" class="detail-state">
-              <div class="sp-section">
-                <div class="sp-label">{{ t('cadencePanelLastChat') }}</div>
-                <div class="sp-val">{{ lastUserActivityLabel }}</div>
-              </div>
-              <div class="sp-section">
-                <div class="sp-label">{{ t('cadencePanelRecentChat') }}</div>
-                <div class="sp-val">{{ locale === 'en' ? ('Today: ' + (userActivity.count_today || 0) + ', 24h: ' + (userActivity.count_24h || 0) + ', 7d: ' + (userActivity.count_7d || 0)) : ('今日 ' + (userActivity.count_today || 0) + ' 次，24h 共 ' + (userActivity.count_24h || 0) + ' 次，7 天共 ' + (userActivity.count_7d || 0) + ' 次') }}</div>
-              </div>
-              <div class="sp-section">
-                <div class="sp-label">{{ t('cadencePanelTotalChat') }}</div>
-                <div class="sp-val">{{ userActivity.total_count || 0 }}{{ locale === 'en' ? '' : ' 次' }}</div>
-              </div>
-              <div v-if="userActivity.cadence_hint" class="sp-section">
-                <div class="sp-label">{{ t('cadencePanelCadenceHint') }}</div>
-                <div class="sp-val">{{ userActivity.cadence_hint }}</div>
-              </div>
-      </div>
+      <section v-if="showCadencePanel" class="activity-view">
+        <p v-if="userActivity.total_count == null">{{ t('layoutUnavailable') }}</p>
+        <template v-else>
+          <div class="activity-line"><span>{{ t('activityLast') }}</span><strong>{{ lastUserActivityLabel }}</strong></div>
+          <time v-if="userActivity.last_user_ts != null">{{ activityTime(userActivity.last_user_ts) }}</time>
+          <dl class="activity-counts">
+            <div><dt>{{ t('activityDay') }}</dt><dd>{{ userActivity.count_today }}</dd></div>
+            <div><dt>{{ t('activity24') }}</dt><dd>{{ userActivity.count_24h }}</dd></div>
+            <div><dt>{{ t('activity7') }}</dt><dd>{{ userActivity.count_7d }}</dd></div>
+          </dl>
+          <template v-if="activityWeek.days.length">
+            <div class="activity-line"><strong>{{ t('activityDaily') }}</strong><span>{{ t('activityActive').replace('{n}', activityWeek.active) }}</span></div>
+            <ol class="activity-week">
+              <li v-for="day in activityWeek.days" :key="day.date" :title="day.date + ' · ' + day.count">
+                <span>{{ day.count }}</span>
+                <div><i :style="{height:day.height+'%'}"></i></div>
+                <time :datetime="day.date">{{ day.label }}</time>
+              </li>
+            </ol>
+          </template>
+          <div class="activity-line"><strong>{{ t('activityAll') }}</strong><strong>{{ userActivity.total_count.toLocaleString(locale) }}</strong></div>
+          <template v-if="userActivity.direct_count != null">
+            <div class="activity-line"><span>{{ t('activityDirect') }}</span>{{ userActivity.direct_count.toLocaleString(locale) }}</div>
+            <div class="activity-line"><span>{{ t('activityGroups') }}</span>{{ userActivity.group_count.toLocaleString(locale) }}</div>
+          </template>
+          <div v-if="userActivity.first_user_ts != null" class="activity-line"><span>{{ t('activityFirst') }}</span>{{ activityTime(userActivity.first_user_ts) }}</div>
+          <div v-if="userActivity.cadence_hint" class="activity-line"><span>{{ t('cadencePanelCadenceHint') }}</span>
+            {{ userActivity.cadence_hint === '回复较频繁' ? t('activityFast') : userActivity.cadence_hint === '回复较慢' ? t('activitySlow') : userActivity.cadence_hint }}
+          </div>
+          <p v-if="userActivity.partial" role="status">{{ t('activityPartial') }}</p>
+          <p>{{ t('activityScope') }}</p>
+        </template>
+      </section>
       <div v-if="showAsePanel" class="detail-state">
               <template v-if="aseStatus.ase_enabled">
                 <div class="sp-section">
@@ -1148,7 +1163,7 @@
          :aria-modal="settingsDialogName === 'settings'" tabindex="-1" :inert="settingsDialogName !== 'settings'">
 
       <div v-if="!isMemoryBrowser" class="canvas-nav" :class="{ 'is-open': prefMenu }">
-        <div class="canvas-nav-header"><span class="layout-brand"><svg width="28" height="28" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M1 8 14 13 30 3 19 26 16 17 8 20Z"/><path d="M8 22l6-3-3 8Z" opacity=".6"/><path d="m9 18 16-11-10 10" fill="var(--bg-sidebar)"/></svg><b>Shikigami</b></span>
+        <div class="canvas-nav-header"><span class="layout-brand"><img src="icon.png" width="31" height="31" alt=""><b>Shikigami</b></span>
           <button type="button" class="canvas-close-btn" @click="prefMenu=false" :aria-label="t('statusPanelClose')"><app-icon name="x"></app-icon></button>
         </div>
         <button type="button" class="pref-search" @click="openPrefPopup('search')">
@@ -1178,14 +1193,17 @@
             </button>
           </div>
           <span style="flex:1"></span>
+          <button v-if="isMemoryBrowser" type="button" class="detail-icon" :title="t('btnRefreshMemory')"
+                  :aria-label="t('btnRefreshMemory')" :disabled="memoryPanelLoading || !memoryProfileId"
+                  @click="loadMemoryData(memoryProfileId)"><app-icon name="refresh-cw" :size="17"></app-icon></button>
           <button v-if="!isMemoryBrowser" type="button" class="detail-icon pref-menu-btn" @click="openPrefPopup('search')" :aria-label="t('layoutFindSettings')"><app-icon name="search"></app-icon></button>
           <button v-if="!isMemoryBrowser" type="button" class="detail-icon pref-info-btn" @click="prefInfo=!prefInfo; prefMenu=false" :aria-expanded="prefInfo" :aria-label="t('layoutContents')"><app-icon name="panel-right"></app-icon></button>
           <button type="button" class="detail-icon" data-settings-initial-focus @click="closeSettings()" :title="t('settingsCloseDialog')" :aria-label="t('settingsCloseDialog')"><app-icon name="x"></app-icon></button>
         </div>
         <!-- Tab body -->
         <div class="settings-body" ref="settingsBodyScroll" @click="prefMenu=prefInfo=false">
-          <div class="pref-heading">
-            <h2>{{ isMemoryBrowser ? currentTabLabel : prefPage.text }}</h2>
+          <div v-if="!isMemoryBrowser" class="pref-heading">
+            <h2>{{ prefPage.text }}</h2>
             <button v-if="prefSegments.length" class="detail-link" type="button" @click="openPrefPopup('segments')"><app-icon name="eye" :size="16"></app-icon>{{ t('layoutPreview') }}</button>
             <button v-if="prefToolRows.length" type="button" class="detail-link" :aria-pressed="prefOnlyOverrides" @click="prefOnlyOverrides=!prefOnlyOverrides">
               <app-icon :name="prefOnlyOverrides ? 'check' : 'sliders-horizontal'" :size="15"></app-icon>{{ t('layoutLocal') }}
@@ -4853,19 +4871,6 @@
         <button type="button" class="s-btn s-btn-secondary" @click="cancelAction">{{ t('settingsConfirmCancel') }}</button>
       </div>
       <div v-if="isMemoryBrowser" class="memory-panel-content">
-        <!-- 记忆内容：人格选择、状态、操作、事实库/向量/摘要/历史 -->
-        <div class="param-row" style="margin-bottom:10px;">
-          <span class="param-label">{{ t('lblMemoryProfile') }}</span>
-          <select id="memory-content-profile" class="form-select" v-model="memoryProfileId" :aria-label="t('lblMemoryProfile')"
-                  @change="onMemoryContentProfileChange(memoryProfileId)"
-                  style="font-size:13px;padding:6px 8px;">
-            <option v-for="p in profiles" :key="p.profile_id" :value="p.profile_id">
-              {{ p.display_name || p.profile_id }}
-            </option>
-          </select>
-          <button class="s-btn s-btn-secondary" style="font-size:12px;padding:6px 10px;"
-                  @click="loadMemoryData(memoryProfileId)">{{ t('btnRefreshMemory') }}</button>
-        </div>
         <p v-if="memoryPanelLoading" class="form-hint" role="status">{{ t('loading') }}</p>
         <div v-if="memoryStatus" class="mem-status-row">
           <span class="mem-stat-badge" data-memory-count="facts">{{ t('memStatFacts') }} {{ memoryStatus.counts?.facts ?? memoryStatus.facts_count }}</span>
@@ -4877,7 +4882,7 @@
           <span class="mem-stat-badge">{{ t('memStatSummaries') }} {{ memoryStatus.summary_count }}</span>
           <span class="mem-stat-badge" :class="memoryStatus.vector_ok ? 'mem-stat-ok' : 'mem-stat-off'">
             {{ t('memStatVectors') }} {{ memoryStatus.vector_count }}
-            <span style="font-size:10px;margin-left:3px;"><app-icon :name="memoryStatus.vector_ok ? 'circle-check' : 'circle'" :size="14"></app-icon> {{ memoryStatus.vector_ok ? t('memVectorReady') : t('memVectorOff') }}</span>
+            <span class="mem-vector-state"><app-icon :name="memoryStatus.vector_ok ? 'circle-check' : 'circle'" :size="14"></app-icon> {{ memoryStatus.vector_ok ? t('memVectorReady') : t('memVectorOff') }}</span>
           </span>
           <span v-if="memoryStatus.vector_ok" class="mem-stat-provider">{{ memoryStatus.vector_provider }}</span>
         </div>
@@ -4891,7 +4896,7 @@
         <!-- 子 Tab 内容复用：事实库/向量/摘要/历史 与设置里原记忆 Tab 一致，见下方 memory-panel-sub 占位，由下一段注入 -->
         <div class="memory-panel-sub" :inert="memoryPanelLoading || !memoryProfileId">
           <template v-if="memoryActiveSubTab === 'facts'">
-            <details v-if="memoryStatus?.extraction" class="mem-cfg-hint" style="margin-bottom:8px">
+            <details v-if="memoryStatus?.extraction" class="mem-cfg-hint fact-extraction">
               <summary style="cursor:pointer">
                 {{ t('memExtraction') }} · {{ t('memBacklog') }} {{ memoryStatus.extraction.backlog ?? '—' }}
                 <span v-if="memoryStatus.extraction.thoughts != null"> · {{ t('memThoughtBacklog') }} {{ memoryStatus.extraction.thoughts }}</span>
@@ -4913,26 +4918,12 @@
                         @click="retryMemoryExtraction(issue.key)">{{ t('memRetryExtraction') }}</button>
               </div>
             </details>
-            <div class="mem-add-form">
-              <input class="form-input" style="flex:1;min-width:0;font-size:13px;" v-model="memoryFactForm.content" :placeholder="t('phAddFact')" @keydown.enter="addMemoryFact()" />
-              <select class="form-select" style="font-size:12px;min-width:72px;" v-model="memoryFactForm.category">
-                <option value="habit">{{ t('optFactHabit') }}</option>
-                <option value="preference">{{ t('optFactPreference') }}</option>
-                <option value="taboo">{{ t('optFactTaboo') }}</option>
-                <option value="relationship">{{ t('optFactRelationship') }}</option>
-                <option value="milestone">{{ t('optFactMilestone') }}</option>
-                <option value="other">{{ t('optFactOther') }}</option>
-                <option v-for="cat in extraMemoryCategories" :key="cat" :value="cat">{{ cat }}</option>
-              </select>
-              <label style="font-size:12px;white-space:nowrap;">{{ t('lblImportance') }}</label>
-              <input type="number" class="seg-num-input" min="0.1" max="3" step="0.1" v-model.number="memoryFactForm.weight" style="width:52px;" />
-              <button class="s-btn s-btn-primary" style="font-size:12px;padding:4px 10px;" @click="addMemoryFact()">{{ t('btnAddFact') }}</button>
-            </div>
-            <div class="mem-sort-bar">
+            <div class="fact-tools">
+              <input class="form-input" type="search" v-model="factSearch" :aria-label="t('phFactSearch')" :placeholder="t('phFactSearch')" />
               <select class="form-select mem-fact-status-filter" v-model="factFilterCategory"
                       :aria-label="t('memAllCategories')" @change="factsDisplayLimit = 30">
                 <option value="">{{ t('memAllCategories') }}</option>
-                <option v-for="cat in memoryCategories" :key="cat" :value="cat">{{ cat }}</option>
+                <option v-for="cat in memoryCategories" :key="cat" :value="cat">{{ factCategoryName(cat) }}</option>
               </select>
               <select id="memory-fact-filter" class="form-select mem-fact-status-filter" v-model="factFilterStatus"
                       :aria-label="t('lblFactStatusFilter')" @change="factsDisplayLimit = 30">
@@ -4941,17 +4932,31 @@
                 <option value="archived">{{ t('memFactFilterArchived') }}</option>
                 <option value="review">{{ t('memFactFilterReview') }}</option>
               </select>
-              <span class="mem-sort-label">{{ t('lblFactSortBy') }}</span>
-              <button :class="['mem-sort-btn', factSortBy==='time'?'active':'']" @click="factSortBy='time'">{{ t('btnSortByTime') }}</button>
-              <button :class="['mem-sort-btn', factSortBy==='category'?'active':'']" @click="factSortBy='category'">{{ t('btnSortByCategory') }}</button>
-              <button :class="['mem-sort-btn', factSortBy==='weight'?'active':'']" @click="factSortBy='weight'">{{ t('btnSortByWeight') }}</button>
-              <span class="mem-sort-label">{{ t('lblEmotionalFilter') }}</span>
-              <button :class="['mem-sort-btn', factFilterEmotional==='all'?'active':'']" @click="factFilterEmotional='all'">{{ t('btnFilterAll') }}</button>
-              <button :class="['mem-sort-btn', factFilterEmotional==='with_note'?'active':'']" @click="factFilterEmotional='with_note'">{{ t('btnFilterWithNote') }}</button>
-              <input class="form-input" style="flex:1;min-width:80px;max-width:160px;font-size:12px;" v-model="factSearch" :placeholder="t('phFactSearch')" />
-              <span class="mem-sort-count">{{ sortedMemoryFacts.length }}/{{ memoryFacts.length }}</span>
+              <select class="form-select" v-model="factSortBy" :aria-label="t('lblFactSortBy')">
+                <option v-for="key in ['time','category','weight']" :key="key" :value="key">{{ t('lblFactSortBy') }} · {{ t({time:'btnSortByTime',category:'btnSortByCategory',weight:'btnSortByWeight'}[key]) }}</option>
+              </select>
+              <label class="fact-emotion"><input type="checkbox" v-model="factFilterEmotional" true-value="with_note" false-value="all"> {{ t('btnFilterWithNote') }}</label>
+              <span class="mem-sort-count">{{ sortedMemoryFacts.length }} / {{ memoryFacts.length }}</span>
             </div>
-            <div ref="memoryFactsList" class="mem-list">
+            <details class="fact-create" :key="memoryProfileId">
+              <summary><app-icon name="plus" :size="16"></app-icon>{{ t('memoryAddEntry') }}</summary>
+              <div class="mem-add-form">
+                <input class="form-input" :aria-label="t('phAddFact')" v-model="memoryFactForm.content" :placeholder="t('phAddFact')" @keydown.enter="addMemoryFact()" />
+                <select class="form-select" :aria-label="t('btnSortByCategory')" v-model="memoryFactForm.category">
+                  <option value="habit">{{ t('optFactHabit') }}</option>
+                  <option value="preference">{{ t('optFactPreference') }}</option>
+                  <option value="taboo">{{ t('optFactTaboo') }}</option>
+                  <option value="relationship">{{ t('optFactRelationship') }}</option>
+                  <option value="milestone">{{ t('optFactMilestone') }}</option>
+                  <option value="other">{{ t('optFactOther') }}</option>
+                  <option v-for="cat in extraMemoryCategories" :key="cat" :value="cat">{{ cat }}</option>
+                </select>
+                <label for="fact-importance">{{ t('lblImportance') }}</label>
+                <input id="fact-importance" type="number" class="seg-num-input" min="0.1" max="3" step="0.1" v-model.number="memoryFactForm.weight" />
+                <button class="s-btn s-btn-primary" @click="addMemoryFact()">{{ t('btnAddFact') }}</button>
+              </div>
+            </details>
+            <div ref="memoryFactsList" class="mem-list fact-results">
               <div v-if="sortedMemoryFacts.length === 0" class="mem-empty">
                 {{ t(factFilterStatus === 'experiences' ? 'memEmptyExperiences' : (memoryFacts.length ? 'memEmptyFactFilter' : 'memEmptyFacts')) }}
               </div>
@@ -4983,31 +4988,35 @@
                   </div>
                 </template>
                 <template v-else>
-                  <span class="mem-cat-badge">{{ fact.category || 'other' }}</span>
-                  <span v-if="fact.character_only" class="mem-cat-badge">{{ t('memCharacterSourceOnly') }}</span>
-                  <span v-if="fact.subject" class="mem-cat-badge">{{ t('memSubject_' + fact.subject) }}</span>
-                  <span v-if="fact.event_status" class="mem-cat-badge">{{ t('memEvent_' + fact.event_status) }}</span>
-                  <span v-if="fact.date_basis" class="mem-cat-badge">{{ t('memBasis_' + fact.date_basis) }}</span>
-                  <span v-if="fact.kind" class="mem-cat-badge mem-fact-kind" :title="t('memFactKind')">{{ memoryFactKindLabel(fact.kind) }}</span>
                   <span :class="['mem-fact-content', fact.pinned ? 'pinned' : '']">{{ fact.content }}</span>
-                  <span v-if="fact.event_date" class="mem-cat-badge">{{ t('memFactEventDate') }} {{ fact.event_date }}</span>
-                  <span v-if="fact.archived" class="mem-cat-badge">{{ t('memFactArchived') }}</span>
-                  <span v-if="memoryFactExpired(fact)" class="mem-cat-badge">{{ t('memFactExpired') }}</span>
-                  <span v-if="fact.review_note" class="mem-cat-badge">{{ t('memFactFilterReview') }}</span>
-                  <span v-if="fact.emotional_note" class="mem-emotional-badge">{{ fact.emotional_note }}</span>
-                  <span :class="['mem-source-badge', fact.source === 'manual' ? 'manual' : 'auto']">{{ fact.source }}</span>
-                  <span class="mem-weight-badge" :title="t('lblImportance')">{{ t('lblWeightBadge') }} {{ fact.weight != null ? Math.round(Number(fact.weight) * 100) / 100 : 1 }}</span>
-                  <span style="font-size:11px;color:var(--text-secondary);" :title="new Date(fact.updated_at * 1000).toLocaleString()">{{ new Date(fact.updated_at * 1000).toLocaleDateString() }}</span>
-                  <button :class="['icon-btn', 'mem-fact-pin', fact.pinned ? 'pinned-active' : '']" :title="fact.pinned ? t('titlePinned') : t('titleNotPinned')"
-                          :disabled="!memoryFactActionAvailable(fact)" @click="toggleMemoryFactPin(fact)"><app-icon name="pin" :size="14"></app-icon></button>
-                  <button class="icon-btn mem-fact-edit" :title="t('titleEditFact')" :disabled="!memoryFactActionAvailable(fact)"
-                          @click="startEditMemoryFact(fact)"><app-icon name="pencil" :size="14"></app-icon></button>
-                  <button class="icon-btn danger" :title="t('titleDeleteFact')" @click="deleteMemoryFact(fact.id)"><app-icon name="x" :size="14"></app-icon></button>
-                  <button v-if="fact.archived && fact.archive_revision" type="button" class="s-btn s-btn-secondary mem-restore-btn"
-                          :disabled="!!memoryRestoringFactId || !!memoryCurationPending"
-                          @click="restoreMemoryFact(fact)">
-                    {{ t(memoryRestoringFactId === fact.id ? 'btnMemoryFactRestoring' : 'btnMemoryFactRestore') }}
-                  </button>
+                  <div class="fact-meta">
+                    <span class="mem-cat-badge">{{ factCategoryName(fact.category || 'other') }}</span>
+                    <span v-if="fact.character_only" class="mem-cat-badge">{{ t('memCharacterSourceOnly') }}</span>
+                    <span v-if="fact.subject" class="mem-cat-badge">{{ t('memSubject_' + fact.subject) }}</span>
+                    <span v-if="fact.event_status" class="mem-cat-badge">{{ t('memEvent_' + fact.event_status) }}</span>
+                    <span v-if="fact.date_basis" class="mem-cat-badge">{{ t('memBasis_' + fact.date_basis) }}</span>
+                    <span v-if="fact.kind" class="mem-cat-badge mem-fact-kind" :title="t('memFactKind')">{{ memoryFactKindLabel(fact.kind) }}</span>
+                    <span v-if="fact.event_date" class="mem-cat-badge">{{ t('memFactEventDate') }} {{ fact.event_date }}</span>
+                    <span v-if="fact.archived" class="mem-cat-badge">{{ t('memFactArchived') }}</span>
+                    <span v-if="memoryFactExpired(fact)" class="mem-cat-badge">{{ t('memFactExpired') }}</span>
+                    <span v-if="fact.review_note" class="mem-cat-badge">{{ t('memFactFilterReview') }}</span>
+                    <span v-if="fact.emotional_note" class="mem-emotional-badge">{{ fact.emotional_note }}</span>
+                    <span :class="['mem-source-badge', fact.source === 'manual' ? 'manual' : 'auto']">{{ fact.source === 'auto' ? t('memChangelogAuto') : fact.source === 'manual' ? t('memChangelogManual') : fact.source }}</span>
+                    <span class="mem-weight-badge" :title="t('lblImportance')">{{ t('lblWeightBadge') }} {{ fact.weight != null ? Math.round(Number(fact.weight) * 100) / 100 : 1 }}</span>
+                    <span class="fact-updated" :title="new Date(fact.updated_at * 1000).toLocaleString()">{{ new Date(fact.updated_at * 1000).toLocaleDateString(locale) }}</span>
+                  </div>
+                  <div class="fact-actions">
+                    <button :class="['icon-btn', 'mem-fact-pin', fact.pinned ? 'pinned-active' : '']" :title="fact.pinned ? t('titlePinned') : t('titleNotPinned')"
+                            :disabled="!memoryFactActionAvailable(fact)" @click="toggleMemoryFactPin(fact)"><app-icon name="pin" :size="14"></app-icon></button>
+                    <button class="icon-btn mem-fact-edit" :title="t('titleEditFact')" :disabled="!memoryFactActionAvailable(fact)"
+                            @click="startEditMemoryFact(fact)"><app-icon name="pencil" :size="14"></app-icon></button>
+                    <button class="icon-btn danger" :title="t('titleDeleteFact')" @click="deleteMemoryFact(fact.id)"><app-icon name="x" :size="14"></app-icon></button>
+                    <button v-if="fact.archived && fact.archive_revision" type="button" class="s-btn s-btn-secondary mem-restore-btn"
+                            :disabled="!!memoryRestoringFactId || !!memoryCurationPending"
+                            @click="restoreMemoryFact(fact)">
+                      {{ t(memoryRestoringFactId === fact.id ? 'btnMemoryFactRestoring' : 'btnMemoryFactRestore') }}
+                    </button>
+                  </div>
                   <div v-if="fact.archived || fact.review_note || fact.occurred_from || fact.occurred_to || fact.retention_reason" class="mem-fact-curation-details">
                     <div v-if="fact.occurred_from" class="mem-fact-occurred-from">{{ t('memFactOccurredFrom') }} · {{ fact.occurred_from }}</div>
                     <div v-if="fact.occurred_to" class="mem-fact-occurred-to">{{ t('memFactOccurredTo') }} · {{ fact.occurred_to }}</div>

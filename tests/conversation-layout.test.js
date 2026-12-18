@@ -145,3 +145,28 @@ test('segment reordering leaves fixed rows untouched and rejects stale drags', (
   state.finishSegmentMove(state.prefSegments.at(-1));
   assert.equal(state.customSegmentList[0].priority,5);
 });
+
+test('daily activity keeps empty dates and scales against the busiest day', () => {
+  const {state}=fixture();
+  state.userActivity={};
+  assert.equal(state.activityWeek.days.length,0);
+  state.userActivity.daily=[0,0].map((count,i)=>({date:'2024-03-0'+(i+1),count}));
+  assert.equal(state.activityWeek.days[0].height,0);
+  assert.equal(state.activityWeek.active,0);
+  state.userActivity.daily.push({date:'2024-03-03',count:4},{date:'2024-03-04',count:8});
+  assert.equal(state.activityWeek.active,2);
+  assert.equal(state.activityWeek.days[2].height,50);
+  assert.equal(state.activityWeek.days[3].height,100);
+  assert.equal(state.activityWeek.days[3].label,'03/04');
+});
+
+test('memory library shares one profile picker, keeps custom categories and starts with creation closed', () => {
+  const {state}=fixture();
+  assert.equal(state.factCategoryName('preference'),state.t('optFactPreference'));
+  assert.equal(state.factCategoryName('custom_topic'),'custom_topic');
+  const html=fs.readFileSync(path.join(__dirname,'../static/index.html'),'utf8');
+  const library=html.split('class="memory-panel-content"')[1].split('class="memory-panel-settings"')[0];
+  assert.doesNotMatch(library,/v-model="memoryProfileId"/);
+  assert.match(library,/<details class="fact-create" :key="memoryProfileId">[\s\S]+?class="mem-add-form"/);
+  assert.match(library,/v-model="factFilterEmotional" true-value="with_note" false-value="all"/);
+});

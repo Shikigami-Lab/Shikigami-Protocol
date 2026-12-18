@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from src.memory.conversation_store import ConversationStore
@@ -358,3 +358,46 @@ def get_merged_user_activity(
         "count_24h": count_24h,
         "count_7d": count_7d,
     }
+
+
+def panel_user_activity(
+    profile_id: str, single_store: ConversationStore, group_manager: Any, user_name: str,
+) -> Dict[str, Any]:
+    """Use open stores for the interaction panel, independent of prompt assembly."""
+    now = time.time()
+    midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = midnight - timedelta(days=6)
+    days = {(start + timedelta(days=i)).date().isoformat(): 0 for i in range(7)}
+    result = dict(first_user_ts=None, last_user_ts=None, count_24h=0, count_7d=0,
+                  direct_count=0, group_count=0, partial=False)
+
+    def collect(store, key):
+        for day, first, last, count, day_count, week_count in store.user_activity_rows(
+            user_name, start.timestamp(), now
+        ):
+            if day in days:
+                days[day] += count
+            result[key] += count
+            result["count_24h"] += day_count
+            result["count_7d"] += week_count
+            if result["first_user_ts"] is None or first < result["first_user_ts"]:
+                result["first_user_ts"] = first
+            if result["last_user_ts"] is None or last > result["last_user_ts"]:
+                result["last_user_ts"] = last
+
+    collect(single_store, "direct_count")
+    if group_manager:
+        for gid in group_manager.get_group_ids_for_profile(profile_id):
+            try:
+                store = group_manager.get_conversation_store(gid)
+                if store is None:
+                    result["partial"] = True
+                    continue
+                collect(store, "group_count")
+            except Exception:
+                logger.warning("Group activity unavailable", exc_info=True)
+                result["partial"] = True
+    result["total_count"] = result["direct_count"] + result["group_count"]
+    result["count_today"] = days[midnight.date().isoformat()]
+    result["daily"] = [{"date": day, "count": count} for day, count in days.items()]
+    return result

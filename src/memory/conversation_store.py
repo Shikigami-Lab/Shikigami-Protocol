@@ -621,6 +621,20 @@ class ConversationStore:
         ).fetchone()
         return row[0] if row else None
 
+    def user_activity_rows(self, human_sender: str, start: float, now: float):
+        """Panel aggregates only. Keep older messages in one bucket, never load their text."""
+        return self._conn.execute(
+            """SELECT CASE WHEN timestamp >= ? THEN date(timestamp, 'unixepoch', 'localtime')
+                           ELSE '' END AS local_day,
+                      MIN(timestamp), MAX(timestamp), COUNT(*),
+                      SUM(timestamp >= ?), SUM(timestamp >= ?)
+               FROM messages
+               WHERE (sender = ? OR (role = 'user' AND (sender = '' OR sender IS NULL)))
+                 AND timestamp <= ?
+               GROUP BY local_day""",
+            (start, now - 86400, now - 7 * 86400, human_sender.strip(), now),
+        ).fetchall()
+
     def count_user_messages_since(self, since_ts: float, human_sender: Optional[str] = None) -> int:
         """Count human messages with timestamp >= since_ts. When human_sender set, includes
         sender=human_sender OR (role='user' AND empty sender) for legacy rows."""

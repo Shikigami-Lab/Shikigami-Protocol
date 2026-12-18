@@ -82,8 +82,11 @@ async def get_user_activity(session_id: str, request: Request):
     config = getattr(request.app.state, "config", None)
     user_name = (getattr(config, "user_name", None) or "用户") or "用户"
 
-    from src.memory.merged_history import get_merged_user_activity
-    activity = get_merged_user_activity(profile_id, request.app, user_name)
+    from src.memory.merged_history import panel_user_activity
+    activity = panel_user_activity(
+        profile_id, session.conversation_store, getattr(request.app.state, "group_manager", None),
+        user_name.strip() or "用户",
+    )
 
     cadence_hint = ""
     tracker = getattr(request.app.state, "cadence_tracker", None)
@@ -95,14 +98,7 @@ async def get_user_activity(session_id: str, request: Request):
             elif getattr(signals, "is_slow", False):
                 cadence_hint = "回复较慢"
 
-    return {
-        "last_user_ts": activity.get("last_user_ts"),
-        "total_count": activity.get("total_count", 0),
-        "count_today": activity.get("count_today", 0),
-        "count_24h": activity.get("count_24h", 0),
-        "count_7d": activity.get("count_7d", 0),
-        "cadence_hint": cadence_hint,
-    }
+    return {**activity, "cadence_hint": cadence_hint}
 
 
 @router.post("/sessions/{session_id}/status")

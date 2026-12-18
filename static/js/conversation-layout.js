@@ -10,6 +10,15 @@ const ConversationLayoutMixin = {
     };
   },
   computed: {
+    activityWeek() {
+      const daily = this.userActivity.daily || [];
+      const peak = Math.max(1,...daily.map(day => day.count));
+      return {
+        active: daily.filter(day => day.count > 0).length,
+        days: daily.map(day => ({ ...day, height: day.count / peak * 100,
+          label: day.date.slice(5).replace('-', '/') })),
+      };
+    },
     detailVisible() {
       return this.detailOpen && !this.agentWorkspaceOpen && !!(this.currentSessionId || this.currentGroupId);
     },
@@ -130,6 +139,9 @@ const ConversationLayoutMixin = {
     },
   },
   methods: {
+    activityTime(seconds) {
+      return new Date(seconds * 1000).toLocaleString(this.locale, { dateStyle:'medium',timeStyle:'short' });
+    },
     layoutEmotion(id) {
       if (this.locale === 'en') return String(id || '').replaceAll('_',' ');
       const labels = { calm:'平静', joyful:'开心', gentle:'温柔', excited:'兴奋', confident:'自信',
