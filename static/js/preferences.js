@@ -346,7 +346,9 @@ const PreferencesMixin = (() => {
       updateOutline() {
         const body = this.$refs.settingsBodyScroll;
         if (!this.settingsOpen || !body) return;
-        this._prefAnchors = [...body.querySelectorAll(blockSelector)].filter(el =>
+        const selector = this.activeTab === 'onboarding'
+          ? '.guide-intro h3, .guide-topic > summary' : blockSelector;
+        this._prefAnchors = [...body.querySelectorAll(selector)].filter(el =>
           el.getClientRects().length && el.textContent.trim());
         const titles = this._prefAnchors.map(el => {
           const label = el.cloneNode(true);

@@ -106,6 +106,8 @@ class GptSoVitsProvider(TTSProvider):
                 r = await client.post(f"{self.base_url}/tts", json=payload)
                 r.raise_for_status()
                 return r.content
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            raise
         except Exception as e:
             logger.warning(f"[GptSoVits] synthesize failed: {e}")
             return b""

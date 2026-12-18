@@ -5,6 +5,8 @@ import os
 from contextlib import suppress
 from typing import Optional
 
+import httpx
+from src.tts.local_service import ensure_local, VoiceStartupError, endpoint, LOCAL
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from src.tts.registry import get_tts_provider
@@ -130,8 +132,10 @@ async def _synthesize(ws, cfg, text, turn):
 
 
 async def _render(ws, turn, profile, queue):
+    cfg = {}
     try:
         cfg = _build_tts_config(ws, profile)
+        first = True
         voice = cfg.get("ref_audio_path") or cfg.get("voice") or cfg["type"]
         while True:
             raw = await queue.get()
@@ -140,6 +144,12 @@ async def _render(ws, turn, profile, queue):
             text = preprocess_for_tts(raw)
             if not text:
                 continue
+            if first and cfg["type"] == "gpt_sovits":
+                async def starting():
+                    if turn:
+                        await ws.send_json({"turn": turn, "type": "starting"})
+                await ensure_local(ws, cfg, starting=starting)
+                first = False
             log_tts_request(text=text, voice=voice)
             try:
                 size = await _synthesize(ws, cfg, text, turn)
@@ -154,25 +164,29 @@ async def _render(ws, turn, profile, queue):
     except Exception as exc:
         logger.warning("[ws/tts] synthesis error: %s", exc)
         if turn:
-            await ws.send_json({"turn": turn, "type": "error"})
+            error = {"turn": turn, "type": "error"}
+            if isinstance(exc, VoiceStartupError):
+                error["code"] = exc.code
+            elif cfg.get("type") == "gpt_sovits" and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                error["code"] = "voice_unreachable"
+            await ws.send_json(error)
 
 
 async def _warm_local(ws):
     # Never send a warm-up sample to an external service.
     cfg = _build_tts_config(ws)
-    if cfg["type"] != "gpt_sovits" or cfg.get("host", "127.0.0.1") not in ("127.0.0.1", "localhost", "::1"):
+    if cfg["type"] != "gpt_sovits" or cfg.get("host", "127.0.0.1") not in (*LOCAL, "::1"):
         return
-    provider = get_tts_provider(cfg)
-    for _ in range(45):
+    managed = await ensure_local(ws, cfg)
+    if not managed:
+        host, port = endpoint(cfg)
         try:
-            _, writer = await asyncio.open_connection(cfg.get("host", "127.0.0.1"), int(cfg.get("port", 9880)))
+            _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=2)
             writer.close()
             await writer.wait_closed()
-            break
-        except OSError:
-            await asyncio.sleep(1)
-    else:
-        raise RuntimeError("Local speech server unavailable")
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise VoiceStartupError("voice_unreachable") from exc
+    provider = get_tts_provider(cfg)
     if not await provider.synthesize("你好。"):
         raise RuntimeError("Warm-up failed")
 
@@ -196,10 +210,20 @@ async def tts_websocket(websocket: WebSocket):
             await _warm_local(websocket)
         except Exception as exc:
             logger.warning("[ws/tts] preheat: %s", exc)
+            if isinstance(exc, VoiceStartupError):
+                return exc.code
 
     async def run(current, profile, parts):
+        nonlocal warmup
         if warmup:
-            await asyncio.shield(warmup)
+            pending = warmup
+            stale = pending.done()
+            code = await asyncio.shield(pending)
+            if pending is warmup:
+                warmup = None
+            if code and not stale:
+                await websocket.send_json({"turn": current, "type": "error", "code": code})
+                return
         await _render(websocket, current, profile, parts)
 
     try:

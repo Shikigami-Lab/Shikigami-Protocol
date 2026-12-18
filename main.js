@@ -1095,7 +1095,23 @@ ipcMain.handle('setup-wizard:get-status', async () => {
   }
 });
 
-ipcMain.handle('setup-wizard:proceed', async () => {
+ipcMain.handle('setup-wizard:proceed', async (event, skipNext) => {
+  if (!setupWizardWindow || event.sender !== setupWizardWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame) return { ok: false };
+  if (skipNext === true) {
+    const file = path.join(getAppRoot(), 'config', 'ui_prefs.json');
+    const temp = file + '.wizard-' + process.pid;
+    try {
+      const prefs = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+      if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return { ok: false };
+      prefs.show_startup_launcher = false;
+      fs.writeFileSync(temp, JSON.stringify(prefs, null, 2), { flag:'wx', mode:0o600 });
+      try { fs.renameSync(temp, file); }
+      finally { fs.rmSync(temp, { force:true }); }
+    } catch (_) {
+      return { ok: false };
+    }
+  }
   wizardUserLaunched = true;
   if (typeof wizardFlowResolve === 'function') {
     const fn = wizardFlowResolve;

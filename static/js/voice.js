@@ -10,10 +10,23 @@ const VoiceMixin = {
         warm: localStorage.getItem('voice.warm') !== 'false',
       },
       compareEngine: 'gpt_sovits', voicePlan: 'custom', voiceProbe: false, voiceTranscript: '', voiceReport: '',
-      voicePreview: '', voiceBusy: false,
+      voicePreview: '', voiceBusy: false, voiceLaunching: false,
     };
   },
   computed: {
+    speechServiceStatus() {
+      const tts = this.setupGuide?.tts;
+      if (this.voiceLaunching) return 'voiceStarting';
+      if (tts?.gpt_sovits_local === false) return 'voiceExternalStatus';
+      if (tts?.gpt_sovits_port_open) return 'ttsStatusRunning';
+      return tts?.gpt_sovits_bundle ? 'voiceOnDemand' : 'voiceOffline';
+    },
+    speechServiceHint() {
+      const tts = this.setupGuide?.tts;
+      if (tts?.gpt_sovits_local === false) return 'voiceExternal';
+      if (tts?.gpt_sovits_port_open) return 'onboardingTtsGptSoVitsOpen';
+      return tts?.gpt_sovits_bundle ? 'voiceAutoHint' : 'onboardingTtsGptSoVitsClosed';
+    },
     voiceLiveAvailable() {
       return this.sttConfig.silero && window.isSecureContext && !!window.AudioWorkletNode;
     },
@@ -221,12 +234,14 @@ const VoiceMixin = {
       if (typeof event.data === 'string') {
         const meta = JSON.parse(event.data);
         if (meta.turn !== state.id) return;
-        if (meta.type === 'audio') {
+        if (meta.type === 'starting') {
+          this.showToastKey?.('voiceStarting', 'info');
+        } else if (meta.type === 'audio') {
           state.rate = meta.rate;
           this._audioTurnId = meta.turn;
         } else if (meta.type === 'done') {
           state.ready.then(() => { state.done = true; this.finishVoice(state); });
-        } else if (meta.type === 'error') this.voiceFailed(state);
+        } else if (meta.type === 'error') this.voiceFailed(state, meta.code);
       } else if (this._audioTurnId === state.id && event.data.byteLength) {
         this.queueVoice(state, {data:event.data, rate:state.rate});
       }
@@ -265,9 +280,14 @@ const VoiceMixin = {
         }
       }).catch(() => this.voiceFailed(state));
     },
-    voiceFailed(state) {
+    voiceErrorKey(code) {
+      return ({voice_unreachable:'voiceUnreachable', voice_start_failed:'voiceStartFailed',
+        voice_port_changed:'voicePortChanged', voice_start_timeout:'voiceStartTimeout',
+        voice_local_only:'voiceLocalOnly'})[code] || 'ttsTestFail';
+    },
+    voiceFailed(state, code) {
       if (state !== this._speechTurn) return;
-      this.voicePreview = this.t('ttsTestFail');
+      this.voicePreview = this.t(this.voiceErrorKey(code));
       this.stopTTSPlayback();
       this.showToast?.(this.voicePreview, 'error');
       this.resumeLegacyVoice();

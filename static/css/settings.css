@@ -4325,3 +4325,42 @@ details[open] > .settings-disclosure .settings-disclosure-icon { transform: rota
 }
 .settings-save-status:not(:empty) { margin-inline-start: 0.65em; }
 .settings-save-status.is-error { font-weight: 600; }
+
+/* Shared by the first steps page and the pre-launch installer. */
+.guide-intro, .guide-topic {
+  background: var(--bg-panel); border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+}
+.guide-intro { padding: 0 18px; }
+.guide-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+.guide-row p { flex: 1 1 220px; margin: 0; }
+.guide-row h3, .guide-heading { font-size: var(--fs-lg, 16px); font-weight: 600; color: var(--text-primary); }
+.guide-row h3 { margin: 15px 0; }
+.guide-heading { margin: 24px 0 8px; }
+.guide-step {
+  display: grid; align-items: center; gap: 12px; padding: 15px 0;
+  grid-template-columns: 20px minmax(0,1fr) auto; border-top: 1px solid var(--border);
+}
+.guide-step > .app-icon, .guide-topic > summary > .app-icon:first-child { color: var(--accent); }
+.guide-step p, .guide-launch p { color: var(--text-secondary); margin: 4px 0 0; line-height: 1.55; }
+.guide-launch { margin: 14px 0 16px; }
+.guide-launch .param-row { display: flex; justify-content: space-between; align-items: center; margin: 0; cursor: pointer; }
+.guide-topic { margin: 10px 0; padding: 0 16px; min-width: 0; overflow-wrap: anywhere; }
+.guide-topic > summary {
+  display: flex; align-items: center; gap: 10px; font-weight: 600; padding: 14px 0;
+  cursor: pointer; color: var(--text-primary); font-size: var(--fs-base, 14px); list-style: none;
+}
+.guide-topic > summary::-webkit-details-marker { display: none; }
+.guide-topic > summary span { flex: 1; }
+.guide-topic[open] > summary .app-icon:last-child { transform: rotate(180deg); }
+.guide-topic[open] { padding-bottom: 12px; }
+.guide-topic .setup-guide-section { margin: 14px 0; }
+.guide-skip { display: inline-flex; gap: 8px; align-items: center; margin: 12px 0 0; cursor: pointer; }
+.param-row > .param-label.launch-label { width: auto; min-width: 0; flex: 1; }
+.guide-skip input { accent-color: var(--accent); }
+@media(max-width: 650px) {
+  .guide-intro, .guide-topic { padding-inline: 12px; }
+  .guide-step { grid-template-columns: 18px minmax(0,1fr); gap: 7px; }
+  .guide-step > button { grid-column: 2; justify-self: start; }
+
+}

@@ -82,3 +82,18 @@ test('stage directions stay together until a whole spoken sentence is available'
   state.speakChat(ctx,'（轻轻点头。）走吧。后面还有。',true);
   assert.equal(packets[2].text,'后面还有。');
 });
+
+test('a voice server startup notice keeps the turn and distinguishes connection failures',()=>{
+  const {state}=fixture();
+  const notices=[];
+  Object.assign(state,{t:k=>k,showToastKey:key=>notices.push(key),showToast:msg=>notices.push(msg),resumeLegacyVoice(){}});
+  const turn=state.startVoiceTurn('sample');
+  const send=(type,code,id=turn.id)=>state.receiveVoice({data:JSON.stringify({turn:id,type,code})});
+  send('starting');
+  send('error','voice_unreachable','previous');
+  assert.equal(state._speechTurn,turn);
+  send('error','voice_unreachable');
+  assert.equal(state._speechTurn,null);
+  assert.deepEqual(notices,['voiceStarting','voiceUnreachable']);
+  assert.equal(state.voiceErrorKey('unknown'),'ttsTestFail');
+});

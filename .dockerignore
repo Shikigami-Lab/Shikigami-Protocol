@@ -267,6 +267,7 @@
 !src/tts/edge_tts_provider.py
 !src/tts/gpt_sovits_provider.py
 !src/tts/instruct_builder.py
+!src/tts/local_service.py
 !src/tts/kokoro_provider.py
 !src/tts/qwen3_tts_provider.py
 !src/tts/registry.py

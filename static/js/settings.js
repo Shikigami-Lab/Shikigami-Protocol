@@ -315,7 +315,7 @@ const SettingsMixin = {
       systemSaving: false,
       systemEnvSaving: false,
       uiPrefsShowLauncher: true,
-      uiPrefsSaving: false,
+      uiPrefsSaving: false, launcherPrefRevision: 0,
       settingsSaveStates: {},
       settingsWrites: new Map(),
       settingsWriteTimers: new Map(),
@@ -1024,7 +1024,7 @@ const SettingsMixin = {
         clearInterval(this.setupDownloadPollId);
         this.setupDownloadPollId = null;
       }
-      if (newTab === 'onboarding' && this.settingsOpen) {
+      if ((newTab === 'onboarding' || newTab === 'tts') && this.settingsOpen) {
         this.loadSetupGuide();
       }
       if (newTab === 'behavior' && this.settingsOpen) {
@@ -1434,20 +1434,19 @@ const SettingsMixin = {
     },
 
     async launchOnboardingGptsovits() {
-      if (this.setupGuide?.tts?.gpt_sovits_port_open) {
-        return;
-      }
+      const tts = this.setupGuide?.tts;
+      if (this.voiceLaunching || tts?.gpt_sovits_port_open || tts?.gpt_sovits_local === false) return;
+      this.voiceLaunching = true;
       try {
-        const res = await fetch(getBaseUrl() + '/api/setup/launch-gptsovits', { method: 'POST' });
-        const j = await res.json().catch(() => ({}));
-        if (res.ok && j.ok !== false) {
-          this.showToastKey('onboardingTtsGptSoVitsLaunch', 'success', ' …');
-          await this.loadSetupGuide();
-        } else {
-          this.showToast((j.error || j.detail || 'Launch failed'), 'error');
-        }
-      } catch (e) {
-        this.showToast(String(e.message || e), 'error');
+        const res = await fetch(getBaseUrl() + '/api/setup/launch-gptsovits', {method:'POST'});
+        const result = await res.json();
+        if (res.ok && result.ok === true) this.showToastKey('onboardingTtsGptSoVitsRunning', 'success');
+        else this.showToastKey(this.voiceErrorKey(result.code), 'error');
+      } catch (_) {
+        this.showToastKey('voiceStartFailed', 'error');
+      } finally {
+        this.voiceLaunching = false;
+        await this.loadSetupGuide();
       }
     },
 
@@ -1542,6 +1541,7 @@ const SettingsMixin = {
       const data = await response.json().catch(() => null);
       if (!response.ok || !data || (requireOk && data.ok !== true)) {
         const detail = [data?.error, data?.detail].find(value => typeof value === 'string' && value);
+        if (data?.code?.startsWith?.('voice_')) throw new Error(this.t(this.voiceErrorKey(data.code)));
         throw new Error(detail || (response.ok ? this.t('errSave') : `HTTP ${response.status}`));
       }
       return data;
@@ -3814,26 +3814,33 @@ const SettingsMixin = {
           if (current() && snapshot === JSON.stringify(this.systemEnvForm)) this.applySystemEnv(data);
         }
       } catch (_) {}
+      const revision = this.launcherPrefRevision;
       try {
         const res = await fetch(getBaseUrl() + '/api/preferences');
         if (res.ok) {
           const prefs = await res.json();
-          this.uiPrefsShowLauncher = prefs.show_startup_launcher !== false;
+          if (revision === this.launcherPrefRevision && !this.uiPrefsSaving)
+            this.uiPrefsShowLauncher = prefs.show_startup_launcher !== false;
         }
       } catch (_) {}
     },
 
     async saveUiPrefsLauncher() {
       if (this.uiPrefsSaving) return;
+      const next = !!this.uiPrefsShowLauncher;
+      this.launcherPrefRevision++;
       this.uiPrefsSaving = true;
       try {
-        await fetch(getBaseUrl() + '/api/preferences', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ show_startup_launcher: !!this.uiPrefsShowLauncher }),
+        const res = await fetch(getBaseUrl() + '/api/preferences', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({show_startup_launcher: next}),
         });
-      } catch (_) {}
-      finally {
+        if (!res.ok || (await res.json()).show_startup_launcher !== next) throw new Error();
+        this.showToastKey(next ? 'guideShowNext' : 'guideSkipNext', 'success');
+      } catch (_) {
+        this.uiPrefsShowLauncher = !next;
+        this.showToastKey('settingsSaveFailed', 'error');
+      } finally {
         this.uiPrefsSaving = false;
       }
     },

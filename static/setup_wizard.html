@@ -297,8 +297,9 @@
   </script>
   <div id="wiz" class="setup-wizard-page">
     <h2 class="setup-guide-h3">{{ tw('setupWizardTitle') }}</h2>
-    <p class="setup-guide-lead muted">{{ tw('setupWizardIntro') }}</p>
-    <p class="setup-guide-lead muted" style="margin-top:8px;" v-html="tw('onboardingLead')"></p>
+    <p class="setup-guide-lead">{{ tw('setupWizardIntro') }}</p>
+    <label class="guide-skip"><input type="checkbox" v-model="skipNext" :disabled="proceeding"> {{ tw('guideSkipWizard') }}</label>
+    <p class="form-hint">{{ tw('guideReopen') }}</p>
     <p v-if="statusError" class="setup-wizard-status-err">{{ statusError }}</p>
 
     <div v-if="statusLoading && !g" class="setup-wizard-loading-panel">
@@ -313,116 +314,14 @@
       <div v-if="miscErrorText" style="margin-top:8px;">{{ miscErrorText }}</div>
     </div>
 
-    <div v-if="g" class="setup-guide-section">
-      <h3 class="setup-guide-h3">{{ tw('onboardingQuickTitle') }}</h3>
-      <p class="setup-guide-quick-hint muted">{{ tw('onboardingQuickHint') }}</p>
-      <div class="setup-quick-grid">
-        <div class="setup-quick-item" :class="{ ok: g.llm_preset_configured }">
-          <span class="setup-quick-dot" role="img" :aria-label="tw(g.llm_preset_configured ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.llm_preset_configured ? 'check' : 'circle'" :size="14"></app-icon></span>
-          <span>{{ tw('onboardingQuickLlmCfg') }}</span>
-        </div>
-        <div class="setup-quick-item" :class="{ ok: g.profile_count > 0 }">
-          <span class="setup-quick-dot" role="img" :aria-label="tw(g.profile_count > 0 ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.profile_count > 0 ? 'check' : 'circle'" :size="14"></app-icon></span>
-          <span>{{ tw('onboardingQuickProfiles') }} ({{ g.profile_count }})</span>
-        </div>
-        <div class="setup-quick-item optional" :class="{ ok: g.chromadb_installed }">
-          <span class="setup-quick-dot" role="img" :aria-label="tw(g.chromadb_installed ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.chromadb_installed ? 'check' : 'minus'" :size="14"></app-icon></span>
-          <span>{{ tw('onboardingQuickChromaDB') }}</span>
-        </div>
-        <div class="setup-quick-item optional" :class="{ ok: quickEmbedReady }">
-          <span class="setup-quick-dot" role="img" :aria-label="tw(quickEmbedReady ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="quickEmbedReady ? 'check' : 'minus'" :size="14"></app-icon></span>
-          <span>{{ tw('onboardingQuickEmbed') }}</span>
-        </div>
-        <div class="setup-quick-item optional" :class="{ ok: g.stt_ready }">
-          <span class="setup-quick-dot" role="img" :aria-label="tw(g.stt_ready ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.stt_ready ? 'check' : 'minus'" :size="14"></app-icon></span>
-          <span>{{ tw('onboardingQuickStt') }}</span>
-        </div>
-      </div>
-      <p class="setup-guide-meta">
-        {{ tw('onboardingModelsLabel') }}: <code>{{ g.models_root }}</code><br/>
-        HF: <code>{{ g.hf_endpoint || '(default)' }}</code>
-        <span v-if="g.hf_hub_offline" class="warn"> · offline</span>
-      </p>
-    </div>
 
-    <p class="setup-guide-doc-links muted" style="font-size:12px;">{{ tw('setupWizardDocHint') }}</p>
-
-    <div v-if="g" class="setup-guide-optional-wrap">
-      <h3 class="setup-guide-h3">{{ tw('onboardingOptionalAdvancedTitle') }}</h3>
-      <p class="setup-guide-advanced-hint muted">{{ tw('setupWizardOpsHint') }}</p>
+    <div v-if="g" class="setup-guide-optional-wrap guide-options">
+      <h3 class="guide-heading">{{ tw('guideOptional') }}</h3>
+      <p class="form-hint">{{ tw('setupWizardOpsHint') }}</p>
       <p v-if="!g.bundles || !g.bundles.length" class="warn" style="font-size:12px;margin:0 0 12px;">{{ tw('setupWizardEmptyBundlesHint') }}</p>
 
-      <!-- 网络与 ModelScope -->
-      <div class="setup-guide-section">
-        <h3 class="setup-guide-h3">{{ tw('onboardingNetworkTitle') }}</h3>
-        <p class="setup-tts-desc">{{ tw('onboardingNetworkDesc') }}</p>
-        <div class="setup-tts-card">
-          <div class="setup-tts-head">
-            <span class="setup-tts-name">ModelScope ({{ tw('onboardingNetworkChinaRecommended') }})</span>
-            <span class="setup-bundle-badge" :class="{ installed: g.modelscope_installed }">
-              {{ g.modelscope_installed ? tw('onboardingInstalled') : tw('onboardingNotInstalled') }}
-            </span>
-          </div>
-          <p class="setup-tts-desc">{{ tw('onboardingModelScopeDesc') }}</p>
-          <p class="muted" style="margin-top:8px;font-size:11px;line-height:1.45;">{{ tw('onboardingModelScopeTorchHint') }}</p>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center;">
-            <button type="button" class="s-btn s-btn-small s-btn-primary" :disabled="busy" @click="pipInstall(['modelscope'], 'modelscope', '')">
-              {{ tw('onboardingModelScopeInstall') }}
-            </button>
-            <button v-if="g.modelscope_installed" type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="busy" @click="pipUninstall(['modelscope'])">
-              {{ tw('btnUninstall') }} ModelScope
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 向量记忆 -->
-      <div class="setup-guide-section">
-        <h3 class="setup-guide-h3">{{ tw('onboardingAiMemoryTitle') }}</h3>
-        <p class="setup-tts-desc">{{ tw('onboardingAiMemoryDesc') }}</p>
-
-        <div class="setup-wizard-substep">
-          <div class="setup-wizard-substep-title">1. {{ tw('onboardingAiMemoryDeps') }}</div>
-          <div class="setup-tts-card">
-            <div class="setup-tts-head">
-              <span class="setup-tts-name">{{ tw('onboardingAiMemoryDeps') }}</span>
-              <span class="setup-bundle-badge" :class="{ installed: g.ai_memory_installed }">
-                {{ g.ai_memory_installed ? tw('onboardingInstalled') : tw('onboardingNotInstalled') }}
-              </span>
-            </div>
-            <p class="muted" style="font-size:11px;line-height:1.45;">{{ tw('setupWizardAiMemoryDepsShort') }}</p>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
-              <button type="button" class="s-btn s-btn-small" :disabled="busy" @click="pipInstall(['chromadb>=0.5.0','transformers>=4.46.0,<5.0.0','sentence-transformers>=3.0.0','rank-bm25>=0.2.2'], 'ai_memory', '')">
-                {{ tw('onboardingAiMemoryInstall') }}
-              </button>
-              <button v-if="g.ai_memory_installed" type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="busy" @click="pipUninstall(['chromadb','transformers','sentence-transformers','rank-bm25'])">
-                {{ tw('btnUninstall') }} {{ tw('onboardingAiMemoryDeps') }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="setup-wizard-substep">
-          <div class="setup-wizard-substep-title">2. {{ tw('onboardingAiMemoryModels') }}</div>
-          <p class="setup-tts-desc">{{ tw('onboardingAiMemoryModelsDesc') }}</p>
-          <p v-if="!g.ai_memory_installed" class="warn" style="font-size:12px;margin:8px 0;"><app-icon name="triangle-alert" :size="14"></app-icon> {{ tw('onboardingAiMemoryNeedDepsFirst') }}</p>
-          <div v-for="b in memBundles" :key="b.id" class="setup-tts-card" style="margin-top:10px;">
-            <div class="setup-tts-head">
-              <span class="setup-tts-name">{{ bundleTitle(b) }}</span>
-              <span v-if="b.size_hint" class="setup-bundle-size">{{ b.size_hint }}</span>
-              <span class="setup-bundle-badge" :class="{ installed: b.installed }">{{ b.installed ? tw('onboardingInstalled') : tw('onboardingNotInstalled') }}</span>
-            </div>
-            <p class="setup-tts-desc" v-html="bundleDesc(b)"></p>
-            <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:8px;">
-              <button v-if="b.repo_id" type="button" class="s-btn s-btn-small" :disabled="busy || !g.ai_memory_installed" @click="doDownload(b.id, 'hf')">{{ tw('onboardingBtnHfMirror') }}</button>
-              <button v-if="b.modelscope_repo_id" type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="busy || !g.ai_memory_installed" @click="doDownload(b.id, 'modelscope')">{{ tw('onboardingBtnModelScope') }}</button>
-              <button v-if="b.direct_url" type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="busy || !g.ai_memory_installed" @click="doDownload(b.id, 'direct')">{{ tw('onboardingBtnGitHubDirect') }}</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- TTS -->
+        <details class="guide-topic">
+          <summary><app-icon name="mic" :size="17"></app-icon><span>{{ tw('guideVoice') }}</span><app-icon name="chevron-down" :size="15"></app-icon></summary>
       <div class="setup-guide-section">
         <h3 class="setup-guide-h3">{{ tw('voiceChoose') }}</h3>
         <select class="form-select" v-model="voicePlan" :aria-label="tw('voiceChoose')">
@@ -451,11 +350,11 @@
           <div class="setup-tts-head">
             <span class="setup-tts-name">GPT-SoVITS</span>
             <span class="setup-bundle-badge" :class="{ installed: g.tts.gpt_sovits_port_open }">
-              {{ g.tts.gpt_sovits_port_open ? tw('ttsStatusRunning') : tw('onboardingTtsNotReady') }}
+              {{ tw(voiceLaunching ? 'voiceStarting' : g.tts.gpt_sovits_local === false ? 'voiceExternalStatus' : g.tts.gpt_sovits_port_open ? 'ttsStatusRunning' : g.tts.gpt_sovits_bundle ? 'voiceOnDemand' : 'voiceOffline') }}
             </span>
           </div>
           <p class="setup-tts-desc">{{ tw('onboardingTtsGptSoVits') }}</p>
-          <p class="muted" style="font-size:11px;">{{ g.tts.gpt_sovits_port_open ? tw('onboardingTtsGptSoVitsOpen') : tw('onboardingTtsGptSoVitsClosed') }}</p>
+          <p class="muted" style="font-size:11px;">{{ tw(g.tts.gpt_sovits_local === false ? 'voiceExternal' : g.tts.gpt_sovits_port_open ? 'onboardingTtsGptSoVitsOpen' : g.tts.gpt_sovits_bundle ? 'voiceAutoHint' : 'onboardingTtsGptSoVitsClosed') }}</p>
           <details class="setup-wizard-details">
             <summary><app-icon name="chevron-down" :size="14"></app-icon>{{ tw('onboardingTtsGptSoVitsHowToGet') }}</summary>
             <p style="margin:6px 0 4px;"><span style="color:var(--accent);font-weight:600;">① {{ tw('onboardingTtsGptSoVitsStep1') }}</span><br/>
@@ -476,8 +375,8 @@
             <p class="muted" style="font-size:10px;line-height:1.45;margin:0 0 8px;">{{ tw('hintGptSovitsDir') }}</p>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
               <button type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="busy" @click="saveGptsovitsDir">{{ tw('onboardingGptsovitsSaveDir') }}</button>
-              <button type="button" class="s-btn s-btn-small" :disabled="busy || g.tts.gpt_sovits_port_open" @click="startOp({ op: 'launch-gptsovits' })">
-                {{ g.tts.gpt_sovits_port_open ? tw('onboardingTtsGptSoVitsRunning') : tw('onboardingTtsGptSoVitsLaunch') }}
+              <button type="button" class="s-btn s-btn-small" v-if="g.tts.gpt_sovits_local !== false" :disabled="busy || g.tts.gpt_sovits_port_open" @click="startOp({ op: 'launch-gptsovits' })">
+                {{ tw(voiceLaunching ? 'voiceStarting' : g.tts.gpt_sovits_port_open ? 'onboardingTtsGptSoVitsRunning' : 'onboardingTtsGptSoVitsLaunch') }}
               </button>
             </div>
             <p v-if="gptsovitsSaveMsg" class="ok" style="font-size:11px;margin-top:8px;">{{ gptsovitsSaveMsg }}</p>
@@ -651,7 +550,115 @@
           </div>
         </div>
       </div>
+        </details>
 
+        <details class="guide-topic">
+          <summary><app-icon name="brain" :size="17"></app-icon><span>{{ tw('guideMemory') }}</span><app-icon name="chevron-down" :size="15"></app-icon></summary>
+      <!-- 向量记忆 -->
+      <div class="setup-guide-section">
+        <h3 class="setup-guide-h3">{{ tw('onboardingAiMemoryTitle') }}</h3>
+        <p class="setup-tts-desc">{{ tw('onboardingAiMemoryDesc') }}</p>
+
+        <div class="setup-wizard-substep">
+          <div class="setup-wizard-substep-title">1. {{ tw('onboardingAiMemoryDeps') }}</div>
+          <div class="setup-tts-card">
+            <div class="setup-tts-head">
+              <span class="setup-tts-name">{{ tw('onboardingAiMemoryDeps') }}</span>
+              <span class="setup-bundle-badge" :class="{ installed: g.ai_memory_installed }">
+                {{ g.ai_memory_installed ? tw('onboardingInstalled') : tw('onboardingNotInstalled') }}
+              </span>
+            </div>
+            <p class="muted" style="font-size:11px;line-height:1.45;">{{ tw('setupWizardAiMemoryDepsShort') }}</p>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+              <button type="button" class="s-btn s-btn-small" :disabled="busy" @click="pipInstall(['chromadb>=0.5.0','transformers>=4.46.0,<5.0.0','sentence-transformers>=3.0.0','rank-bm25>=0.2.2'], 'ai_memory', '')">
+                {{ tw('onboardingAiMemoryInstall') }}
+              </button>
+              <button v-if="g.ai_memory_installed" type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="busy" @click="pipUninstall(['chromadb','transformers','sentence-transformers','rank-bm25'])">
+                {{ tw('btnUninstall') }} {{ tw('onboardingAiMemoryDeps') }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setup-wizard-substep">
+          <div class="setup-wizard-substep-title">2. {{ tw('onboardingAiMemoryModels') }}</div>
+          <p class="setup-tts-desc">{{ tw('onboardingAiMemoryModelsDesc') }}</p>
+          <p v-if="!g.ai_memory_installed" class="warn" style="font-size:12px;margin:8px 0;"><app-icon name="triangle-alert" :size="14"></app-icon> {{ tw('onboardingAiMemoryNeedDepsFirst') }}</p>
+          <div v-for="b in memBundles" :key="b.id" class="setup-tts-card" style="margin-top:10px;">
+            <div class="setup-tts-head">
+              <span class="setup-tts-name">{{ bundleTitle(b) }}</span>
+              <span v-if="b.size_hint" class="setup-bundle-size">{{ b.size_hint }}</span>
+              <span class="setup-bundle-badge" :class="{ installed: b.installed }">{{ b.installed ? tw('onboardingInstalled') : tw('onboardingNotInstalled') }}</span>
+            </div>
+            <p class="setup-tts-desc" v-html="bundleDesc(b)"></p>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:8px;">
+              <button v-if="b.repo_id" type="button" class="s-btn s-btn-small" :disabled="busy || !g.ai_memory_installed" @click="doDownload(b.id, 'hf')">{{ tw('onboardingBtnHfMirror') }}</button>
+              <button v-if="b.modelscope_repo_id" type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="busy || !g.ai_memory_installed" @click="doDownload(b.id, 'modelscope')">{{ tw('onboardingBtnModelScope') }}</button>
+              <button v-if="b.direct_url" type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="busy || !g.ai_memory_installed" @click="doDownload(b.id, 'direct')">{{ tw('onboardingBtnGitHubDirect') }}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+        </details>
+
+        <details class="guide-topic">
+          <summary><app-icon name="download" :size="17"></app-icon><span>{{ tw('guideNetwork') }}</span><app-icon name="chevron-down" :size="15"></app-icon></summary>
+      <!-- 网络与 ModelScope -->
+      <div class="setup-guide-section">
+        <h3 class="setup-guide-h3">{{ tw('onboardingNetworkTitle') }}</h3>
+        <p class="setup-tts-desc">{{ tw('onboardingNetworkDesc') }}</p>
+        <div class="setup-tts-card">
+          <div class="setup-tts-head">
+            <span class="setup-tts-name">ModelScope ({{ tw('onboardingNetworkChinaRecommended') }})</span>
+            <span class="setup-bundle-badge" :class="{ installed: g.modelscope_installed }">
+              {{ g.modelscope_installed ? tw('onboardingInstalled') : tw('onboardingNotInstalled') }}
+            </span>
+          </div>
+          <p class="setup-tts-desc">{{ tw('onboardingModelScopeDesc') }}</p>
+          <p class="muted" style="margin-top:8px;font-size:11px;line-height:1.45;">{{ tw('onboardingModelScopeTorchHint') }}</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center;">
+            <button type="button" class="s-btn s-btn-small s-btn-primary" :disabled="busy" @click="pipInstall(['modelscope'], 'modelscope', '')">
+              {{ tw('onboardingModelScopeInstall') }}
+            </button>
+            <button v-if="g.modelscope_installed" type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="busy" @click="pipUninstall(['modelscope'])">
+              {{ tw('btnUninstall') }} ModelScope
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="setup-guide-meta">
+        {{ tw('onboardingModelsLabel') }}: <code>{{ g.models_root }}</code><br/>
+        HF: <code>{{ g.hf_endpoint || '(default)' }}</code>
+        <span v-if="g.hf_hub_offline" class="warn"> · offline</span>
+      </p>
+        </details>
+
+        <details class="guide-topic">
+          <summary><app-icon name="list-todo" :size="17"></app-icon><span>{{ tw('onboardingQuickTitle') }}</span><app-icon name="chevron-down" :size="15"></app-icon></summary>
+      <p class="setup-guide-quick-hint muted">{{ tw('onboardingQuickHint') }}</p>
+      <div class="setup-quick-grid">
+        <div class="setup-quick-item" :class="{ ok: g.llm_preset_configured }">
+          <span class="setup-quick-dot" role="img" :aria-label="tw(g.llm_preset_configured ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.llm_preset_configured ? 'check' : 'circle'" :size="14"></app-icon></span>
+          <span>{{ tw('onboardingQuickLlmCfg') }}</span>
+        </div>
+        <div class="setup-quick-item" :class="{ ok: g.profile_count > 0 }">
+          <span class="setup-quick-dot" role="img" :aria-label="tw(g.profile_count > 0 ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.profile_count > 0 ? 'check' : 'circle'" :size="14"></app-icon></span>
+          <span>{{ tw('onboardingQuickProfiles') }} ({{ g.profile_count }})</span>
+        </div>
+        <div class="setup-quick-item optional" :class="{ ok: g.chromadb_installed }">
+          <span class="setup-quick-dot" role="img" :aria-label="tw(g.chromadb_installed ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.chromadb_installed ? 'check' : 'minus'" :size="14"></app-icon></span>
+          <span>{{ tw('onboardingQuickChromaDB') }}</span>
+        </div>
+        <div class="setup-quick-item optional" :class="{ ok: quickEmbedReady }">
+          <span class="setup-quick-dot" role="img" :aria-label="tw(quickEmbedReady ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="quickEmbedReady ? 'check' : 'minus'" :size="14"></app-icon></span>
+          <span>{{ tw('onboardingQuickEmbed') }}</span>
+        </div>
+        <div class="setup-quick-item optional" :class="{ ok: g.stt_ready }">
+          <span class="setup-quick-dot" role="img" :aria-label="tw(g.stt_ready ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.stt_ready ? 'check' : 'minus'" :size="14"></app-icon></span>
+          <span>{{ tw('onboardingQuickStt') }}</span>
+        </div>
+      </div>
+        </details>
     </div>
 
     <div class="setup-wizard-footer">
@@ -673,7 +680,7 @@
           <div class="setup-wizard-footer-actions-right">
             <span v-if="(statusLoading && g) || statusRefreshing" class="muted setup-wizard-footer-loading">{{ tw('onboardingLoading') }}</span>
             <button type="button" class="s-btn s-btn-secondary" @click="refresh()" :disabled="statusLoading || statusRefreshing || busy">{{ tw('onboardingRefresh') }}</button>
-            <button type="button" class="s-btn s-btn-primary" @click="proceed" :disabled="statusLoading || !g || busy">{{ tw('setupWizardLaunch') }}</button>
+            <button type="button" class="s-btn s-btn-primary" @click="proceed" :disabled="busy || proceeding">{{ tw('setupWizardLaunch') }}</button>
           </div>
         </div>
       </div>

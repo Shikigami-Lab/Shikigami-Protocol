@@ -97,7 +97,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   setupWizardGetStatus: () => ipcRenderer.invoke('setup-wizard:get-status'),
   setupWizardSaveGptsovitsDir: (dir) => ipcRenderer.invoke('setup-wizard:save-gptsovits-dir', dir),
-  setupWizardProceed: () => ipcRenderer.invoke('setup-wizard:proceed'),
+  setupWizardProceed: skip => ipcRenderer.invoke('setup-wizard:proceed', skip === true),
   setupWizardPickSttModel: () => ipcRenderer.invoke('setup-wizard:pick-stt-model'),
   setupWizardStartOp: (payload) => ipcRenderer.send('setup-wizard:start-op', payload),
   onSetupWizardEvent: (cb) => {

@@ -51,7 +51,8 @@ echo        Note: keep this window open while using gpt_sovits TTS.
 echo.
 
 pushd "%TOOLS_DIR%"
-"%PYTHON_CMD%" api_v2.py
+if not defined GPTSOVITS_PORT set "GPTSOVITS_PORT=9880"
+"%PYTHON_CMD%" api_v2.py -a 127.0.0.1 -p "%GPTSOVITS_PORT%"
 popd
 
 echo.

@@ -1021,6 +1021,8 @@ async def test_tts_config(request: Request):
 
     if not tts_type or tts_type == "none":
         return {"ok": False, "error": "TTS is disabled"}
+    import httpx
+    from src.tts.local_service import ensure_local, VoiceStartupError
     try:
         from src.tts.registry import get_tts_provider
 
@@ -1030,6 +1032,8 @@ async def test_tts_config(request: Request):
         if tts_cfg.get("ref_audio_path"):
             from src.api.ws_tts import _resolve_ref_audio_path
             tts_cfg["ref_audio_path"] = _resolve_ref_audio_path(tts_cfg["ref_audio_path"])
+        if tts_type == "gpt_sovits":
+            await ensure_local(request, tts_cfg)
         provider = get_tts_provider(tts_cfg)
 
         # Pick test text that matches the voice language to avoid synthesis failure
@@ -1065,6 +1069,12 @@ async def test_tts_config(request: Request):
         audio_b64 = base64.b64encode(audio_bytes).decode()
         mime = "audio/mpeg" if tts_type == "edge_tts" else "audio/wav"
         return {"ok": True, "audio": audio_b64, "mime": mime}
+    except VoiceStartupError as exc:
+        return {"ok": False, "code": exc.code, "error": "Local speech startup failed"}
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        if tts_type == "gpt_sovits":
+            return {"ok": False, "code": "voice_unreachable", "error": "GPT-SoVITS unreachable"}
+        return {"ok": False, "error": "Speech service unreachable"}
     except Exception as e:
         logger.warning(f"[tts/test] {e}")
         return {"ok": False, "error": str(e)}

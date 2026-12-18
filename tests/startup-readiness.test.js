@@ -86,3 +86,32 @@ test('a stalled socket and a service returning 503 both have a bounded wait', as
     assert.equal(result.now, 300000);
   }
 });
+
+test('launcher preference is opt-in, keeps unrelated settings and reports a failed save', async t => {
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wizard-pref-'));
+  t.after(() => fs.rmSync(root, { recursive:true, force:true }));
+  fs.mkdirSync(path.join(root, 'config'));
+  const file = path.join(root, 'config', 'ui_prefs.json');
+  const prefs = {locale:'en',theme:'warm',show_startup_launcher:true};
+  fs.writeFileSync(file, JSON.stringify(prefs));
+  let proceed, closed = false;
+  const sender = {mainFrame:{}};
+  const context = {
+    ipcMain:{handle:(_event, callback)=>{proceed = callback;}},
+    fs, path, process:{pid:42}, getAppRoot:()=>root, wizardUserLaunched:false, wizardFlowResolve:null,
+    setupWizardWindow:{webContents:sender, isDestroyed:()=>false, close:()=>{closed = true;}},
+  };
+  vm.runInNewContext(section("ipcMain.handle('setup-wizard:proceed'", "ipcMain.handle('setup-wizard:pick-stt-model'"), context);
+  const event = {sender,senderFrame:sender.mainFrame};
+  assert.equal((await proceed({...event,senderFrame:{}},true)).ok,false);
+  assert.equal((await proceed(event,false)).ok,true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),prefs);
+  assert.equal((await proceed(event,true)).ok,true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),{...prefs,show_startup_launcher:false});
+  closed = false;
+  fs.writeFileSync(file,'invalid');
+  assert.equal((await proceed(event,true)).ok,false);
+  assert.equal(closed,false);
+  assert.equal(fs.readFileSync(file,'utf8'),'invalid');
+});
