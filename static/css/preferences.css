@@ -1,0 +1,162 @@
+/* The existing settings forms keep their own bindings, validation and autosave. */
+#app .settings-drawer {
+  width:100%;min-width:0;max-width:none; height:100%;max-height:none; inset:0;
+  background:var(--bg-panel);border:none;border-radius:0;
+  --gap-x:clamp(25px,4.2vw,78px);
+  --line:color-mix(in srgb,var(--text-primary) 10%,transparent);
+  --choice:color-mix(in srgb,var(--text-primary) 9%,var(--bg-sidebar));
+  --highlight:color-mix(in srgb,var(--accent) 66%,var(--text-primary));
+}
+#app .settings-drawer.open { transform:none }
+#app .canvas-layout { height:100%;display:flex;min-width:0;overflow:hidden }
+#app .canvas-nav { width:clamp(212px,17vw,255px); flex:none; background:var(--bg-sidebar); border:0;
+  display:flex;flex-direction:column; align-items:stretch; gap:3px; padding:18px 14px 12px;overflow-y:auto;scrollbar-width:thin }
+#app .canvas-nav-header { padding:0 10px 15px; height:auto; border:none; margin:0; flex:none }
+#app .canvas-nav .layout-brand { display:flex; align-items:center;color:var(--highlight) }
+#app .canvas-nav button,.pref-search,.scope-switch button,.pref-index button,.pref-results button { display:flex; align-items:center; gap:11px; margin:0;
+  color:var(--text-secondary); background:none; border:0; padding:9px 12px; border-radius:9px; font:inherit; font-size:14px; cursor:pointer; text-align:left; flex:none }
+#app .canvas-nav button:is(:hover,.active),#app .scope-switch button[aria-pressed=true],#app .pref-results button:hover,.pref-index button:hover { color:var(--highlight);background:var(--choice) }
+#app .canvas-nav button:before { display:none }
+#app .canvas-nav .canvas-nav-item { min-height:38px;justify-content:flex-start;width:100%;line-height:1.5 }
+#app .canvas-nav .pref-search { background:var(--bg-app);font-size:13px;gap:8px }
+#app .pref-search kbd { margin-left:auto;font:11px var(--font-ui);border:1px solid var(--line);padding:1px 5px;border-radius:5px;white-space:nowrap }
+#app .canvas-nav .pref-back { margin-top:auto; border-top:1px solid var(--line);border-radius:0;padding-top:16px }
+.pref-section { color:var(--text-secondary);font-size:12px;margin:17px 12px 5px }
+#app .canvas-content { min-width:0;flex:1 }
+#app .canvas-content-header { gap:12px; padding:0 var(--gap-x); height:72px; flex:none; min-width:0; background:transparent; border-bottom:1px solid var(--line) }
+.pref-caption { font-size:16px }
+.scope-switch { display:flex;min-width:0;gap:2px; align-items:center;padding:3px;border-radius:11px;background:var(--bg-sidebar) }
+.scope-switch button { font-weight:500; font-size:13px; height:32px; white-space:nowrap;padding:0 12px;gap:7px;border-radius:8px }
+.scope-switch .pref-role { min-width:0; max-width:190px;flex:0 1 auto }
+.pref-role span { overflow:hidden;text-overflow:ellipsis }
+.pref-role img { width:21px;height:21px;object-fit:cover;border-radius:50%;flex:none }
+#app .settings-body { padding:28px max(var(--gap-x),calc((100% - 795px)/2)) 70px; scrollbar-width:thin }
+.pref-heading { display:flex;align-items:center;gap:9px;justify-content:space-between;margin:0 0 20px }
+#app .pref-heading h2 { font-size:25px;letter-spacing:.01em;margin:0;line-height:1.4 }
+.pref-heading small { font-size:13px;font-weight:400;color:var(--text-secondary) }
+#app .settings-drawer .detail-link { font-size:13px;color:var(--highlight) }
+#app .settings-drawer .detail-link[aria-pressed=true] { background:var(--accent-dim) }
+#app .settings-body .s-card { background:transparent;box-shadow:none; padding:12px 0 20px; margin:0; border:0;border-bottom:1px solid var(--line);border-radius:0 }
+#app .settings-body .s-card-title { padding:0; margin:0 0 13px; border:0;color:var(--highlight);font-size:14px;font-weight:560 }
+#app .settings-body :is(input.form-input,select.form-select,textarea.form-input,.seg-num-input) { border:1px solid var(--line);border-radius:9px;min-width:0;max-width:100%;background:var(--bg-app) }
+#app .settings-body textarea.form-input { font:14px/1.85 var(--font-ui);padding:12px 14px;resize:vertical }
+#app .settings-body .form-hint { font-size:12.5px;line-height:1.75 }
+#app .settings-body :is(.profile-split,.profile-detail-col,.profile-subtab-panel,.settings-tab-content) { width:100%;min-width:0;max-width:none;flex:1;margin:0 }
+#app .settings-drawer .engine-tri-toggle { display:inline-flex;gap:2px;border:0;border-radius:10px;padding:3px;background:var(--bg-sidebar) }
+#app .settings-drawer .tri-btn { border:0;min-width:49px;min-height:29px;border-radius:7px;padding:4px 9px;color:var(--text-secondary);white-space:nowrap;font-size:12.5px }
+#app .settings-drawer .tri-btn.active { background:var(--accent-dim);color:var(--highlight);font-weight:550 }
+#app .settings-drawer .tri-btn:first-child.active { background:var(--choice);color:var(--text-primary) }
+#app .tool-permissions .param-row { align-items:center;justify-content:space-between;min-height:57px;gap:10px;border-bottom:1px solid var(--line)!important;margin-block:0;flex-wrap:wrap }
+#app .tool-permissions .param-label { font-size:14px;font-weight:500 }
+#app .tool-permissions .form-hint { margin-block:7px 10px }
+#app .pref-info { padding:18px 16px 30px; width:clamp(275px,22vw,345px); flex:none; background:var(--bg-sidebar); overflow-y:auto; scrollbar-width:thin }
+#app .pref-info .detail-face { width:70px;height:70px;margin-top:-31px }
+#app .pref-info .detail-info h2 { font-size:19px }
+#app .pref-info .persona-canvas-header { flex-direction:column;align-items:stretch;padding:0 8px 16px;gap:11px;margin:-32px 0 0; position:relative; background:none;border:none }
+#app .pref-info .persona-avatar-block { width:100%;flex-direction:row;align-items:center;flex-wrap:wrap;min-width:0;justify-content:flex-start;gap:10px }
+#app .pref-info .persona-avatar-lg { width:72px; height:72px;flex:none; border:4px solid var(--bg-sidebar);background-color:var(--choice);font-size:23px }
+#app .pref-info .persona-avatar-name { font-size:17px;margin:30px 0 0;min-width:60px;flex:1;max-width:100%;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis }
+#app .pref-info .persona-avatar-status { width:100%;text-align:left }
+#app .pref-info .persona-stats-block { width:100%;padding:0;min-width:0 }
+#app .pref-info .persona-stat-label { flex:0 0 auto; font-size:12px }
+#app .pref-info .persona-stat-bar-wrap { height:5px;flex:1;min-width:0 }
+#app .pref-info .persona-stat-row { gap:9px;flex-wrap:wrap;overflow-wrap:anywhere }
+.pref-index { padding:0 8px }
+.pref-index h3 { margin:15px 0 10px; padding:16px 0 0; border-top:1px solid var(--line); font-size:13px;font-weight:560 }
+.pref-index button { justify-content:space-between;width:100%;padding:9px 3px;font-size:13px;overflow-wrap:anywhere }
+.pref-index small { white-space:nowrap }
+.pref-index p { font-size:13px;color:var(--text-secondary) }
+.pref-tags { display:flex;flex-wrap:wrap;gap:6px }
+.pref-tags span { font-size:12px;padding:4px 9px;border-radius:7px;background:color-mix(in srgb,var(--green) 12%,transparent);color:color-mix(in srgb,var(--green) 66%,var(--text-primary)) }
+#app .pref-dialog { margin:auto;width:min(560px,94vw);padding:0;border:1px solid var(--line);border-radius:17px;box-shadow:var(--shadow-3);background:var(--bg-panel);color:var(--text-primary);max-height:85dvh }
+.pref-dialog::backdrop { background:rgba(0,0,0,.44);backdrop-filter:blur(5px) }
+.pref-dialog-body { padding:20px }
+#app .pref-dialog h2 {font-size:18px}
+#app .pref-dialog .profile-list-col { width:100%;max-width:none;display:flex;flex-direction:column;padding:0;border:none;gap:10px }
+#app .pref-dialog .layout-search { min-height:40px;background:var(--bg-app);font-size:14px }
+#app .pref-dialog .session-list,.pref-results { display:flex;flex-direction:column;gap:3px;overflow-y:auto;max-height:50dvh;padding:0;margin:12px 0 0;scrollbar-width:thin }
+#app .pref-dialog .session-item { padding:8px;flex-shrink:0;width:100% }
+#app .pref-dialog .session-name { display:block;min-width:0;max-width:100% }
+.pref-results button { width:100%; text-align:left }
+.pref-results button small {margin-left:auto;flex:none;color:var(--text-secondary);font-size:12px}
+.pref-results button span { overflow-wrap:anywhere }
+.pref-dialog .preset-list-actions { display:flex;gap:8px;flex-wrap:wrap }
+#app .canvas-nav .canvas-close-btn,#app .pref-menu-btn,#app .pref-info-btn { display:none }
+@media(max-width:1140px){
+ #app .pref-info { display:none; position:absolute;top:0;bottom:0;right:0;z-index:10;box-shadow:var(--shadow-3) }
+ #app .pref-info.is-open {display:block}
+ #app .pref-info-btn { display:inline-flex }
+}
+@media(max-width:840px){
+ #app .settings-drawer { --gap-x:17px }
+ #app .canvas-layout {flex-direction:row}
+ #app .canvas-nav { position:absolute;display:none;top:0;left:0;bottom:0;z-index:10;max-width:94vw;width:245px;box-shadow:var(--shadow-3) }
+ #app .canvas-nav.is-open { display:flex }
+ #app .canvas-nav .canvas-close-btn,#app .pref-menu-btn { display:inline-flex }
+ #app .canvas-content-header { gap:5px;padding:0 9px;height:58px }
+ #app .canvas-content-header .pref-caption { display:none }
+ #app .pref-heading h2 {font-size:21px}
+ #app .pref-heading {flex-wrap:wrap;margin-bottom:12px}
+ #app .pref-heading button {font-size:12px}
+ #app .scope-switch button { padding:0 7px;font-size:12px }
+ #app .pref-role img {width:18px;height:18px}
+ #app .canvas-content-header .detail-icon { width:27px;padding:2px }
+ #app .settings-body { padding-top:19px }
+ #app .settings-body .tool-permissions .param-row {flex-direction:column;align-items:stretch; padding:11px 0!important;gap:7px}
+ #app .settings-body .tool-permissions .engine-tri-toggle {display:grid;grid-template-columns:1.4fr 1fr 1fr;width:100%}
+ #app .pref-results button {flex-wrap:wrap;gap:5px}
+ #app .pref-results button small { width:100%;padding-left:20px }
+}
+@media(max-height:770px){
+ #app .canvas-nav .canvas-nav-item {min-height:31px;padding-block:6px}
+ #app .pref-section {margin-top:9px}
+}
+
+#app .pref-info .persona-avatar-block { display:grid; grid-template-columns:72px minmax(0,1fr);align-items:end }
+#app .pref-info .persona-avatar-name { width:auto; margin-bottom:4px }
+#app .pref-info .persona-avatar-status { grid-column:1/-1 }
+#app .pref-info .persona-stats-block { flex:none }
+#app .pref-info .persona-info-list { margin:0 }
+#app .pref-info .pref-note { font-size:12px;line-height:1.65;margin:3px 0 10px }
+#app .pref-index button span { min-width:0;flex:1;overflow-wrap:anywhere }
+#app .pref-index button svg { flex:none }
+.segment-inactive { opacity:.56 }
+.segment-preview section { border-top:1px solid var(--line);padding:12px 0 }
+.segment-preview section p { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px;line-height:1.75 }
+#app .pref-expand { margin-left:8px;vertical-align:middle;min-height:23px }
+#app .settings-body .form-field.editing-long textarea { height:58dvh!important;min-height:240px;max-height:none; font-size:15px!important;line-height:1.8!important }
+#app .settings-body .memory-settings-form>.memory-panel-tabs,#app .settings-body .mem-zone-profile-select { display:none }
+#app .settings-body .section-collapsible { background:none;box-shadow:none;border:0;border-bottom:1px solid var(--line);border-radius:0 }
+#app .settings-body .section-collapsible-header { padding:16px 0;background:none;color:var(--highlight) }
+#app .settings-body .section-collapsible-body { padding:0 0 18px;border:none }
+#app .settings-body .param-row { min-width:0 }
+#app .settings-body .form-field { max-width:100% }
+#app .pref-info .persona-stat-label { min-width:40px }
+#app .settings-body .preset-detail-col { min-width:0 }
+#app .settings-body .s-card { overflow-wrap:anywhere }
+
+#app .settings-body .s-card-title:has(.pref-fold) { display:flex;align-items:center;gap:6px }
+#app .settings-body .pref-fold { display:inline-grid;place-items:center;color:var(--highlight);border:0;border-radius:6px;width:25px;height:25px;background:transparent;cursor:pointer;flex:none }
+#app .settings-body .pref-fold:hover { background:var(--accent-dim) }
+#app .settings-body .pref-fold[aria-expanded=false] svg { transform:rotate(-90deg) }
+#app .settings-body .s-card:has(> .s-card-title > .pref-fold[aria-expanded=false]) > :not(.s-card-title) { display:none!important }
+#app .settings-body .s-card-title:has(.pref-fold[aria-expanded=false]) { margin-bottom:0 }
+#app .pref-index button { gap:7px }
+#app .pref-index button small { max-width:80px }
+#app .pref-info .persona-avatar-block .persona-avatar-name { grid-column:2;grid-row:1 }
+#app .pref-info .persona-avatar-block .persona-avatar-lg { grid-column:1;grid-row:1 }
+.pref-override,.pref-dependency { display:block;font-weight:400;color:var(--highlight);font-size:12px;line-height:1.6 }
+.pref-dependency { color:var(--warning) }
+.pref-help { font-size:12.5px;margin:6px 0 12px;color:var(--text-secondary) }
+.pref-help summary { cursor:pointer }
+#app .settings-body .mem-cfg-item { padding:8px 0 }
+#app .settings-body .memory-panel-settings { padding-inline:0 }
+#app .settings-body .block-header { color:var(--highlight);font-weight:550 }
+@media (max-width:840px) {
+ #app .canvas-nav { height:auto;max-height:100%;order:0;align-items:stretch;overflow-x:hidden }
+ #app .canvas-nav-header { display:flex;justify-content:space-between;align-items:center }
+ #app .canvas-nav button.canvas-nav-item { flex-direction:row;flex:none }
+ #app .canvas-nav button.canvas-close-btn { padding:6px }
+ #app .settings-drawer { min-height:0 }
+}
+.pref-index button[draggable="true"] { cursor:grab }

@@ -64,6 +64,17 @@
   --settings-palette-accent: #c6a46a;
 }
 
+:root[data-theme="graphite"],
+.theme-card[data-theme-palette="graphite"] {
+  --settings-palette-page: #1b1c20;
+  --settings-palette-card: #282a31;
+  --settings-palette-nav: #15161a;
+  --settings-palette-border: #373940;
+  --settings-palette-primary: #eeeff4;
+  --settings-palette-secondary: #a1a5b2;
+  --settings-palette-accent: #b7c6ff;
+}
+
 :root[data-theme="cursor"],
 .theme-card[data-theme-palette="cursor"] {
   --settings-palette-page: #202124;

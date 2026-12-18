@@ -525,6 +525,7 @@ const App = {
       await this.loadHistory(this.currentSessionId);
       this.subscribeEvents(this.currentSessionId);
       this.fetchStatus();
+      this.fetchAseStatus();
       if (!this._statusPollTimer) {
         this._statusPollTimer = setInterval(() => this.fetchStatus(), 30000);
       }
@@ -1053,7 +1054,6 @@ const App = {
       this.msgDisplayCount = 60;
       this.outOfSyncWithServer = false;
       this.showStatusPanel = false;
-      this.showAsePanel = false;
       try { localStorage.setItem('currentGroupId', group.group_id); } catch (_) {}
       this.setStatus('statusGroupEntered', { name: group.display_name || group.group_id });
       this.selectedStatusProfileId = (group.participants && group.participants[0]) ? group.participants[0].profile_id : null;
@@ -1101,7 +1101,7 @@ const App = {
     },
     closeCreateGroupModal() {
       this.showCreateGroupModal = false;
-      this.$nextTick(() => this.$refs.sidebarGroupsTrigger?.focus());
+      this.$nextTick(() => (this.$refs.railCreate || this.$refs.sidebarGroupsTrigger)?.focus());
     },
     async openCreateGroupModal() {
       this.showCreateGroupModal = true;
@@ -1130,7 +1130,16 @@ const App = {
     },
     async openGroupSettings() {
       if (!this.currentGroup || !this.currentGroupId) return;
+      const token = this._groupEditToken = Symbol();
+      const gid = this.currentGroupId;
       this.confirmingDeleteGroup = false;
+      this.inviteQuery = '';
+      this.groupSettingsRecordFilter = '';
+      this.groupSettingsRecordList = [];
+      this.groupSettingsRecordTotal = 0;
+      this.groupSettingsRecordSearchQuery = '';
+      this.groupSettingsRecordSearchResults = [];
+      this.groupSettingsInviteProfiles = [];
       this.showGroupSettingsModal = true;
       this.groupSettingsName = this.currentGroup.display_name || '';
       this.groupSettingsParticipants = (this.currentGroup.participants || []).map(p => ({ ...p, muted: !!p.muted }));
@@ -1140,20 +1149,21 @@ const App = {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.profiles());
         const data = res.ok ? await res.json() : { profiles: [] };
+        if (this._groupEditToken !== token || gid !== this.currentGroupId) return;
         const all = data.profiles || [];
         const inGroup = new Set((this.currentGroup.participants || []).map(p => p.profile_id));
         this.groupSettingsInviteProfiles = all.filter(p => !inGroup.has(p.profile_id));
       } catch (e) {
+        if (this._groupEditToken !== token || gid !== this.currentGroupId) return;
         this.groupSettingsInviteProfiles = [];
       }
-      this.groupSettingsRecordSearchQuery = '';
-      this.groupSettingsRecordSearchResults = [];
-      this.loadGroupSettingsRecords(true);
+      if (this.showGroupSettingsModal) this.loadGroupSettingsRecords(true);
     },
     /** 打开设置时加载最近记录；reset=true 清空并拉第一页，false 追加下一页 */
     async loadGroupSettingsRecords(reset) {
       const gid = this.currentGroupId;
       if (!gid) return;
+      const token = this._groupEditToken;
       if (reset) {
         this.groupSettingsRecordOffset = 0;
         this.groupSettingsRecordList = [];
@@ -1167,14 +1177,16 @@ const App = {
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         const msgs = data.messages || [];
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
         if (reset) this.groupSettingsRecordList = msgs;
         else this.groupSettingsRecordList.push(...msgs);
         this.groupSettingsRecordTotal = data.total ?? 0;
         this.groupSettingsRecordOffset = this.groupSettingsRecordList.length;
       } catch (e) {
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
         this.showToastKey('uiChatLoadFailed', 'error', e.message ? ': ' + e.message : '');
       } finally {
-        this.groupSettingsRecordLoading = false;
+        if (token === this._groupEditToken) this.groupSettingsRecordLoading = false;
       }
     },
     loadGroupSettingsRecordsMore() {
@@ -1184,6 +1196,7 @@ const App = {
     /** 群组设置弹窗内：仅搜索本群记录，结果只显示在弹窗内，不影响主聊天视图 */
     async runGroupSettingsRecordSearch() {
       const gid = this.currentGroupId;
+      const token = this._groupEditToken;
       const q = (this.groupSettingsRecordSearchQuery || '').trim();
       if (!gid) return;
       if (!q) {
@@ -1194,8 +1207,10 @@ const App = {
         const res = await fetch(getBaseUrl() + API_PATHS.groupMessagesSearch(gid, q, 100));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (gid !== this.currentGroupId || token !== this._groupEditToken || q !== this.groupSettingsRecordSearchQuery.trim()) return;
         this.groupSettingsRecordSearchResults = data.items || [];
       } catch (e) {
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
         this.groupSettingsRecordSearchResults = [];
         this.showToastKey('uiSearchFailed', 'error', e.message ? ': ' + e.message : '');
       }
@@ -1214,7 +1229,12 @@ const App = {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.group(groupId), { method: 'DELETE' });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
-        this.showGroupSettingsModal = false;
+        this.channelDrafts?.delete('group:' + groupId);
+        if (this.currentGroupId === groupId) {
+          this.inputText = '';
+          this.pendingScreenshot = null;
+          this.showGroupSettingsModal = false;
+        }
         this.groups = (this.groups || []).filter(g => g.group_id !== groupId);
         if (this.currentGroupId === groupId) await this.leaveGroupChat();
         this.setStatus('statusGroupDeleted');
@@ -1223,7 +1243,10 @@ const App = {
       }
     },
     async saveGroupSettings() {
-      if (!this.currentGroupId) return;
+      if (!this.currentGroupId || this.groupSaving) return;
+      const token = this._groupEditToken;
+      const gid = this.currentGroupId;
+      this.groupSaving = true;
       const name = (this.groupSettingsName || '').trim() || '未命名群组';
       const participants = this.groupSettingsParticipants.map(p => ({
         profile_id: p.profile_id,
@@ -1245,12 +1268,16 @@ const App = {
         });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
         const updated = await res.json();
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
         this.currentGroup = updated;
         await this.loadGroups();
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
         this.showGroupSettingsModal = false;
         this.setStatus('statusGroupSettingsSaved');
       } catch (e) {
-        this.setStatus('statusSaveFailed', {}, `: ${e.message}`);
+        if (token === this._groupEditToken) this.setStatus('statusSaveFailed', {}, `: ${e.message}`);
+      } finally {
+        if (token === this._groupEditToken) this.groupSaving = false;
       }
     },
     removeGroupParticipant(profileId) {
@@ -1260,11 +1287,13 @@ const App = {
       this.groupSettingsInviteProfiles = [...(this.groupSettingsInviteProfiles || []), { profile_id: profileId, display_name: displayName }];
     },
     async clearGroupHistory() {
-      if (!this.currentGroupId) return;
+      const gid = this.currentGroupId;
+      if (!gid) return;
       if (!confirm(this.t('uiGroupErase'))) return;
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.groupMessagesClear(this.currentGroupId), { method: 'DELETE' });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
+        if (gid !== this.currentGroupId) return;
         this.showGroupSettingsModal = false;
         this.messages = [];
         this.setStatus('statusGroupHistoryCleared');
@@ -1273,7 +1302,8 @@ const App = {
       }
     },
     async exportGroupHistory(format) {
-      if (!this.currentGroupId) return;
+      const gid = this.currentGroupId;
+      if (!gid) return;
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.groupHistoryExport(this.currentGroupId, format));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1281,7 +1311,7 @@ const App = {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `group_${this.currentGroupId}_${format || 'json'}.${format === 'txt' ? 'txt' : format === 'json' ? 'json' : 'txt'}`;
+        a.download = `group_${gid}_${format || 'json'}.${format === 'txt' ? 'txt' : format === 'json' ? 'json' : 'txt'}`;
         a.click();
         URL.revokeObjectURL(url);
         this.setStatus('statusGroupHistoryExported');
@@ -2818,26 +2848,18 @@ const App = {
       } catch (_) {}
     },
 
-    toggleStatusPanel() {
-      this.showStatusPanel = !this.showStatusPanel;
-      if (this.showStatusPanel) this.fetchStatus();
-    },
-
     async fetchUserActivity() {
-      const sid = this.currentGroupId ? this.selectedCadenceProfileId : this.currentSessionId;
+      const sid = this.cadenceProfileId;
       if (!sid) return;
+      const token = this._activityRequest = Symbol();
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.sessionUserActivity(sid));
         if (!res.ok) return;
-        this.userActivity = await res.json();
+        const result = await res.json();
+        if (token === this._activityRequest && this.cadenceProfileId === sid) this.userActivity = result;
       } catch (_) {
-        this.userActivity = {};
+        if (token === this._activityRequest && this.cadenceProfileId === sid) this.userActivity = {};
       }
-    },
-
-    toggleCadencePanel() {
-      this.showCadencePanel = !this.showCadencePanel;
-      if (this.showCadencePanel) this.fetchUserActivity();
     },
 
     async saveStatusAdjust() {
@@ -2855,6 +2877,7 @@ const App = {
           body: JSON.stringify(body),
         });
         const data = await res.json();
+        if (sid !== (this.currentGroupId ? this.selectedStatusProfileId : this.currentSessionId)) return;
         if (data.ok) {
           this.setStatus('statusAdjustSaved');
           this.editAffinityDelta = 0;
@@ -2870,11 +2893,14 @@ const App = {
     /* ─────────────────── ASE / Reflection panel ─────────────────── */
 
     async fetchAseStatus() {
-      if (!this.currentSessionId) return;
+      const sid = this.currentGroupId ? this.detailMember : this.currentSessionId;
+      if (!sid) return;
+      const token = this._aseRequest = Symbol();
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.sessionAseStatus(this.currentSessionId));
+        const res = await fetch(getBaseUrl() + API_PATHS.sessionAseStatus(sid));
         if (!res.ok) return;
-        this.aseStatus = await res.json();
+        const result = await res.json();
+        if (token === this._aseRequest && sid === (this.currentGroupId ? this.detailMember : this.currentSessionId)) this.aseStatus = result;
       } catch (_) {}
     },
 
@@ -2886,7 +2912,7 @@ const App = {
       if (this.showAsePanel) {
         this.fetchAseStatus();
         this._asePollTimer = setInterval(() => this.fetchAseStatus(), 5000);
-      } else {
+      } else if (this.currentSessionId && !this.currentGroupId) {
         this._asePollTimer = setInterval(() => this.fetchAseStatus(), 30000);
       }
     },
@@ -3562,6 +3588,8 @@ const App = {
   },
 };
 
+if (typeof ConversationLayoutMixin !== 'undefined') App.mixins.push(ConversationLayoutMixin);
+if (typeof PreferencesMixin !== 'undefined') App.mixins.push(PreferencesMixin);
 if (typeof VoiceMixin !== "undefined") App.mixins.push(VoiceMixin);
 if (typeof PetBridgeMixin !== "undefined" && window.electronAPI?.pet) App.mixins.push(PetBridgeMixin);
 const vueApp = Vue.createApp(App);

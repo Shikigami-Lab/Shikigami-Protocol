@@ -1,3 +1,4 @@
+    </div>
 <!DOCTYPE html>
 <html lang="zh">
 <head>
@@ -10,18 +11,20 @@
   <!-- Restore theme before Vue mounts (prevents flash); migrate legacy id -->
   <script>(function(){var t=localStorage.getItem('theme');if(t===null){t='light';localStorage.setItem('theme',t);}if(t==='velvet_legacy'){t='velvet';localStorage.setItem('theme',t);}document.documentElement.setAttribute('data-theme',t);})();</script>
 
-  <link rel="stylesheet" href="css/styles.css?v=20261217composer" />
-  <link rel="stylesheet" href="css/settings.css?v=20261214globalMemory" />
+  <link rel="stylesheet" href="css/styles.css?v=layout1" />
+  <link rel="stylesheet" href="css/settings.css?v=layout1" />
+  <link rel="stylesheet" href="css/conversation.css?v=layout1" />
+  <link rel="stylesheet" href="css/preferences.css?v=layout1" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
 
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=20261218status"></script>
+  <script src="js/i18n.js?v=layout1"></script>
 </head>
 <body>
 
-<div id="app" v-cloak>
+<div id="app" class="app-shell" v-cloak>
 
   <!-- ════════════════ SIDEBAR BACKDROP (mobile only) ════════════════ -->
   <div
@@ -34,17 +37,27 @@
   <aside id="chat-sidebar" ref="chatSidebar" class="sidebar" :class="{ open: sidebarOpen }"
          :aria-label="t('sidebarNavigation')" :role="sidebarMobile ? 'dialog' : null"
          :aria-modal="sidebarMobile && sidebarOpen ? 'true' : null"
-         :inert="!sidebarOpen || showCreateGroupModal || !!settingsDialogName || (agentWorkspaceOpen && agentDrawerNarrow && !currentGroupId && !!currentSessionId)"
+         :inert="!sidebarOpen || detailModal || showCreateGroupModal || !!settingsDialogName || (agentWorkspaceOpen && agentDrawerNarrow && !currentGroupId && !!currentSessionId)"
          @keydown.esc="onSidebarEscape" @keydown.tab="trapSidebarFocus">
-    <nav class="sidebar-shortcuts" :aria-label="t('sidebarNavigation')">
+    <div class="brand-line"><span class="layout-brand"><svg width="28" height="28" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M1 8 14 13 30 3 19 26 16 17 8 20Z"/><path d="M8 22l6-3-3 8Z" opacity=".6"/><path d="m9 18 16-11-10 10" fill="var(--bg-sidebar)"/></svg><b>Shikigami</b></span>
       <button type="button" ref="sidebarMobileClose" class="sidebar-shortcut sidebar-mobile-close"
               :title="t('headerToggleSidebar')" :aria-label="t('headerToggleSidebar')"
               aria-controls="chat-sidebar" aria-expanded="true" @click="closeSidebar">
         <app-icon name="chevron-left"></app-icon>
       </button>
-      <button type="button" ref="sidebarGroupsTrigger" class="sidebar-shortcut" :class="{ on: currentGroupId }"
+    </div>
+    <nav class="sidebar-shortcuts" :aria-label="t('sidebarNavigation')">
+      <button type="button" class="sidebar-shortcut" :aria-expanded="railSearching" @click="toggleRailSearch">
+        <app-icon name="search"></app-icon>{{ t('layoutSearch') }}
+      </button>
+      <input v-if="railSearching" ref="railInput" v-model="railQuery" type="search" class="layout-search" :placeholder="t('layoutFilter')" :aria-label="t('layoutFilter')" @keydown.esc.stop="toggleRailSearch">
+      <div v-if="railMatches.length" class="rail-results">
+        <small>{{ t('layoutCurrentMessages') }}</small>
+        <button type="button" v-for="hit in railMatches" :key="hit.index" @click="jumpToMessage(hit.index)">{{ hit.text }}</button>
+      </div>
+      <button v-if="groups.length > 3" type="button" ref="sidebarGroupsTrigger" class="sidebar-shortcut group-picker" :class="{ on: currentGroupId }"
               :title="t('sidebarGroups')" :aria-label="t('sidebarGroups')" popovertarget="sidebar-groups">
-        <app-icon name="users"></app-icon>
+        <app-icon name="users"></app-icon> {{ t('sidebarGroups') }}
       </button>
       <section id="sidebar-groups" ref="sidebarGroups" class="sidebar-groups-popover" popover="auto"
                :aria-label="t('sidebarGroups')">
@@ -70,22 +83,43 @@
               :title="t('agentWorkspace')" :aria-label="t('agentWorkspace')"
               :aria-describedby="agentActiveTaskCount ? 'sidebar-workspace-task-count' : null"
               :aria-expanded="agentWorkspaceOpen" aria-controls="agent-workspace-drawer" @click="toggleAgentWorkspace">
-        <app-icon name="folder"></app-icon>
+        <app-icon name="folder"></app-icon> {{ t('agentWorkspace') }}
         <span v-if="agentActiveTaskCount" id="sidebar-workspace-task-count" class="agent-task-count sidebar-task-count">{{ agentActiveTaskCount }}</span>
       </button>
       <button type="button" class="sidebar-shortcut" :disabled="!!currentGroupId || !currentSessionId"
               :title="t('memSubTabContent')" :aria-label="t('memSubTabContent')" @click="openMemoryPanel">
-        <app-icon name="book-open"></app-icon>
-      </button>
-      <button v-if="sidebarOpen" type="button" ref="settingsTrigger" class="sidebar-shortcut gear-btn"
-              :title="t('headerSettingsBtn')" :aria-label="t('headerSettingsBtn')" @click="openSettings">
-        <app-icon name="settings"></app-icon>
-        <span v-if="setupGuide && !setupGuide.llm_preset_configured" class="gear-badge"></span>
+        <app-icon name="book-open"></app-icon> {{ t('memSubTabContent') }}
       </button>
     </nav>
+    <section class="rail-section">
+      <div class="rail-title">{{ t('sidebarGroups') }}
+        <button type="button" ref="railCreate" :aria-label="t('sidebarCreateGroup')" :title="t('sidebarCreateGroup')" @click="openCreateGroupModal"><app-icon name="plus" :size="16"></app-icon></button>
+      </div>
+      <div class="rail-groups">
+          <div v-for="g in railGroups" :key="g.group_id" class="session-item group-item"
+               :class="{ active: currentGroupId === g.group_id }">
+            <button type="button" class="sidebar-group-select" :aria-current="currentGroupId === g.group_id ? 'true' : null"
+                    @click="switchToGroup(g)">
+              <span class="rail-stack" aria-hidden="true">
+                <template v-for="p in (g.participants || []).slice(0,2)" :key="p.profile_id">
+                  <img v-if="roleAvatar(p.profile_id)" :src="roleAvatar(p.profile_id)" alt="">
+                  <span v-else>{{ participantName(p).charAt(0) }}</span>
+                </template>
+                <app-icon v-if="!g.participants?.length" name="users"></app-icon>
+              </span>
+              <span class="session-name">{{ g.display_name || g.group_id }}</span>
+            </button>
+            <button type="button" class="group-pin-btn" :class="{ pinned: isGroupPinned(g.group_id) }"
+                    :aria-label="t('sidebarPinGroup').replace('{name}', g.display_name || g.group_id)"
+                    :aria-pressed="isGroupPinned(g.group_id)" :title="t('sidebarPinGroup').replace('{name}', g.display_name || g.group_id)"
+                    @click="toggleGroupPin(g.group_id)"><app-icon name="pin" :size="16"></app-icon></button>
+          </div>
+      </div>
+    </section>
     <div class="sidebar-characters" role="group" :aria-label="t('sidebarPersonalities')">
+      <div class="rail-title">{{ t('layoutDirect') }}</div>
       <div class="session-list">
-        <div v-for="session in sessions" :key="session.id" class="session-item session-item-draggable"
+        <div v-for="session in railSessions" :key="session.id" class="session-item session-item-draggable"
              :class="{ active: !currentGroupId && session.id === currentSessionId, dragging: sessionDragging && sessionDragActiveId === session.id, 'drag-over': sessionDragOverId === session.id }"
              :draggable="supportsHtml5Drag" :data-session-id="session.id"
              @dragstart="sessionDragStart($event, session.id)" @dragend="sessionDragEnd"
@@ -101,12 +135,20 @@
               <img v-if="session.avatar" :src="session.avatar" class="avatar-img" alt="" draggable="false" />
               <span v-else>{{ session.display_name.charAt(0) }}</span>
             </span>
+            <span class="rail-caption"><b>{{ session.display_name }}</b><small v-if="lastLines.get(session.id)">{{ lastLines.get(session.id) }}</small></span>
             <span v-if="hasUnreadProactive(session.id)" class="proactive-dot" aria-hidden="true"></span>
           </button>
           <span class="session-drag-handle" aria-hidden="true" :title="t('sidebarReorderRoles')"
                 @pointerdown.stop="sessionPointerDown($event, session.id)"><app-icon name="grip-vertical" :size="14"></app-icon></span>
         </div>
       </div>
+    </div>
+    <div class="rail-foot">
+      <button v-if="sidebarOpen" type="button" ref="settingsTrigger" class="sidebar-shortcut gear-btn"
+              :title="t('headerSettingsBtn')" :aria-label="t('headerSettingsBtn')" @click="openSettings">
+        <app-icon name="settings"></app-icon> {{ t('headerSettingsBtn') }}
+        <span v-if="setupGuide && !setupGuide.llm_preset_configured" class="gear-badge"></span>
+      </button>
       <button type="button" class="sidebar-sync-btn" :class="{ 'sync-needed': outOfSyncWithServer && !currentGroupId }"
               :aria-label="t('sidebarSyncTitle')"
               :title="outOfSyncWithServer && !currentGroupId ? t('sidebarOutOfSync') + ' ' + t('sidebarSyncTitle') : t('sidebarSyncTitle')"
@@ -178,14 +220,417 @@
     </div>
   </div>
 
-  <!-- ════════════════ 群组设置弹窗（D1） ════════════════ -->
-  <div class="create-group-overlay" :class="{ open: showGroupSettingsModal }" @click.self="showGroupSettingsModal = false"></div>
-  <div class="create-group-modal create-group-modal-settings" :class="{ open: showGroupSettingsModal }" :inert="!!settingsDialogName || !showGroupSettingsModal">
-    <div class="create-group-header">
-      <span>{{ t('groupSettingsTitle') }}</span>
-      <button type="button" class="create-group-close" :aria-label="t('settingsCloseDialog')" @click="showGroupSettingsModal = false"><app-icon name="x" :size="14"></app-icon></button>
+
+
+  <!-- ════════════════ MAIN ════════════════ -->
+  <main class="chat-main" :class="{ 'group-view': isGroupChat }" :style="{ '--agent-workspace-width': agentWorkspaceWidth + 'px' }" :inert="detailModal || (sidebarMobile && sidebarOpen) || showCreateGroupModal || !!settingsDialogName || (agentWorkspaceOpen && agentDrawerNarrow && !currentGroupId && !!currentSessionId)">
+
+    <!-- Header -->
+    <header class="chat-header">
+      <div class="header-left">
+        <button type="button" ref="sidebarToggle" class="hamburger-btn" @click.stop="toggleSidebar"
+                :aria-label="t('headerToggleSidebar')" aria-controls="chat-sidebar" :aria-expanded="sidebarOpen" :title="t('headerToggleSidebar')">
+          <app-icon name="menu"></app-icon>
+        </button>
+        <button type="button" class="chat-identity" :title="t('layoutDetails')" :disabled="!currentSessionId && !currentGroupId" @click="openDetails(); if (isGroupChat) returnToMembers()">
+        <span class="header-avatar">
+          <img v-if="!isGroupChat && currentSessionAvatar" :src="currentSessionAvatar" class="avatar-img" />
+          <span v-else>{{ mainInitial }}</span>
+        </span>
+        <span class="current-name">{{ mainTitle }}</span>
+          <small v-if="isGroupChat">{{ (currentGroup?.participants?.length || 0) + 1 }} {{ t('layoutPeople') }}</small>
+        </button>
+        <button v-if="unreadProactiveCount" type="button" class="proactive-pill"
+                :title="t('proactiveUnread')" @click="openUnreadProactive">
+          <span class="proactive-dot" aria-hidden="true"></span>{{ t('proactiveUnread') }}
+          <span v-if="unreadProactiveCount > 1">{{ unreadProactiveCount }}</span>
+        </button>
+        <button v-if="isGroupChat" type="button" class="header-back-single-btn" @click="leaveGroupChat" :title="t('statusGroupLeft')"><app-icon name="arrow-left" :size="14"></app-icon> {{ t('headerBackToSingle') }}</button>
+      </div>
+      <div class="header-right">
+        <button v-if="!sidebarOpen && !currentGroupId && currentSessionId" ref="agentWorkspaceOpener" type="button"
+                class="toolbar-btn agent-workspace-opener" :class="{ on: agentWorkspaceOpen }"
+                :title="t('agentWorkspace')" :aria-label="t('agentWorkspace')"
+                :aria-expanded="agentWorkspaceOpen" aria-controls="agent-workspace-drawer" @click="toggleAgentWorkspace">
+          <app-icon name="folder"></app-icon><span v-if="agentActiveTaskCount" class="agent-task-count">{{ agentActiveTaskCount }}</span>
+        </button>
+        <button v-if="currentSessionId || currentGroupId" type="button" ref="detailToggle" class="detail-toggle"
+                :aria-label="t('layoutDetails')" :title="t('layoutDetails')" :aria-expanded="detailVisible" aria-controls="chat-details"
+                @click="detailVisible ? closeDetails() : openDetails()"><app-icon name="panel-right"></app-icon></button>
+        <button v-if="!sidebarOpen" ref="settingsTrigger" class="gear-btn" @click="openSettings" :title="t('headerSettingsBtn')" :aria-label="t('headerSettingsBtn')"><app-icon name="settings"></app-icon><span v-if="setupGuide && !setupGuide.llm_preset_configured" class="gear-badge"></span></button>
+      </div>
+    </header>
+
+
+    <!-- Messages -->
+    <div class="messages-area" ref="messagesArea" @scroll="handleMessagesScroll">
+
+      <!-- Empty state -->
+      <div v-if="!hasMessages" class="empty-state">
+        <template v-if="!currentSessionId && !currentGroupId">
+          <div class="empty-icon"><app-icon name="wand-sparkles"></app-icon></div>
+          <div class="empty-hint">{{ t('emptyStateNoProfile') }}</div>
+          <button class="s-btn s-btn-primary" @click="openSettings(); activeTab = 'profiles'">
+            {{ t('emptyStateGoToProfiles') }}
+          </button>
+        </template>
+        <template v-else>
+          <div class="empty-icon"><app-icon name="message-circle"></app-icon></div>
+          <div class="empty-hint">{{ t('emptyStateHint') }}</div>
+        </template>
+      </div>
+
+      <!-- Load more banner -->
+      <div v-if="hasMoreHistory" class="load-more-banner" @click="loadMoreHistory">
+        <app-icon name="chevron-up" :size="14"></app-icon> {{ t('loadMoreBanner').replace('{n}', messages.length - msgDisplayCount) }}
+      </div>
+
+      <!-- Conversation bubbles -->
+      <div
+        v-for="(msg, i) in displayMessages"
+        :key="messages.length - displayMessages.length + i"
+        class="message-row"
+        :data-message-index="messages.length - displayMessages.length + i"
+        :class="msg.role"
+        v-show="!isGroupChat || groupChatMessageVisible(msg)"
+      >
+        <!-- AI 头像（仅 assistant；群聊按 sender 取对应人格头像） -->
+        <button type="button" :title="t('layoutDetails')" @click="isGroupChat ? inspectMember(_getProfileIdForSender(msg.sender)) : openDetails()" v-if="msg.role === 'assistant'" class="msg-avatar">
+          <img v-if="isGroupChat && groupSenderToAvatar[msg.sender]" :src="groupSenderToAvatar[msg.sender]" class="avatar-img" />
+          <img v-else-if="!isGroupChat && currentSessionAvatar" :src="currentSessionAvatar" class="avatar-img" />
+          <span v-else>{{ (isGroupChat && msg.sender) ? msg.sender.charAt(0) : currentSessionInitial }}</span>
+        </button>
+        <!-- 群聊用户消息头像（占位首字） -->
+        <div v-else-if="msg.role === 'user' && isGroupChat" class="msg-avatar group-user-avatar">
+          <span>{{ displaySender(msg).charAt(0) }}</span>
+        </div>
+
+        <!-- 气泡列（气泡 + 时间戳） -->
+        <div class="bubble-col">
+          <!-- 系统提示（如历史截断提示） -->
+          <div v-if="msg.role === 'system_notice'" class="system-notice-bubble">{{ msg.notice ? formatNotice(msg.notice) : msg.content }}</div>
+          <!-- 计时器到期通知 -->
+          <div v-else-if="msg.role === 'timer_notice'" class="system-notice-bubble timer-notice-bubble"><app-icon name="timer" :size="14"></app-icon> {{ msg.notice ? formatNotice(msg.notice) : msg.content }}</div>
+          <!-- 普通消息气泡（群聊时显示 sender） -->
+          <template v-else>
+            <div class="message-attribution" :class="isGroupChat ? groupNameColor(msg.sender) : ''">
+              <span v-if="isGroupChat || msg.role === 'assistant'" class="msg-sender">{{ isGroupChat ? displaySender(msg) : currentSessionName }}</span>
+              <time v-if="msg.timestamp" class="msg-time" :title="formatMsgTime(msg.timestamp)">{{ shortMessageTime(msg.timestamp) }}</time>
+            </div>
+            <div class="bubble" :class="{ 'cmd-bubble': msg.is_command }">
+              <span v-if="msg.is_command" class="cmd-badge" aria-hidden="true"><app-icon name="command" :size="14"></app-icon></span>
+              <!-- P5-B: collapsed content with fade mask -->
+              <div v-html="renderMarkdown(msg.content)"
+                   class="bubble-content"
+                   :class="{ 'collapsed': msg.collapsed }"></div>
+              <button v-if="msg.collapsed" class="expand-btn"
+                      @click.stop="toggleCollapse(i)">{{ t('expandBtn') }} <app-icon name="chevron-down" :size="14"></app-icon></button>
+              <!-- 复制按钮（hover 显示） -->
+              <button class="copy-btn" @click.stop="copyMessage(msg.content)" :title="t('copyBtnTitle')">
+                <app-icon name="copy" :size="14"></app-icon>
+              </button>
+            </div>
+            <button v-for="path in messageAgentArtifacts(msg)" :key="'artifact:' + path" type="button"
+                    class="agent-output-card" :title="path" @click="openAgentArtifact(path)">
+              <span class="agent-output-icon" aria-hidden="true">
+                <app-icon name="file-text" :size="16"></app-icon>
+              </span>
+              <span class="agent-output-label">
+                <strong>{{ path.split('/').at(-1) }}</strong>
+                <small v-if="path.includes('/')">{{ path.slice(0, path.lastIndexOf('/')) }}</small>
+              </span>
+              <span class="agent-output-action">{{ t('agentArtifactPreview') }} <app-icon name="chevron-right" :size="14"></app-icon></span>
+            </button>
+            <agent-task-card v-for="run in messageAgentRuns(msg)" :key="agentRunKey(run)"
+              :run="run" :t="t" :label="agentRunLabel(run)" :state-label="agentStateLabel(run)"
+              :event-label="agentEventLabel" :event-text="agentEventText"
+              :terminal="agentTerminal(run.state)" :artifact-path="agentArtifactPath"
+              :can-continue="agentCanContinueRun(run)"
+              :can-detach="agentCanDetach && agentChatContext?.runKey === agentRunKey(run)" :has-timers="agentHasTimerEvents(run)"
+              @cancel="cancelAgentRun(run)" @continue="selectAgentContinuation(run)"
+              @approve="answerAgentApproval(run, $event)" @artifact="openAgentArtifact"
+              @timers="openAgentTimers" @detach="detachAgentChat"></agent-task-card>
+            <!-- 时间戳（仅当前会话新消息有此字段） -->
+
+            <span v-if="msg.partial" class="msg-time">{{ ['cancelled', 'failed'].includes(msg.generation_status) ? t('agentGeneration_' + msg.generation_status) : t('agentPartialReply') }}</span>
+            <!-- P5-B: Message action bar -->
+            <div v-if="msg.role === 'assistant'" class="msg-actions">
+              <button @click="rewriteMessage(i)" :title="t('rewriteBtnTitle')"><app-icon name="rotate-ccw" :size="14"></app-icon></button>
+              <button v-if="msg.agent_run_id && agentTerminal(msg.generation_status)" type="button"
+                      :title="t('agentContinue')" :aria-label="t('agentContinue')"
+                      :disabled="!agentCanContinueRun({id: msg.agent_run_id, profile_id: msg.session_id, session_id: msg.session_id, state: msg.generation_status})" @click="continueAgentMessage(msg)"><app-icon name="corner-up-right" :size="14"></app-icon></button>
+              <button @click="toggleCollapse(i)" :title="msg.collapsed ? t('expandBtnTitle') : t('collapseBtnTitle')"><app-icon :name="msg.collapsed ? 'square-plus' : 'square-minus'" :size="14"></app-icon></button>
+              <button v-if="!msg.partial" @click="replayTTS(i)" :title="t('replayTTSTitle')"><app-icon name="play" :size="14"></app-icon></button>
+              <button @click="stopTTSPlayback()" :title="t('stopTTSTitle')"
+                      :style="isPlayingAudio ? 'color:var(--accent);opacity:1' : 'opacity:0.4'"><app-icon name="square" :size="14"></app-icon></button>
+              <button @click="deleteMessage(i)" :title="t('deleteMsgTitle')"><app-icon name="x" :size="14"></app-icon></button>
+            </div>
+            <div v-if="msg.role === 'user'" class="msg-actions user-actions">
+              <button @click="editMessage(i)" :title="t('editMsgTitle')"><app-icon name="pencil" :size="14"></app-icon></button>
+              <button @click="deleteMessage(i)" :title="t('deleteMsgTitle')"><app-icon name="x" :size="14"></app-icon></button>
+            </div>
+          </template>
+        </div>
+      </div>
+
+      <!-- Streaming bubble -->
+      <div v-if="isStreaming" class="message-row assistant">
+        <div class="msg-avatar">
+          <img v-if="isGroupChat && groupChatStreamingSender && groupSenderToAvatar[groupChatStreamingSender]" :src="groupSenderToAvatar[groupChatStreamingSender]" class="avatar-img" />
+          <img v-else-if="!isGroupChat && currentSessionAvatar" :src="currentSessionAvatar" class="avatar-img" />
+          <span v-else>{{ (isGroupChat && groupChatStreamingSender) ? groupChatStreamingSender.charAt(0) : mainInitial }}</span>
+        </div>
+        <div class="bubble-col">
+          <span v-if="isGroupChat && groupChatStreamingSender" class="msg-sender">{{ groupChatStreamingSender }}</span>
+          <div class="bubble streaming">
+            <div class="bubble-content">
+              <span v-html="renderMarkdown(streamingText)"></span>
+              <span class="cursor"></span>
+            </div>
+          </div>
+          <button v-if="isGroupChat" type="button" class="stream-abort-btn" @click="abortGroupChat" :title="t('abortGroupChatTitle')">{{ t('abortGroupChatBtn') }}</button>
+          <button v-else type="button" class="stream-abort-btn" @click="abortChat" :title="t('abortChatTitle')">{{ t('streamAbortBtn') }}</button>
+        </div>
+      </div>
+
     </div>
-    <div class="create-group-body">
+
+    <div class="composer-shell">
+    <!-- Toolbar (P4 + P5-C) -->
+    <div class="chat-toolbar" :class="{ 'extras-open': moreActions || showToolbarConfig || showCommandsPanel }">
+      <button type="button" class="toolbar-btn more-actions" :aria-expanded="moreActions" :title="t('layoutMore')" :aria-label="t('layoutMore')" @click="moreActions=!moreActions">
+        <app-icon :name="moreActions ? 'x' : 'plus'"></app-icon>
+      </button>
+      <button v-if="!isGroupChat && currentSessionId" type="button" class="toolbar-btn" :title="t('agentWorkspace')" :aria-label="t('agentWorkspace')" @click="toggleAgentWorkspace"><app-icon name="folder"></app-icon></button>
+      <button v-if="!isGroupChat && currentSessionId" type="button" class="toolbar-btn" :title="t('agentWorkspacePlansTab')" :aria-label="t('agentWorkspacePlansTab')" @click="openAgentWorkspace('plans')"><app-icon name="list-todo"></app-icon></button>
+
+      <!-- TTS toggle（群聊下仅播放键按 sender 播，不自动朗读） -->
+      <button v-if="toolbarConfig.tts.enabled" type="button"
+           class="toolbar-btn tts-toggle secondary-action" :class="{ on: ttsEnabled }"
+           @click="ttsEnabled = !ttsEnabled"
+           :title="ttsEnabled ? t('ttsDisableTitle') : t('ttsEnableTitle')">
+        <app-icon :name="ttsEnabled ? 'volume-2' : 'volume-x'"></app-icon>
+      </button>
+
+      <!-- 语音输入（STT） -->
+      <button v-if="toolbarConfig.voiceInput && toolbarConfig.voiceInput.enabled"
+              class="toolbar-btn voice-input-btn" :disabled="voiceProbe || voiceConversationMode" :class="{ on: voiceRecording }"
+              @click="toggleVoiceInput"
+              :title="voiceRecording ? t('voiceInputRecording') : t('voiceInputIdle')">
+        <app-icon :name="voiceRecording ? 'square' : 'mic'"></app-icon>
+      </button>
+
+      <!-- 对话模式（连续 VAD + Barge-in） -->
+      <button v-if="toolbarConfig.convMode && toolbarConfig.convMode.enabled && sttConfig && sttConfig.enabled"
+              class="toolbar-btn conv-mode-btn"
+              :class="{ on: voiceConversationMode, recording: voiceConversationMode && voiceRecording, speaking: voiceConversationMode && isPlayingAudio }"
+              :disabled="voiceProbe" @click="toggleConversationMode"
+              :title="voiceConversationMode ? t('convModeOff') : t('convModeOn')">
+        <app-icon :name="voiceConversationMode && voiceRecording ? 'mic' : (voiceConversationMode && isPlayingAudio ? 'volume-2' : 'audio-lines')"></app-icon>
+        <span v-if="voiceConversationMode" class="conv-mode-dot" aria-hidden="true"
+              :class="{ 'dot-listening': !voiceRecording && !isPlayingAudio && !isStreaming,
+                        'dot-recording': voiceRecording,
+                        'dot-thinking': isStreaming,
+                        'dot-speaking': isPlayingAudio }"></span>
+      </button>
+
+      <!-- Screenshot — Electron only -->
+      <button v-if="isElectron && toolbarConfig.screenshot.enabled"
+              class="toolbar-btn screenshot-btn secondary-action"
+              @click="takeScreenshot" :title="t('screenshotTitle')"><app-icon name="camera"></app-icon></button>
+
+      <!-- Screen share — browser path for ASE proactive screenshots -->
+      <button v-if="!isElectron && toolbarConfig.screenShare && toolbarConfig.screenShare.enabled"
+              class="toolbar-btn secondary-action" :class="{ on: screenShareActive }"
+              @click="toggleScreenCapture"
+              :title="screenShareActive ? t('screenShareOn') : t('screenShareOff')">
+        <app-icon name="monitor-up"></app-icon>
+      </button>
+
+      <!-- Upload image — for chat VLM (same as screenshot, but from file) -->
+      <label v-if="toolbarConfig.uploadImage && toolbarConfig.uploadImage.enabled"
+             class="toolbar-btn upload-image-btn secondary-action" :title="t('uploadImageTitle')" :class="{ on: pendingScreenshot }">
+        <app-icon name="image-plus"></app-icon>
+        <input type="file" accept="image/*" style="display:none" ref="uploadImageInput" @change="onUploadImage" />
+      </label>
+
+      <!-- Command 一览 button + panel -->
+      <div v-if="toolbarConfig.commands.enabled" class="toolbar-panel-wrap">
+        <button class="toolbar-btn" :class="{ on: showCommandsPanel }"
+                @click="toggleCommandsPanel" :title="t('commandsTitle')"><app-icon name="command"></app-icon></button>
+        <div class="toolbar-panel tp-commands" v-show="showCommandsPanel">
+          <div class="tp-header">
+            <span>{{ t('commandsPanelTitle') }}</span>
+            <button class="tp-close" :title="t('statusPanelClose')" @click="showCommandsPanel = false"><app-icon name="x" :size="14"></app-icon></button>
+          </div>
+          <div class="tp-cmd-list">
+            <p v-if="currentGroupId" class="tp-cmd-hint">{{ t('commandsGroupOnly') }}</p>
+
+            <div class="tp-cmd-search">
+              <input class="form-input" v-model="cmdPanelQuery" :placeholder="t('cmdPanelSearchPh')" />
+            </div>
+
+            <template v-if="!cmdPanelQuery && recentCommandItems.length">
+              <div class="tp-cmd-group">{{ t('cmdRecentGroup') }}</div>
+              <div v-for="c in recentCommandItems" :key="'recent-' + c.insert" class="tp-cmd-item"
+                   @click="c.run ? runCommandNow(c) : insertCommand(c.insert)">
+                <span class="tp-cmd-name">{{ c.labelKey ? t(c.labelKey) : c.insert.trim() }}<span v-if="c.argKey" class="slash-arg"> {{ t(c.argKey) }}</span></span>
+                <span class="tp-cmd-desc">{{ t(c.descKey) }}</span>
+                <span v-if="c.run" class="tp-cmd-run"><app-icon name="play" :size="14"></app-icon> {{ t('cmdRunNow') }}</span>
+              </div>
+            </template>
+
+            <template v-for="g in cmdPanelGroups" :key="g.key">
+              <div class="tp-cmd-group">{{ t(g.key) }}
+                <span v-if="g.key === 'commandsGroupTodo'" class="tp-cmd-badge single-only">{{ t('commandsGroupTodoSingleOnly') }}</span>
+                <span v-if="g.key === 'commandsGroupTimer'" class="tp-cmd-badge group-ok">{{ t('commandsGroupTimerGroupOk') }}</span>
+              </div>
+              <span v-if="g.key === 'commandsGroupTimer'" class="tp-cmd-desc tp-cmd-desc-block">{{ t('commandsGroupTimerNote') }}</span>
+              <div v-for="c in g.items" :key="c.insert" class="tp-cmd-item"
+                   @click="c.composeAssistMode ? openComposeAssist(c.composeAssistMode) : (c.run ? runCommandNow(c) : insertCommand(c.insert))">
+                <span class="tp-cmd-name">{{ c.labelKey ? t(c.labelKey) : c.insert.trim() }}<span v-if="c.argKey" class="slash-arg"> {{ t(c.argKey) }}</span></span>
+                <span class="tp-cmd-desc">{{ t(c.descKey) }}</span>
+                <span v-if="c.run" class="tp-cmd-run"><app-icon name="play" :size="14"></app-icon> {{ t('cmdRunNow') }}</span>
+                <span v-else-if="c.composeAssistMode" class="tp-cmd-run"><app-icon name="arrow-up-right" :size="14"></app-icon> {{ t('cmdOpenAction') }}</span>
+              </div>
+            </template>
+
+            <div class="tp-cmd-nl-hint">
+              <div class="tp-cmd-group">{{ t('cmdNlHintTitle') }}</div>
+              <span class="tp-cmd-desc tp-cmd-desc-block">{{ t('cmdNlHintBody') }}</span>
+            </div>
+
+          </div>
+        </div>
+      </div>
+
+      <!-- 工具栏配置 gear -->
+      <div class="toolbar-panel-wrap">
+        <button class="toolbar-btn toolbar-gear" :class="{ on: showToolbarConfig }"
+                @click="showToolbarConfig = !showToolbarConfig" :title="t('toolbarConfigTitle')"><app-icon name="sliders-horizontal"></app-icon></button>
+        <div class="toolbar-panel tp-config" v-show="showToolbarConfig">
+          <div class="tp-header">
+            <span>{{ t('toolbarConfigPanelHeader') }}</span>
+            <button class="tp-close" :title="t('statusPanelClose')" @click="showToolbarConfig = false"><app-icon name="x" :size="14"></app-icon></button>
+          </div>
+          <div class="tp-config-list">
+            <label v-for="(btn, key) in toolbarConfig" :key="key" class="tp-config-row"
+                   v-show="(!btn.electronOnly || isElectron) && (!btn.webOnly || !isElectron) && (!btn.sttRequired || (sttConfig && sttConfig.enabled))">
+              <input type="checkbox" :checked="btn.enabled"
+                     @change="toggleToolbarBtn(key)" />
+              <span><app-icon :name="btn.icon" :size="16"></app-icon> {{ btn.label }}</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <button v-if="agentCanDetach" type="button" class="toolbar-btn" :title="t('agentBackground')"
+              :aria-label="t('agentBackground')" @click="detachAgentChat"><app-icon name="arrow-up-right"></app-icon></button>
+      <span v-if="agentContinueRunId && !currentGroupId" class="agent-continue-selection" :title="t('agentContinueSelected')" role="status">
+        <app-icon name="corner-up-right" :size="14"></app-icon><span>{{ t('agentContinueContext') }}</span>
+        <button type="button" class="agent-continue-clear" :title="t('agentContinueClear')" :aria-label="t('agentContinueClear')" @click="agentContinueRunId = ''"><app-icon name="x" :size="14"></app-icon></button>
+      </span>
+      <span class="toolbar-status" role="status" :class="{ 'agent-warning': engineWarning && statusText === t('statusReady'), quiet: !engineWarning && !voiceTranscript && statusText === t('statusReady') }"
+            :title="toolbarStatus.text"><app-icon v-if="toolbarStatus.icon" :name="toolbarStatus.icon" :size="14"></app-icon> {{ (!voiceProbe && voiceTranscript) || toolbarStatus.text }}</span>
+
+    </div>
+
+    <!-- Input area -->
+    <div class="input-area">
+      <div v-if="composeAssistOpen" class="compose-assist-panel" role="dialog"
+           :aria-label="composeAssistMode === 'continue' ? t('cmdAiContinueLabel') : t('cmdAiReplyLabel')"
+           @keydown.esc.stop.prevent="closeComposeAssist">
+        <div class="compose-assist-heading">
+          <strong>{{ composeAssistMode === 'continue' ? t('cmdAiContinueLabel') : t('cmdAiReplyLabel') }}</strong>
+          <button type="button" class="tp-close" :title="t('composeAssistClose')" @click="closeComposeAssist"><app-icon name="x" :size="14"></app-icon></button>
+        </div>
+        <textarea v-if="composeAssistMode === 'reply'" ref="composeAssistInstruction" v-model="composeAssistInstruction" rows="2"
+                  class="compose-assist-instruction" :placeholder="t('composeAssistInstructionPlaceholder')"
+                  :disabled="composeAssistBusy"></textarea>
+        <div v-if="!composeAssistIsCurrent()" class="compose-assist-error" role="status">{{ t('composeAssistContextChanged') }}</div>
+        <div v-if="composeAssistError" class="compose-assist-error" role="alert">{{ composeAssistError }}</div>
+        <div v-if="composeAssistCandidate" class="compose-assist-preview" aria-live="polite">{{ composeAssistCandidate }}</div>
+        <div class="compose-assist-actions">
+          <button type="button" class="s-btn s-btn-secondary" @click="closeComposeAssist">{{ t('composeAssistCancel') }}</button>
+          <button v-if="composeAssistCandidate" type="button" class="s-btn s-btn-secondary"
+                  :disabled="!composeAssistIsCurrent()" @click="applyComposeAssist">{{ t('composeAssistUse') }}</button>
+          <button type="button" class="s-btn s-btn-primary" :disabled="composeAssistBusy || !composeAssistIsCurrent()"
+                  @click="generateComposeAssist">{{ composeAssistBusy ? t('composeAssistGenerating') : (composeAssistMode === 'continue' ? t('composeAssistContinue') : (composeAssistCandidate ? t('composeAssistRetry') : t('composeAssistGenerate'))) }}</button>
+        </div>
+      </div>
+      <div v-if="slashMatches.length" class="slash-suggest">
+        <div v-for="(c, i) in slashMatches" :key="c.insert"
+             :class="['slash-item', { active: i === slashSelIdx }]"
+             @mousedown.prevent="completeSlash(c)"
+             @mouseenter="slashSelIdx = i">
+          <span class="slash-name">{{ c.insert.trim() }}<span v-if="c.argKey" class="slash-arg"> {{ t(c.argKey) }}</span></span>
+          <span class="slash-desc">{{ t(c.descKey) }}</span>
+        </div>
+        <div class="slash-foot">{{ slashSuggest.mode === 'token' ? t('slashSuggestHint') : t('slashSuggestHintSend') }}</div>
+      </div>
+      <div v-if="pendingScreenshot" class="pending-image-bar">
+        <span class="pending-image-label"><app-icon name="image" :size="14"></app-icon> {{ t('pendingImageLabel') }}</span>
+        <button type="button" class="pending-image-remove s-btn s-btn-secondary" @click="clearPendingImage()" :title="t('pendingImageRemove')">{{ t('pendingImageRemove') }}</button>
+      </div>
+      <div class="input-row">
+        <textarea
+          ref="chatTextarea"
+          v-model="inputText"
+          rows="2"
+          :placeholder="isGroupChat ? t('inputPlaceholderGroup') : t('inputPlaceholderSingle')"
+          @keydown="handleKeydown"
+          @paste="onChatPaste"
+          @focus="$event.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' })"
+          :disabled="isStreaming"
+        ></textarea>
+        <button
+          class="send-btn" :title="t('sendBtn')" :aria-label="t('sendBtn')"
+          @click="sendMessage"
+          :disabled="isStreaming || (!inputText.trim() && !pendingScreenshot)"
+        >
+          <app-icon :name="isStreaming ? 'ellipsis' : 'arrow-up'" :size="19"></app-icon>
+        </button>
+      </div>
+    </div>
+
+  </main>
+
+  <div v-if="detailModal" class="agent-workspace-backdrop" aria-hidden="true" @click="closeDetails()"></div>
+  <aside v-if="detailVisible" id="chat-details" ref="detailPanel" class="detail-panel"
+         :inert="!!settingsDialogName || showCreateGroupModal" :role="detailModal ? 'dialog' : 'complementary'" :aria-modal="detailModal || null"
+         :aria-label="t('layoutDetails')" @keydown.tab="detailFocus" @keydown.esc.stop.prevent="closeDetails()">
+    <div class="detail-cover">
+      <button v-if="detailMember" type="button" class="detail-return" @click="returnToMembers"><app-icon name="arrow-left" :size="15"></app-icon>{{ t('layoutMembers') }}</button>
+      <button type="button" ref="detailClose" :title="t('statusPanelClose')" :aria-label="t('statusPanelClose')" @click="closeDetails()"><app-icon name="x" :size="16"></app-icon></button>
+    </div>
+    <div class="detail-info">
+      <div v-if="!detailGroup" class="detail-face">
+        <img v-if="detailAvatar" :src="detailAvatar" alt=""><span v-else>{{ detailName?.charAt(0) }}</span>
+      </div>
+      <h2>{{ detailName }}</h2>
+      <p v-if="!detailGroup && currentStatus.emotion_state">{{ emotionLayers.map(l => layoutEmotion(l.emotion)).slice(0, 2).join(' / ') }}　·　{{ t('statusPanelEnergy') }} {{ energyPct }}</p>
+      <p v-else-if="detailGroup">{{ (currentGroup?.participants?.length || 0) + 1 }} {{ t('layoutPeople') }}</p>
+    </div>
+    <div class="detail-tabs">
+      <button v-for="[key, title] in detailTabs" :key="key" type="button" :aria-pressed="(detailGroup ? groupTab : detailTab) === key" @click="chooseDetail(key)">{{ title }}</button>
+    </div>
+    <section v-if="detailGroup" class="detail-body">
+      <template v-if="!showGroupSettingsModal">
+        <div class="detail-title">{{ t('layoutMembers') }}<button type="button" class="detail-link" @click="openGroupSettings"><app-icon name="plus" :size="14"></app-icon>{{ t('groupSettingsInviteLabel') }}</button></div>
+        <div class="detail-member"><span class="session-avatar">{{ (currentGroup?.user_name || t('groupSettingsRoleUser')).charAt(0) }}</span>{{ currentGroup?.user_name || t('groupSettingsRoleUser') }}</div>
+        <div class="detail-member" v-for="member in currentGroup?.participants" :key="member.profile_id">
+          <button type="button" class="member-open" @click="inspectMember(member.profile_id)">
+            <span class="session-avatar"><img v-if="roleAvatar(member.profile_id)" class="avatar-img" :src="roleAvatar(member.profile_id)" alt=""><span v-else>{{ participantName(member).charAt(0) }}</span></span>
+            <span>{{ participantName(member) }}</span>
+          </button>
+          <button type="button" class="detail-icon" :aria-pressed="!!member.muted" :title="t('groupSettingsMute')" :aria-label="t('groupSettingsMute')" @click="editGroupMember(member.profile_id)"><app-icon :name="member.muted ? 'volume-x' : 'volume-2'" :size="16"></app-icon></button>
+        </div>
+        <div class="detail-title">{{ t('groupSettingsOrchestratorLabel') }}<button type="button" class="detail-link" @click="chooseDetail('rules')">{{ t('groupSettingsTitle') }}</button></div>
+        <p>{{ t(currentGroup?.orchestrator === 'fixed' ? 'groupSettingsOrchestratorFixed' : 'groupSettingsOrchestratorRandom') }} · {{ t('layoutMaxReplies') }} {{ currentGroup?.max_replies_per_turn || '∞' }}</p>
+        <p class="detail-quote" v-if="currentGroup?.system_hint">{{ currentGroup.system_hint }}</p>
+      </template>
+        <div v-if="showGroupSettingsModal" class="group-form" :aria-busy="groupSaving">
+          <div v-show="groupTab === 'rules'">
       <label class="create-group-label">{{ t('groupSettingsNameLabel') }}</label>
       <input type="text" class="create-group-input" v-model="groupSettingsName" :placeholder="t('groupSettingsNamePlaceholder')" />
       <label class="create-group-label">{{ t('groupSettingsOrchestratorLabel') }}</label>
@@ -197,6 +642,8 @@
       <input type="number" class="create-group-input" v-model.number="groupSettingsMaxReplies" min="0" placeholder="0" style="max-width:80px" />
       <label class="create-group-label">{{ t('groupSettingsSystemHintLabel') }}</label>
       <textarea class="create-group-input" v-model="groupSettingsSystemHint" :placeholder="t('groupSettingsSystemHintPlaceholder')" rows="3" style="resize:vertical;min-height:60px"></textarea>
+          </div>
+          <div v-show="groupTab !== 'records'">
       <label class="create-group-label">{{ t('groupSettingsParticipantsLabel') }}</label>
       <div class="create-group-participants">
         <div v-for="(p, pIdx) in groupSettingsParticipants" :key="p.profile_id" class="create-group-participant-row">
@@ -210,13 +657,16 @@
         </div>
       </div>
       <label class="create-group-label">{{ t('groupSettingsInviteLabel') }}</label>
+            <input v-model="inviteQuery" type="search" class="layout-search" :placeholder="t('layoutFilter')" :aria-label="t('groupSettingsInviteLabel')">
       <div class="create-group-participants">
-        <div v-for="p in groupSettingsInviteProfiles" :key="p.profile_id" class="create-group-participant-row">
+        <div v-for="p in inviteCandidates" :key="p.profile_id" class="create-group-participant-row">
           <span>{{ p.display_name || p.profile_id }}</span>
           <button type="button" class="s-btn s-btn-primary" style="padding:2px 8px;font-size:12px" @click="addGroupParticipant(p)" :title="t('groupSettingsJoin')">{{ t('groupSettingsJoin') }}</button>
         </div>
-        <div v-if="!groupSettingsInviteProfiles || !groupSettingsInviteProfiles.length" style="font-size:12px;color:var(--text-secondary)">{{ t('groupSettingsNoInvite') }}</div>
+        <div v-if="!inviteCandidates || !inviteCandidates.length" style="font-size:12px;color:var(--text-secondary)">{{ t('groupSettingsNoInvite') }}</div>
       </div>
+          </div>
+          <div v-show="groupTab === 'records'">
       <div class="create-group-label" style="margin-top:12px">{{ t('groupSettingsChatHistory') }}</div>
       <div class="create-group-actions-row">
         <button type="button" class="s-btn s-btn-secondary" @click="clearGroupHistory" :title="locale === 'en' ? 'Cannot be recovered' : '清空后无法恢复'">{{ t('groupSettingsClearHistory') }}</button>
@@ -249,7 +699,7 @@
           </div>
         </div>
       </div>
-    </div>
+          </div>
     <div class="create-group-footer">
       <template v-if="confirmingDeleteGroup">
         <div class="confirm-bar group-delete-confirm-bar">
@@ -259,66 +709,26 @@
         </div>
       </template>
       <template v-else>
-        <button type="button" class="s-btn s-btn-danger" @click="deleteCurrentGroup" :title="locale === 'en' ? 'Cannot recover chat history' : '删除后群聊记录无法恢复'">{{ t('groupSettingsDeleteGroup') }}</button>
+        <button type="button" class="s-btn s-btn-danger" :disabled="groupSaving" @click="deleteCurrentGroup" :title="locale === 'en' ? 'Cannot recover chat history' : '删除后群聊记录无法恢复'">{{ t('groupSettingsDeleteGroup') }}</button>
         <span style="flex:1"></span>
-        <button type="button" class="s-btn s-btn-secondary" @click="showGroupSettingsModal = false">{{ t('groupSettingsSaveCancel') }}</button>
-        <button type="button" class="s-btn s-btn-primary" @click="saveGroupSettings" :disabled="groupSettingsParticipants.length === 0">{{ t('groupSettingsSave') }}</button>
+        <button type="button" class="s-btn s-btn-secondary" @click="showGroupSettingsModal = false" :disabled="groupSaving">{{ t('groupSettingsSaveCancel') }}</button>
+        <button type="button" class="s-btn s-btn-primary" @click="saveGroupSettings" :disabled="groupSaving || groupSettingsParticipants.length === 0">{{ t('groupSettingsSave') }}</button>
       </template>
     </div>
-  </div>
-
-  <!-- ════════════════ MAIN ════════════════ -->
-  <main class="chat-main" :style="{ '--agent-workspace-width': agentWorkspaceWidth + 'px' }" :inert="(sidebarMobile && sidebarOpen) || showCreateGroupModal || !!settingsDialogName || (agentWorkspaceOpen && agentDrawerNarrow && !currentGroupId && !!currentSessionId)">
-
-    <!-- Header -->
-    <header class="chat-header">
-      <div class="header-left">
-        <button type="button" ref="sidebarToggle" class="hamburger-btn" @click.stop="toggleSidebar"
-                :aria-label="t('headerToggleSidebar')" aria-controls="chat-sidebar" :aria-expanded="sidebarOpen" :title="t('headerToggleSidebar')">
-          <app-icon name="menu"></app-icon>
-        </button>
-        <div class="header-avatar">
-          <img v-if="!isGroupChat && currentSessionAvatar" :src="currentSessionAvatar" class="avatar-img" />
-          <span v-else>{{ mainInitial }}</span>
         </div>
-        <span class="current-name">{{ mainTitle }}</span>
-        <button v-if="unreadProactiveCount" type="button" class="proactive-pill"
-                :title="t('proactiveUnread')" @click="openUnreadProactive">
-          <span class="proactive-dot" aria-hidden="true"></span>{{ t('proactiveUnread') }}
-          <span v-if="unreadProactiveCount > 1">{{ unreadProactiveCount }}</span>
-        </button>
-        <button v-if="isGroupChat" type="button" class="header-back-single-btn" @click="leaveGroupChat" :title="t('statusGroupLeft')"><app-icon name="arrow-left" :size="14"></app-icon> {{ t('headerBackToSingle') }}</button>
-      </div>
-      <div class="header-right">
-        <button v-if="!sidebarOpen && !currentGroupId && currentSessionId" ref="agentWorkspaceOpener" type="button"
-                class="toolbar-btn agent-workspace-opener" :class="{ on: agentWorkspaceOpen }"
-                :title="t('agentWorkspace')" :aria-label="t('agentWorkspace')"
-                :aria-expanded="agentWorkspaceOpen" aria-controls="agent-workspace-drawer" @click="toggleAgentWorkspace">
-          <app-icon name="folder"></app-icon><span v-if="agentActiveTaskCount" class="agent-task-count">{{ agentActiveTaskCount }}</span>
-        </button>
-        <!-- 状态、统计、主动感知（顶栏，工具留在工具栏） -->
-        <div class="header-status-row">
-          <div class="toolbar-status-wrap header-status-wrap">
-            <button class="toolbar-btn status-btn" @click="toggleStatusPanel"
-                    :title="statusSummary">
-              <span class="energy-mini-bar-wrap">
-                <span class="energy-mini-fill" :style="{ width: energyPct + '%' }"></span>
-              </span>
-              <span class="status-emotion-label">{{ currentEmotionLabel }}</span>
-            </button>
-            <div class="status-panel" v-show="showStatusPanel">
-              <div class="status-panel-header">
-                <span>{{ statusProfileDisplayName || currentSessionName || t('statusPanelTitle') }} {{ t('statusPanelTitle') }}</span>
-                <button class="status-panel-close" :title="t('statusPanelClose')" @click="showStatusPanel = false"><app-icon name="x" :size="14"></app-icon></button>
-              </div>
-              <div v-if="isGroupChat && currentGroup && currentGroup.participants && currentGroup.participants.length" class="sp-section">
-                <div class="sp-label">{{ t('statusPanelViewWho') }}</div>
-                <select class="sp-select" v-model="selectedStatusProfileId" @change="fetchStatus">
-                  <option v-for="p in currentGroup.participants" :key="p.profile_id" :value="p.profile_id">
-                    {{ (p.name || '').trim() || sessions.find(s => s.id === p.profile_id)?.display_name || p.profile_id }}
-                  </option>
-                </select>
-              </div>
+    </section>
+    <section class="detail-body" v-else>
+      <template v-if="detailTab === 'overview'">
+        <div class="detail-title">{{ t('aseReflectionTitle') }}</div>
+        <p class="detail-quote">{{ aseStatus.reflection?.thought || t('aseReflectionNone') }}</p>
+        <template v-if="!isGroupChat">
+          <button class="detail-action" type="button" @click="openAgentWorkspace('files')"><app-icon name="folder"></app-icon>{{ t('agentWorkspace') }}<app-icon name="chevron-right" :size="15"></app-icon></button>
+          <button class="detail-action" type="button" @click="openAgentWorkspace('plans')"><app-icon name="list-todo"></app-icon>{{ t('agentWorkspacePlansTab') }}<app-icon name="chevron-right" :size="15"></app-icon></button>
+          <button class="detail-action" type="button" @click="openMemoryPanel"><app-icon name="book-open"></app-icon>{{ t('memSubTabContent') }}<app-icon name="chevron-right" :size="15"></app-icon></button>
+        </template>
+        <button type="button" class="detail-action" @click="openDetailPreferences('basic')"><app-icon name="settings"></app-icon>{{ t('layoutProfile') }}<app-icon name="chevron-right" :size="15"></app-icon></button>
+      </template>
+      <div v-if="showStatusPanel && (currentStatus.emotion_state || currentStatus.affinity_state)" class="detail-state">
               <div class="sp-section">
                 <div class="sp-label">{{ t('statusPanelEnergy') }} <span class="sp-val">{{ editEnergy }}</span></div>
                 <input type="range" min="0" max="100" step="1"
@@ -329,7 +739,7 @@
                 <div class="sp-emotion-layers">
                   <div v-for="(layer, idx) in emotionLayers" :key="idx" class="sp-emotion-layer">
                     <span class="sp-layer-rank">{{ [t('emotionLayerRank0'), t('emotionLayerRank1'), t('emotionLayerRank2')][idx] || idx+1 }}</span>
-                    <span class="sp-layer-name">{{ layer.emotion }}</span>
+                    <span class="sp-layer-name">{{ layoutEmotion(layer.emotion) }}</span>
                     <div class="sp-layer-bar-wrap">
                       <div class="sp-layer-bar-fill" :style="{ width: (layer.intensity * 100) + '%' }"></div>
                     </div>
@@ -341,7 +751,7 @@
                 <div class="sp-label">{{ t('statusPanelSetEmotion') }}</div>
                 <select class="sp-select" v-model="editEmotion">
                   <option value="">{{ t('statusPanelEmotionNoChange') }}</option>
-                  <option v-for="e in currentStatus.available_emotions" :key="e" :value="e">{{ e }}</option>
+                  <option v-for="e in currentStatus.available_emotions" :key="e" :value="e">{{ layoutEmotion(e) }}</option>
                 </select>
               </div>
               <div class="sp-section">
@@ -361,23 +771,9 @@
                 </div>
               </div>
               <button class="sp-save-btn" @click="saveStatusAdjust">{{ t('statusPanelSave') }}</button>
-            </div>
-          </div>
-          <div class="toolbar-status-wrap header-status-wrap">
-            <button class="toolbar-btn status-btn cadence-icon-btn" @click="toggleCadencePanel" :title="locale === 'en' ? 'Interaction stats with user' : '与用户的互动统计'"><app-icon name="messages-square"></app-icon></button>
-            <div class="status-panel cadence-panel" v-show="showCadencePanel">
-              <div class="status-panel-header">
-                <span>{{ cadenceProfileDisplayName || currentSessionName || (locale === 'en' ? 'Interaction' : '互动') }} · {{ t('cadencePanelTitle') }}</span>
-                <button class="status-panel-close" :title="t('statusPanelClose')" @click="showCadencePanel = false"><app-icon name="x" :size="14"></app-icon></button>
-              </div>
-              <div v-if="isGroupChat && currentGroup && currentGroup.participants && currentGroup.participants.length" class="sp-section">
-                <div class="sp-label">{{ t('cadencePanelViewWho') }}</div>
-                <select class="sp-select" v-model="selectedCadenceProfileId" @change="fetchUserActivity">
-                  <option v-for="p in currentGroup.participants" :key="p.profile_id" :value="p.profile_id">
-                    {{ (p.name || '').trim() || sessions.find(s => s.id === p.profile_id)?.display_name || p.profile_id }}
-                  </option>
-                </select>
-              </div>
+      </div>
+      <p v-else-if="showStatusPanel">{{ t('layoutUnavailable') }}</p>
+      <div v-if="showCadencePanel" class="detail-state">
               <div class="sp-section">
                 <div class="sp-label">{{ t('cadencePanelLastChat') }}</div>
                 <div class="sp-val">{{ lastUserActivityLabel }}</div>
@@ -394,18 +790,8 @@
                 <div class="sp-label">{{ t('cadencePanelCadenceHint') }}</div>
                 <div class="sp-val">{{ userActivity.cadence_hint }}</div>
               </div>
-            </div>
-          </div>
-          <div v-if="!isGroupChat" class="toolbar-status-wrap header-status-wrap">
-            <button class="toolbar-btn ase-panel-btn" @click="toggleAsePanel" :title="t('asePanelTitle')">
-              <span class="ase-btn-dot" :class="'ase-dot-' + (aseStatus.overall_status || 'unknown')"></span>
-              <span class="ase-btn-label">{{ t('aseLabel') }}</span>
-            </button>
-            <div class="status-panel ase-panel" v-show="showAsePanel" style="width:280px;right:0;left:auto;">
-              <div class="status-panel-header">
-                <span>{{ t('asePanelTitle') }}</span>
-                <button class="status-panel-close" :title="t('statusPanelClose')" @click="showAsePanel = false"><app-icon name="x" :size="14"></app-icon></button>
-              </div>
+      </div>
+      <div v-if="showAsePanel" class="detail-state">
               <template v-if="aseStatus.ase_enabled">
                 <div class="sp-section">
                   <div class="sp-label" style="display:flex;align-items:center;gap:6px;">
@@ -526,345 +912,10 @@
                   <div v-else style="font-size:11px;color:var(--text-secondary);font-style:italic;">
                     {{ t('aseReflectionNone') }}
                   </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <button v-if="!sidebarOpen" ref="settingsTrigger" class="gear-btn" @click="openSettings" :title="t('headerSettingsBtn')" :aria-label="t('headerSettingsBtn')"><app-icon name="settings"></app-icon><span v-if="setupGuide && !setupGuide.llm_preset_configured" class="gear-badge"></span></button>
+        <button type="button" class="detail-action" @click="openDetailPreferences('behavior')"><app-icon name="moon"></app-icon>{{ t('layoutBehavior') }}<app-icon name="chevron-right" :size="15"></app-icon></button>
       </div>
-    </header>
-
-    <!-- 群聊：本群参与者（D2） -->
-    <div v-if="isGroupChat && currentGroup && currentGroup.participants && currentGroup.participants.length" class="group-participants-bar">
-      <span class="group-participants-label">{{ t('groupParticipantsLabel') }}</span>
-      <span v-for="(p, idx) in currentGroup.participants" :key="p.profile_id" class="group-participant-tag">
-        {{ (p.name || '').trim() || sessions.find(s => s.id === p.profile_id)?.display_name || p.profile_id }}{{ idx < currentGroup.participants.length - 1 ? '、' : '' }}
-      </span>
-      <button type="button" class="group-settings-btn" @click="openGroupSettings" :title="t('groupSettingsTitle')"><app-icon name="settings" :size="14"></app-icon> {{ t('headerGroupSettings') }}</button>
-    </div>
-    <!-- Messages -->
-    <div class="messages-area" ref="messagesArea" @scroll="handleMessagesScroll">
-
-      <!-- Empty state -->
-      <div v-if="!hasMessages" class="empty-state">
-        <template v-if="!currentSessionId && !currentGroupId">
-          <div class="empty-icon"><app-icon name="wand-sparkles"></app-icon></div>
-          <div class="empty-hint">{{ t('emptyStateNoProfile') }}</div>
-          <button class="s-btn s-btn-primary" @click="openSettings(); activeTab = 'profiles'">
-            {{ t('emptyStateGoToProfiles') }}
-          </button>
-        </template>
-        <template v-else>
-          <div class="empty-icon"><app-icon name="message-circle"></app-icon></div>
-          <div class="empty-hint">{{ t('emptyStateHint') }}</div>
-        </template>
-      </div>
-
-      <!-- Load more banner -->
-      <div v-if="hasMoreHistory" class="load-more-banner" @click="loadMoreHistory">
-        <app-icon name="chevron-up" :size="14"></app-icon> {{ t('loadMoreBanner').replace('{n}', messages.length - msgDisplayCount) }}
-      </div>
-
-      <!-- Conversation bubbles -->
-      <div
-        v-for="(msg, i) in displayMessages"
-        :key="messages.length - displayMessages.length + i"
-        class="message-row"
-        :class="msg.role"
-        v-show="!isGroupChat || groupChatMessageVisible(msg)"
-      >
-        <!-- AI 头像（仅 assistant；群聊按 sender 取对应人格头像） -->
-        <div v-if="msg.role === 'assistant'" class="msg-avatar">
-          <img v-if="isGroupChat && groupSenderToAvatar[msg.sender]" :src="groupSenderToAvatar[msg.sender]" class="avatar-img" />
-          <img v-else-if="!isGroupChat && currentSessionAvatar" :src="currentSessionAvatar" class="avatar-img" />
-          <span v-else>{{ (isGroupChat && msg.sender) ? msg.sender.charAt(0) : currentSessionInitial }}</span>
-        </div>
-        <!-- 群聊用户消息头像（占位首字） -->
-        <div v-else-if="msg.role === 'user' && isGroupChat" class="msg-avatar group-user-avatar">
-          <span>{{ displaySender(msg).charAt(0) }}</span>
-        </div>
-
-        <!-- 气泡列（气泡 + 时间戳） -->
-        <div class="bubble-col">
-          <!-- 系统提示（如历史截断提示） -->
-          <div v-if="msg.role === 'system_notice'" class="system-notice-bubble">{{ msg.notice ? formatNotice(msg.notice) : msg.content }}</div>
-          <!-- 计时器到期通知 -->
-          <div v-else-if="msg.role === 'timer_notice'" class="system-notice-bubble timer-notice-bubble"><app-icon name="timer" :size="14"></app-icon> {{ msg.notice ? formatNotice(msg.notice) : msg.content }}</div>
-          <!-- 普通消息气泡（群聊时显示 sender） -->
-          <template v-else>
-            <span v-if="msg.sender" class="msg-sender">{{ displaySender(msg) }}</span>
-            <div class="bubble" :class="{ 'cmd-bubble': msg.is_command }">
-              <span v-if="msg.is_command" class="cmd-badge" aria-hidden="true"><app-icon name="command" :size="14"></app-icon></span>
-              <!-- P5-B: collapsed content with fade mask -->
-              <div v-html="renderMarkdown(msg.content)"
-                   class="bubble-content"
-                   :class="{ 'collapsed': msg.collapsed }"></div>
-              <button v-if="msg.collapsed" class="expand-btn"
-                      @click.stop="toggleCollapse(i)">{{ t('expandBtn') }} <app-icon name="chevron-down" :size="14"></app-icon></button>
-              <!-- 复制按钮（hover 显示） -->
-              <button class="copy-btn" @click.stop="copyMessage(msg.content)" :title="t('copyBtnTitle')">
-                <app-icon name="copy" :size="14"></app-icon>
-              </button>
-            </div>
-            <button v-for="path in messageAgentArtifacts(msg)" :key="'artifact:' + path" type="button"
-                    class="agent-output-card" :title="path" @click="openAgentArtifact(path)">
-              <span class="agent-output-icon" aria-hidden="true">
-                <app-icon name="file-text" :size="16"></app-icon>
-              </span>
-              <span class="agent-output-label">
-                <strong>{{ path.split('/').at(-1) }}</strong>
-                <small v-if="path.includes('/')">{{ path.slice(0, path.lastIndexOf('/')) }}</small>
-              </span>
-              <span class="agent-output-action">{{ t('agentArtifactPreview') }} <app-icon name="chevron-right" :size="14"></app-icon></span>
-            </button>
-            <agent-task-card v-for="run in messageAgentRuns(msg)" :key="agentRunKey(run)"
-              :run="run" :t="t" :label="agentRunLabel(run)" :state-label="agentStateLabel(run)"
-              :event-label="agentEventLabel" :event-text="agentEventText"
-              :terminal="agentTerminal(run.state)" :artifact-path="agentArtifactPath"
-              :can-continue="agentCanContinueRun(run)"
-              :can-detach="agentCanDetach && agentChatContext?.runKey === agentRunKey(run)" :has-timers="agentHasTimerEvents(run)"
-              @cancel="cancelAgentRun(run)" @continue="selectAgentContinuation(run)"
-              @approve="answerAgentApproval(run, $event)" @artifact="openAgentArtifact"
-              @timers="openAgentTimers" @detach="detachAgentChat"></agent-task-card>
-            <!-- 时间戳（仅当前会话新消息有此字段） -->
-            <span v-if="msg.timestamp" class="msg-time">{{ formatMsgTime(msg.timestamp) }}</span>
-            <span v-if="msg.partial" class="msg-time">{{ ['cancelled', 'failed'].includes(msg.generation_status) ? t('agentGeneration_' + msg.generation_status) : t('agentPartialReply') }}</span>
-            <!-- P5-B: Message action bar -->
-            <div v-if="msg.role === 'assistant'" class="msg-actions">
-              <button @click="rewriteMessage(i)" :title="t('rewriteBtnTitle')"><app-icon name="rotate-ccw" :size="14"></app-icon></button>
-              <button v-if="msg.agent_run_id && agentTerminal(msg.generation_status)" type="button"
-                      :title="t('agentContinue')" :aria-label="t('agentContinue')"
-                      :disabled="!agentCanContinueRun({id: msg.agent_run_id, profile_id: msg.session_id, session_id: msg.session_id, state: msg.generation_status})" @click="continueAgentMessage(msg)"><app-icon name="corner-up-right" :size="14"></app-icon></button>
-              <button @click="toggleCollapse(i)" :title="msg.collapsed ? t('expandBtnTitle') : t('collapseBtnTitle')"><app-icon :name="msg.collapsed ? 'square-plus' : 'square-minus'" :size="14"></app-icon></button>
-              <button v-if="!msg.partial" @click="replayTTS(i)" :title="t('replayTTSTitle')"><app-icon name="play" :size="14"></app-icon></button>
-              <button @click="stopTTSPlayback()" :title="t('stopTTSTitle')"
-                      :style="isPlayingAudio ? 'color:var(--accent);opacity:1' : 'opacity:0.4'"><app-icon name="square" :size="14"></app-icon></button>
-              <button @click="deleteMessage(i)" :title="t('deleteMsgTitle')"><app-icon name="x" :size="14"></app-icon></button>
-            </div>
-            <div v-if="msg.role === 'user'" class="msg-actions user-actions">
-              <button @click="editMessage(i)" :title="t('editMsgTitle')"><app-icon name="pencil" :size="14"></app-icon></button>
-              <button @click="deleteMessage(i)" :title="t('deleteMsgTitle')"><app-icon name="x" :size="14"></app-icon></button>
-            </div>
-          </template>
-        </div>
-      </div>
-
-      <!-- Streaming bubble -->
-      <div v-if="isStreaming" class="message-row assistant">
-        <div class="msg-avatar">
-          <img v-if="isGroupChat && groupChatStreamingSender && groupSenderToAvatar[groupChatStreamingSender]" :src="groupSenderToAvatar[groupChatStreamingSender]" class="avatar-img" />
-          <img v-else-if="!isGroupChat && currentSessionAvatar" :src="currentSessionAvatar" class="avatar-img" />
-          <span v-else>{{ (isGroupChat && groupChatStreamingSender) ? groupChatStreamingSender.charAt(0) : mainInitial }}</span>
-        </div>
-        <div class="bubble-col">
-          <span v-if="isGroupChat && groupChatStreamingSender" class="msg-sender">{{ groupChatStreamingSender }}</span>
-          <div class="bubble streaming">
-            <div class="bubble-content">
-              <span v-html="renderMarkdown(streamingText)"></span>
-              <span class="cursor"></span>
-            </div>
-          </div>
-          <button v-if="isGroupChat" type="button" class="stream-abort-btn" @click="abortGroupChat" :title="t('abortGroupChatTitle')">{{ t('abortGroupChatBtn') }}</button>
-          <button v-else type="button" class="stream-abort-btn" @click="abortChat" :title="t('abortChatTitle')">{{ t('streamAbortBtn') }}</button>
-        </div>
-      </div>
-
-    </div>
-
-    <!-- Toolbar (P4 + P5-C) -->
-    <div class="chat-toolbar">
-
-      <!-- TTS toggle（群聊下仅播放键按 sender 播，不自动朗读） -->
-      <div v-if="toolbarConfig.tts.enabled"
-           class="toolbar-btn tts-toggle" :class="{ on: ttsEnabled }"
-           @click="ttsEnabled = !ttsEnabled"
-           :title="ttsEnabled ? t('ttsDisableTitle') : t('ttsEnableTitle')">
-        <app-icon :name="ttsEnabled ? 'volume-2' : 'volume-x'"></app-icon>
-      </div>
-
-      <!-- 语音输入（STT） -->
-      <button v-if="toolbarConfig.voiceInput && toolbarConfig.voiceInput.enabled"
-              class="toolbar-btn voice-input-btn" :disabled="voiceProbe || voiceConversationMode" :class="{ on: voiceRecording }"
-              @click="toggleVoiceInput"
-              :title="voiceRecording ? t('voiceInputRecording') : t('voiceInputIdle')">
-        <app-icon :name="voiceRecording ? 'square' : 'mic'"></app-icon>
-      </button>
-
-      <!-- 对话模式（连续 VAD + Barge-in） -->
-      <button v-if="toolbarConfig.convMode && toolbarConfig.convMode.enabled && sttConfig && sttConfig.enabled"
-              class="toolbar-btn conv-mode-btn"
-              :class="{ on: voiceConversationMode, recording: voiceConversationMode && voiceRecording, speaking: voiceConversationMode && isPlayingAudio }"
-              :disabled="voiceProbe" @click="toggleConversationMode"
-              :title="voiceConversationMode ? t('convModeOff') : t('convModeOn')">
-        <app-icon :name="voiceConversationMode && voiceRecording ? 'mic' : (voiceConversationMode && isPlayingAudio ? 'volume-2' : 'audio-lines')"></app-icon>
-        <span v-if="voiceConversationMode" class="conv-mode-dot" aria-hidden="true"
-              :class="{ 'dot-listening': !voiceRecording && !isPlayingAudio && !isStreaming,
-                        'dot-recording': voiceRecording,
-                        'dot-thinking': isStreaming,
-                        'dot-speaking': isPlayingAudio }"></span>
-      </button>
-
-      <!-- Screenshot — Electron only -->
-      <button v-if="isElectron && toolbarConfig.screenshot.enabled"
-              class="toolbar-btn screenshot-btn"
-              @click="takeScreenshot" :title="t('screenshotTitle')"><app-icon name="camera"></app-icon></button>
-
-      <!-- Screen share — browser path for ASE proactive screenshots -->
-      <button v-if="!isElectron && toolbarConfig.screenShare && toolbarConfig.screenShare.enabled"
-              class="toolbar-btn" :class="{ on: screenShareActive }"
-              @click="toggleScreenCapture"
-              :title="screenShareActive ? t('screenShareOn') : t('screenShareOff')">
-        <app-icon name="monitor-up"></app-icon>
-      </button>
-
-      <!-- Upload image — for chat VLM (same as screenshot, but from file) -->
-      <label v-if="toolbarConfig.uploadImage && toolbarConfig.uploadImage.enabled"
-             class="toolbar-btn upload-image-btn" :title="t('uploadImageTitle')" :class="{ on: pendingScreenshot }">
-        <app-icon name="image-plus"></app-icon>
-        <input type="file" accept="image/*" style="display:none" ref="uploadImageInput" @change="onUploadImage" />
-      </label>
-
-      <!-- Command 一览 button + panel -->
-      <div v-if="toolbarConfig.commands.enabled" class="toolbar-panel-wrap">
-        <button class="toolbar-btn" :class="{ on: showCommandsPanel }"
-                @click="toggleCommandsPanel" :title="t('commandsTitle')"><app-icon name="command"></app-icon></button>
-        <div class="toolbar-panel tp-commands" v-show="showCommandsPanel">
-          <div class="tp-header">
-            <span>{{ t('commandsPanelTitle') }}</span>
-            <button class="tp-close" :title="t('statusPanelClose')" @click="showCommandsPanel = false"><app-icon name="x" :size="14"></app-icon></button>
-          </div>
-          <div class="tp-cmd-list">
-            <p v-if="currentGroupId" class="tp-cmd-hint">{{ t('commandsGroupOnly') }}</p>
-
-            <div class="tp-cmd-search">
-              <input class="form-input" v-model="cmdPanelQuery" :placeholder="t('cmdPanelSearchPh')" />
-            </div>
-
-            <template v-if="!cmdPanelQuery && recentCommandItems.length">
-              <div class="tp-cmd-group">{{ t('cmdRecentGroup') }}</div>
-              <div v-for="c in recentCommandItems" :key="'recent-' + c.insert" class="tp-cmd-item"
-                   @click="c.run ? runCommandNow(c) : insertCommand(c.insert)">
-                <span class="tp-cmd-name">{{ c.labelKey ? t(c.labelKey) : c.insert.trim() }}<span v-if="c.argKey" class="slash-arg"> {{ t(c.argKey) }}</span></span>
-                <span class="tp-cmd-desc">{{ t(c.descKey) }}</span>
-                <span v-if="c.run" class="tp-cmd-run"><app-icon name="play" :size="14"></app-icon> {{ t('cmdRunNow') }}</span>
-              </div>
-            </template>
-
-            <template v-for="g in cmdPanelGroups" :key="g.key">
-              <div class="tp-cmd-group">{{ t(g.key) }}
-                <span v-if="g.key === 'commandsGroupTodo'" class="tp-cmd-badge single-only">{{ t('commandsGroupTodoSingleOnly') }}</span>
-                <span v-if="g.key === 'commandsGroupTimer'" class="tp-cmd-badge group-ok">{{ t('commandsGroupTimerGroupOk') }}</span>
-              </div>
-              <span v-if="g.key === 'commandsGroupTimer'" class="tp-cmd-desc tp-cmd-desc-block">{{ t('commandsGroupTimerNote') }}</span>
-              <div v-for="c in g.items" :key="c.insert" class="tp-cmd-item"
-                   @click="c.composeAssistMode ? openComposeAssist(c.composeAssistMode) : (c.run ? runCommandNow(c) : insertCommand(c.insert))">
-                <span class="tp-cmd-name">{{ c.labelKey ? t(c.labelKey) : c.insert.trim() }}<span v-if="c.argKey" class="slash-arg"> {{ t(c.argKey) }}</span></span>
-                <span class="tp-cmd-desc">{{ t(c.descKey) }}</span>
-                <span v-if="c.run" class="tp-cmd-run"><app-icon name="play" :size="14"></app-icon> {{ t('cmdRunNow') }}</span>
-                <span v-else-if="c.composeAssistMode" class="tp-cmd-run"><app-icon name="arrow-up-right" :size="14"></app-icon> {{ t('cmdOpenAction') }}</span>
-              </div>
-            </template>
-
-            <div class="tp-cmd-nl-hint">
-              <div class="tp-cmd-group">{{ t('cmdNlHintTitle') }}</div>
-              <span class="tp-cmd-desc tp-cmd-desc-block">{{ t('cmdNlHintBody') }}</span>
-            </div>
-
-          </div>
-        </div>
-      </div>
-
-      <!-- 工具栏配置 gear -->
-      <div class="toolbar-panel-wrap">
-        <button class="toolbar-btn toolbar-gear" :class="{ on: showToolbarConfig }"
-                @click="showToolbarConfig = !showToolbarConfig" :title="t('toolbarConfigTitle')"><app-icon name="sliders-horizontal"></app-icon></button>
-        <div class="toolbar-panel tp-config" v-show="showToolbarConfig">
-          <div class="tp-header">
-            <span>{{ t('toolbarConfigPanelHeader') }}</span>
-            <button class="tp-close" :title="t('statusPanelClose')" @click="showToolbarConfig = false"><app-icon name="x" :size="14"></app-icon></button>
-          </div>
-          <div class="tp-config-list">
-            <label v-for="(btn, key) in toolbarConfig" :key="key" class="tp-config-row"
-                   v-show="(!btn.electronOnly || isElectron) && (!btn.webOnly || !isElectron) && (!btn.sttRequired || (sttConfig && sttConfig.enabled))">
-              <input type="checkbox" :checked="btn.enabled"
-                     @change="toggleToolbarBtn(key)" />
-              <span><app-icon :name="btn.icon" :size="16"></app-icon> {{ btn.label }}</span>
-            </label>
-          </div>
-        </div>
-      </div>
-
-      <button v-if="agentCanDetach" type="button" class="toolbar-btn" :title="t('agentBackground')"
-              :aria-label="t('agentBackground')" @click="detachAgentChat"><app-icon name="arrow-up-right"></app-icon></button>
-      <span v-if="agentContinueRunId && !currentGroupId" class="agent-continue-selection" :title="t('agentContinueSelected')" role="status">
-        <app-icon name="corner-up-right" :size="14"></app-icon><span>{{ t('agentContinueContext') }}</span>
-        <button type="button" class="agent-continue-clear" :title="t('agentContinueClear')" :aria-label="t('agentContinueClear')" @click="agentContinueRunId = ''"><app-icon name="x" :size="14"></app-icon></button>
-      </span>
-      <span class="toolbar-status" role="status" :class="{ 'agent-warning': engineWarning && statusText === t('statusReady') }"
-            :title="toolbarStatus.text"><app-icon v-if="toolbarStatus.icon" :name="toolbarStatus.icon" :size="14"></app-icon> {{ (!voiceProbe && voiceTranscript) || toolbarStatus.text }}</span>
-
-    </div>
-
-    <!-- Input area -->
-    <div class="input-area">
-      <div v-if="composeAssistOpen" class="compose-assist-panel" role="dialog"
-           :aria-label="composeAssistMode === 'continue' ? t('cmdAiContinueLabel') : t('cmdAiReplyLabel')"
-           @keydown.esc.stop.prevent="closeComposeAssist">
-        <div class="compose-assist-heading">
-          <strong>{{ composeAssistMode === 'continue' ? t('cmdAiContinueLabel') : t('cmdAiReplyLabel') }}</strong>
-          <button type="button" class="tp-close" :title="t('composeAssistClose')" @click="closeComposeAssist"><app-icon name="x" :size="14"></app-icon></button>
-        </div>
-        <textarea v-if="composeAssistMode === 'reply'" ref="composeAssistInstruction" v-model="composeAssistInstruction" rows="2"
-                  class="compose-assist-instruction" :placeholder="t('composeAssistInstructionPlaceholder')"
-                  :disabled="composeAssistBusy"></textarea>
-        <div v-if="!composeAssistIsCurrent()" class="compose-assist-error" role="status">{{ t('composeAssistContextChanged') }}</div>
-        <div v-if="composeAssistError" class="compose-assist-error" role="alert">{{ composeAssistError }}</div>
-        <div v-if="composeAssistCandidate" class="compose-assist-preview" aria-live="polite">{{ composeAssistCandidate }}</div>
-        <div class="compose-assist-actions">
-          <button type="button" class="s-btn s-btn-secondary" @click="closeComposeAssist">{{ t('composeAssistCancel') }}</button>
-          <button v-if="composeAssistCandidate" type="button" class="s-btn s-btn-secondary"
-                  :disabled="!composeAssistIsCurrent()" @click="applyComposeAssist">{{ t('composeAssistUse') }}</button>
-          <button type="button" class="s-btn s-btn-primary" :disabled="composeAssistBusy || !composeAssistIsCurrent()"
-                  @click="generateComposeAssist">{{ composeAssistBusy ? t('composeAssistGenerating') : (composeAssistMode === 'continue' ? t('composeAssistContinue') : (composeAssistCandidate ? t('composeAssistRetry') : t('composeAssistGenerate'))) }}</button>
-        </div>
-      </div>
-      <div v-if="slashMatches.length" class="slash-suggest">
-        <div v-for="(c, i) in slashMatches" :key="c.insert"
-             :class="['slash-item', { active: i === slashSelIdx }]"
-             @mousedown.prevent="completeSlash(c)"
-             @mouseenter="slashSelIdx = i">
-          <span class="slash-name">{{ c.insert.trim() }}<span v-if="c.argKey" class="slash-arg"> {{ t(c.argKey) }}</span></span>
-          <span class="slash-desc">{{ t(c.descKey) }}</span>
-        </div>
-        <div class="slash-foot">{{ slashSuggest.mode === 'token' ? t('slashSuggestHint') : t('slashSuggestHintSend') }}</div>
-      </div>
-      <div v-if="pendingScreenshot" class="pending-image-bar">
-        <span class="pending-image-label"><app-icon name="image" :size="14"></app-icon> {{ t('pendingImageLabel') }}</span>
-        <button type="button" class="pending-image-remove s-btn s-btn-secondary" @click="clearPendingImage()" :title="t('pendingImageRemove')">{{ t('pendingImageRemove') }}</button>
-      </div>
-      <div class="input-row">
-        <textarea
-          ref="chatTextarea"
-          v-model="inputText"
-          rows="2"
-          :placeholder="isGroupChat ? t('inputPlaceholderGroup') : t('inputPlaceholderSingle')"
-          @keydown="handleKeydown"
-          @paste="onChatPaste"
-          @focus="$event.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' })"
-          :disabled="isStreaming"
-        ></textarea>
-        <button
-          class="send-btn"
-          @click="sendMessage"
-          :disabled="isStreaming || (!inputText.trim() && !pendingScreenshot)"
-        >
-          {{ isStreaming ? '…' : t('sendBtn') }}
-        </button>
-      </div>
-    </div>
-
-  </main>
-
+    </section>
+  </aside>
   <div v-if="agentWorkspaceOpen && agentDrawerNarrow && !currentGroupId && currentSessionId" class="agent-workspace-backdrop"
        aria-hidden="true" @click="closeAgentWorkspace"></div>
   <aside v-if="!currentGroupId && currentSessionId" v-show="agentWorkspaceOpen" ref="agentWorkspaceDrawer"
@@ -880,7 +931,9 @@
          @pointerup="finishAgentWorkspaceResize" @pointercancel="finishAgentWorkspaceResize"
          @lostpointercapture="finishAgentWorkspaceResize" @keydown="resizeAgentWorkspaceWithKey"></div>
     <div class="agent-workspace-header">
+      <button type="button" class="detail-icon" @click="openDetails" :title="t('layoutDetails')" :aria-label="t('layoutDetails')"><app-icon name="arrow-left"></app-icon></button>
       <h2 id="agent-workspace-title">{{ t('agentWorkspace') }}</h2>
+      <span class="work-owner"><img v-if="currentSessionAvatar" :src="currentSessionAvatar" alt="">{{ currentSessionName }}</span>
       <button ref="agentWorkspaceClose" type="button" class="toolbar-btn" :title="t('agentWorkspaceClose')"
               :aria-label="t('agentWorkspaceClose')" @click="closeAgentWorkspace"><app-icon name="x" :size="14"></app-icon></button>
     </div>
@@ -902,10 +955,11 @@
       <div v-show="agentWorkspaceTab === 'files'" id="agent-files-panel" role="tabpanel" aria-labelledby="agent-files-tab" tabindex="0" class="agent-workspace-details">
         <div v-if="!agentWorkspaceSelected" class="agent-file-browser">
           <p ref="agentWorkspaceFileList" tabindex="-1" class="form-hint">{{ t('agentWorkspaceHint') }}</p>
-          <div class="agent-actions">
-            <button type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="agentWorkspaceLoading" @click="refreshAgentWorkspace">{{ t('agentWorkspaceRefresh') }}</button>
+          <div class="agent-actions file-actions">
+            <input v-model="fileQuery" type="search" class="layout-search" :placeholder="t('layoutFindFile')" :aria-label="t('layoutFindFile')">
+            <button type="button" class="detail-icon" :disabled="agentWorkspaceLoading" :title="t('agentWorkspaceRefresh')" :aria-label="t('agentWorkspaceRefresh')" @click="refreshAgentWorkspace"><app-icon name="refresh-cw" :size="16"></app-icon></button>
             <label class="s-btn s-btn-small s-btn-secondary agent-upload" :class="{ 'agent-upload-disabled': agentWorkspaceLocked }">
-              {{ t('agentWorkspaceUpload') }}
+              <app-icon name="plus"></app-icon><span class="sr-layout">{{ t('agentWorkspaceUpload') }}</span>
               <input type="file" :aria-label="t('agentWorkspaceUpload')" :disabled="agentWorkspaceLocked" @change="uploadAgentWorkspaceFile" />
             </label>
           </div>
@@ -915,10 +969,12 @@
           <p v-if="agentWorkspaceInventoryHint" class="form-hint agent-warning" role="status">{{ agentWorkspaceInventoryHint }}</p>
           <p v-if="agentWorkspaceLoading" role="status">{{ t('loading') }}</p>
           <p v-else-if="!agentWorkspaceFiles.length && !agentWorkspaceError && !agentWorkspaceInventoryHint">{{ t('agentWorkspaceEmpty') }}</p>
+          <p v-if="agentWorkspaceFiles.length && !visibleWorkspaceFiles.length">{{ t('statusNoMatch') }}</p>
           <ul v-if="agentWorkspaceFiles.length" class="agent-file-list">
-            <li v-for="file in agentWorkspaceFiles" :key="file.path">
-              <button type="button" class="agent-file-button" @click="selectAgentWorkspaceFile(file, { focus: true })">
-                <span>{{ file.path }}</span>
+            <li v-for="file in visibleWorkspaceFiles" :key="file.path">
+              <button type="button" class="agent-file-button" :class="{ featured: file.pinned }" @click="selectAgentWorkspaceFile(file, { focus: true })">
+                <span class="work-icon"><app-icon :name="file.pinned ? 'pin' : 'file-text'"></app-icon></span>
+                <strong>{{ file.path }}</strong>
                 <small>{{ t('agentWorkspaceCategory_' + agentWorkspaceFileMetadata(file).category) }}<span v-if="file.pinned === true"> · {{ t('agentWorkspacePinned') }}</span></small>
                 <small v-if="file.description">{{ file.description }}</small><small>{{ file.size }} B · {{ agentRunTime(file.modified) }}</small>
                 <small v-if="file.oversized" class="agent-warning">{{ t('agentWorkspaceOversizedShort') }}</small>
@@ -1087,43 +1143,55 @@
        @click="settingsDialogName === 'settings' && closeSettings()"></div>
 
   <!-- ════════════════ SETTINGS CANVAS ════════════════ -->
-  <div class="settings-drawer" :class="{ open: settingsOpen, 'memory-browser': isMemoryBrowser }" :inert="!settingsOpen">
+  <div class="settings-drawer" @keydown.ctrl.k.stop.prevent="openPrefPopup('search')" @keydown.meta.k.stop.prevent="openPrefPopup('search')" :class="{ open: settingsOpen, 'memory-browser': isMemoryBrowser }" :inert="!settingsOpen">
     <div ref="settingsDialog" class="canvas-layout" role="dialog" :aria-label="isMemoryBrowser ? t('memSubTabContent') : t('headerSettingsBtn')"
          :aria-modal="settingsDialogName === 'settings'" tabindex="-1" :inert="settingsDialogName !== 'settings'">
 
-      <!-- Left navigation -->
-      <div v-if="!isMemoryBrowser" class="canvas-nav">
-        <div class="canvas-nav-header">
-          <span class="canvas-nav-title">{{ t('appName') }}</span>
-          <button type="button" class="canvas-close-btn" data-settings-initial-focus
-                  @click="closeSettings()" :title="t('settingsClose')" :aria-label="t('settingsClose')"><app-icon name="x"></app-icon></button>
+      <div v-if="!isMemoryBrowser" class="canvas-nav" :class="{ 'is-open': prefMenu }">
+        <div class="canvas-nav-header"><span class="layout-brand"><svg width="28" height="28" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M1 8 14 13 30 3 19 26 16 17 8 20Z"/><path d="M8 22l6-3-3 8Z" opacity=".6"/><path d="m9 18 16-11-10 10" fill="var(--bg-sidebar)"/></svg><b>Shikigami</b></span>
+          <button type="button" class="canvas-close-btn" @click="prefMenu=false" :aria-label="t('statusPanelClose')"><app-icon name="x"></app-icon></button>
         </div>
-        <button
-          v-for="tab in settingsTabs"
-          :key="tab.id"
-          type="button"
-          class="canvas-nav-item"
-          :class="{ active: activeTab === tab.id }"
-          :aria-current="activeTab === tab.id ? 'true' : null"
-          :aria-label="locale === 'en' ? tab.labelEn : tab.labelZh"
-          @click="activeTab = tab.id"
-        >
-          <span class="canvas-nav-icon"><app-icon :name="tab.icon"></app-icon></span>
-          <span class="nav-label-full">{{ locale === 'en' ? tab.labelEn : tab.labelZh }}</span>
-          <span class="nav-label-short">{{ locale === 'en' ? (tab.shortEn || tab.labelEn) : tab.labelZh }}</span>
+        <button type="button" class="pref-search" @click="openPrefPopup('search')">
+          <app-icon name="search" :size="16"></app-icon>{{ t('layoutFindSettings') }}<kbd>Ctrl K</kbd>
         </button>
+        <template v-for="item in prefPages" :key="item.id">
+          <div v-if="item.id === 'basic' || item.id === 'llm'" class="pref-section">{{ t(item.app ? 'layoutApplication' : 'layoutConversations') }}</div>
+          <button type="button" class="canvas-nav-item" :class="{active:prefPage.id===item.id}"
+                  :aria-current="prefPage.id===item.id ? 'page' : null" @click="prefNavigate(item, !prefPage.app && prefGlobal && !!item.global)">
+            <app-icon :name="item.icon"></app-icon>{{ item.text }}
+          </button>
+        </template>
+        <button type="button" class="pref-back" @click="closeSettings()"><app-icon name="arrow-left" :size="16"></app-icon>{{ t('layoutBack') }}</button>
       </div>
 
-      <!-- Right content area -->
-      <div class="canvas-content">
+      <div class="canvas-content" @click.self="prefMenu=prefInfo=false">
         <div class="canvas-content-header">
-          <h2>{{ currentTabLabel }}</h2>
-          <button type="button" class="canvas-mobile-close" data-settings-initial-focus
-                  @click="closeSettings()" :title="t(isMemoryBrowser ? 'settingsCloseDialog' : 'settingsClose')"
-                  :aria-label="t(isMemoryBrowser ? 'settingsCloseDialog' : 'settingsClose')"><app-icon name="x" :size="14"></app-icon></button>
+          <button v-if="!isMemoryBrowser" type="button" class="detail-icon pref-menu-btn" :aria-label="t('layoutOutline')"
+                  :aria-expanded="prefMenu" @click="prefMenu=!prefMenu; prefInfo=false"><app-icon name="menu"></app-icon></button>
+          <strong class="pref-caption">{{ isMemoryBrowser ? t('memSubTabContent') : t('headerSettingsBtn') }}</strong>
+          <div class="scope-switch" v-if="!prefPage.app">
+            <button v-if="prefPage.global && !isMemoryBrowser" type="button" :aria-pressed="prefGlobal"
+                    @click="prefNavigate(prefPage, true)">{{ t('layoutGlobal') }}</button>
+            <button type="button" class="pref-role" :aria-pressed="!prefGlobal" :title="prefName" :aria-label="t('layoutPersona') + ' · ' + prefName"
+                    @click="openPrefPopup('profiles')">
+              <img v-if="prefRole?.avatar" :src="prefRole.avatar" alt=""><span>{{ prefName }}</span><app-icon name="chevron-down" :size="14"></app-icon>
+            </button>
+          </div>
+          <span style="flex:1"></span>
+          <button v-if="!isMemoryBrowser" type="button" class="detail-icon pref-menu-btn" @click="openPrefPopup('search')" :aria-label="t('layoutFindSettings')"><app-icon name="search"></app-icon></button>
+          <button v-if="!isMemoryBrowser" type="button" class="detail-icon pref-info-btn" @click="prefInfo=!prefInfo; prefMenu=false" :aria-expanded="prefInfo" :aria-label="t('layoutContents')"><app-icon name="panel-right"></app-icon></button>
+          <button type="button" class="detail-icon" data-settings-initial-focus @click="closeSettings()" :title="t('settingsCloseDialog')" :aria-label="t('settingsCloseDialog')"><app-icon name="x"></app-icon></button>
         </div>
         <!-- Tab body -->
-        <div class="settings-body" ref="settingsBodyScroll">
+        <div class="settings-body" ref="settingsBodyScroll" @click="prefMenu=prefInfo=false">
+          <div class="pref-heading">
+            <h2>{{ isMemoryBrowser ? currentTabLabel : prefPage.text }}</h2>
+            <button v-if="prefSegments.length" class="detail-link" type="button" @click="openPrefPopup('segments')"><app-icon name="eye" :size="16"></app-icon>{{ t('layoutPreview') }}</button>
+            <button v-if="prefToolRows.length" type="button" class="detail-link" :aria-pressed="prefOnlyOverrides" @click="prefOnlyOverrides=!prefOnlyOverrides">
+              <app-icon :name="prefOnlyOverrides ? 'check' : 'sliders-horizontal'" :size="15"></app-icon>{{ t('layoutLocal') }}
+            </button>
+            <button v-if="activeTab === 'profiles' && profileSubTab === 'basic'" type="button" class="s-btn s-btn-secondary" @click="openPrefPopup('profiles')">{{ t('layoutControls') }}</button>
+          </div>
 
       <!-- 确认条：删除人格/删除预设等在此确认；记忆面板有自己的确认条 -->
       <div v-if="confirmingAction && !isMemoryBrowser" class="confirm-bar">
@@ -1598,7 +1666,7 @@
               </div><!-- end 连接配置 s-card -->
 
               <div class="s-card">
-                <div class="s-card-title">{{ t('secGenerationParams') }}</div>
+                <div class="s-card-title"><pref-fold></pref-fold>{{ t('secGenerationParams') }}</div>
 
                 <div class="param-row" :class="{ disabled: !presetForm.temperature_enabled }">
                   <input type="checkbox" class="param-check" v-model="presetForm.temperature_enabled" />
@@ -1976,7 +2044,7 @@
 
           <!-- ── 引擎选择卡片（含状态提示） ── -->
           <div class="s-card">
-            <div class="s-card-title">{{ t('secTtsEngine') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('secTtsEngine') }}</div>
             <div class="form-field" style="margin-bottom:0;">
               <div class="form-label">{{ t('lblTtsEngine') }}</div>
               <select class="form-select" v-model="ttsForm.engine">
@@ -2010,7 +2078,7 @@
           <!-- ── Edge TTS 专属字段 ── -->
           <template v-if="ttsForm.engine === 'edge_tts'">
             <div class="s-card">
-              <div class="s-card-title">Edge TTS</div>
+              <div class="s-card-title"><pref-fold></pref-fold>Edge TTS</div>
               <div class="form-field">
                 <div class="form-label">{{ t('lblTtsLanguage') }}</div>
                 <select class="form-select" v-model="ttsForm.language" @change="loadTTSVoices">
@@ -2042,7 +2110,7 @@
           <template v-if="ttsForm.engine === 'gpt_sovits'">
             <!-- 连接与语言 -->
             <div class="s-card">
-              <div class="s-card-title">{{ t('secGptSovitsAddr') }}</div>
+              <div class="s-card-title"><pref-fold></pref-fold>{{ t('secGptSovitsAddr') }}</div>
               <div class="form-field">
                 <div class="form-label">{{ t('lblGptSovitsDir') }}</div>
                 <input class="form-input" v-model="ttsForm.gptsovits_dir"
@@ -2083,7 +2151,7 @@
             </div>
             <!-- 合成参数 & 参考音频 -->
             <div class="s-card">
-              <div class="s-card-title">{{ t('secGptSovitsParams') }}</div>
+              <div class="s-card-title"><pref-fold></pref-fold>{{ t('secGptSovitsParams') }}</div>
               <label class="form-field">
                 <span class="form-label">{{ t('voiceMode') }}</span>
                 <select class="form-select" v-model.number="ttsForm.gptsovits_stream">
@@ -2157,7 +2225,7 @@
           <!-- ── KokoroTTS 专属字段 ── -->
           <template v-if="ttsForm.engine === 'kokoro'">
             <div class="s-card">
-              <div class="s-card-title">{{ t('secKokoroVoice') }}</div>
+              <div class="s-card-title"><pref-fold></pref-fold>{{ t('secKokoroVoice') }}</div>
               <div class="form-field">
                 <div class="form-label">{{ t('lblKokoroLang') }}</div>
                 <select class="form-select" v-model="ttsForm.kokoro_lang">
@@ -2200,7 +2268,7 @@
           <template v-if="ttsForm.engine === 'qwen3_tts'">
             <!-- 模式与音色 -->
             <div class="s-card">
-              <div class="s-card-title">{{ t('secQwen3ModeAndVoice') }}</div>
+              <div class="s-card-title"><pref-fold></pref-fold>{{ t('secQwen3ModeAndVoice') }}</div>
               <div class="form-field">
                 <div class="form-label">{{ t('lblQwen3Mode') }}</div>
                 <select class="form-select" v-model="ttsForm.qwen3_mode" @change="onQwen3ModeChange">
@@ -2298,7 +2366,7 @@
           </template>
 
           <div class="s-card" v-if="currentSessionId">
-            <div class="s-card-title">{{ currentSessionName }} · {{ activeVoiceEngine }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ currentSessionName }} · {{ activeVoiceEngine }}</div>
             <p class="form-hint" style="overflow-wrap:anywhere">{{ effectiveVoice }}</p>
             <button type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="voiceBusy" @click="previewVoice(currentSessionId)">
               <app-icon name="play" :size="14"></app-icon> {{ t('voicePreview') }}
@@ -2325,7 +2393,7 @@
 
           <p class="form-hint">SenseVoice · sherpa-onnx · CPU</p>
           <div class="s-card">
-            <div class="s-card-title">{{ t('secStt') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('secStt') }}</div>
             <p class="form-hint" style="margin-bottom:8px;">{{ t('hintSttDesc') }}</p>
             <div class="param-row">
               <span class="param-label">{{ t('lblSttServerEnabled') }}</span>
@@ -2365,7 +2433,7 @@
 
         <div v-show="ttsSubTab === 'conversation'">
           <div class="s-card">
-            <div class="s-card-title">{{ t('voiceDialog') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('voiceDialog') }}</div>
             <div v-for="(label,key) in {live:'voiceLive',interrupt:'voiceInterrupt',echo:'voiceEcho',noise:'voiceNoise',warm:'voiceWarm'}" :key="key" class="param-row">
               <span class="param-label" style="flex:1">{{ t(label) }}</span>
               <label class="toggle-switch">
@@ -2378,7 +2446,7 @@
           </div>
           <!-- ── VAD 静音检测卡片 ── -->
           <div class="s-card">
-            <div class="s-card-title">{{ t('secVad') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('secVad') }}</div>
             <div class="param-row">
               <span class="param-label">{{ t('lblVadEnabled') }}</span>
               <label class="toggle-switch">
@@ -2406,7 +2474,7 @@
             </div>
           </div>
           <div class="s-card">
-            <div class="s-card-title">{{ t('voiceProbeTitle') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('voiceProbeTitle') }}</div>
             <p class="form-hint">SenseVoice · {{ voiceLiveAvailable ? 'Silero VAD' : t('voiceBasic') }} · {{ activeVoiceEngine }}</p>
             <p v-if="!voiceLiveAvailable" class="form-hint">{{ t('voiceInstall') }}</p>
             <p v-else-if="!sttConfig.enabled || voiceConversationMode" class="form-hint">{{ t('voiceProbeHelp') }}</p>
@@ -2428,103 +2496,9 @@
       <!-- ── Tab: 人格 ── -->
       <div v-if="activeTab === 'profiles'" class="settings-tab-content">
 
-        <!-- Persona canvas header: avatar + stat bars (no radar chart) -->
-        <div v-if="selectedProfileId" class="persona-canvas-header">
-          <div class="persona-avatar-block">
-            <img
-              v-if="(profiles.find(p => p.profile_id === selectedProfileId) || {}).avatar"
-              class="persona-avatar-lg"
-              :src="(profiles.find(p => p.profile_id === selectedProfileId) || {}).avatar"
-              :alt="(profiles.find(p => p.profile_id === selectedProfileId) || {}).display_name || selectedProfileId"
-            />
-            <div v-else class="persona-avatar-lg persona-avatar-ph">
-              {{ ((profiles.find(p => p.profile_id === selectedProfileId) || {}).display_name || selectedProfileId).charAt(0).toUpperCase() }}
-            </div>
-            <div class="persona-avatar-name">{{ (profiles.find(p => p.profile_id === selectedProfileId) || {}).display_name || selectedProfileId }}</div>
-            <div v-if="personaStatusLabel" class="persona-avatar-status">{{ personaStatusLabel }}</div>
-          </div>
-          <div class="persona-stats-block">
-            <div class="persona-info-list">
-              <div class="persona-stat-row">
-                <span class="persona-stat-label">{{ t('lblAffinityLabel') }}</span>
-                <div class="persona-stat-bar-wrap" :class="{ 'persona-stat-bar-wrap--affinity-negative': personaAffinityIsNegative }">
-                  <div class="persona-stat-bar" :style="{ width: personaAffinityPct + '%' }"></div>
-                </div>
-                <span class="persona-stat-val">{{ personaAffinityValueText }}</span>
-              </div>
-              <div class="persona-stat-row">
-                <span class="persona-stat-label">{{ t('lblEnergyLabel') }}</span>
-                <div class="persona-stat-bar-wrap">
-                  <div class="persona-stat-bar" :style="{ width: personaEnergyPct + '%' }"></div>
-                </div>
-                <span class="persona-stat-val">{{ personaEnergyPct }}%</span>
-              </div>
-              <div class="persona-stat-row" v-if="personaEmotionState">
-                <span class="persona-stat-label">{{ t('lblEmotionLabel') }}</span>
-                <span style="font-size:13px;color:var(--text-primary);">{{ personaEmotionState.primary_emotion || '—' }}</span>
-                <span v-if="personaEmotionState.user_sentiment" style="font-size:11px;color:var(--text-secondary);margin-left:8px;">{{ t('lblUserSentimentPrefix') }}{{ personaEmotionState.user_sentiment }}</span>
-              </div>
-              <div class="persona-stat-row" v-if="personaAffinityState">
-                <span class="persona-stat-label">{{ t('lblInteractionCount') }}</span>
-                <span style="font-size:13px;color:var(--text-primary);">{{ personaAffinityState.total_interactions?.toLocaleString() || 0 }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
         <div class="profile-split">
-
-          <!-- Left: profile list（拖拽排序与主界面侧栏人格列表一致） -->
-          <div class="profile-list-col">
-            <div class="session-list profile-list-session-scroll">
-              <div
-                v-for="p in profiles"
-                :key="p.profile_id"
-                class="session-item session-item-draggable"
-                :class="{ active: selectedProfileId === p.profile_id, dragging: profileDragging && profileDragActiveId === p.profile_id, 'drag-over': profileDragOverId === p.profile_id }"
-                :draggable="supportsHtml5Drag"
-                :data-profile-id="p.profile_id"
-                role="button" tabindex="0" :aria-pressed="selectedProfileId === p.profile_id"
-                :aria-label="p.display_name || p.profile_id"
-                @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()"
-                @click="profileItemClick(p.profile_id)"
-                @dragstart="profileDragStart($event, p.profile_id)"
-                @dragend="profileDragEnd"
-                @dragover.prevent="profileDragOver($event, p.profile_id)"
-                @dragleave="profileDragOverId = null"
-                @drop.prevent="profileDrop($event, p.profile_id)"
-              >
-                <span class="session-drag-handle" :title="t('sessionDragTitle')" @pointerdown.stop="profilePointerDown($event, p.profile_id)"><app-icon name="grip-vertical" :size="14"></app-icon></span>
-                <div class="session-avatar">
-                  <img v-if="p.avatar" :src="p.avatar" class="avatar-img" />
-                  <span v-else>{{ (p.display_name || p.profile_id).charAt(0).toUpperCase() }}</span>
-                </div>
-                <span class="session-name">{{ p.display_name }}</span>
-                <span class="profile-loaded-dot" :class="{ loaded: p.load_into_chat !== false }" :title="t('lblProfileLoadedTitle')"></span>
-              </div>
-            </div>
-            <div class="preset-list-actions">
-              <button class="preset-action-btn" :title="t('lblProfileNewTitle')" @click="openProfileCreateModal"><app-icon name="plus" :size="14"></app-icon> {{ t('btnProfileNew') }}</button>
-              <button class="preset-action-btn" :title="t('lblProfileWizardHint')" @click="openProfileWizard"><app-icon name="wand-sparkles" :size="14"></app-icon> {{ t('btnProfileWizard') }}</button>
-              <button class="preset-action-btn" :title="t('lblProfileImportTitle')" :disabled="importingTavern" @click="importTavernCard"><app-icon :name="importingTavern ? 'ellipsis' : 'download'" :size="14"></app-icon> {{ importingTavern ? t('lblImporting') : t('btnImportTavern') }}</button>
-              <button class="preset-action-btn danger" :title="t('lblProfileDeleteTitle')" :disabled="!selectedProfileId" @click="deleteProfile(selectedProfileId)"><app-icon name="minus" :size="14"></app-icon> {{ t('btnProfileDelete') }}</button>
-            </div>
-          </div>
-
-          <!-- Right: profile detail with sub-tabs -->
           <div class="profile-detail-col">
             <div v-if="selectedProfileId" class="settings-profile-save-state"><settings-save-status :state="settingsSaveState('profile', selectedProfileId)"></settings-save-status></div>
-            <div class="profile-subtab-nav">
-              <button v-if="selectedProfileId" type="button" :aria-pressed="profileSubTab === 'basic'" :class="['profile-subtab-btn', { active: profileSubTab === 'basic' }]" @click="profileSubTab = 'basic'">{{ t('profileSubTabBasic') }}</button>
-              <button id="persona-prompt-tab" type="button" :aria-pressed="profileSubTab === 'prompts'" :class="['profile-subtab-btn', { active: profileSubTab === 'prompts' }]" @click="profileSubTab = 'prompts'">{{ t('profileSubTabPrompts') }}</button>
-              <template v-if="selectedProfileId">
-                <button type="button" :aria-pressed="profileSubTab === 'lorebook'" :class="['profile-subtab-btn', { active: profileSubTab === 'lorebook' }]" @click="openProfileLorebookTab()">{{ t('profileSubTabLorebook') }}</button>
-                <button type="button" :aria-pressed="profileSubTab === 'behavior'" :class="['profile-subtab-btn', { active: profileSubTab === 'behavior' }]" @click="profileSubTab = 'behavior'">{{ locale === 'en' ? 'Behavior' : '行为' }}</button>
-                <button type="button" :aria-pressed="profileSubTab === 'tts'" :class="['profile-subtab-btn', { active: profileSubTab === 'tts' }]" @click="profileSubTab = 'tts'">{{ t('profileSubTabTts') }}</button>
-                <button v-if="isElectron" type="button" :aria-pressed="profileSubTab === 'pet'" :class="['profile-subtab-btn', { active: profileSubTab === 'pet' }]" @click="profileSubTab = 'pet'">{{ locale === 'en' ? 'Desktop pet' : '桌宠' }}</button>
-                <button type="button" :aria-pressed="profileSubTab === 'tools'" :class="['profile-subtab-btn', { active: profileSubTab === 'tools' }]" @click="profileSubTab = 'tools'">{{ t('profileSubTabTools') }}</button>
-              </template>
-            </div>
             <div v-if="!selectedProfileId && profileSubTab !== 'prompts'" style="color:var(--text-secondary);font-size:13px;padding-top:20px;">
               {{ t('lblSelectProfileHint') }}
             </div>
@@ -2535,7 +2509,7 @@
 
                 <!-- 基本信息 -->
                 <div class="s-card">
-                  <div class="s-card-title">{{ locale === 'en' ? 'Basic Info' : '基本信息' }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'Basic Info' : '基本信息' }}</div>
                   <div class="form-field">
                     <div class="form-label">{{ t('lblDisplayName') }}</div>
                     <input class="form-input" v-model="profileForm.display_name" style="max-width:260px;" />
@@ -2569,7 +2543,7 @@
 
                 <!-- 特殊日期 -->
                 <div class="s-card">
-                  <div class="s-card-title">{{ t('secSpecialDates') }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('secSpecialDates') }}</div>
                   <p class="form-hint" style="margin-bottom:10px;">{{ t('hintSpecialDates') }}</p>
                   <div v-for="(entry, idx) in specialDates" :key="idx" style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
                     <span style="font-size:13px;min-width:52px;">{{ entry.date }}</span>
@@ -2619,13 +2593,17 @@
                 </div>
 
                 <div class="form-field">
-                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblBasePrompt') }}</div>
+                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblBasePrompt') }}
+                    <button type="button" class="detail-link pref-expand" @click="togglePrefEditor($event)" :aria-label="t('layoutExpand')" :title="t('layoutExpand')"><app-icon name="arrow-up-right" :size="15"></app-icon></button>
+                  </div>
                   <textarea class="form-input" :rows="textareaRows(profileForm.base_prompt, 14, 60)" v-model="profileForm.base_prompt"
                     style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
                 </div>
 
                 <div class="form-field">
-                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblStyleConstraint') }}</div>
+                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblStyleConstraint') }}
+                    <button type="button" class="detail-link pref-expand" @click="togglePrefEditor($event)" :aria-label="t('layoutExpand')" :title="t('layoutExpand')"><app-icon name="arrow-up-right" :size="15"></app-icon></button>
+                  </div>
                   <textarea class="form-input" :rows="textareaRows(profileForm.style_constraint, 8, 40)" v-model="profileForm.style_constraint"
                     style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
                 </div>
@@ -2787,7 +2765,7 @@
                     <button type="button" class="s-btn s-btn-secondary" @click="loadSegmentConfig(selectedProfileId)">{{ t('btnRefresh') }}</button>
                   </div>
                   <template v-else>
-                  <div v-for="seg in segmentList" :key="seg.segment_id" class="seg-row">
+                  <div v-for="seg in segmentList" :key="seg.segment_id" class="seg-row" :data-segment="seg.segment_id">
                     <div class="seg-row-top">
                       <input type="checkbox" :disabled="seg.is_core || !!chatSegmentDisabledReason(seg)" v-model="seg.enabled" :title="seg.is_core ? t('hintCoreSegment') : (chatSegmentDisabledReason(seg) || '')" />
                       <span class="seg-label-text" :style="chatSegmentDisabledReason(seg) ? 'opacity:0.55;' : ''">{{ seg.label }}</span>
@@ -2842,7 +2820,7 @@
                     </div>
                   </div>
                   <div style="font-size:12px;font-weight:600;margin:10px 0 4px;opacity:0.75;">{{ t('secCustomSegments') }}</div>
-                  <div v-for="(c, idx) in customSegmentList" :key="c.segment_id" class="seg-row">
+                  <div v-for="(c, idx) in customSegmentList" :key="c.segment_id" class="seg-row" :data-segment="c.segment_id">
                     <div class="seg-row-top">
                       <input type="checkbox" v-model="c.enabled" />
                       <span class="seg-label-text">{{ c.label || c.segment_id }}</span>
@@ -2935,7 +2913,7 @@
 
                 <!-- 主角设定覆盖（手填） -->
                 <div class="s-card">
-                  <div class="s-card-title">{{ locale === 'en' ? 'Protagonist Override (manual)' : '主角设定覆盖（手填）' }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'Protagonist Override (manual)' : '主角设定覆盖（手填）' }}</div>
                   <p class="form-hint" style="margin-bottom:12px;">{{ locale === 'en' ? 'Leave blank to inherit the global value from Behavior → My profile. Use this to give this AI a different name/introduction than the global default.' : '留空则继承「行为 → 我的资料」标签页的全局设定。可以给这个 AI 看到的"你"设置不同的称呼/介绍。' }}</p>
                   <div class="form-field">
                     <div class="form-label">{{ locale === 'en' ? 'Name override' : '称呼覆盖' }}</div>
@@ -2950,7 +2928,7 @@
 
                 <!-- AI 对你的画像（自动维护） -->
                 <div class="s-card">
-                  <div class="s-card-title">{{ locale === 'en' ? 'AI portrait of you (auto-maintained)' : 'AI 对你的画像（自动维护）' }} <settings-save-status :state="settingsSaveState('portraitConfig', selectedProfileId)"></settings-save-status></div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'AI portrait of you (auto-maintained)' : 'AI 对你的画像（自动维护）' }} <settings-save-status :state="settingsSaveState('portraitConfig', selectedProfileId)"></settings-save-status></div>
                   <p class="form-hint" style="margin-bottom:12px;">{{ locale === 'en' ? 'A long-running portrait this AI maintains based on your conversations, day summaries, and memory facts. Independent of memory settings.' : '此 AI 基于对话、日记和记忆事实滚动维护的整体画像。独立于记忆系统设置。' }}</p>
 
                   <toggle-row :label="locale === 'en' ? 'Enable' : '启用'" v-model="userPortraitForm.enabled"></toggle-row>
@@ -3089,7 +3067,7 @@
 
                 <!-- 自省引擎 + ASE -->
                 <div id="persona-reflection-settings" tabindex="-1" class="s-card">
-                  <div class="s-card-title">{{ t('lblReflectionEngine') }} <settings-save-status :state="settingsSaveState('profileReflection', selectedProfileId)"></settings-save-status></div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('lblReflectionEngine') }} <settings-save-status :state="settingsSaveState('profileReflection', selectedProfileId)"></settings-save-status></div>
                   <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEngineInherit') }}</p>
                   <div class="engine-override-block" :inert="profileEnginesFormProfileId !== selectedProfileId">
                     <div class="engine-override-label">{{ t('lblReflectionEngine') }} <settings-save-status :state="settingsSaveState('profileEngine', selectedProfileId)"></settings-save-status></div>
@@ -3408,7 +3386,7 @@
 
                 <!-- 情绪引擎 -->
                 <div class="s-card">
-                  <div class="s-card-title">{{ t('lblEmotionEngine') }} <settings-save-status :state="settingsSaveState('profileEngine', selectedProfileId)"></settings-save-status></div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('lblEmotionEngine') }} <settings-save-status :state="settingsSaveState('profileEngine', selectedProfileId)"></settings-save-status></div>
                   <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEngineInherit') }}</p>
                   <div class="engine-override-block" :inert="profileEnginesFormProfileId !== selectedProfileId">
                     <p class="form-hint engine-global-default-hint" style="margin:0 0 8px;font-size:11px;line-height:1.45;color:var(--text-secondary);">
@@ -3425,7 +3403,7 @@
 
                 <!-- 好感度引擎 -->
                 <div class="s-card">
-                  <div class="s-card-title">{{ t('lblAffinityEngine') }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('lblAffinityEngine') }}</div>
                   <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEngineInherit') }}</p>
                   <div class="engine-override-block" :inert="profileEnginesFormProfileId !== selectedProfileId">
                     <p class="form-hint engine-global-default-hint" style="margin:0 0 8px;font-size:11px;line-height:1.45;color:var(--text-secondary);">
@@ -3444,7 +3422,7 @@
 
                 <!-- 能量系统 -->
                 <div class="s-card">
-                  <div class="s-card-title">{{ locale === 'en' ? 'Energy System' : '能量系统' }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'Energy System' : '能量系统' }}</div>
                   <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEngineInherit') }}</p>
                   <div class="engine-override-block" :inert="profileEnginesFormProfileId !== selectedProfileId" style="margin-bottom:0;">
                     <p class="form-hint engine-global-default-hint" style="margin:0 0 8px;font-size:11px;line-height:1.45;color:var(--text-secondary);">
@@ -3465,7 +3443,7 @@
               <div v-if="profileSubTab === 'tts'" class="profile-subtab-panel">
 
                 <div class="s-card">
-                  <div class="s-card-title">{{ t('lblTtsEngine') }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('lblTtsEngine') }}</div>
                   <select class="form-select" v-model="profileForm.tts_engine" :aria-label="t('lblTtsEngine')">
                     <option value="">{{ t('voiceInherited') }} · {{ ttsForm.engine }}</option>
                     <option value="gpt_sovits">GPT-SoVITS</option>
@@ -3494,7 +3472,7 @@
                 </details>
                 <!-- GPT-SoVITS overrides -->
                 <div class="s-card" v-if="voiceProfileEngine === 'gpt_sovits'">
-                  <div class="s-card-title">{{ t('secGptSovitsOverride') }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('secGptSovitsOverride') }}</div>
                   <div class="form-field">
                     <div class="form-label">{{ t('lblRefAudioPath') }}</div>
                     <input class="form-input" v-model="profileForm.gpt_sovits_ref_audio_path" :placeholder="t('phGptSovitsRefAudioOverride')" />
@@ -3507,7 +3485,7 @@
 
                 <!-- Qwen3-TTS overrides -->
                 <div class="s-card" v-if="voiceProfileEngine === 'qwen3_tts'">
-                  <div class="s-card-title">{{ t('secQwen3Override') }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('secQwen3Override') }}</div>
                   <div class="form-field">
                     <div class="form-label">{{ t('lblQwen3SpeakerOverride') }}</div>
                     <select class="form-select" v-model="profileForm.qwen3_tts_speaker">
@@ -3543,7 +3521,7 @@
 
                 <!-- KokoroTTS overrides -->
                 <div class="s-card" v-if="voiceProfileEngine === 'kokoro'">
-                  <div class="s-card-title">{{ t('secKokoroOverride') }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('secKokoroOverride') }}</div>
                   <div class="form-field" style="margin-bottom:0;display:flex;gap:8px;">
                     <div style="flex:1">
                       <div class="form-label">{{ t('lblKokoroVoice') }}</div>
@@ -3576,7 +3554,7 @@
 
                 <!-- ─── 生成参考音色 ─── -->
                 <div class="s-card">
-                  <div class="s-card-title">{{ t('secVoiceGen') }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('secVoiceGen') }}</div>
                   <p class="form-hint" style="margin-bottom:10px;">{{ t('hintVoiceGen') }}</p>
                 <div class="form-field">
                   <div class="form-label">{{ t('lblVoiceGenDesc') }}</div>
@@ -3783,7 +3761,7 @@
                 <template v-if="reflectionFormProfileId">
 
                   <div class="s-card">
-                  <div class="s-card-title">{{ t('secReflectionBehavior') }}</div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('secReflectionBehavior') }}</div>
                   <toggle-row :label="t('lblChatInjectTopicHint')" v-model="reflectionProfileForm.chat_inject_topic_anchor"></toggle-row>
                   <p class="form-hint">{{ t('hintChatInjectTopicHint') }}</p>
 
@@ -4083,44 +4061,51 @@
 
               <!-- ─── 工具配置 ─── -->
               <div v-if="profileSubTab === 'tools'" class="profile-subtab-panel">
-                <div v-if="!toolsLoading" class="s-card">
-                  <div class="s-card-title">{{ t('agentProfilePermissions') }}</div>
+                <div v-if="!toolsLoading" class="s-card tool-permissions">
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('agentProfilePermissions') }}</div>
+                  <p class="form-hint" v-if="prefOnlyOverrides && !prefToolRows.some(row => row.override !== null)">{{ t('layoutInherit') }}</p>
                   <p class="form-hint">{{ t('agentProfileHint') }}</p>
                   <fieldset class="param-row" style="border:0;padding:0;min-width:0;margin-left:0;margin-right:0;"
-                    :disabled="toolsSaving.agent || !selectedProfileId" aria-labelledby="agent-profile-tools-label">
+                    :disabled="toolsSaving.agent || !selectedProfileId" aria-labelledby="agent-profile-tools-label" data-permission="enabled" v-show="!prefOnlyOverrides || getProfileAgentPermission('enabled')!==null">
                     <span id="agent-profile-tools-label" class="param-label" style="flex:1;width:auto;">{{ t('agentProfileToolsEnable') }}</span>
-                    <tri-toggle :model-value="getProfileAgentPermission('enabled')"
+                    <tri-toggle :model-value="getProfileAgentPermission('enabled')" :default-value="agentSavedSettings?.enabled"
                       @update:model-value="saveToolConfig('agent', {enabled: $event}, selectedProfileId)"></tri-toggle>
                   </fieldset>
-                  <p class="form-hint">{{ profileAgentPermissionSummary('enabled') }}</p>
+                  <p v-show="!prefOnlyOverrides || getProfileAgentPermission('enabled')!==null" class="form-hint">{{ profileAgentPermissionSummary('enabled') }}</p>
                   <fieldset class="param-row" style="border:0;padding:0;min-width:0;margin-left:0;margin-right:0;"
-                    :disabled="toolsSaving.agent || !selectedProfileId" aria-labelledby="agent-profile-autonomy-label">
+                    :disabled="toolsSaving.agent || !selectedProfileId" aria-labelledby="agent-profile-autonomy-label" data-permission="autonomy_enabled" v-show="!prefOnlyOverrides || getProfileAgentPermission('autonomy_enabled')!==null">
                     <span id="agent-profile-autonomy-label" class="param-label" style="flex:1;width:auto;">{{ t('agentAutonomyProfileEnable') }}</span>
-                    <tri-toggle :model-value="getProfileAgentPermission('autonomy_enabled')"
+                    <tri-toggle :model-value="getProfileAgentPermission('autonomy_enabled')" :default-value="agentSavedSettings?.autonomy_enabled"
                       @update:model-value="saveToolConfig('agent', {autonomy_enabled: $event}, selectedProfileId)"></tri-toggle>
                   </fieldset>
-                  <p class="form-hint">{{ profileAgentPermissionSummary('autonomy_enabled') }}</p>
-                  <p class="form-hint">{{ t('agentAutonomyProfileHint') }}</p>
-                  <fieldset v-for="capability in agentCapabilities" :key="capability" class="param-row"
+                  <p v-show="!prefOnlyOverrides || getProfileAgentPermission('autonomy_enabled')!==null" class="form-hint">{{ profileAgentPermissionSummary('autonomy_enabled') }}</p>
+                  <details class="pref-help"><summary>{{ t('layoutAutonomyHelp') }}</summary><p class="form-hint">{{ t('agentAutonomyProfileHint') }}</p></details>
+                  <fieldset v-for="capability in agentCapabilities" :key="capability" class="param-row" :data-permission="capability"
+                    v-show="!prefOnlyOverrides || getProfileAgentPermission(capability)!==null"
                     style="border:0;padding:0;min-width:0;margin-left:0;margin-right:0;"
                     :disabled="toolsSaving.agent || !selectedProfileId" :aria-labelledby="'agent-profile-' + capability + '-label'"
                     :title="capability === 'web_enabled' ? t('agentWebDnsHint') : ''">
-                    <span :id="'agent-profile-' + capability + '-label'" class="param-label" style="flex:1;width:auto;">{{ t('agentCapability_' + capability) }}</span>
-                    <tri-toggle :model-value="getProfileAgentPermission(capability)"
+                    <span :id="'agent-profile-' + capability + '-label'" class="param-label" style="flex:1;width:auto;">{{ t('agentCapability_' + capability) }}
+                      <small class="pref-override" v-if="getProfileAgentPermission(capability)!==null">{{ t('layoutOverrides') }}</small>
+                      <small class="pref-dependency" v-if="capability==='code_enabled' ? prefNeedsFiles : false">{{ t('layoutNeedsFiles') }}</small>
+                    </span>
+                    <tri-toggle :model-value="getProfileAgentPermission(capability)" :default-value="agentSavedSettings?.[capability]"
                       @update:model-value="saveToolConfig('agent', {[capability]: $event}, selectedProfileId)"></tri-toggle>
                   </fieldset>
-                  <p class="form-hint">{{ t('agentProfileNativeHint') }}</p>
+                  <p v-if="!prefOnlyOverrides" class="form-hint">{{ t('agentProfileNativeHint') }}</p>
                   <fieldset class="param-row" v-for="tool in agentCapableTimerTools" :key="tool.tool_id"
+                    v-show="!prefOnlyOverrides || getProfileToolEnabledOverride(tool.tool_id)!==null" :data-permission="tool.tool_id"
                     style="border:0;padding:0;min-width:0;margin-left:0;margin-right:0;"
                     :disabled="toolsSaving.timer || !selectedProfileId" aria-labelledby="agent-profile-timer-label">
                     <span id="agent-profile-timer-label" class="param-label" style="flex:1;width:auto;">{{ t('agentTimerPermission') }}</span>
                     <tri-toggle :model-value="getProfileToolEnabledOverride(tool.tool_id)"
                       @update:model-value="saveToolConfig(tool.tool_id, {enabled: $event}, selectedProfileId)"></tri-toggle>
                   </fieldset>
-                  <p v-if="agentCapableTimerTools.length" class="form-hint">{{ profileToolEnabledSummary('timer') }}</p>
-                  <p v-if="!agentCapableTimerTools.length" class="form-hint">{{ t('agentNoCapableTools') }}</p>
+                  <p v-if="agentCapableTimerTools.length && (!prefOnlyOverrides || getProfileToolEnabledOverride('timer')!==null)" class="form-hint">{{ profileToolEnabledSummary('timer') }}</p>
+                  <p v-if="!agentCapableTimerTools.length && !prefOnlyOverrides" class="form-hint">{{ t('agentNoCapableTools') }}</p>
                 </div>
                 <div v-if="toolsLoading" class="hint-text" style="padding:20px 0 0;">{{ t('loading') }}</div>
+                <template v-else-if="prefOnlyOverrides"></template>
                 <template v-else-if="!toolsList.filter(tw => tw.type === 'awareness').length">
                   <p class="hint-text" style="padding:20px 0 0;">{{ t('toolsNone') }}</p>
                 </template>
@@ -4217,7 +4202,7 @@
         <p class="form-hint" style="margin-bottom:16px;">{{ t('toolsTabHint') }}</p>
 
         <div class="s-card agent-settings-card">
-          <div class="s-card-title">{{ t('agentToolsTitle') }}</div>
+          <div class="s-card-title"><pref-fold></pref-fold>{{ t('agentToolsTitle') }}</div>
           <toggle-row :label="t('agentEnable')" :model-value="agentSettingsForm.enabled" :disabled="agentSettingsBusy || !agentSettingsLoaded"
                       @update:model-value="saveAgentSettings({enabled: $event})"></toggle-row>
           <p class="form-hint">{{ t('agentEnableHint') }}</p>
@@ -4314,7 +4299,7 @@
         <!-- ── 主角 sub-tab ── -->
         <div v-if="behaviorSubTab === 'protagonist'">
           <div class="s-card">
-            <div class="s-card-title">{{ locale === 'en' ? 'My profile' : '我的资料' }} <settings-save-status :state="settingsSaveState('myProfile')"></settings-save-status></div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'My profile' : '我的资料' }} <settings-save-status :state="settingsSaveState('myProfile')"></settings-save-status></div>
             <p class="form-hint" style="margin-bottom:14px;">{{ locale === 'en' ? 'Global info about you. Used as a seed for each persona. Each profile can override these and grow its own AI-maintained portrait.' : '关于你的全局信息，作为每个人格画像的初始种子。各人格可在「人格→行为 → 我的资料设定覆盖」里单独覆盖并由 AI 自动维护画像。' }}</p>
             <div class="form-field">
               <div class="form-label">{{ locale === 'en' ? 'Name (how AI calls you)' : '称呼（AI 如何叫你）' }}</div>
@@ -4332,7 +4317,7 @@
         <div v-if="behaviorSubTab === 'reflection'" class="reflection-ase-tab">
 
           <div class="s-card">
-            <div class="s-card-title">{{ t('secReflectionEngine') }} <settings-save-status :state="settingsSaveState('reflection')"></settings-save-status></div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('secReflectionEngine') }} <settings-save-status :state="settingsSaveState('reflection')"></settings-save-status></div>
             <p class="form-hint" style="margin-bottom:14px;">{{ locale === 'en' ? 'The AI periodically generates an internal monologue — reflecting on the conversation, mood, and whether it wants to say something. This state then subtly influences how it responds.' : 'AI 会定期进行一次内心独白——回顾对话、感受情绪、判断是否想主动开口。这个内心状态会轻微影响它的回应方式。' }}</p>
 
             <toggle-row :label="t('lblEnableReflection')" v-model="reflectionForm.reflection_enabled"></toggle-row>
@@ -4410,7 +4395,7 @@
 
         <div v-if="behaviorSubTab === 'proactive'" class="reflection-ase-tab">
           <div class="s-card">
-            <div class="s-card-title">{{ t('secAseEngine') }} <settings-save-status :state="settingsSaveState('reflection')"></settings-save-status></div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('secAseEngine') }} <settings-save-status :state="settingsSaveState('reflection')"></settings-save-status></div>
             <p class="form-hint" style="margin-bottom:14px;">{{ locale === 'en' ? 'When the AI has something on its mind and you\'ve been quiet for a while, it can send a message on its own. Requires reflection to be enabled.' : '当 AI 内心有话想说，而你已经沉默一段时间时，它会主动发一条消息。需要先开启自省引擎。' }}</p>
 
             <toggle-row :label="t('lblEnableAse')" v-model="reflectionForm.ase_enabled"></toggle-row>
@@ -4512,7 +4497,7 @@
 
         <!-- Memory extraction model (collapsible) — per-profile -->
           <div id="behavior-screenshot-settings" tabindex="-1" class="s-card">
-            <div class="s-card-title">{{ t('screenshotBehaviorTitle') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('screenshotBehaviorTitle') }}</div>
             <p class="form-hint">{{ t('hintAseScreenshotRequiresVlm') }}</p>
             <button type="button" class="s-btn s-btn-secondary"
                     @click="openSettingsSection('llm', 'model-vision-settings')">{{ t('gotoVisionModel') }}</button>
@@ -4544,7 +4529,7 @@
         <!-- ── 情绪 sub-tab ── -->
         <div v-if="behaviorSubTab === 'emotion'">
           <div class="s-card">
-            <div class="s-card-title">{{ locale === 'en' ? 'Engine Defaults' : '引擎全局默认值' }} <settings-save-status :state="settingsSaveState('engines')"></settings-save-status></div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'Engine Defaults' : '引擎全局默认值' }} <settings-save-status :state="settingsSaveState('engines')"></settings-save-status></div>
             <p class="form-hint" style="margin-bottom:14px;">{{ locale === 'en' ? 'Global defaults. Each profile can override these in Profile → Behavior.' : '全局默认值，各人格可在人格→行为页单独覆盖。' }}</p>
 
             <div class="section-divider">{{ locale === 'en' ? 'Emotion Engine' : '情绪引擎' }}</div>
@@ -4622,7 +4607,7 @@
       <div v-if="activeTab === 'system'" class="settings-tab-content">
 
         <div class="s-card">
-          <div class="s-card-title">{{ t('secLanguage') }}</div>
+          <div class="s-card-title"><pref-fold></pref-fold>{{ t('secLanguage') }}</div>
           <div class="settings-lang-row">
             <button type="button" class="s-btn" :class="locale === 'zh' ? 's-btn-primary' : 's-btn-secondary'" @click="setLocale('zh')">中文</button>
             <button type="button" class="s-btn" :class="locale === 'en' ? 's-btn-primary' : 's-btn-secondary'" @click="setLocale('en')">English</button>
@@ -4630,7 +4615,7 @@
         </div>
 
         <div class="s-card" v-if="isElectron">
-          <div class="s-card-title">{{ t('prefsShowStartupLauncher') }}</div>
+          <div class="s-card-title"><pref-fold></pref-fold>{{ t('prefsShowStartupLauncher') }}</div>
           <p class="form-hint" style="margin-bottom:10px;">{{ t('prefsShowStartupLauncherHint') }}</p>
           <div class="param-row" style="margin-bottom:0;">
             <span class="param-label">{{ t('prefsShowStartupLauncher') }}</span>
@@ -4642,7 +4627,7 @@
         </div>
 
         <div class="s-card">
-          <div class="s-card-title">{{ t('secAppearance') }}</div>
+          <div class="s-card-title"><pref-fold></pref-fold>{{ t('secAppearance') }}</div>
           <div class="theme-picker">
 
           <div class="theme-card" data-theme-palette="velvet" role="button" tabindex="0" :aria-pressed="currentTheme === 'velvet'"
@@ -4661,6 +4646,15 @@
               <div class="theme-swatch-body">Aa</div>
             </div>
             <div class="theme-name">{{ t('themeNamePurple') }}</div>
+          </div>
+
+          <div class="theme-card" data-theme-palette="graphite" role="button" tabindex="0" :aria-pressed="currentTheme === 'graphite'"
+            @click="applyTheme('graphite')" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()">
+            <div class="theme-swatch" aria-hidden="true" :class="{ selected: currentTheme === 'graphite' }">
+              <div class="theme-swatch-bar"></div>
+              <div class="theme-swatch-body">Aa</div>
+            </div>
+            <div class="theme-name">{{ t('themeNameGraphite') }}</div>
           </div>
 
           <div class="theme-card" data-theme-palette="cursor" role="button" tabindex="0" :aria-pressed="currentTheme === 'cursor'"
@@ -4746,7 +4740,7 @@
         </div><!-- end Appearance s-card -->
 
         <div class="s-card">
-          <div class="s-card-title">{{ t('secBubbleDisplay') }}</div>
+          <div class="s-card-title"><pref-fold></pref-fold>{{ t('secBubbleDisplay') }}</div>
           <div class="form-field">
             <div class="form-label">{{ t('lblFontSize') }} <span style="color:var(--text-secondary);">{{ systemForm.font_size }}px</span></div>
             <div class="slider-row">
@@ -4770,7 +4764,7 @@
         </div>
 
         <div class="s-card">
-          <div class="s-card-title">{{ t('secServerAndLog') }} <settings-save-status :state="settingsSaveState('system')"></settings-save-status></div>
+          <div class="s-card-title"><pref-fold></pref-fold>{{ t('secServerAndLog') }} <settings-save-status :state="settingsSaveState('system')"></settings-save-status></div>
           <p class="form-hint">{{ t('hintLogLevelLive') }}</p>
           <div class="form-field">
             <div class="form-label">{{ t('lblServerAddress') }}</div>
@@ -4788,7 +4782,7 @@
         </div>
 
         <div class="s-card">
-          <div class="s-card-title">{{ t('secProxyAndHf') }} <settings-save-status :state="settingsSaveState('proxy')"></settings-save-status></div>
+          <div class="s-card-title"><pref-fold></pref-fold>{{ t('secProxyAndHf') }} <settings-save-status :state="settingsSaveState('proxy')"></settings-save-status></div>
           <p class="form-hint" style="margin-bottom:12px;">{{ t('hintProxyDesc') }}</p>
           <fieldset style="border:0;margin:0;padding:0;min-width:0;" :disabled="systemEnvSaving || !systemEnvLoaded">
             <toggle-row style="margin-bottom:8px;" :label="t('lblUseProxy')" v-model="systemEnvForm.proxy_enabled"></toggle-row>
@@ -4805,7 +4799,7 @@
 
         <!-- ── 版本与更新 ── -->
         <div class="s-card" v-if="$root.isElectron">
-          <div class="s-card-title">{{ locale === 'zh' ? '版本与更新' : 'Version & Updates' }}</div>
+          <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'zh' ? '版本与更新' : 'Version & Updates' }}</div>
           <div style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">
             {{ locale === 'zh' ? '当前版本' : 'Current version' }}:
             <strong style="color:var(--text-primary);">{{ appVersion }}</strong>
@@ -5111,7 +5105,7 @@
               </button>
             </div>
             <div class="s-card memory-maintenance-card">
-              <div class="s-card-title">{{ t('memIndexMaintenanceTitle') }}</div>
+              <div class="s-card-title"><pref-fold></pref-fold>{{ t('memIndexMaintenanceTitle') }}</div>
               <p class="mem-cfg-hint">{{ t('hintMemoryMaintenanceRun') }}</p>
               <div class="memory-maintenance-actions">
                 <button type="button" class="s-btn s-btn-secondary" :disabled="forgettingPreviewLoading || !memoryProfileId"
@@ -5139,7 +5133,7 @@
             </div>
 
             <div class="s-card memory-maintenance-card">
-              <div class="s-card-title">{{ t('memCurationTitle') }}</div>
+              <div class="s-card-title"><pref-fold></pref-fold>{{ t('memCurationTitle') }}</div>
               <p id="memory-curation-hint" class="mem-cfg-hint">{{ t('hintMemoryCurationModel') }}</p>
               <div class="memory-maintenance-actions">
                 <button type="button" class="s-btn s-btn-secondary"
@@ -5604,7 +5598,7 @@
 
           <!-- ── Card 2: 每日摘要 ── -->
           <div class="s-card">
-            <div class="s-card-title">{{ t('memSectDaySummary') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('memSectDaySummary') }}</div>
             <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEnableDaySummary') }}</p>
             <toggle-row :label="t('lblEnableDaySummary')" v-model="memoryGlobalForm.day_summary_enabled"
                         :disabled="!memoryGlobalForm.enabled"></toggle-row>
@@ -5641,7 +5635,7 @@
 
           <!-- ── Card 2b: 会话内滚动摘要 ── -->
           <div class="s-card">
-            <div class="s-card-title">{{ t('memSectRollingSummary') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('memSectRollingSummary') }}</div>
             <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEnableRollingSummary') }}</p>
             <toggle-row :label="t('lblEnableRollingSummary')" v-model="memoryGlobalForm.rolling_summary_enabled"
                         :disabled="!memoryGlobalForm.enabled"></toggle-row>
@@ -5677,7 +5671,7 @@
 
           <!-- ── Shared daily clock ── -->
           <div class="s-card">
-            <div class="s-card-title">{{ t('memSectSharedDailyClock') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('memSectSharedDailyClock') }}</div>
             <div class="param-row param-row-time">
               <span class="param-label">{{ t('lblDailyRunAt') }}</span>
               <select class="form-select mem-time-select" v-model.number="memoryGlobalForm.daily_run_at_hour" :title="t('lblHour')">
@@ -6009,6 +6003,161 @@
 
         </div><!-- end settings-body -->
       </div><!-- end canvas-content -->
+
+      <div v-if="!isMemoryBrowser" class="pref-info" :class="{ 'is-open':prefInfo }">
+        <div class="detail-cover">
+          <button type="button" class="pref-info-btn" @click="prefInfo=false" :aria-label="t('statusPanelClose')"><app-icon name="x"></app-icon></button>
+        </div>
+        <div v-if="prefGlobal" class="detail-info">
+          <div class="detail-face"><app-icon :name="prefPage.app ? 'settings' : 'users'" :size="28"></app-icon></div>
+          <h2>{{ t(prefPage.app ? 'layoutApplication' : 'layoutGlobal') }}</h2>
+          <p>{{ t(prefPage.app ? 'layoutShared' : 'layoutGlobalHint') }}</p>
+        </div>
+        <template v-else-if="activeTab === 'profiles'">
+        <!-- Persona canvas header: avatar + stat bars (no radar chart) -->
+        <div v-if="selectedProfileId" class="persona-canvas-header">
+          <div class="persona-avatar-block">
+            <img
+              v-if="(profiles.find(p => p.profile_id === selectedProfileId) || {}).avatar"
+              class="persona-avatar-lg"
+              :src="(profiles.find(p => p.profile_id === selectedProfileId) || {}).avatar"
+              :alt="(profiles.find(p => p.profile_id === selectedProfileId) || {}).display_name || selectedProfileId"
+            />
+            <div v-else class="persona-avatar-lg persona-avatar-ph">
+              {{ ((profiles.find(p => p.profile_id === selectedProfileId) || {}).display_name || selectedProfileId).charAt(0).toUpperCase() }}
+            </div>
+            <div class="persona-avatar-name">{{ (profiles.find(p => p.profile_id === selectedProfileId) || {}).display_name || selectedProfileId }}</div>
+            <div v-if="personaStatusLabel" class="persona-avatar-status">{{ personaStatusLabel }}</div>
+          </div>
+          <div class="persona-stats-block">
+            <div class="persona-info-list">
+              <div class="persona-stat-row">
+                <span class="persona-stat-label">{{ t('lblAffinityLabel') }}</span>
+                <div class="persona-stat-bar-wrap" :class="{ 'persona-stat-bar-wrap--affinity-negative': personaAffinityIsNegative }">
+                  <div class="persona-stat-bar" :style="{ width: personaAffinityPct + '%' }"></div>
+                </div>
+                <span class="persona-stat-val">{{ personaAffinityValueText }}</span>
+              </div>
+              <div class="persona-stat-row">
+                <span class="persona-stat-label">{{ t('lblEnergyLabel') }}</span>
+                <div class="persona-stat-bar-wrap">
+                  <div class="persona-stat-bar" :style="{ width: personaEnergyPct + '%' }"></div>
+                </div>
+                <span class="persona-stat-val">{{ personaEnergyPct }}%</span>
+              </div>
+              <div class="persona-stat-row" v-if="personaEmotionState">
+                <span class="persona-stat-label">{{ t('lblEmotionLabel') }}</span>
+                <span style="font-size:13px;color:var(--text-primary);">{{ layoutEmotion(personaEmotionState.primary_emotion) || '—' }}</span>
+                <span v-if="personaEmotionState.user_sentiment" style="font-size:11px;color:var(--text-secondary);margin-left:8px;">{{ t('lblUserSentimentPrefix') }}{{ personaEmotionState.user_sentiment }}</span>
+              </div>
+              <div class="persona-stat-row" v-if="personaAffinityState">
+                <span class="persona-stat-label">{{ t('lblInteractionCount') }}</span>
+                <span style="font-size:13px;color:var(--text-primary);">{{ personaAffinityState.total_interactions?.toLocaleString() || 0 }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+
+        </template>
+        <div v-else class="detail-info">
+          <div class="detail-face"><img v-if="prefRole?.avatar" :src="prefRole.avatar" alt=""><span v-else>{{ prefName.charAt(0) }}</span></div>
+          <h2>{{ prefName }}</h2>
+        </div>
+        <div class="pref-index">
+          <template v-if="prefSegments.length">
+            <h3>{{ t('layoutPreview') }}</h3>
+            <p class="pref-note">{{ t('layoutOrderHint') }}</p>
+            <button v-for="entry in prefSegments" type="button" :key="entry.segment_id"
+                    :draggable="!entry.locked" @dragstart="beginSegmentMove($event, entry)" @dragover.prevent
+                    @drop.prevent="finishSegmentMove(entry)" @dragend="cancelSegmentMove"
+                    @keydown.alt.up.prevent="moveSegmentBy(entry, -1)" @keydown.alt.down.prevent="moveSegmentBy(entry, 1)"
+                    :class="{ 'segment-inactive': !entry.enabled }" @click="focusSegment(entry.segment_id)">
+              <app-icon :name="entry.locked ? 'lock' : 'grip-vertical'" :size="13"></app-icon>
+              <small>{{ entry.priority }}</small><span>{{ entry.label || entry.segment_id }}</span>
+              <app-icon :name="entry.enabled ? 'circle-check' : 'circle'" :size="13"></app-icon>
+            </button>
+          </template>
+          <template v-if="prefToolRows.length">
+            <h3>{{ t('layoutEffective') }}</h3>
+            <div class="pref-tags">
+              <span v-for="tool in prefToolRows.slice(2).filter(r => r.enabled)" :key="tool.key">{{ tool.label }}</span>
+              <small v-if="!prefToolRows.slice(2).some(r => r.enabled)">{{ t('layoutNoCapabilities') }}</small>
+            </div>
+            <h3>{{ t('layoutOverrides') }}</h3>
+            <button v-for="tool in prefToolRows.filter(r => r.override !== null)" :key="tool.key" type="button"
+                    @click="focusToolSetting(tool.key)">{{ tool.label }}<small>{{ t(tool.override ? 'optOn' : 'optOff') }}</small></button>
+            <p v-if="prefToolRows.every(r=>r.override===null)">{{ t('layoutInherit') }}</p>
+          </template>
+          <h3 v-if="prefSections.length">{{ t('layoutContents') }}</h3>
+          <button v-for="(label, idx) in prefSections" type="button" :key="idx" @click="focusPreferenceAt(idx)">{{ label }}<app-icon name="chevron-right" :size="14"></app-icon></button>
+          <button v-if="activeTab==='memory'" type="button" @click="openPrefMemory">{{ t('memSubTabContent') }}<app-icon name="arrow-up-right" :size="14"></app-icon></button>
+        </div>
+      </div>
+      <dialog v-if="prefPopup" ref="prefDialog" class="pref-dialog" @cancel.prevent="closePrefPopup" @keydown.esc.stop.prevent="closePrefPopup" @click.self="closePrefPopup" :aria-label="t(prefPopup==='profiles'?'layoutPersona':prefPopup==='segments'?'layoutPreview':'layoutFindSettings')">
+        <div class="pref-dialog-body">
+          <div class="pref-heading">
+            <h2>{{ t(prefPopup==='profiles'?'layoutPersona':prefPopup==='segments'?'layoutPreview':'layoutFindSettings') }} <small v-if="prefPopup==='profiles'">· {{ profiles.length }}</small></h2>
+            <button type="button" class="detail-icon" @click="closePrefPopup" :aria-label="t('statusPanelClose')"><app-icon name="x"></app-icon></button>
+          </div>
+          <div class="segment-preview" v-if="prefPopup==='segments'">
+            <p class="form-hint">{{ t('layoutOrderHint') }}</p>
+            <section v-for="entry in prefSegments" :key="entry.segment_id" :class="{ 'segment-inactive': !entry.enabled }">
+              <button type="button" class="detail-link" @click="focusSegment(entry.segment_id)">{{ entry.priority }} · {{ entry.label || entry.segment_id }}<app-icon name="arrow-up-right" :size="14"></app-icon></button>
+              <small>{{ entry.enabled ? t('optOn') : t('optOff') }}</small>
+              <p>{{ entry.content || entry.description }}</p>
+            </section>
+          </div>
+          <input v-else type="search" class="layout-search" ref="prefInput" v-model="prefQuery" :placeholder="t(prefPopup==='profiles'?'layoutChooseProfile':'layoutFindSettings')"
+                 @keydown.enter.prevent="chooseFirstPreference($event)">
+          <template v-if="prefPopup==='profiles'">
+          <div class="profile-list-col">
+            <div class="session-list profile-list-session-scroll">
+              <div
+                v-for="p in prefProfiles"
+                :key="p.profile_id"
+                class="session-item session-item-draggable"
+                :class="{ active: prefId === p.profile_id, dragging: profileDragging && profileDragActiveId === p.profile_id, 'drag-over': profileDragOverId === p.profile_id }"
+                :draggable="supportsHtml5Drag && !prefQuery"
+                :data-profile-id="p.profile_id"
+                role="button" tabindex="0" :aria-pressed="prefId === p.profile_id"
+                :aria-label="p.display_name || p.profile_id"
+                @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()"
+                @click="pickPrefProfile(p.profile_id)"
+                @dragstart="profileDragStart($event, p.profile_id)"
+                @dragend="profileDragEnd"
+                @dragover.prevent="profileDragOver($event, p.profile_id)"
+                @dragleave="profileDragOverId = null"
+                @drop.prevent="profileDrop($event, p.profile_id)"
+              >
+                <span v-if="!prefQuery" class="session-drag-handle" :title="t('sessionDragTitle')" @pointerdown.stop="profilePointerDown($event, p.profile_id)"><app-icon name="grip-vertical" :size="14"></app-icon></span>
+                <div class="session-avatar">
+                  <img v-if="p.avatar" :src="p.avatar" class="avatar-img" />
+                  <span v-else>{{ (p.display_name || p.profile_id).charAt(0).toUpperCase() }}</span>
+                </div>
+                <span class="session-name">{{ p.display_name }}</span>
+                <span class="profile-loaded-dot" :class="{ loaded: p.load_into_chat !== false }" :title="t('lblProfileLoadedTitle')"></span>
+              </div>
+            </div>
+            <div v-if="activeTab === 'profiles'" class="preset-list-actions">
+              <button class="preset-action-btn" :title="t('lblProfileNewTitle')" @click="closePrefPopup(); openProfileCreateModal()"><app-icon name="plus" :size="14"></app-icon> {{ t('btnProfileNew') }}</button>
+              <button class="preset-action-btn" :title="t('lblProfileWizardHint')" @click="closePrefPopup(); openProfileWizard()"><app-icon name="wand-sparkles" :size="14"></app-icon> {{ t('btnProfileWizard') }}</button>
+              <button class="preset-action-btn" :title="t('lblProfileImportTitle')" :disabled="importingTavern" @click="closePrefPopup(); importTavernCard()"><app-icon :name="importingTavern ? 'ellipsis' : 'download'" :size="14"></app-icon> {{ importingTavern ? t('lblImporting') : t('btnImportTavern') }}</button>
+              <button class="preset-action-btn danger" :title="t('lblProfileDeleteTitle')" :disabled="!selectedProfileId" @click="closePrefPopup(); deleteProfile(selectedProfileId)"><app-icon name="minus" :size="14"></app-icon> {{ t('btnProfileDelete') }}</button>
+            </div>
+          </div>
+
+
+          </template>
+          <div v-else-if="prefPopup==='search'" class="pref-results">
+            <button type="button" v-for="item in prefMatches" :key="item.id" @click="choosePrefResult(item)">
+              <app-icon :name="item.page.icon" :size="16"></app-icon>
+              <span>{{ item.title }}</span><small v-if="item.tab">{{ item.page.text }} · {{ t(item.global ? 'layoutGlobal' : 'layoutProfile') }}</small>
+            </button>
+            <p v-if="!prefMatches.length">{{ t('statusNoMatch') }}</p>
+          </div>
+        </div>
+      </dialog>
     </div><!-- end canvas-layout -->
 
     <!-- AI Profile Wizard Modal -->
@@ -6130,14 +6279,16 @@
 
 <!-- CRITICAL: settings.js must load before app.js (defines SettingsMixin) -->
 <script src="js/api-paths.js?v=20261214memory"></script>
-<script src="js/icons.js?v=20261105lucide1"></script>
-<script src="js/components.js?v=20261213todo"></script>
-<script src="js/settings.js?v=20261218status"></script>
+<script src="js/icons.js?v=layout1"></script>
+<script src="js/components.js?v=layout1"></script>
+<script src="js/settings.js?v=layout1"></script>
 <script src="js/agent-ui.js?v=20261218status"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice.js?v=20261218status"></script>
 <script src="js/pet-bridge.js?v=20261218status"></script>
 <script src="js/pet-settings.js?v=20261218appearance"></script>
-<script src="js/app.js?v=20261218status"></script>
+<script src="js/conversation-layout.js?v=layout1"></script>
+<script src="js/preferences.js?v=layout1"></script>
+<script src="js/app.js?v=layout1"></script>
 </body>
 </html>

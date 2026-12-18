@@ -11,9 +11,10 @@ const picker = html.split('<div class="theme-picker">')[1].split('<!--')[0];
 test('every selectable theme previews the same palette tokens as settings', () => {
   const cards = [...picker.matchAll(/data-theme-palette="([^"]+)"/g)].map(match => match[1]);
   const themes = [...picker.matchAll(/applyTheme\('([^']*)'\)/g)].map(match => match[1] || 'purple');
-  assert.equal(themes.length, 11);
+  assert.equal(themes.length, 12);
+  assert.ok(themes.includes('graphite'));
   assert.deepEqual(cards, themes);
-  assert.equal(new Set(cards).size, 11);
+  assert.equal(new Set(cards).size, 12);
   assert.doesNotMatch(picker, /class="theme-swatch-(?:bar|body)"\s+style=/);
   for (const theme of cards) {
     const selector = css.indexOf(`[data-theme-palette="${theme}"]`);

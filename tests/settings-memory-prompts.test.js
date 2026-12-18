@@ -39,7 +39,10 @@ function harness(fetch) {
 
 test('Persona Prompt and the Memory shortcut expose one translated global card without a selected persona', () => {
   const detail = html.slice(html.indexOf('class="profile-detail-col"'), html.indexOf('<!-- end Profiles tab -->'));
-  assert.match(detail, /id="persona-prompt-tab"[^>]*@click="profileSubTab = 'prompts'"/);
+  const navigation = read('js/preferences.js');
+  assert.match(navigation, /\['prompts','sliders-horizontal','layoutPrompts'\]/);
+  assert.match(html, /v-for="item in prefPages"/);
+  assert.match(navigation, /this\.profileSubTab = key/);
   assert.match(detail, /<!-- end profile-specific settings -->\s*<collapsible-section v-if="profileSubTab === 'prompts'" id="global-memory-prompts"/);
   const card = detail.match(/<collapsible-section[^>]*id="global-memory-prompts"[\s\S]*?<\/collapsible-section>/)[0];
   assert.match(card, /v-model="memoryPromptDraft\[key\]"/);

@@ -56,7 +56,10 @@ test('settings script tolerates partial globals and registers before app mount o
   vm.runInNewContext(script, {});
   vm.runInNewContext(script, { window: {} });
   const html = read('index.html');
-  assert.match(html, /profileSubTab = 'tts'[^\n]+\s+<button v-if="isElectron"[^>]+profileSubTab = 'pet'/);
+  const nav = read('js/preferences.js');
+  assert.match(nav, /\['tts',[^\n]+\s+\['pet',/);
+  assert.match(nav, /id !== 'pet' \|\| this.isElectron/);
+  assert.match(html, /@click="prefNavigate\(item,/);
   assert.match(html, /<pet-settings v-if="isElectron && settingsOpen && profileSubTab === 'pet'"\s+:key="selectedProfileId" :profile-id="selectedProfileId"\s+:locale="locale" :emotion-keys="emotionKeyList"/);
   assert.match(html, /css\/pet-settings.css\?v=\w+/);
   assert.match(html, /js\/components.js\?[\s\S]*js\/pet-bridge.js\?v=\w+[\s\S]*js\/pet-settings.js\?v=\w+[\s\S]*js\/app.js\?/);

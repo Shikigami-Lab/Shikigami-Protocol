@@ -209,6 +209,24 @@
 }
 
 /* ── 深灰（碳钢）— 左上蓝钢色斜切向碳黑 ── */
+[data-theme="graphite"] {
+  --bg-app: #1b1c20;
+  --bg-panel: #25272d;
+  --bg-sidebar: #15161a;
+  --bg-bubble-user: #30323b;
+  --bg-bubble-ai: #24262c;
+  --border: #373940;
+  --text-primary: #eeeff4;
+  --text-secondary: #a1a5b2;
+  --accent: #b7c6ff;
+  --accent-hover: #d6dfff;
+  --accent-dim: #728ede25;
+  --bubble-user-border: #384054;
+  --active-bg: #2b2d37;
+  --green: #74d6aa;
+  --red: #ef8998;
+}
+
 [data-theme="cursor"] {
   --bg-app: #1c1c1c;
   --bg-panel: #222228;

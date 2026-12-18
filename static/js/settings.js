@@ -1262,6 +1262,7 @@ const SettingsMixin = {
 
     handleSettingsDialogKeydown(event) {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (this.prefPopup) return; // The native picker owns focus and Escape.
       const name = this.settingsDialogName;
       const dialog = this.$refs[name + 'Dialog'];
       if (!dialog) return;
