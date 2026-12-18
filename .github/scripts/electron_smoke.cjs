@@ -150,7 +150,8 @@ async function smoke() {
   await capture('settings.png');
   report.checks.push('settings-opened');
   console.log('[smoke] Settings opened; sending synthetic chat');
-  await evaluate(`document.querySelector('.settings-drawer.open .canvas-close-btn').click()`);
+  // The navigation close button only collapses the menu on small screens.
+  await evaluate(`document.querySelector('.settings-drawer.open .canvas-content-header button[data-settings-initial-focus]').click()`);
   await until('Settings closed', () => evaluate(`!document.querySelector('.settings-drawer.open')`));
   await evaluate(`(() => {
     const input = document.querySelector('.input-row textarea');

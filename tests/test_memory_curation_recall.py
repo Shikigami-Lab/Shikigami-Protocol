@@ -139,7 +139,10 @@ class CurationRecallTests(TestCase):
              "speaker_role": "user", "assertion": "self_statement"},
         ])
         canonical = fact("main", "Prefers walks by the boardwalk", category="preference", kind="stable")
-        duplicate = fact("duplicate", canonical.content + ".", category="preference", kind="stable")
+        # Lexical ties prefer the newer row. Do not rely on the host clock's
+        # resolution when choosing which punctuation variant reaches the prompt.
+        duplicate = replace(canonical, id="duplicate", content=canonical.content + ".",
+                            updated_at=canonical.updated_at - 60)
         unsupported = fact("unsupported", "Unsupported diagnosis about the boardwalk")
         write_facts(manager, low, cold, canonical, duplicate, unsupported)
         manager.vectors = OfflineVectors(*(vector(row) for row in manager.facts.get_all()))
