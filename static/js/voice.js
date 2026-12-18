@@ -378,15 +378,22 @@ const VoiceMixin = {
         // Mask complete roleplay asides before looking for a sentence boundary.
         // Preserve offsets, including surrogate pairs. Never split inside markup.
         const speech = rest.replace(/（[^（）]*）|【[^【】]*】|\([^()]*\)|\*[^*]+\*/g, x => ' '.repeat(x.length));
-        const end = speech.search(/[。！？!?\n]/);
-        if (/[`*<>|（(【{\[]/.test(speech.slice(0, end + 1))) return;
-        if (end < 0) return;
-        chunk = rest.slice(0, end + 1);
+        const boundary = /[。！？!?\n][。！？!?…”’」』»"'\r\n]*/.exec(speech);
+        if (!boundary) return;
+        const end = boundary.index + boundary[0].length;
+        if (/[`*<>|（(【{\[]/.test(speech.slice(0, end))) return;
+        // The next token may close a quote. Only hold a quoted boundary
+        // at the very end of the buffer; final delivery always flushes it.
+        if (end === speech.length && /[。！？!?…]$/.test(speech) &&
+            /[“‘「『«"][^”’」』»"]*$/.test(speech)) return;
+        chunk = rest.slice(0, end);
       }
-      if (!context.voice && chunk.trim()) context.voice = this.startVoiceTurn(context.sessionId);
-      if (!context.voice || context.voice !== this._speechTurn) return;
-      if (chunk.trim()) this.voicePacket(context.voice, {op:'text',text:chunk});
+      // Advance in the original text even when a late delimiter has no audio.
       context.spoken = (context.spoken || 0) + chunk.length;
+      const speakable = /[\p{L}\p{N}]/u.test(chunk);
+      if (!context.voice && speakable) context.voice = this.startVoiceTurn(context.sessionId);
+      if (!context.voice || context.voice !== this._speechTurn) return;
+      if (speakable) this.voicePacket(context.voice, {op:'text',text:chunk});
       if (final) {
         context.voice.cacheKey = this.voiceCacheKey(text,context.sessionId);
         this.voicePacket(context.voice, {op:'finish'});

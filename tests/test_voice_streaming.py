@@ -84,6 +84,49 @@ class VoiceTests(unittest.TestCase):
                 self.assertTrue(cfg["ref_audio_path"].endswith("sample.wav"))
                 self.assertEqual(cfg["prompt_text"], "reference")
 
+    def test_punctuation_does_not_abort_remaining_audio(self):
+        calls = []
+
+        class Provider:
+            async def stream_pcm(self, text, mode):
+                calls.append(text)
+                if not any(c.isalnum() for c in text):
+                    raise ValueError("Unexpected non-speech request")
+                yield 32000, text.encode()
+
+        with patch.object(ws_tts, "get_tts_provider", return_value=Provider()):
+            with TestClient(self.app).websocket_connect("/ws/tts") as ws:
+                ws.send_json({"op": "start", "turn": "one", "profile_id": "sample"})
+                for part in ("“开花了吗？", "”\n", "（点头）！", "…", "7", "开了。", "」"):
+                    ws.send_json({"op": "text", "turn": "one", "text": part})
+                ws.send_json({"op": "finish", "turn": "one"})
+                for text in ("“开花了吗？", "7", "开了。"):
+                    self.assertEqual(ws.receive_json()["type"], "audio")
+                    self.assertEqual(ws.receive_bytes(), text.encode())
+                self.assertEqual(ws.receive_json(), {"type": "done", "turn": "one"})
+                self.assertEqual(calls, ["“开花了吗？", "7", "开了。"])
+
+    def test_empty_turn_skips_startup_but_real_stream_failure_is_reported(self):
+        class BrokenProvider:
+            async def stream_pcm(self, text, mode):
+                yield 32000, b"data"
+                raise ValueError("Incomplete GPT-SoVITS stream")
+
+        with patch.object(ws_tts, "ensure_local") as start, \
+                patch.object(ws_tts, "get_tts_provider", return_value=BrokenProvider()):
+            with TestClient(self.app).websocket_connect("/ws/tts") as ws:
+                for turn, text in (("empty", "（点头）…”\n"), ("real", "继续。")):
+                    ws.send_json({"op": "start", "turn": turn, "profile_id": "sample"})
+                    ws.send_json({"op": "text", "turn": turn, "text": text})
+                    ws.send_json({"op": "finish", "turn": turn})
+                    if turn == "empty":
+                        self.assertEqual(ws.receive_json(), {"type": "done", "turn": turn})
+                        start.assert_not_awaited()
+                    else:
+                        self.assertEqual(ws.receive_json()["type"], "audio")
+                        self.assertEqual(ws.receive_bytes(), b"data")
+                        self.assertEqual(ws.receive_json(), {"type": "error", "turn": turn})
+
     def test_stop_cancels_stream_and_next_turn_plays(self):
         closed = threading.Event()
 

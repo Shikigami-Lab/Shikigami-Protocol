@@ -29,6 +29,37 @@ test('chat starts on first sentence, sends each character once and finishes exac
   assert.notEqual(state.voiceCacheKey('hi','a'),state.voiceCacheKey('hi','b'));
 });
 
+test('closing quotes stay with a sentence even when the model streams them separately', () => {
+  for (const parts of [['“这是什么？', '”', '\n', '是枫叶。'], ['“这是什么？”\n', '是枫叶。']]) {
+    const {state, packets} = fixture();
+    const ctx = {sessionId:'a'};
+    let text = '';
+    for (const part of parts) {
+      text += part;
+      state.speakChat(ctx, text, false);
+    }
+    state.speakChat(ctx, text, true);
+    assert.deepEqual(packets.map(p=>p.op), ['start','text','text','finish']);
+    assert.deepEqual(packets.filter(p=>p.op==='text').map(p=>p.text.trim()), ['“这是什么？”','是枫叶。']);
+    assert.equal(ctx.spoken, text.length);
+    assert.equal(ctx.voice.cacheKey, state.voiceCacheKey(text,'a'));
+  }
+});
+
+test('skip late punctuation and still finish the turn without delaying plain speech', () => {
+  const {state, packets} = fixture();
+  const ctx = {sessionId:'a'};
+  state.speakChat(ctx,'Hello!',false);
+  assert.equal(packets[1].text,'Hello!');
+  state.speakChat(ctx,'Hello!”\n',false);
+  state.speakChat(ctx,'Hello!”\n7？',false);
+  state.speakChat(ctx,'Hello!”\n7？…」',true);
+  assert.deepEqual(packets.map(p=>p.op),['start','text','text','finish']);
+  assert.equal(packets[2].text,'7？');
+  state.speakChat({sessionId:'b'},'……？！\n”',true);
+  assert.equal(packets.length,4);
+});
+
 test('tool turns wait for final, interrupted turns cannot restart on late tokens', () => {
   const {state, packets} = fixture();
   const ctx = {sessionId:'a',runKey:'task'};
