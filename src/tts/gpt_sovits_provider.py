@@ -75,7 +75,10 @@ class GptSoVitsProvider(TTSProvider):
 
     async def stream_pcm(self, text, mode):
         """api_v2 streams a PCM wave header then mono signed 16-bit frames."""
-        params = dict(self._payload(text), media_type="wav", streaming_mode=mode)
+        # API v2 can split a long reply into several sentences. Its streaming
+        # decoder consumes one sentence at a time, even on builds defaulting
+        # to larger batches. Keep the entire reply in a single HTTP request.
+        params = dict(self._payload(text), media_type="wav", streaming_mode=mode, batch_size=1)
         async with await _client() as client:
             async with client.stream("POST", f"{self.base_url}/tts", json=params) as response:
                 response.raise_for_status()

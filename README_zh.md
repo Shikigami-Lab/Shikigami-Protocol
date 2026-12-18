@@ -22,7 +22,7 @@
 
 </div>
 
-> ⚠️ **源码版本** — [0.13.0 · dev](https://github.com/Shikigami-Lab/Shikigami-Protocol/tree/dev)。欢迎在 [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions) 中反馈问题。
+> ⚠️ **源码版本** — [v0.13.0 Public Beta](https://github.com/Shikigami-Lab/Shikigami-Protocol/tree/v0.13.0)。欢迎在 [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions) 中反馈问题。
 
 白天，和 Mira 一起整理博物馆的展签交接单。下班后，拿出昨天没看懂的收音机电路图，今晚只弄明白一个问题。
 
@@ -96,14 +96,14 @@ Shikigami 押的是**状态机、自省、主动性、记忆管线**的一体化
 - Node.js 18+（仅 Electron 桌面版需要）
 - 一个 LLM API：Gemini / OpenAI / Ollama / 任意 OpenAI 兼容接口
 
-**获取开发版源码**
+**获取 v0.13.0 源码**
 
-以下命令克隆 `dev` 分支，包含本文介绍的新功能。也可以从 [v0.12.0 已发布版本](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/tag/v0.12.0) 下载 **`source.zip`**，解压后在项目根目录运行启动命令。该版本尚未包含桌宠、新界面和流式语音。
+下方命令会克隆 `v0.13.0` 标签。也可在 [Releases](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases) 中查找该版本的 **`source.zip`**，解压后在项目根目录运行启动命令。**`manifest.json`** 列出了对应的提交和 SHA-256 校验值。
 
-**克隆开发分支**
+**克隆版本标签**
 
 ```bash
-git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 ```
 
@@ -126,7 +126,7 @@ bash launch.sh
 ### 方式二：Docker（服务器 / NAS）
 
 ```bash
-git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 cp -n .env.example .env
 cp -n config/app.yaml.example config/app.yaml

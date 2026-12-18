@@ -16,7 +16,7 @@ Removes (in order):
 
   Inline annotations:
   • （全角括号内容）  — action/stage directions in Chinese
-  • (半角括号内容)    — parenthetical asides (length-capped)
+  • (半角括号内容)    — parenthetical asides, including nested or multiline ones
   • *动作描述*        — asterisk-wrapped action text (roleplay)
   • 【标签】          — bracket labels
   • <tag>             — residual HTML/XML tags
@@ -61,11 +61,26 @@ _OL_MARKER_RE = re.compile(r"^[ \t]*\d+\.\s+", re.MULTILINE)
 # Inline annotation noise
 # ─────────────────────────────────────────────────────────────────────────────
 
-_PAREN_ZH_RE    = re.compile(r"（[^）]{0,80}）")           # 全角 （xxx）
-_PAREN_EN_RE    = re.compile(r"\([^)]{0,80}\)")             # 半角 (xxx), cap 80 chars
+_OPENERS = {"（": ")", "(": ")", "【": "】"}
+_CLOSERS = {"）": ")", ")": ")", "】": "】"}
 _ASTERISK_RE    = re.compile(r"\*{1,2}[^*\n]{0,80}\*{1,2}")  # *x* or **x**
-_BRACKET_ZH_RE  = re.compile(r"【[^】]{0,40}】")            # 【xxx】
 _ANGLE_RE       = re.compile(r"<[^>\n]{0,40}>")             # <tag>
+
+
+def _strip_asides(text: str) -> str:
+    """Remove paired spans in one pass. An unclosed opener must not eat the reply."""
+    output = []
+    stack = []
+    for char in text:
+        if char in _OPENERS:
+            stack.append((_OPENERS[char], len(output)))
+        elif stack and _CLOSERS.get(char) == stack[-1][0]:
+            _, start = stack.pop()
+            del output[start:]
+            continue
+        output.append(char)
+    return "".join(output)
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Emoji (covers main Unicode blocks without third-party libs)
@@ -99,10 +114,8 @@ def preprocess_for_tts(text: str) -> str:
     text = _OL_MARKER_RE.sub("", text)     # strip 1. / 2., keep text
 
     # 3. Inline annotations
-    text = _PAREN_ZH_RE.sub("", text)
-    text = _PAREN_EN_RE.sub("", text)
+    text = _strip_asides(text)
     text = _ASTERISK_RE.sub("", text)
-    text = _BRACKET_ZH_RE.sub("", text)
     text = _ANGLE_RE.sub("", text)
 
     # 4. Emoji

@@ -142,7 +142,9 @@ async def _render(ws, turn, profile, queue):
             if raw is None:
                 break
             text = preprocess_for_tts(raw)
-            if not text:
+            # Stripping a stage direction can leave only quotes or punctuation.
+            # Skip before starting a service or asking it for an empty stream.
+            if not any(char.isalnum() for char in text):
                 continue
             if first and cfg["type"] == "gpt_sovits":
                 async def starting():
