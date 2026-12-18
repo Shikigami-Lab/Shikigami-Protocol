@@ -22,6 +22,30 @@ function fixture(t) {
   return { root, base, write, store: createStore(base) };
 }
 
+test('layered expressions validate rule references and tile boundaries on import and reload', t => {
+  const { write, store } = fixture(t);
+  write(part.file, png);
+  const atlas = { columns: 1, rows: 1 };
+  const rule = { expression: 'rest', when: [{ emotion: 'calm', min: 0.3 }] };
+  const model = { ...rig, parts: [{ ...part, atlas }], expressions: { rest: { frame: 0, closed: ['left'] } },
+    expressionRules: [rule] };
+  const load = changes => store.importModel(write('test.pet.json', { ...model, ...changes }));
+  const good = load({});
+  assert.deepEqual(store.loadModel(good.id).manifest, model);
+  for (const invalid of [
+    { parts: [{ ...part, atlas: { columns: 2, rows: 1 } }] },
+    { parts: [{ ...part, atlas: { columns: 0, rows: 1 } }] },
+    { expressions: { rest: { frame: 1 } } },
+    { expressions: { rest: { frame: 0 }, other: { frame: 0 } } },
+    { expressions: { rest: { frame: 0, closed: ['other'] } } },
+    { expressionRules: [{ ...rule, expression: 'unknown' }] },
+    { expressionRules: [{ ...rule, when: [] }] },
+    { expressionRules: [{ ...rule, when: [...rule.when, ...rule.when] }] },
+    { expressionRules: [{ ...rule, when: [{ emotion: 'calm', min: 0.5, max: 0.1 }] }] },
+  ]) assert.throws(() => load(invalid));
+  assert.deepEqual(store.getSettings().models, [good]);
+});
+
 test('settings keep exact profile ids, normalize values and protect the import catalog', t => {
   const { base, store, write } = fixture(t);
   const initial = store.getSettings();

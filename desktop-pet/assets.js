@@ -110,22 +110,56 @@ function pngPixels(bytes) {
   return pixels(bytes.readUInt32BE(16), bytes.readUInt32BE(20));
 }
 
-function rig(data, add) {
+function rig(data, add, files) {
   check(data.schemaVersion === 1 && [data.width, data.height].every(n => n > 0 && n <= 16384 && Number.isFinite(n)));
   check(Array.isArray(data.parts) && data.parts.length > 0 && data.parts.length <= 150);
+  let capacity = Infinity;
   for (const p of data.parts) {
     check(object(p) && label(p.id) && /^\w+$/.test(p.id) && [p.x, p.y, p.w, p.h].every(Number.isFinite));
     check(p.w > 0 && p.h > 0 && [p.x,p.y,p.w,p.h].every(n => Math.abs(n) <= 65536));
     if (p.spine) check(Array.isArray(p.spine) && p.spine.length >= 3 && p.spine.length <= 32 &&
       p.spine.every(point => Array.isArray(point) && point.length === 2 && point.every(v => Number.isFinite(v) && Math.abs(v) <= 32768)));
     p.file = add(p.file, '.png');
+    if (p.atlas !== undefined) {
+      check(object(p.atlas) && !p.spine && p.bone !== 'ear');
+      const { columns, rows } = p.atlas;
+      check([columns, rows].every(n => Number.isInteger(n) && n > 0 && n <= 128));
+      const png = files.get(p.file).bytes;
+      check(png.readUInt32BE(16) % columns === 0 && png.readUInt32BE(20) % rows === 0);
+      capacity = Math.min(capacity, columns * rows);
+    }
   }
   function names(map) {
     if (map === undefined) return [];
     check(object(map) && Object.keys(map).every(label));
     return Object.keys(map);
   }
-  return { expressions: names(data.expressions), motions: names(data.motions), outfits: names(data.outfits) };
+  const expressions = names(data.expressions);
+  if (Number.isFinite(capacity)) {
+    check(expressions.length > 0);
+    const frames = new Set();
+    for (const e of Object.values(data.expressions)) {
+      check(object(e) && Number.isInteger(e.frame) && e.frame >= 0 && e.frame < capacity && !frames.has(e.frame));
+      frames.add(e.frame);
+      if (e.closed !== undefined) check(Array.isArray(e.closed) && e.closed.length <= 2 &&
+        e.closed.every(side => side === 'left' || side === 'right'));
+    }
+  }
+  if (data.expressionRules !== undefined) {
+    check(Array.isArray(data.expressionRules) && data.expressionRules.length <= 256);
+    for (const rule of data.expressionRules) {
+      check(object(rule) && expressions.includes(rule.expression) && Array.isArray(rule.when) &&
+        rule.when.length > 0 && rule.when.length <= 3);
+      const seen = new Set();
+      for (const condition of rule.when) {
+        check(object(condition) && label(condition.emotion) && !seen.has(condition.emotion));
+        const { min = 0, max = 1 } = condition;
+        check(Number.isFinite(min) && Number.isFinite(max) && min >= 0 && min <= max && max <= 1);
+        seen.add(condition.emotion);
+      }
+    }
+  }
+  return { expressions, motions: names(data.motions), outfits: names(data.outfits) };
 }
 
 function cubism(data, add) {
@@ -207,7 +241,7 @@ function inspect(kind, entry, resolve) {
     files.set('image.png', { bytes: entry, mime: 'image/png' });
     names = { expressions: [], motions: [], outfits: [] };
   } else {
-    names = kind === 'rig' ? rig(manifest, add) : cubism(manifest, add);
+    names = kind === 'rig' ? rig(manifest, add, files) : cubism(manifest, add);
   }
   return { manifest, files, names };
 }

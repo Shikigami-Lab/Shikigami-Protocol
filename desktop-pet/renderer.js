@@ -8,7 +8,7 @@ const ctx = stage.getContext('2d', {willReadFrequently:true});
 const input = document.querySelector('textarea');
 let current, painter, room, framing, generation = 0, last = 0;
 let down, ignoring, pending, bubbleTimer, toolTimer, pendingTimer, pose, spring;
-let blinkAt = 0, blinkStart = -1, cursor = {x:0,y:0,until:-1};
+let blinkAt = 0, blinkStart = -1, faceFrame, swapAt = 0, cursor = {x:0,y:0,until:-1};
 const clock = () => performance.now() / 1000;
 const tr = (zh,en) => current?.config?.locale === 'en' ? en : zh;
 const panel = quickPanel(host,$,input,tr,()=>current?.profileId);
@@ -32,6 +32,7 @@ function reset() {
     .map(k=>[k,api.spring()]));
   blinkAt=clock()+3.5;
   blinkStart=-1;
+  faceFrame=undefined;
   cursor.until=-1;
   clearTimeout(bubbleTimer);
   $('bubble').hidden=true;
@@ -98,6 +99,7 @@ async function load(event){
     reset();
   }
   if(down)endDrag();
+  faceFrame=undefined;
   ignoring=undefined;setIgnore(false);
   painter?.destroy();painter=null;room=null;
   ctx.clearRect(0,0,stage.width,stage.height);
@@ -143,7 +145,7 @@ function animate(time,dt){
   const idle=settings.idle!==false,move=api.limit(settings.motion,0,1.5,1);
   if(age>1.65)pose.tap='';
   if(time>pose.preview?.until)pose.preview=null;
-  const {effects:e,expressions,motion}=api.sample(current.model,settings,pose);
+  const {effects:e,expressions,motion,frame}=api.sample(current.model,settings,pose);
   const follow=settings.follow && time<cursor.until;
   const speed=.65+.5*api.limit(pose.energy/100,0,1);
   const drift=idle?Math.sin(time*.88*speed)*move:0;
@@ -152,7 +154,22 @@ function animate(time,dt){
   const x=spring.x(api.limit(((follow?cursor.x:glance)+e.lookX)*gaze,-1,1),dt);
   const y=spring.y(api.limit(((follow?cursor.y:glance*.32)+e.lookY)*gaze,-1,1),dt);
   const tilt=spring.tilt(api.limit((x*1.65+drift*.4+e.tilt)*move,-3.8,3.8),dt,8);
-  if(idle && time>=blinkAt){blinkStart=time;blinkAt=time+2.9+Math.random()*4.3}
+  // Hide a change of illustrated features at the bottom of a blink.
+  // Manual previews, reduced motion and the first frame should be immediate.
+  if(faceFrame===undefined || pose.preview || !idle || !move)faceFrame=frame;
+  if(frame===faceFrame)swapAt=0;
+  if(frame!==faceFrame && !swapAt){
+    blinkStart=time;
+    swapAt=time+.085;
+    blinkAt=time+2.9+Math.random()*4.3;
+  }
+  if(swapAt && time>=swapAt){
+    faceFrame=frame;
+    swapAt=0;
+  }
+  if(idle && time>=blinkAt){
+    blinkStart=time;blinkAt=time+2.9+Math.random()*4.3;
+  }
   const elapsed=time-blinkStart;
   const blink=elapsed>.24?1:elapsed<.085?1-elapsed/.085:elapsed<.13?0:(elapsed-.13)/.11;
   const lid=spring.lid(api.limit(e.squint,0,.72),dt,12);
@@ -162,7 +179,8 @@ function animate(time,dt){
   const ear=(offset,side)=>{
     const single=pose.tap==='tapEarLeft'||pose.tap==='tapEarRight';
     const strength=single?(pose.tap===side?17:0):pose.tap==='tapTail'?0:10;
-    return (settings.ears??1)*move*(drift+e.flutter+(follow?.45:0)+strength*twitch(age-(single?0:offset)));
+    const bend=side==='tapEarLeft'?e.earL:e.earR;
+    return (settings.ears??1)*move*(drift+e.flutter+bend+(follow?.45:0)+strength*twitch(age-(single?0:offset)));
   };
   const amplitude=api.limit(1+e.sway,0,2);
   const wag=pose.tap==='tapTail'?.29:pose.tap.startsWith('tapEar')?0:.14;
@@ -175,7 +193,7 @@ function animate(time,dt){
   const pupil=spring.pupil(api.limit(1+e.pupil+e.blush*.07-e.squint*.13,.85,1.15),dt);
   const live=time-pose.voiceAt<.22 && pose.volume>0;
   const mouth=spring.mouth(live?pose.volume*(settings.lips??1):0,dt,35);
-  return {time,dt,x,y,tilt,drive,eye,hair,cloth,lean,smile,pupil,otherEye:Math.min(wink,eye),
+  return {time,dt,x,y,tilt,drive,eye,hair,cloth,lean,smile,pupil,frame:faceFrame,otherEye:Math.min(wink,eye),
     breath:idle?move*api.limit(1+e.breath,0,2)*(.5-.5*Math.cos(time*1.54*speed)):0,
     earL:spring.earL(ear(.11,'tapEarLeft'),dt,23),earR:spring.earR(ear(0,'tapEarRight'),dt,23),drift,
     brow:spring.brow(e.brow,dt),arch:spring.arch(e.arch,dt),

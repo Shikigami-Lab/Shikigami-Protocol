@@ -56,6 +56,26 @@ test('custom assignments merge layers and ignore missing names',()=>{
  assert.equal(r.effects.tilt,1);assert.equal(r.effects.nod,.5);
  assert.equal(sample(m,s,{...state,layers:[{emotion:'unknown',intensity:1}]}).expressions.length,0);
 });
+test('layered faces respect ordered thresholds, the lead emotion, assignments and previews',()=>{
+ const expressions={rest:{frame:0},smile:{frame:1},laugh:{frame:2,earL:4,earR:-5},quiet:{frame:3}};
+ const pair=[{emotion:'happy',min:.5},{emotion:'excited',min:.4}];
+ const m={kind:'rig',expressions:Object.keys(expressions),manifest:{expressions,
+   emotionMap:{happy:'smile',excited:'smile',calm:'quiet'},
+   expressionRules:[{expression:'laugh',when:pair},{expression:'quiet',when:[{emotion:'happy',max:.5}]}]}};
+ const run=(a,b,s={},extra={})=>sample(m,s,{layers:[{emotion:'happy',intensity:a},{emotion:'excited',intensity:b}],...extra});
+ assert.equal(run(0,0).frame,0);
+ assert.equal(run(.5,.39).frame,3);
+ assert.equal(run(.51,.39).frame,1);
+ assert.equal(run(.5,.4).frame,2);
+ assert.equal(run(.5,.8).effects.earL,4);
+ assert.equal(run(.5,.8).effects.earR,-5);
+ assert.equal(run(.9,.4,{expressions:{happy:'quiet'}}).frame,3);
+ assert.equal(run(.9,.4,{expressions:{excited:'quiet'}}).frame,1);
+ assert.equal(run(.9,.4,{}, {preview:{expression:'rest'}}).frame,0);
+ assert.equal(run(0,0,{}, {layers:[...pair.map(c=>({...c,intensity:c.min})),{emotion:'calm',intensity:1}]}).frame,3);
+ assert.equal(run(.9,.4,{}, {tap:'tapHead'}).motion,'tapHead');
+});
+
 test('camera bounds and damped response remain finite',()=>{
  let m={width:200,height:300,cameras:{bust:{x:80,y:62,width:160,height:122}}};
  assert.equal(camera(m,'bust').width,160);assert.equal(camera(m,'full').height,300);
