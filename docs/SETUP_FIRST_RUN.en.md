@@ -9,15 +9,15 @@ This doc covers: **Python / Node installation, `init.bat` / `init.sh`, Docker de
 
 ## Quick paths
 
-**v0.12.0 Public Beta**. Download the tested **`source.zip`** attachment from the [v0.12.0 Release](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/tag/v0.12.0), then extract the ZIP and run the setup commands from that directory. **`manifest.json`** is optional, for checking download integrity; it records the version, commit and SHA-256 checksums. The clone commands below use `main`. Use source for Electron or browser mode, or Docker for the main Web UI; this is a source release without pre-built desktop installers.
+**v0.13.0 Public Beta** — Clone the `v0.13.0` tag below. When this version appears in [Releases](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases), you can also download **`source.zip`**, extract it and run the setup commands from the project root. The optional **`manifest.json`** lists the version, commit and SHA-256 checksums.
 
-Clean installs, real backend startup, restarts, synthetic older-data preservation, and Electron settings/chat passed on Windows x64, Linux x64 and macOS Apple Silicon / Intel. Docker and Harness passed on x64 / ARM64. Chat acceptance used a local simulated model; GPU, microphone, online voice lists and individual cloud providers were not each validated.
+The release workflow checks installation, backend startup, upgrades and Electron chat on Windows, Linux and macOS. It tests Docker and Harness on x64 and ARM64. Chat tests use a local simulated model. Test your microphone, GPU, voice services and cloud providers separately.
 
 ### Run from source
 
 #### Windows (PowerShell)
 ```powershell
-git clone --branch main https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 .\init.bat
 .\launch.bat
@@ -30,7 +30,7 @@ cd Shikigami-Protocol
 ### macOS / Linux
 
 ```bash
-git clone --branch main https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 bash init.sh
 bash launch.sh
@@ -39,7 +39,7 @@ bash launch.sh
 ### Docker (server / NAS / no Electron)
 
 ```bash
-git clone --branch main https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 cp -n .env.example .env
 cp -n config/app.yaml.example config/app.yaml
