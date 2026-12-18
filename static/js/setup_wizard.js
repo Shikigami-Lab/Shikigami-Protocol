@@ -57,7 +57,7 @@
         pendingAfterPipUninstall: null,
         _lastPipTarget: null,
         _unsub: null,
-        voicePlan: 'custom', skipNext: false, proceeding: false, voiceLaunching: false,
+        voicePlan: 'live', skipNext: false, proceeding: false, voiceLaunching: false,
         gptsovitsDir: '',
         gptsovitsSaveMsg: '',
         /** @type {'zh'|'en'} 与 localStorage locale 一致，供语言按钮高亮 */
@@ -273,6 +273,17 @@
           this.statusRefreshing = false;
         }
       },
+      voiceSetupAction(action) {
+        if (this.busy || this.statusRefreshing) return;
+        switch (action) {
+          case 'runtime': return this.pipInstall(['sherpa-onnx','soundfile'], 'sherpa_onnx', '');
+          case 'model': return this.doDownload('sherpa_sense_voice', 'hf');
+          case 'mirror': return this.doDownload('sherpa_sense_voice', 'modelscope');
+          case 'pick': return this.pickStt();
+          case 'vad': return this.doDownload('silero_vad', 'direct');
+          case 'advanced': this.voicePlan = 'custom'; break;
+        }
+      },
       startOp(payload) {
         this.clearOpErrors();
         this.voiceLaunching = payload.op === 'launch-gptsovits';
@@ -378,6 +389,7 @@
     },
   });
 
+  app.component('voice-setup', window.VoiceSetup);
   app.component('app-icon', window.SK_ICONS.component);
   app.mount('#wiz');
 })();

@@ -4364,3 +4364,23 @@ details[open] > .settings-disclosure .settings-disclosure-icon { transform: rota
   .guide-step > button { grid-column: 2; justify-self: start; }
 
 }
+
+/* Goal-specific speech checks, shared by the guide and installer. */
+.voice-setup { margin:4px 0; font-size:var(--set-fs-body,14px); line-height:1.5; }
+.voice-goal, .voice-checks li, .voice-check-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px;
+}
+.voice-goal { justify-content:space-between; }
+.voice-goal select { width:auto; max-width:100%; min-width:0; }
+.voice-setup .form-hint { margin:10px 0; }
+.voice-checks { list-style:none; padding:0; margin:6px 0 14px; }
+.voice-checks li { padding:12px 0; border-top:1px solid var(--border); }
+.voice-checks li > div:first-of-type { flex:1 1 190px; min-width:0; }
+.voice-checks li > .app-icon { flex:none; color:var(--text-secondary); }
+.voice-checks li.ready > .app-icon { color:var(--accent); }
+.voice-checks p { margin:2px 0 0; color:var(--text-secondary); font-size:var(--fs-sm,13px); }
+.voice-check-actions button { white-space:normal; }
+@media(max-width:650px) {
+  .voice-goal select { width:100%; }
+  .voice-checks .voice-check-actions { width:100%; margin-left:28px; }
+}

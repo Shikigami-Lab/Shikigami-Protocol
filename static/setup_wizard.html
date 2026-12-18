@@ -322,23 +322,13 @@
 
         <details class="guide-topic">
           <summary><app-icon name="mic" :size="17"></app-icon><span>{{ tw('guideVoice') }}</span><app-icon name="chevron-down" :size="15"></app-icon></summary>
-      <div class="setup-guide-section">
-        <h3 class="setup-guide-h3">{{ tw('voiceChoose') }}</h3>
-        <select class="form-select" v-model="voicePlan" :aria-label="tw('voiceChoose')">
-          <option value="text">{{ tw('voiceText') }}</option>
-          <option value="basic">{{ tw('voiceBasic') }}</option>
-          <option value="local">{{ tw('voiceLocal') }}</option>
-          <option value="custom">{{ tw('voiceCustom') }}</option>
-        </select>
-        <p class="setup-tts-desc">{{ tw('voiceGuide') }}</p>
-        <p v-if="voicePlan === 'local'" class="setup-tts-desc">{{ tw('voiceLocalGuide') }}</p>
-        <p v-if="voicePlan === 'basic'" class="setup-tts-desc">{{ tw('voiceBasicGuide') }}</p>
-      </div>
-      <div class="setup-guide-section" v-if="g.tts && voicePlan !== 'text'">
+      <voice-setup v-model:goal="voicePlan" :setup="g" :translate="tw" :busy="busy || statusRefreshing" @action="voiceSetupAction"></voice-setup>
+      <template v-if="voicePlan === 'custom'">
+      <div class="setup-guide-section" v-if="g.tts">
         <h3 class="setup-guide-h3">{{ tw('onboardingTtsTitle') }}</h3>
         <p class="muted" style="margin-bottom:10px;">{{ tw('onboardingTtsActive') }}：<strong>{{ g.tts.active }}</strong></p>
 
-        <div v-if="voicePlan !== 'local'" class="setup-tts-card">
+        <div class="setup-tts-card">
           <div class="setup-tts-head">
             <span class="setup-tts-name">Edge TTS</span>
             <span class="setup-bundle-badge installed">{{ tw('onboardingTtsReady') }}</span>
@@ -346,7 +336,7 @@
           <p class="setup-tts-desc">{{ tw('onboardingTtsEdge') }}</p>
         </div>
 
-        <div v-if="voicePlan !== 'basic'" class="setup-tts-card" style="margin-top:10px;">
+        <div class="setup-tts-card" style="margin-top:10px;">
           <div class="setup-tts-head">
             <span class="setup-tts-name">GPT-SoVITS</span>
             <span class="setup-bundle-badge" :class="{ installed: g.tts.gpt_sovits_port_open }">
@@ -383,7 +373,7 @@
           </div>
         </div>
 
-        <div v-if="voicePlan === 'custom'" class="setup-tts-card" style="margin-top:10px;">
+        <div class="setup-tts-card" style="margin-top:10px;">
           <div class="setup-tts-head">
             <span class="setup-tts-name">KokoroTTS</span>
             <span class="setup-bundle-badge" :class="{ installed: g.tts.kokoro_installed && g.tts.kokoro_models_ready }">
@@ -428,7 +418,7 @@
           </div>
         </div>
 
-        <div v-if="voicePlan === 'custom'" class="setup-tts-card" style="margin-top:10px;">
+        <div class="setup-tts-card" style="margin-top:10px;">
           <div class="setup-tts-head">
             <span class="setup-tts-name">Qwen3-TTS</span>
             <span class="setup-bundle-badge" :class="{ installed: g.qwen_tts_installed && g.tts.qwen3_model_ready }">
@@ -497,15 +487,15 @@
       </div>
 
       <!-- STT -->
-      <div v-if="voicePlan !== 'text'" class="setup-guide-section">
+      <div class="setup-guide-section">
         <h3 class="setup-guide-h3">{{ tw('onboardingSttTitle') }}</h3>
-        <div v-if="voicePlan !== 'basic'">
+        <div>
           <div v-for="b in (g.bundles || []).filter(item => item.id === 'silero_vad')" :key="b.id" class="setup-tts-card" style="margin-bottom:10px">
             <div class="setup-tts-head">
               <span class="setup-tts-name">Silero VAD · {{ b.size_hint }}</span>
               <span class="setup-bundle-badge" :class="{installed:b.installed}">{{ tw(b.installed ? 'onboardingInstalled' : 'onboardingNotInstalled') }}</span>
             </div>
-            <p class="setup-tts-desc">{{ tw('voiceLocalGuide') }}</p>
+            <p class="setup-tts-desc">{{ tw('voiceVadMissing') }}</p>
             <button type="button" v-if="!b.installed" class="s-btn s-btn-small s-btn-primary" :disabled="busy" @click="doDownload(b.id, 'direct')">{{ tw('onboardingBtnGitHubDirect') }}</button>
           </div>
         </div>
@@ -550,6 +540,7 @@
           </div>
         </div>
       </div>
+      </template>
         </details>
 
         <details class="guide-topic">
@@ -653,8 +644,8 @@
           <span class="setup-quick-dot" role="img" :aria-label="tw(quickEmbedReady ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="quickEmbedReady ? 'check' : 'minus'" :size="14"></app-icon></span>
           <span>{{ tw('onboardingQuickEmbed') }}</span>
         </div>
-        <div class="setup-quick-item optional" :class="{ ok: g.stt_ready }">
-          <span class="setup-quick-dot" role="img" :aria-label="tw(g.stt_ready ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.stt_ready ? 'check' : 'minus'" :size="14"></app-icon></span>
+        <div class="setup-quick-item optional" :class="{ ok: g.stt_ready && g.stt_enabled }">
+          <span class="setup-quick-dot" role="img" :aria-label="tw(g.stt_ready && g.stt_enabled ? 'statusReady' : 'onboardingTtsNotReady')"><app-icon :name="g.stt_ready && g.stt_enabled ? 'check' : 'minus'" :size="14"></app-icon></span>
           <span>{{ tw('onboardingQuickStt') }}</span>
         </div>
       </div>
@@ -686,6 +677,7 @@
       </div>
     </div>
   </div>
-  <script src="js/setup_wizard.js"></script>
+  <script src="js/voice-setup.js?v=1"></script>
+<script src="js/setup_wizard.js"></script>
 </body>
 </html>

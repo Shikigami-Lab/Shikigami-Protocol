@@ -676,6 +676,7 @@ def build_setup_status_dict(config: Any) -> Dict[str, Any]:
         "embedding_local_on_disk": local_on_disk,
         "stt_enabled": bool(_stt_cfg_dict.get("enabled")),
         "stt_ready": stt_ok,
+        "silero_installed": (Path(get_models_root()) / "silero_vad.onnx").is_file(),
         "stt_hint": stt_reason,
         "stt_model_path": (_stt_cfg_dict.get("model_path") or ""),
         "sherpa_onnx_installed": _sherpa_onnx_installed(),

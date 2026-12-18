@@ -12,7 +12,7 @@
   <script>(function(){var t=localStorage.getItem('theme');if(t===null){t='light';localStorage.setItem('theme',t);}if(t==='velvet_legacy'){t='velvet';localStorage.setItem('theme',t);}document.documentElement.setAttribute('data-theme',t);})();</script>
 
   <link rel="stylesheet" href="css/styles.css?v=layout1" />
-  <link rel="stylesheet" href="css/settings.css?v=voiceguide1" />
+  <link rel="stylesheet" href="css/settings.css?v=voiceguide2" />
   <link rel="stylesheet" href="css/conversation.css?v=layout1" />
   <link rel="stylesheet" href="css/preferences.css?v=layout1" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
@@ -20,7 +20,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=voiceguide1"></script>
+  <script src="js/i18n.js?v=voiceguide2"></script>
 </head>
 <body>
 
@@ -1257,26 +1257,14 @@
 
         <details class="guide-topic">
           <summary><app-icon name="mic" :size="17"></app-icon><span>{{ t('guideVoice') }}</span><app-icon name="chevron-down" :size="15"></app-icon></summary>
-          <div class="guide-row"><p>{{ t('guideVoiceIntro') }}</p>
-            <button class="s-btn s-btn-small s-btn-secondary" @click="ttsSubTab='conversation'; activeTab='tts'">{{ t('voiceGuideTest') }}</button>
-          </div>
-          <div class="setup-guide-section">
-            <h3 class="setup-guide-h3">{{ t('voiceChoose') }}</h3>
-            <select class="form-select" v-model="voicePlan" :aria-label="t('voiceChoose')">
-              <option value="text">{{ t('voiceText') }}</option>
-              <option value="basic">{{ t('voiceBasic') }}</option>
-              <option value="local">{{ t('voiceLocal') }}</option>
-              <option value="custom">{{ t('voiceCustom') }}</option>
-            </select>
-            <p class="setup-tts-desc">{{ t('voiceGuide') }}</p>
-            <p v-if="voicePlan === 'local'" class="setup-tts-desc">{{ t('voiceLocalGuide') }}</p>
-            <p v-if="voicePlan === 'basic'" class="setup-tts-desc">{{ t('voiceBasicGuide') }}</p>
-          </div>
-          <div class="setup-guide-section" v-if="setupGuide.tts && voicePlan !== 'text'">
+          <voice-setup v-model:goal="voicePlan" :setup="setupGuide" :translate="t" :device="voiceDevice"
+            :launcher-enabled="uiPrefsShowLauncher" :busy="setupGuideLoading || uiPrefsSaving" @action="voiceSetupAction"></voice-setup>
+          <template v-if="voicePlan === 'custom'">
+          <div class="setup-guide-section" v-if="setupGuide.tts">
             <h3 class="setup-guide-h3">{{ t('onboardingTtsTitle') }}</h3>
             <p class="muted" style="margin-bottom:10px;">{{ t('onboardingTtsActive') }}：<strong>{{ setupGuide.tts.active }}</strong></p>
 
-            <div v-if="voicePlan !== 'local'" class="setup-tts-card">
+            <div class="setup-tts-card">
               <div class="setup-tts-head">
                 <span class="setup-tts-name">Edge TTS</span>
                 <span class="setup-bundle-badge installed">{{ t('onboardingTtsReady') }}</span>
@@ -1284,7 +1272,7 @@
               <p class="setup-tts-desc">{{ t('onboardingTtsEdge') }}</p>
             </div>
 
-            <div v-if="voicePlan !== 'basic'" class="setup-tts-card" style="margin-top:10px;">
+            <div class="setup-tts-card" style="margin-top:10px;">
               <div class="setup-tts-head">
                 <span class="setup-tts-name">GPT-SoVITS</span>
                 <span class="setup-bundle-badge" :class="{ installed: setupGuide.tts.gpt_sovits_port_open }">
@@ -1318,7 +1306,7 @@
               </div>
             </div>
 
-            <div v-if="voicePlan === 'custom'" class="setup-tts-card" style="margin-top:10px;">
+            <div class="setup-tts-card" style="margin-top:10px;">
               <div class="setup-tts-head">
                 <span class="setup-tts-name">KokoroTTS</span>
                 <span class="setup-bundle-badge" :class="{ installed: setupGuide.tts.kokoro_installed && setupGuide.tts.kokoro_models_ready }">
@@ -1346,7 +1334,7 @@
               </div>
             </div>
 
-            <div v-if="voicePlan === 'custom'" class="setup-tts-card" style="margin-top:10px;">
+            <div class="setup-tts-card" style="margin-top:10px;">
               <div class="setup-tts-head">
                 <span class="setup-tts-name">Qwen3-TTS</span>
                 <span class="setup-bundle-badge" :class="{ installed: setupGuide.qwen_tts_installed && setupGuide.tts.qwen3_model_ready }">
@@ -1401,15 +1389,15 @@
             </div>
           </div>
 
-          <div v-if="voicePlan !== 'text'" class="setup-guide-section">
+          <div class="setup-guide-section">
             <h3 class="setup-guide-h3">{{ t('onboardingSttTitle') }}</h3>
-            <div v-if="voicePlan !== 'basic'">
+            <div>
               <div v-for="b in (setupGuide.bundles || []).filter(item => item.id === 'silero_vad')" :key="b.id" class="setup-tts-card" style="margin-bottom:10px">
                 <div class="setup-tts-head">
                   <span class="setup-tts-name">Silero VAD · {{ b.size_hint }}</span>
                   <span class="setup-bundle-badge" :class="{installed:b.installed}">{{ t(b.installed ? 'onboardingInstalled' : 'onboardingNotInstalled') }}</span>
                 </div>
-                <p class="setup-tts-desc">{{ t('voiceLocalGuide') }}</p>
+                <p class="setup-tts-desc">{{ t('voiceVadMissing') }}</p>
                 <button type="button" class="s-btn s-btn-small s-btn-secondary" @click="activeTab='tts';ttsSubTab='conversation';loadSttConfig()">{{ t('voiceGuideTest') }}</button>
               </div>
             </div>
@@ -1447,6 +1435,7 @@
               </div>
             </div>
           </div>
+          </template>
         </details>
 
         <details class="guide-topic">
@@ -6264,14 +6253,15 @@
 <script src="js/api-paths.js?v=20261214memory"></script>
 <script src="js/icons.js?v=layout1"></script>
 <script src="js/components.js?v=layout1"></script>
-<script src="js/settings.js?v=voiceguide1"></script>
+<script src="js/settings.js?v=voiceguide2"></script>
 <script src="js/agent-ui.js?v=20261218status"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
-<script src="js/voice.js?v=voiceguide1"></script>
+<script src="js/voice-setup.js?v=1"></script>
+<script src="js/voice.js?v=voiceguide2"></script>
 <script src="js/pet-bridge.js?v=20261218status"></script>
 <script src="js/pet-settings.js?v=20261218appearance"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
-<script src="js/preferences.js?v=voiceguide1"></script>
+<script src="js/preferences.js?v=voiceguide2"></script>
 <script src="js/app.js?v=layout1"></script>
 </body>
 </html>

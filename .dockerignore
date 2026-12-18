@@ -306,6 +306,7 @@
 !static/js/settings.js
 !static/js/setup_wizard.js
 !static/js/voice-pcm.js
+!static/js/voice-setup.js
 !static/js/voice.js
 !static/js/pet-bridge.js
 !static/js/pet-settings.js

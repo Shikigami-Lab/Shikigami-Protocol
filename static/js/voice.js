@@ -1,5 +1,6 @@
 // Audio state stays out of Vue's reactive proxies. Cache only completed turns.
 const VoiceMixin = {
+  components: typeof VoiceSetup === "undefined" ? {} : {VoiceSetup},
   data() {
     return {
       voicePrefs: {
@@ -9,11 +10,22 @@ const VoiceMixin = {
         noise: localStorage.getItem('voice.noise') === 'true',
         warm: localStorage.getItem('voice.warm') !== 'false',
       },
-      compareEngine: 'gpt_sovits', voicePlan: 'custom', voiceProbe: false, voiceTranscript: '', voiceReport: '',
+      compareEngine: 'gpt_sovits', voicePlan: 'live', voiceProbe: false, voiceTranscript: '', voiceReport: '',
       voicePreview: '', voiceBusy: false, voiceLaunching: false,
     };
   },
   computed: {
+    voiceDevice() {
+      return {
+        desktop: this.isElectron, local: ['localhost','127.0.0.1'].includes(location.hostname),
+        mic: window.isSecureContext && !!navigator.mediaDevices?.getUserMedia,
+        worklet: !!window.AudioWorkletNode, playback: this.ttsEnabled,
+        micButton: this.toolbarConfig.voiceInput?.enabled, liveButton: this.toolbarConfig.convMode?.enabled,
+        input: !!this.sttConfig.enabled, autoStop: !!this.voiceVadEnabled,
+        live: this.voicePrefs.live,
+        engine: this.activeVoiceProfile.tts_engine || this.setupGuide?.tts?.active,
+      };
+    },
     speechServiceStatus() {
       const tts = this.setupGuide?.tts;
       if (this.voiceLaunching) return 'voiceStarting';
@@ -79,6 +91,21 @@ const VoiceMixin = {
   },
   beforeUnmount() { this.closeLiveMic(); this.stopTTSPlayback(); },
   methods: {
+    async voiceSetupAction(action) {
+      if (action === 'playback') {
+        this.ttsEnabled = true;
+        return;
+      }
+      if (action === 'refresh') return Promise.all([this.loadSetupGuide(), this.loadSttConfig()]);
+      if (action === 'launcher' && this.isElectron && !this.uiPrefsShowLauncher && !this.uiPrefsSaving) {
+        this.uiPrefsShowLauncher = true;
+        return this.saveUiPrefsLauncher();
+      }
+      if (!['stt','tts','conversation'].includes(action)) return;
+      this.ttsSubTab = action;
+      this.activeTab = 'tts';
+      if (action === 'stt') this.loadSttConfig();
+    },
     voiceConstraints() {
       return {audio:{ echoCancellation:this.voicePrefs.echo, noiseSuppression:this.voicePrefs.noise, channelCount:1 }};
     },
