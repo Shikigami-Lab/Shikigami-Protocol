@@ -12,6 +12,23 @@ from fastapi.testclient import TestClient
 
 from src.api import stt, ws_tts
 from src.tts.gpt_sovits_provider import GptSoVitsProvider
+from src.tts.text_preprocessor import preprocess_for_tts
+
+
+class SpeechTextTests(unittest.TestCase):
+    def test_balanced_asides_have_no_length_limit(self):
+        for left, right in [("（", "）"), ("(", ")"), ("（", ")"), ("(", "）"), ("【", "】")]:
+            for size in [0, 40, 41, 80, 81, 256, 5000]:
+                with self.subTest(pair=left + right, length=size):
+                    aside = left + "雨" * size + right
+                    self.assertEqual(preprocess_for_tts("早。" + aside + "走吧！"), "早。走吧！")
+                    self.assertEqual(preprocess_for_tts(aside), "")
+
+    def test_nested_multiline_asides_and_unmatched_delimiters(self):
+        text = "甲。（打开地图（纸质版）。\n【附注】放在桌上。）乙。(pause)（离开）丙。"
+        self.assertEqual(preprocess_for_tts(text), "甲。乙。丙。")
+        self.assertEqual(preprocess_for_tts("A) B (C"), "A) B (C")
+        self.assertEqual(preprocess_for_tts("“再见！”"), "“再见！”")
 
 
 class StreamTests(unittest.IsolatedAsyncioTestCase):
@@ -90,6 +107,29 @@ class VoiceTests(unittest.TestCase):
                 self.assertEqual(cfg["type"], "gpt_sovits")
                 self.assertTrue(cfg["ref_audio_path"].endswith("sample.wav"))
                 self.assertEqual(cfg["prompt_text"], "reference")
+
+    def test_stream_and_replay_send_only_dialogue_to_the_engine(self):
+        class Echo:
+            async def stream_pcm(self, text, mode):
+                yield 32000, text.encode()
+
+            async def synthesize(self, text):
+                return text.encode()
+
+        first = "（" + "翻看图册。" * 32 + "）"
+        second = "(" + "a long pause. " * 12 + ")"
+        with patch.object(ws_tts, "get_tts_provider", return_value=Echo()):
+            with TestClient(self.app).websocket_connect("/ws/tts") as ws:
+                ws.send_json({"op": "start", "turn": "a", "profile_id": "sample"})
+                for text in (first, "第一页。" + second, "第二页。"):
+                    ws.send_json({"op": "text", "turn": "a", "text": text})
+                ws.send_json({"op": "finish", "turn": "a"})
+                for expected in ("第一页。", "第二页。"):
+                    self.assertEqual(ws.receive_json()["type"], "audio")
+                    self.assertEqual(ws.receive_bytes().decode(), expected)
+                self.assertEqual(ws.receive_json()["type"], "done")
+                ws.send_json({"profile_id": "sample", "text": first + "第一页。" + second + "第二页。"})
+                self.assertEqual(ws.receive_bytes().decode(), "第一页。第二页。")
 
     def test_punctuation_does_not_abort_remaining_audio(self):
         calls = []
