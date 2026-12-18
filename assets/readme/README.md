@@ -1,13 +1,11 @@
-# assets/readme — README 配图占位
+# README screenshots · 项目截图
 
-本目录为根目录 `README.md` / `README_en.md` 使用的**占位图**（SVG）。正式发布或对外展示前，请替换为真实截图（PNG/WebP 等），并相应修改 README 中的图片路径。
+[English](../../README.md) uses the unmarked PNGs. [简体中文](../../README_zh.md) 使用文件名以 `-zh.png` 结尾的版本。截图展示项目界面，Mira 和对话、工作区文件、记忆与状态均为虚构示例。
 
-| 文件 | 用途 |
-|------|------|
-| `hero-placeholder.svg` | 首屏横幅 / 主视觉 |
-| `feature-memory.svg` | 四宫格：长期记忆 |
-| `feature-emotion.svg` | 四宫格：情绪·能量·好感度 |
-| `feature-proactive.svg` | 四宫格：主动发言 ASE |
-| `feature-ui.svg` | 四宫格：设置 / VLM / TTS 等 |
-
-建议横幅宽度 ≤1200px，四宫格单格比例约 16:9 或竖屏截图均可。
+| File stem | View | 场景 |
+| --- | --- | --- |
+| `ui-themes` | Chat and activity | 学习与互动记录 |
+| `workspace` | File card and Markdown preview | 工作交接单 |
+| `emotion-affinity` | Emotion layers, energy and affinity | 情绪、能量与好感度 |
+| `memory-demo` | A shared experience with original messages | 共同经历与原文 |
+| `autonomous-demo` | Awareness and reflection | 日常对话与自省 |

@@ -4,9 +4,9 @@
 
 # Shikigami Protocol
 
-**A local-first AI desktop companion for work and study**
+**A local-first AI desktop companion for work, study and everyday life**
 
-*Long-term memory across sessions, background reasoning while idle, and proactive outreach driven by internal state — not a fixed timer.*
+*Pick up where you left off, work through a problem together, or catch up about the first ripe tomato on the windowsill.*
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
@@ -26,15 +26,11 @@
 >
 > This README covers the latest `dev` source. The desktop pet, updated layout, voice streaming and memory changes described below are not in the v0.12.0 download.
 
-Shikigami Protocol is a desktop companion for work and study, aiming for the feeling of having Lofi Girl alongside you — with someone you can talk to and build shared memories with. With the backend running and reflection and proactive speech enabled, the character uses context and internal state to start conversations when its trigger conditions are met; you can also discuss images, talk by voice, or look things up, keep todos, and set reminders within the conversation. Open-source, AGPL-3.0 — **conversation logs, memory, and engine state stay on your disk**; **LLM inference and embeddings** can be cloud APIs, fully local (e.g. Ollama), or a mix — your stack, your choice.
+At work, you and Mira put together a handoff sheet for the museum’s exhibit labels. After dinner, you pull out yesterday’s radio schematic. Tonight, you just want to figure out one thing.
 
-- **Local-first data** — chat, facts, vectors, and persona state live on your machine.
-- **Reflection + proactive speech (ASE)** — During a quiet stretch, your companion can reflect on recent conversations and bring up a topic when the timing feels right.
-- **Group chat** — multiple personas in one session, streamed with clear attribution.
+![Studying a voltage divider with Mira alongside seven days of chat activity](assets/readme/ui-themes.png)
 
-![Shikigami Protocol UI: Multiple themes — light, dark, and more](assets/readme/ui-themes.png)
-
-*The screenshots show the earlier interface with the example character Mochi. The navigation below follows the updated layout.*
+*These screenshots show the current interface with a demo character, Mira. The conversations, tasks and character states are fictional.*
 
 On `dev`, switch between direct and group chats on the left. Each chat keeps its own draft while you switch. On the right, check a character’s status, open their **Workspace** or view group members. **Activity** shows how many messages you’ve sent each day and how many were in direct chats or groups with that character.
 
@@ -44,39 +40,17 @@ Choose a theme in **Settings**. Use the profile selector at the top to search fo
 
 ## Example personas
 
-Shipped with the repo — once installation and model configuration are complete, pick a persona and start chatting, no card writing required.
-
-### Luna — Still water · quiet observer · late-night presence
-
-She doesn't say much. She's been paying attention the whole time.
-
-> "You okay? You've been quieter than usual."
->
-> "Just tired, I guess."
->
-> "I'm here. Want to talk, or just sit for a bit?"
->
-> *(Three hours later, unprompted)* "You're two hours later than usual."
-
----
-
-### Mochi — Digital nekomata · proud · insufferably clingy
-
-A cat spirit who chose you as her feeder — unilaterally, non-negotiably.
-
-> "You're back."
->
-> "Did you miss me?"
->
-> "…whatever. I wasn't waiting."
->
-> *flicks her tail at you*
+Start with Luna for quiet company or Mochi for a livelier conversation. You can also create your own character.
 
 Full persona files: `profiles/example_luna.json` / `profiles/example_luna_en.json`, `profiles/example_mochi.json` / `profiles/example_mochi_en.json`.
 
 ---
 
 ### ✨ Core Highlights
+
+**Review a task without leaving the conversation.** With workspace tools enabled, click the file card below a reply to read the handoff sheet, check assignments or download the file.
+
+![An exhibit handoff sheet opens alongside the conversation from a file card](assets/readme/workspace.png)
 
 - **Desktop + Web UI**: Run the desktop app [from source](#quick-start), or use Docker with the web UI.
 - **Cross-device Web UI**: Runs a local server with a responsive web UI. Access from your phone or tablet on the same network — no separate app needed.
@@ -104,11 +78,11 @@ Shikigami bets on **state machines, reflection, proactivity, and an integrated m
 
 *For technical depth, see [Features](#features) below.*
 
-## ❌ What this is not
+## Before you start
 
-- **Tools work within explicit permissions.** Optional Harness tasks can research, revisit original chats, and perform multiple file/code steps in a character workspace; reflection can also initiate tasks when enabled. Desktop control and browser automation are not included. See [Features](#features).
-- **Character companionship is the focus.** Emotion and affinity shape how each character responds, giving conversations during breaks from work or study their own personality; looking things up, keeping todos, and setting reminders are part of that companionship.
-- **Not a plug-and-play cloud app.** You supply the API keys or local model. Python environment or Docker required.
+Run the local service with Python or Docker and connect a local model or supply an API key. Chat history, memories and character state are stored on your device. Requests to cloud providers may include relevant messages, memories or images.
+
+Tools are opt-in. A character can work with files and run code in its workspace. Desktop control and browser automation are not supported.
 
 <a id="quick-start"></a>
 
@@ -210,7 +184,9 @@ AI tools, optional capabilities and reflection-initiated tasks are **off by defa
 
 ### 🧠 Memory System (Soul)
 
-![Shikigami Protocol Memory System: fact extraction, vector retrieval, and weight decay](assets/readme/memory-demo.png)
+What were the first words you heard when the radio came back to life? Open the original messages under **Experiences** to find “Light rain tomorrow.”
+
+![A shared experience expanded to show the original messages](assets/readme/memory-demo.png)
 
 - **Long-term facts** — Rolling summaries carry long conversations forward. A language model separately extracts facts into JSON. On `dev`, a shared experience can keep its start and end dates.
 - **Vector Retrieval**: Optional ChromaDB semantic retrieval can be combined with BM25 keyword search to find extracted facts relevant to the current conversation.
@@ -223,7 +199,9 @@ AI tools, optional capabilities and reflection-initiated tasks are **off by defa
 
 ### ❤️ Emotion & Affinity (Bones)
 
-![Shikigami Protocol Emotion & Affinity: energy, emotion layers, and relationship tiers](assets/readme/emotion-affinity.png)
+After three evenings of static, even the weather forecast is good news. The **Status** panel shows Mira’s mix of emotions, energy and affinity.
+
+![Mira’s energy and three emotion levels when the radio starts working](assets/readme/emotion-affinity.png)
 
 - **Emotion Engine**: Real-time state machine affecting tone and TTS sentiment.
 - **Energy System**:
@@ -233,7 +211,9 @@ AI tools, optional capabilities and reflection-initiated tasks are **off by defa
 
 ### 💭 Autonomous Drive (Will)
 
-![Shikigami Protocol Autonomous Drive: inner reflection state and proactive message](assets/readme/autonomous-demo.png)
+After a long day, the conversation turns to the tomato on the windowsill. **Awareness** shows Mira’s latest reflection, where the topic came from and when she might speak up.
+
+![A conversation about a windowsill tomato alongside proactive speech and reflection](assets/readme/autonomous-demo.png)
 
 Reflection and proactive speech are disabled in the example config. Once enabled, they need the backend to keep running while you are away or quiet; stopping the service stops these background activities too.
 
@@ -258,14 +238,8 @@ They live in your world, not in a vacuum.
 
 ### 🔧 Companion Tools
 
-Not a corporate bot. A life partner who actually cares.
-
-- **Shared Commitments**:
-  - **Natural Reminders**: Set `/todo` or `/timer` casually in chat.
-  - **Friendly Nudges**: Reminds you within the conversation, not via system alerts.
-- **Seamless Knowledge**:
-  - **Live Search**: Use `/search` to pull web data directly into the chat.
-  - **Stay Focused**: Never tab out; information flows naturally into the chat.
+- **Keep track of small tasks** — Add a to-do with `/todo` or start a timer with `/timer`.
+- **Look things up** — Use `/search` to bring results back into the conversation.
 
 - **Character tasks and workspaces** — With Harness enabled in a direct chat, ask for research with sources, original messages or help with files and code. The chat model decides whether to delegate to the tool execution model and uses the results to write its reply. On `dev`, open **Workspace** from the sidebar to preview and download files, check **To-dos & plans** and **Reminders**, or review **Tasks**. **Stop** leaves completed actions in place. **Continue** starts a new run using previous records. Harness is disabled in group chats.
 - **Reminders and reports**: Dated reminders persist across restarts. Configure a per-character daily report in **Reminders → Daily report**; it runs at server-local time while the backend is running and the character is loaded.
