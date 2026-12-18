@@ -9,7 +9,7 @@
 
 ## 快速路径
 
-**v0.13.0 Public Beta** — 可用下方命令克隆 `v0.13.0` 标签。若 [Releases](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases) 中已列出该版本，也可以下载 **`source.zip`**，解压后在项目根目录执行启动命令。**`manifest.json`** 提供版本号、提交和 SHA-256 校验值。
+以下命令克隆 `dev` 分支，包含本文介绍的新功能。也可以从 [v0.12.0 已发布版本](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/tag/v0.12.0) 下载 **`source.zip`**，解压后在项目根目录运行启动命令。该版本尚未包含桌宠、新界面和流式语音。
 
 发布流程在 Windows、Linux 和 macOS 上检查安装、后端启动、升级与 Electron 聊天，并在 x64 和 ARM64 上测试 Docker 和 Harness。聊天验收使用本机模拟模型。请在本机单独测试麦克风、GPU、语音服务和云模型。
 
@@ -17,7 +17,7 @@
 
 #### Windows（PowerShell）
 ```powershell
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 .\init.bat
 .\launch.bat
@@ -30,7 +30,7 @@ cd Shikigami-Protocol
 ### macOS / Linux
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 bash init.sh
 bash launch.sh
@@ -39,7 +39,7 @@ bash launch.sh
 ### Docker（服务器 / NAS / 无 Electron）
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 cp -n .env.example .env
 cp -n config/app.yaml.example config/app.yaml

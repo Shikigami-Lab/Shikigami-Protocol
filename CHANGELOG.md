@@ -8,10 +8,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.13.0] — 2026-12-18
-
-**Public Beta**
-
 ### Added
 
 - [Desktop] **Optional desktop pets.** Import a PNG, layered model or compatible Cubism model for a character. Reply from the pet window while keeping your draft in the main chat. Layered models can combine emotions and sync mouth movement with speech. Cubism requires WebGL and a separately installed Cubism Core.

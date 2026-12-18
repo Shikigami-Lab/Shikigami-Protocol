@@ -22,7 +22,7 @@
 
 </div>
 
-> ⚠️ **Source version** — [v0.13.0 Public Beta](https://github.com/Shikigami-Lab/Shikigami-Protocol/tree/v0.13.0). Feedback is welcome in [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions).
+> ⚠️ **Source version** — [0.13.0 · dev](https://github.com/Shikigami-Lab/Shikigami-Protocol/tree/dev). Feedback is welcome in [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions).
 
 At work, you and Mira put together a handoff sheet for the museum’s exhibit labels. After dinner, you pull out yesterday’s radio schematic. Tonight, you just want to figure out one thing.
 
@@ -96,14 +96,14 @@ Tools are opt-in. A character can work with files and run code in its workspace.
 - Node.js 18+ (Electron desktop only)
 - An LLM API — Gemini / OpenAI / Ollama / any OpenAI-compatible endpoint
 
-**Get the v0.13.0 source**
+**Get the development source**
 
-Clone the `v0.13.0` tag below. When this version appears in [Releases](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases), you can also download **`source.zip`**, extract it and run the setup commands from the project root. The optional **`manifest.json`** lists the version, commit and SHA-256 checksums.
+Clone `dev` for the features described here. For the last published version, download **`source.zip`** from the [v0.12.0 release](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/tag/v0.12.0) and run the setup commands from the extracted directory. That version predates desktop pets, the new interface and streaming voice.
 
-**Clone the release tag**
+**Clone the development branch**
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 ```
 
@@ -126,7 +126,7 @@ bash launch.sh
 ### Option 2: Docker (server / NAS)
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 cp -n .env.example .env
 cp -n config/app.yaml.example config/app.yaml

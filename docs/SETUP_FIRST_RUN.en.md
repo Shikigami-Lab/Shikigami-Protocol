@@ -9,7 +9,7 @@ This doc covers: **Python / Node installation, `init.bat` / `init.sh`, Docker de
 
 ## Quick paths
 
-**v0.13.0 Public Beta** — Clone the `v0.13.0` tag below. When this version appears in [Releases](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases), you can also download **`source.zip`**, extract it and run the setup commands from the project root. The optional **`manifest.json`** lists the version, commit and SHA-256 checksums.
+Clone `dev` for the features described here. For the last published version, download **`source.zip`** from the [v0.12.0 release](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/tag/v0.12.0) and run the setup commands from the extracted directory. That version predates desktop pets, the new interface and streaming voice.
 
 The release workflow checks installation, backend startup, upgrades and Electron chat on Windows, Linux and macOS. It tests Docker and Harness on x64 and ARM64. Chat tests use a local simulated model. Test your microphone, GPU, voice services and cloud providers separately.
 
@@ -17,7 +17,7 @@ The release workflow checks installation, backend startup, upgrades and Electron
 
 #### Windows (PowerShell)
 ```powershell
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 .\init.bat
 .\launch.bat
@@ -30,7 +30,7 @@ cd Shikigami-Protocol
 ### macOS / Linux
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 bash init.sh
 bash launch.sh
@@ -39,7 +39,7 @@ bash launch.sh
 ### Docker (server / NAS / no Electron)
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 cp -n .env.example .env
 cp -n config/app.yaml.example config/app.yaml
