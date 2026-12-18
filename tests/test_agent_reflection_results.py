@@ -22,6 +22,7 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         self.session = Session("session-a", "profile-a", "Fixture", str(self.root))
         self.session._store = mock.Mock()
         self.session._store.get_recent.return_value = [{"role": "user", "content": "hello"}]
+        self.session._store.last_user_message_time.return_value = None
         self.rows = [{"id": "result-1", "payload": {"type": "timer_expired", "label": "tea"}}]
         self.saved_at_ack = []
 
@@ -47,7 +48,7 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         })))
         self.patch("src.core.reflection.get_project_root", return_value=str(self.root))
         self.patch("src.core.reflection.get_locale", return_value="en")
-        self.patch("src.core.reflection.build_reflection_messages", side_effect=lambda *a: [
+        self.builder = self.patch("src.core.reflection.build_reflection_messages", side_effect=lambda *a: [
             {"role": "system", "content": "Fixture reflection."},
             {"role": "user", "content": "Reflect now."},
         ])
@@ -72,6 +73,52 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
 
     async def reflect(self):
         await self.engine._reflect(self.session, {})
+
+    async def test_reflection_history_uses_only_saved_thoughts_and_never_writes_a_fact(self):
+        from src.memory.memory_manager import MemoryManager
+        manager = MemoryManager(self.session.profile_id, str(self.root), profile_memory_cfg={
+            "enabled": True, "reflection_history_enabled":True})
+        self.app.state.memory_managers = {self.session.profile_id: manager}
+        self.provider.chat.return_value = json.dumps({
+            "thought":"I want to learn about knots", "urgency":0.1,
+            "style_hint":"not history", "self_memory":{"op":"remember","text":"untrusted direct write"}})
+        await self.reflect()
+        saved, = manager.reflections.pending(0)
+        self.assertEqual(saved["content"],"I want to learn about knots")
+        self.assertEqual(saved["timestamp"],self.session.reflection_state["updated_at"])
+        self.assertFalse(manager.facts.get_all())
+        self.assertEqual(self.provider.chat.await_count,1)
+        with mock.patch.object(self.session, "save_runtime_state", return_value=False):
+            await self.reflect()
+        manager._cfg["reflection_history_enabled"] = False
+        await self.reflect()
+        self.assertEqual(manager.reflections.backlog(0),1)
+
+    async def test_reflection_times_silence_from_remaining_user_messages(self):
+        from src.memory.conversation_store import ConversationStore
+
+        store = ConversationStore(str(self.root), max_turns=0)
+        self.addCleanup(store.close)
+        self.session._store = store
+        with mock.patch("src.memory.conversation_store.time.time", return_value=100_000):
+            store.append("user", "Previous retained message")
+        with mock.patch("src.memory.conversation_store.time.time", return_value=146_800):
+            latest = store.append("user", "Removed message")
+            store.append("assistant", "Reply")
+        self.session.last_user_message_time = 146_800
+        store.delete_by_id(latest)
+
+        with mock.patch("src.core.reflection.time.time", return_value=168_400):
+            await self.reflect()
+            ctx = self.builder.call_args.args[1]
+            self.assertEqual(ctx.last_user_message_time, 100_000)
+            self.assertEqual(ctx.silent_seconds, 19 * 3600)
+
+            store.delete_at_index(0)
+            await self.reflect()
+            ctx = self.builder.call_args.args[1]
+            self.assertIsNone(ctx.last_user_message_time)
+            self.assertIsNone(ctx.silent_seconds)
 
     async def test_reflection_falls_back_to_active_model_with_role_parameters(self):
         primary = {"model": "fixture-primary", "temperature": 0.1}
@@ -337,7 +384,8 @@ class TimerExpiryResultTests(unittest.IsolatedAsyncioTestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.session = SimpleNamespace(id="owner", profile_id="profile-owner", display_name="Fixture",
-                                       conversation_store=mock.Mock())
+                                       conversation_store=mock.Mock(), last_proactive_message=None,
+                                       save_runtime_state=mock.Mock(return_value=True))
         self.manager = SimpleNamespace(get_by_id=mock.Mock(return_value=self.session),
                                        get_current=mock.Mock(return_value=self.session))
         self.runtime = SimpleNamespace(record_timer_expiry=mock.Mock())
@@ -379,6 +427,72 @@ class TimerExpiryResultTests(unittest.IsolatedAsyncioTestCase):
         self.runtime.record_timer_expiry.assert_called_once()
         provider.stream_chat.assert_called_once()
         self.session.conversation_store.append.assert_called_once()
+
+    async def test_successful_expiry_persists_proactive_notice_and_announces_globally(self):
+        self.config.get_active_llm_preset = lambda: {"base_url": "https://example.invalid", "model": "fake"}
+        self.session.conversation_store.append.return_value = 42
+        async def stream(*args, **kwargs):
+            yield "Tea is ready."
+        provider = SimpleNamespace(stream_chat=mock.Mock(side_effect=stream))
+        with mock.patch("src.llm.registry.get_provider", return_value=provider), \
+             mock.patch("src.prompt.pipeline.build_messages", return_value=[{"role": "system", "content": "Fixture"}]), \
+             mock.patch("src.config.effective_config.get_effective_max_history_turns", return_value=4), \
+             mock.patch("src.core.broadcast.broadcast.push", new_callable=mock.AsyncMock), \
+             mock.patch("src.core.broadcast.broadcast.push_all", new_callable=mock.AsyncMock) as announce:
+            await _on_expire(self.app, self.timer)
+        self.assertEqual(self.session.last_proactive_message["message_id"], 42)
+        self.session.save_runtime_state.assert_called_once_with()
+        self.assertEqual(announce.await_args.args[0]["type"], "proactive_message")
+        self.assertEqual(announce.await_args.args[0]["session_id"], "owner")
+        self.assertEqual(announce.await_args.args[0]["message_id"], 42)
+
+    async def test_model_failure_does_not_save_or_announce_partial_message(self):
+        self.config.get_active_llm_preset = lambda: {"base_url": "https://example.invalid", "model": "fake"}
+        async def stream(*args, **kwargs):
+            yield "Incomplete"
+            yield "[LLM Error: fixture]"
+        provider = SimpleNamespace(stream_chat=mock.Mock(side_effect=stream))
+        with mock.patch("src.llm.registry.get_provider", return_value=provider), \
+             mock.patch("src.prompt.pipeline.build_messages", return_value=[{"role": "system", "content": "Fixture"}]), \
+             mock.patch("src.config.effective_config.get_effective_max_history_turns", return_value=4), \
+             mock.patch("src.core.broadcast.broadcast.push", new_callable=mock.AsyncMock) as chat, \
+             mock.patch("src.core.broadcast.broadcast.push_all", new_callable=mock.AsyncMock) as announce:
+            await _on_expire(self.app, self.timer)
+        self.session.conversation_store.append.assert_not_called()
+        self.assertIsNone(self.session.last_proactive_message)
+        chat.assert_not_awaited()
+        announce.assert_not_awaited()
+
+    async def test_stale_linked_todo_does_not_generate_a_reminder(self):
+        from src.tools.todo.store import TodoStore
+        with tempfile.TemporaryDirectory() as root:
+            item = TodoStore(root).add("Already done", owner="user")
+            TodoStore(root).update(item.id, done=True)
+            self.session.storage_root = root
+            self.timer.update(kind="reminder", todo_id=item.id)
+            self.config.get_active_llm_preset = lambda: {"base_url": "https://example.invalid", "model": "fake"}
+            with mock.patch("src.llm.registry.get_provider") as provider:
+                await _on_expire(self.app, self.timer)
+            provider.assert_not_called()
+            self.runtime.record_timer_expiry.assert_not_called()
+            self.session.conversation_store.append.assert_not_called()
+
+    async def test_countdown_notice_broadcasts_without_moving_the_reply(self):
+        import asyncio
+        from src.core.broadcast import BroadcastManager
+        from src.tools.timer.expire_handler import make_expire_callback
+        bus = BroadcastManager()
+        owner, other = bus.subscribe("owner"), bus.subscribe("other")
+        with mock.patch("src.core.broadcast.broadcast", bus), \
+             mock.patch("src.tools.timer.expire_handler._on_expire", new_callable=mock.AsyncMock) as deliver:
+            make_expire_callback(self.app, asyncio.get_running_loop())(self.timer)
+            first = await asyncio.wait_for(owner.get(), 1)
+            second = await asyncio.wait_for(other.get(), 1)
+            await asyncio.sleep(0)
+        self.assertEqual(first, second)
+        self.assertEqual(first["session_id"], "owner")
+        self.assertEqual(first["kind"], "timer")
+        deliver.assert_awaited_once_with(self.app, self.timer)
 
 
 if __name__ == "__main__":

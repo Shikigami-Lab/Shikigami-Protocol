@@ -52,6 +52,7 @@ class DailyReportDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.conversation_store.get_recent()[-1]["content"], "Your report.")
         self.assertEqual(chat.await_args.args[0], "reporter")
         self.assertEqual(notice.await_args.args[0]["type"], "proactive_message")
+        self.assertEqual(notice.await_args.args[0]["source"], "daily_report")
 
     async def test_unloaded_role_and_paused_in_flight_report_do_not_publish(self):
         from src.agent.daily_report_delivery import run_daily_report

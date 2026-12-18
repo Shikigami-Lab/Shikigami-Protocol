@@ -11,7 +11,6 @@ from src.memory.curation import (
     CurationConflict, DailyDialogue, curation_for, curation_preset, request_batch_review, request_daily_extraction,
     review_model_key,
 )
-from src.memory.extraction_batches import plan_batch
 from src.memory.fact_operations import choose_candidates
 from src.memory.merged_history import memory_extraction_sources, memory_group_sources_allowed
 
@@ -352,25 +351,32 @@ async def _run_daily_curation(session, today: Optional[str], app, *, now: Option
         return
     try:
         profile = {}
+        sources = {}
 
         def prepare_dialogue(facts, cursors, offsets):
-            nonlocal profile
-            if not cursors:
+            nonlocal profile, sources
+            if not cursors and not manager.collects_reflections:
                 return None
             from src.config.profile_loader import ProfileLoader
 
             profile = ProfileLoader().load(session.profile_id)
-            sources = memory_extraction_sources(session, app, profile)
+            sources = manager.with_reflections(memory_extraction_sources(session, app, profile))
             streams = {
                 source: [dict(row, source=source)
                          for row in store.memory_turn_batch_after(cursors[source], max_user_turns=20)]
-                for source, store in sources.items() if source in cursors
+                for source, store in sources.items() if source != "reflection" and source in cursors
             }
-            rows, originals, next_cursors, next_offsets = plan_batch(streams, cursors, offsets)
+            if "reflection" in sources:
+                streams["reflection"] = sources["reflection"].pending(cursors.get("reflection", 0))
+            from src.memory.extraction_review import plan_pending
+            state = manager.facts.curation_snapshot()[-1]
+            rows, originals, next_cursors, next_offsets = plan_pending(streams, cursors, offsets, state, profile)
             if not rows and next_cursors == cursors and next_offsets == offsets:
                 return None
 
             group_rows = [row for row in originals if row["source"].startswith("group:")]
+
+            from src.memory.reflection_history import sources_current
 
             def dialogue_is_current():
                 if group_rows and (
@@ -378,7 +384,9 @@ async def _run_daily_curation(session, today: Optional[str], app, *, now: Option
                     or not memory_group_sources_allowed(app, session.profile_id, group_rows)
                 ):
                     return False
-                return all(sources[row["source"]].has_memory_evidence(row) for row in originals)
+                return (active_manager() is manager
+                        and ("reflection" not in sources or manager.collects_reflections)
+                        and sources_current(sources, originals))
 
             return DailyDialogue(
                 rows=rows, candidates=choose_candidates(facts, rows),
@@ -400,10 +408,14 @@ async def _run_daily_curation(session, today: Optional[str], app, *, now: Option
             return await request_batch_review(batch, preset, review_prompt=review_prompt)
 
         async def decide_dialogue(dialogue, facts):
-            dialogue.candidates = await manager.choose_extraction_candidates(facts, dialogue.rows)
+            from src.memory.extraction_review import extraction_context
+            ranked = await manager.choose_extraction_candidates(facts, dialogue.rows)
+            dialogue.candidates, dialogue.review = extraction_context(
+                facts, ranked, manager.facts.curation_snapshot()[-1], sources, profile, app, session.profile_id)
             if active_manager() is not manager or not dialogue.is_current():
                 raise CurationConflict("Memory extraction changed before the request")
-            messages = manager._extraction_messages(dialogue.rows, profile, app, dialogue.candidates)
+            messages = manager._extraction_messages(dialogue.rows, profile, app, dialogue.candidates,
+                                                  review=dialogue.review)
             return await request_daily_extraction(messages, preset)
 
         # Serialize with ordinary extraction so the same dialogue is not billed twice.

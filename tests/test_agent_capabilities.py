@@ -35,6 +35,20 @@ class CapabilityTests(unittest.TestCase):
         self.assertNotIn("history_search", business_tools(access))
         self.assertIn("mcp__shikigami__memory_search", capability_context(access))
 
+    def test_original_chat_lookup_guidance_respects_history_permission(self):
+        enabled = capability_context(capabilities({"history_enabled": True}, {}))
+        self.assertIn('order="relevance"', enabled)
+        self.assertIn("history_context", enabled)
+        self.assertNotIn("memory_search", enabled)
+        disabled = capability_context(capabilities({"memory_enabled": True}, {}))
+        self.assertNotIn("history_search", disabled)
+        self.assertNotIn('order="relevance"', disabled)
+
+    def test_shared_reference_handoff_is_only_for_enabled_history(self):
+        from src.agent.chat_routing import dispatch_instruction, DISPATCH_INSTRUCTION
+        self.assertEqual(dispatch_instruction(False), DISPATCH_INSTRUCTION)
+        self.assertIn("history_search", dispatch_instruction(True))
+
     def test_new_access_is_opt_in_and_code_requires_workspace(self):
         settings = normalize_settings({'enabled': True})
         self.assertFalse(settings['workspace_enabled'])

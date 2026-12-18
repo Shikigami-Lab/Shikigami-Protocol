@@ -350,13 +350,34 @@ class DailyMemoryRequestTests(IsolatedAsyncioTestCase):
         self.assert_daily_counts(requests=1, dialogue_messages=2, dialogue_slices=2, added=1,
                                  updated=1, confirmed=1)
 
-    async def test_invalid_dialogue_evidence_preserves_progress(self):
+    async def test_invalid_dialogue_evidence_is_parked_without_blocking_siblings(self):
         self.seed()
-        self.reply({"operations": [{**self.add(), "evidence": ["single:999"]}]})
+        self.reply({"operations": [{**self.add(), "evidence": ["single:999"]}, self.add()]})
         await self.run_job()
-        self.assertEqual(self.manager.facts.curation_status()["daily"]["status"], "failed")
+        state = self.manager.facts.curation_snapshot()[-1]
+        self.assertEqual(state["daily"]["status"], "completed")
+        self.assertEqual(state["daily"]["added"], 1)
+        self.assertEqual(len(state["extraction"]["pending"]), 1)
         self.assertFalse(self.manager.facts.get_by_id("old").archived)
-        self.assertEqual(self.manager.facts.source_cursors(), {"single": 0})
+        self.assertEqual(self.manager.facts.source_cursors(), {"single": self.assistant_id})
+
+    async def test_scheduled_extraction_retries_in_one_request_and_advances_only_new_rows(self):
+        self.seed(old=False)
+        self.reply({"operations":[dict(op="add",content="Tea without sugar")]})
+        await self.run_job()
+        self.assertEqual(len(self.manager.facts.curation_snapshot()[-1]["extraction"]["pending"]), 1)
+        fresh = self.store.append("user","I also enjoy long walks.")
+        self.reply({"operations":[{**self.add(), "retry_id":"R1"},
+                                  dict(op="add",content="Enjoys walking",evidence=[f"single:{fresh}"])]})
+        await self.run_job("2026-11-08")
+        self.assertEqual(len(self.calls),2)
+        self.assertIn("Pending review", self.calls[-1][-1]["content"])
+        self.assertIn("unsweetened tea", self.calls[-1][-1]["content"])
+        self.assertEqual(self.manager.facts.source_cursors(),{"single":fresh})
+        state = self.manager.facts.curation_snapshot()[-1]
+        self.assertFalse(state["extraction"]["pending"])
+        self.assertEqual((state["daily"]["requests"],state["daily"]["dialogue_messages"],
+                          state["daily"]["added"]),(1,1,2))
 
     async def test_daily_alternates_dialogue_and_fixed_review_when_both_have_work(self):
         self.seed()
@@ -485,47 +506,22 @@ class DailyMemoryRequestTests(IsolatedAsyncioTestCase):
         self.assertEqual([fact.id for fact in store.get_active()], ["old"])
         self.assert_daily_counts(requests=1)
 
-    async def test_assistant_only_prefix_advances_locally_before_the_dialogue_call(self):
-        earlier_user, assistant, digest = self.seed_assistant_prefix(70_000)
-
-        def reply(messages):
-            _, cursors, _, offsets = LongTermStore(self.root).extraction_progress_snapshot()
-            self.assertEqual(cursors, {"single": earlier_user})
-            self.assertEqual(offsets, {"single": {"id": assistant, "offset": 64_000, "content_hash": digest}})
-            self.assertIn(f"[single:{self.user_id}]", messages[-1]["content"])
-            return {"operations": [self.add()]}
-
-        self.reply(reply)
-        await self.run_job()
+    async def test_assistant_only_slice_can_create_character_memory(self):
+        earlier, assistant, digest = self.seed_assistant_prefix(70_000)
+        self.reply({"operations":[{"op":"add", "subject":"self", "content":"I chose a nickname.",
+                                   "evidence":[f"single:{assistant}#32000-38000"]}]})
         await self.run_job()
         store = LongTermStore(self.root)
-        self.assertEqual(len(self.calls), 1)
         _, cursors, facts, offsets = store.extraction_progress_snapshot()
-        self.assertEqual((cursors, offsets), ({"single": self.assistant_id}, {}))
-        self.assertEqual([fact.content for fact in facts if fact.is_active()],
-                         ["Waved once", "They prefer unsweetened tea."])
-
-    async def test_old_record_review_can_continue_after_bounded_assistant_only_progress(self):
-        earlier_user, assistant, digest = self.seed_assistant_prefix(110_000)
-
-        def reply(messages):
-            self.assertNotIn(f"[single:{self.user_id}]", messages[-1]["content"])
-            return self.review(messages)
-
-        self.reply(reply)
-        await self.run_job()
-        store = LongTermStore(self.root)
-        self.assertEqual(len(self.calls), 1)
-        self.assertTrue(store.get_by_id("old").archived)
-        _, cursors, _, offsets = store.extraction_progress_snapshot()
-        self.assertEqual(cursors, {"single": earlier_user})
-        self.assertEqual(offsets, {"single": {"id": assistant, "offset": 96_000, "content_hash": digest}})
-
-        self.reply({"operations": [self.add()]})
+        self.assertEqual(cursors, {"single":earlier})
+        self.assertEqual(offsets["single"]["offset"], 64_000)
+        self.assertEqual(facts[-1].subject, "self")
+        self.reply(self.review)
         await self.run_job("2026-11-08")
-        self.assertEqual(len(self.calls), 2)
+        self.assertTrue(store.get_by_id("old").archived)
+        self.reply({"operations":[self.add()]})
+        await self.run_job("2026-11-09")
         self.assertEqual(store.source_cursors(), {"single": self.assistant_id})
-        self.assertEqual([fact.content for fact in store.get_active()], ["They prefer unsweetened tea."])
 
     async def test_invalid_fixed_review_preserves_old_record_and_progress(self):
         self.seed(registered=False)

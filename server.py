@@ -339,9 +339,13 @@ async def lifespan(app: FastAPI):
     from src.agent.daily_report_delivery import run_daily_report
 
     agent_runtime = app.state.agent_runtime
-    async with (agent_runtime.reminders.running(publish_reminder_expiry),
+    async with (agent_runtime.reminders.running(partial(publish_reminder_expiry, app)),
                 agent_runtime.daily_reports.running(partial(run_daily_report, agent_runtime))):
-        yield
+        try:
+            yield
+        finally:
+            from src.tts.local_service import stop_owned
+            await asyncio.to_thread(stop_owned, app)
 
     for _task_attr in ("daily_memory_task", "weather_fetcher_task"):
         _t = getattr(app.state, _task_attr, None)

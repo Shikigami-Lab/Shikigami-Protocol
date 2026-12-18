@@ -45,6 +45,11 @@ window.SK_COMPONENTS = {
                     @click="$emit('toggle', todo.id)"><app-icon :name="todo.done ? 'circle-check' : 'circle'" :size="16"></app-icon></button>
             <div class="tp-todo-body">
               <span class="tp-text" :title="todo.content">{{ todo.content }}</span>
+              <template v-if="!todo.done">
+                <small v-if="todo.progress || todo.planned_for" class="tp-todo-links">
+                  {{ [todo.progress, todo.planned_for].filter(Boolean).join(' · ') }}
+                </small>
+              </template>
               <div v-if="artifactPath(todo, 'source_path') || artifactPath(todo, 'evidence_path')" class="tp-todo-links">
                 <button v-for="field in ['source_path', 'evidence_path'].filter(field => artifactPath(todo, field))"
                         :key="field" type="button" class="tp-close" @click="$emit('artifact', todo, field)">{{ t(field === 'source_path' ? 'todosSource' : 'todosEvidence') }}</button>
@@ -205,14 +210,20 @@ window.SK_COMPONENTS = {
   /* 三态开关：人格级覆盖的「继承全局 / 强制开 / 强制关」分段按钮。
        <tri-toggle v-model="profileEnginesForm.xxx_enabled"></tri-toggle>
      v-model 取值 null（继承）/ true / false。标签经 inject 的 gt() 国际化。 */
+  'pref-fold': {
+    inject: ['gt'],
+    data: () => ({ expanded:true }),
+    template: `<button type="button" class="pref-fold" :aria-expanded="expanded"
+      :aria-label="gt('layoutFold')" @click="expanded=!expanded"><app-icon name="chevron-down" :size="15"></app-icon></button>`,
+  },
   'tri-toggle': {
     inject: ['gt'],
-    props: { modelValue: { default: null } },
+    props: { modelValue: { default: null }, defaultValue: { default: null } },
     emits: ['update:modelValue'],
     template: `
       <div class="engine-tri-toggle">
         <button type="button" :class="['tri-btn',{active: modelValue===null}]"
-                @click="$emit('update:modelValue', null)">{{ gt('optInherit') }}</button>
+                @click="$emit('update:modelValue', null)">{{ gt('optInherit') }}<span v-if="typeof defaultValue === 'boolean'"> · {{ gt(defaultValue ? 'optOn' : 'optOff') }}</span></button>
         <button type="button" :class="['tri-btn',{active: modelValue===true}]"
                 @click="$emit('update:modelValue', true)">{{ gt('optOn') }}</button>
         <button type="button" :class="['tri-btn',{active: modelValue===false}]"

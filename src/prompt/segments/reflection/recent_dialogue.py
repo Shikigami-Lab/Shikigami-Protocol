@@ -39,13 +39,20 @@ class ReflectionRecentDialogueSegment(PromptSegment):
             max_turns = 8
 
         if recent_turns:
-            turns = recent_turns[-max_turns:]
+            turns = recent_turns[-max(1, max_turns):]
             lines = []
-            for m in turns:
+
+            # Keep both sides of the latest exchange, including any follow-up
+            # messages. Never expand beyond the configured history window.
+            def human(m):
                 sender = (m.get("sender") or "").strip()
-                content = (m.get("content") or "")[:300].strip()
-                is_human = sender == user_name or (not sender and m.get("role", "user") == "user")
-                if is_human:
+                return sender == user_name or (not sender and m.get("role", "user") == "user")
+
+            start = next((i for i in reversed(range(len(turns))) if human(turns[i])), len(turns) - 1)
+            for i, m in enumerate(turns):
+                content = m.get("content") or ""
+                content = (content if i >= start else content[:300]).strip()
+                if human(m):
                     lines.append(f"{user_label}：{content}")
                 else:
                     lines.append(f"{persona_name}：{content}")

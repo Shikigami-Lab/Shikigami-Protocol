@@ -173,7 +173,7 @@
   --transition-mid: 0.2s;
   --transition-slow: 0.3s;
   /* 字体 */
-  --font-ui: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", -apple-system, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --font-serif: KaiTi, "STKaiti", "Kaiti SC", "楷体", serif;
   /* 派生色：此前被 var() 引用却从未定义 */
   --text-tertiary: color-mix(in srgb, var(--text-secondary) 62%, var(--bg-app));
@@ -187,216 +187,224 @@
   --warning-border: rgba(232, 160, 64, 0.28);
 }
 
-/* ── 深紫（星轨）— 左上角鲜明紫云，大幅渐变至深空黑 ── */
 :root, [data-theme="purple"] {
-  --bg-app: #0d0d1a;
-  --bg-panel: #0f0e26;
-  --bg-sidebar: #09091e;
-  --bg-bubble-user: #20206c;
-  --bg-bubble-ai: #141432;
-  --border: #282660;
-  --text-primary: #eae8ff;
-  --text-secondary: #8880b8;
-  --accent: #7c6cf0;
-  --accent-hover: #9b8fff;
-  --accent-dim: rgba(124, 108, 240, 0.16);
-  --bubble-user-border: rgba(124, 108, 240, 0.35);
-  --active-bg: rgba(124, 108, 240, 0.20);
-  --green: #4ade80;
-  --red: #f87171;
+  --bg-app: #22212a;
+  --bg-panel: #2c2b36;
+  --bg-sidebar: #1c1b23;
+  --bg-bubble-user: #39354a;
+  --bg-bubble-ai: #2c2b36;
+  --border: #413e4e;
+  --text-primary: #f2effa;
+  --text-secondary: #b9b4c9;
+  --accent: #c6b5f4;
+  --accent-hover: #d8ceff;
+  --accent-dim: #c6b5f420;
+  --bubble-user-border: #413e4e;
+  --active-bg: #39354a;
+  --green: #83d1b0;
+  --red: #f1909c;
   --font-size-bubble: 14px;
   --bubble-max-width: 78%;
 }
 
-/* ── 深灰（碳钢）— 左上蓝钢色斜切向碳黑 ── */
+[data-theme="graphite"] {
+  --bg-app: #1b1c20;
+  --bg-panel: #25272d;
+  --bg-sidebar: #15161a;
+  --bg-bubble-user: #30323b;
+  --bg-bubble-ai: #25272d;
+  --border: #373940;
+  --text-primary: #eeeff4;
+  --text-secondary: #aeb2c1;
+  --accent: #b7c6ff;
+  --accent-hover: #d6dfff;
+  --accent-dim: #b7c6ff20;
+  --bubble-user-border: #373940;
+  --active-bg: #30323b;
+  --green: #83d1b0;
+  --red: #f1909c;
+}
+
 [data-theme="cursor"] {
-  --bg-app: #1c1c1c;
-  --bg-panel: #222228;
-  --bg-sidebar: #161618;
-  --bg-bubble-user: #1e4060;
-  --bg-bubble-ai: #2a2a2e;
-  --border: #3a3a40;
-  --text-primary: #d4d4d4;
-  --text-secondary: #888888;
-  --accent: #007acc;
-  --accent-hover: #1a8ad4;
-  --accent-dim: rgba(0, 122, 204, 0.15);
-  --bubble-user-border: rgba(0, 122, 204, 0.35);
-  --active-bg: rgba(0, 122, 204, 0.2);
-  --green: #4ec9b0;
-  --red: #f44747;
+  --bg-app: #202122;
+  --bg-panel: #2b2c2d;
+  --bg-sidebar: #191a1b;
+  --bg-bubble-user: #33383d;
+  --bg-bubble-ai: #2b2c2d;
+  --border: #404244;
+  --text-primary: #f3f3f4;
+  --text-secondary: #b4b7bb;
+  --accent: #b4d3e6;
+  --accent-hover: #cce5f5;
+  --accent-dim: #b4d3e620;
+  --bubble-user-border: #404244;
+  --active-bg: #33383d;
+  --green: #83d1b0;
+  --red: #f1909c;
 }
 
-/* ── 暖纸（Light）— 温暖奶油色，护眼不刺眼 ── */
 [data-theme="light"] {
-  --bg-app: #f0eee8;
-  --bg-panel: #ede9e0;
-  --bg-sidebar: #e4e0d6;
-  --bg-bubble-user: #cde0f4;
-  --bg-bubble-ai: #e8e4da;
-  --border: #d0ccc2;
-  --text-primary: #1e1c18;
-  --text-secondary: #6a6458;
-  --accent: #0078d4;
-  --accent-hover: #106ebe;
-  --accent-dim: rgba(0, 120, 212, 0.12);
-  --bubble-user-border: rgba(0, 120, 212, 0.28);
-  --active-bg: rgba(0, 120, 212, 0.12);
-  --green: #107c10;
-  --red: #c8231e;
+  --bg-app: #fafaf9;
+  --bg-panel: #ffffff;
+  --bg-sidebar: #f2f2f0;
+  --bg-bubble-user: #e8eef6;
+  --bg-bubble-ai: #ffffff;
+  --border: #dcdeda;
+  --text-primary: #24272b;
+  --text-secondary: #5e646b;
+  --accent: #365e91;
+  --accent-hover: #264772;
+  --accent-dim: #365e9120;
+  --bubble-user-border: #dcdeda;
+  --active-bg: #e8eef6;
+  --green: #13734d;
+  --red: #b03648;
 }
 
-/* ── 午夜（深海）— 左下大片蓝光涌出，深海蓝与暗黑对比强烈 ── */
 [data-theme="midnight"] {
-  --bg-app: #0b0f19;
-  --bg-panel: #0c1a2e;
-  --bg-sidebar: #07101e;
-  --bg-bubble-user: #153456;
-  --bg-bubble-ai: #101828;
-  --border: #1c2e46;
-  --text-primary: #e4ecf4;
-  --text-secondary: #6880a0;
-  --accent: #3d9fe0;
-  --accent-hover: #5ab0ec;
-  --accent-dim: rgba(61, 159, 224, 0.15);
-  --bubble-user-border: rgba(61, 159, 224, 0.35);
-  --active-bg: rgba(61, 159, 224, 0.2);
-  --green: #36d399;
-  --red: #f87171;
+  --bg-app: #161f2c;
+  --bg-panel: #1e2a3b;
+  --bg-sidebar: #101925;
+  --bg-bubble-user: #263952;
+  --bg-bubble-ai: #1e2a3b;
+  --border: #304156;
+  --text-primary: #e9f0fa;
+  --text-secondary: #aabbd1;
+  --accent: #8cc3f7;
+  --accent-hover: #b2d8ff;
+  --accent-dim: #8cc3f720;
+  --bubble-user-border: #304156;
+  --active-bg: #263952;
+  --green: #83d1b0;
+  --red: #f1909c;
 }
 
-/* ── 极光（Nord）— 冷蓝从右上泼下，北境极光感 ── */
 [data-theme="nord"] {
-  --bg-app: #2e3440;
-  --bg-panel: #363f52;
-  --bg-sidebar: #242a36;
-  --bg-bubble-user: #40588c;
-  --bg-bubble-ai: #373f50;
-  --border: #404c60;
-  --text-primary: #eceff4;
-  --text-secondary: #8898b0;
-  --accent: #88c0d0;
-  --accent-hover: #9ecfdf;
-  --accent-dim: rgba(136, 192, 208, 0.18);
-  --bubble-user-border: rgba(136, 192, 208, 0.35);
-  --active-bg: rgba(136, 192, 208, 0.2);
-  --green: #a3be8c;
-  --red: #bf616a;
+  --bg-app: #f4f7fb;
+  --bg-panel: #ffffff;
+  --bg-sidebar: #e8eef5;
+  --bg-bubble-user: #dcecef;
+  --bg-bubble-ai: #ffffff;
+  --border: #d1dae5;
+  --text-primary: #1c2e41;
+  --text-secondary: #4d6379;
+  --accent: #326274;
+  --accent-hover: #214958;
+  --accent-dim: #32627420;
+  --bubble-user-border: #d1dae5;
+  --active-bg: #dcecef;
+  --green: #13734d;
+  --red: #b03648;
 }
 
-/* ── 月影（式神狼）— 深邃墨绿如深夜竹林，米白如薄云月光，边框暗淡萤火黄 ── */
 [data-theme="matcha"] {
-  --bg-app: #0d1f18;
-  --bg-panel: #10221a;
-  --bg-sidebar: #0a1a14;
-  --bg-bubble-user: #1a2e24;
-  --bg-bubble-ai: #142218;
-  --border: #3d4230;
-  --text-primary: #ebe6dc;
-  --text-secondary: #9a9488;
-  --accent: #8a8a5c;
-  --accent-hover: #9a9a6c;
-  --accent-dim: rgba(138, 138, 92, 0.14);
-  --bubble-user-border: rgba(138, 138, 92, 0.28);
-  --active-bg: rgba(138, 138, 92, 0.16);
-  --green: #6b9a6a;
-  --red: #c07870;
+  --bg-app: #192421;
+  --bg-panel: #222f2b;
+  --bg-sidebar: #131d1a;
+  --bg-bubble-user: #2b413a;
+  --bg-bubble-ai: #222f2b;
+  --border: #354840;
+  --text-primary: #e4f0ea;
+  --text-secondary: #a5bdb3;
+  --accent: #91d4bc;
+  --accent-hover: #bbead9;
+  --accent-dim: #91d4bc20;
+  --bubble-user-border: #354840;
+  --active-bg: #2b413a;
+  --green: #83d1b0;
+  --red: #f1909c;
 }
 
 /* ── 墨曜（洞天）— 式神典配色，左下深紫宫灯大光晕 ── */
 /* 主色：墨染曜黑  强调：鎏金暗金  点缀：狐火磷青 */
 [data-theme="velvet"] {
-  --bg-app: #08080e;
-  --bg-panel: #0e0c22;
-  --bg-sidebar: #060610;
-  --bg-bubble-user: #1c1408;
-  --bg-bubble-ai: #0c0c1c;
-  --border: #221c34;
-  --text-primary: #e8e2d4;
-  --text-secondary: #6a6070;
-  --accent: #c4a040;
-  --accent-hover: #dab858;
-  --accent-dim: rgba(196, 160, 64, 0.14);
-  --bubble-user-border: rgba(196, 160, 64, 0.28);
-  --active-bg: rgba(196, 160, 64, 0.14);
-  --green: #3cc8a8;
-  --red: #c86060;
+  --bg-app: #211f20;
+  --bg-panel: #2d2a2b;
+  --bg-sidebar: #191818;
+  --bg-bubble-user: #3c332b;
+  --bg-bubble-ai: #2d2a2b;
+  --border: #443e3c;
+  --text-primary: #f6efe8;
+  --text-secondary: #bdb4aa;
+  --accent: #edc692;
+  --accent-hover: #f8dab3;
+  --accent-dim: #edc69220;
+  --bubble-user-border: #443e3c;
+  --active-bg: #3c332b;
+  --green: #83d1b0;
+  --red: #f1909c;
 }
 
-/* ── 暖焦（炉火）— 正下方大片琥珀橙火光涌上 ── */
 [data-theme="warm"] {
-  --bg-app: #1c1710;
-  --bg-panel: #221a10;
-  --bg-sidebar: #161008;
-  --bg-bubble-user: #382610;
-  --bg-bubble-ai: #201810;
-  --border: #342215;
-  --text-primary: #ece8dc;
-  --text-secondary: #907a58;
-  --accent: #c8903c;
-  --accent-hover: #dea050;
-  --accent-dim: rgba(200, 144, 60, 0.15);
-  --bubble-user-border: rgba(200, 144, 60, 0.35);
-  --active-bg: rgba(200, 144, 60, 0.2);
-  --green: #7ab060;
-  --red: #d06060;
+  --bg-app: #faf6ee;
+  --bg-panel: #fffdf8;
+  --bg-sidebar: #f1eadf;
+  --bg-bubble-user: #f2e5d8;
+  --bg-bubble-ai: #fffdf8;
+  --border: #e2d9c9;
+  --text-primary: #332e28;
+  --text-secondary: #6a6056;
+  --accent: #96502f;
+  --accent-hover: #773c20;
+  --accent-dim: #96502f20;
+  --bubble-user-border: #e2d9c9;
+  --active-bg: #f2e5d8;
+  --green: #13734d;
+  --red: #b03648;
 }
 
-/* ── 玫瑰（酒红）— 顶部中央光落下 ── */
 [data-theme="rose"] {
-  --bg-app: #1a0a0f;
-  --bg-panel: #220e14;
-  --bg-sidebar: #14080c;
-  --bg-bubble-user: #3d1a28;
-  --bg-bubble-ai: #1e1216;
-  --border: #3d2430;
-  --text-primary: #f5e6eb;
-  --text-secondary: #a07888;
-  --accent: #d46a8a;
-  --accent-hover: #e88aa8;
-  --accent-dim: rgba(212, 106, 138, 0.16);
-  --bubble-user-border: rgba(212, 106, 138, 0.35);
-  --active-bg: rgba(212, 106, 138, 0.2);
-  --green: #4ade80;
-  --red: #f87171;
+  --bg-app: #291f23;
+  --bg-panel: #34282e;
+  --bg-sidebar: #20191c;
+  --bg-bubble-user: #463039;
+  --bg-bubble-ai: #34282e;
+  --border: #4a373e;
+  --text-primary: #f8eef0;
+  --text-secondary: #cbb1b9;
+  --accent: #e7a8b4;
+  --accent-hover: #f5c6cf;
+  --accent-dim: #e7a8b420;
+  --bubble-user-border: #4a373e;
+  --active-bg: #463039;
+  --green: #83d1b0;
+  --red: #f1909c;
 }
 
-/* ── 霓虹（Synthwave）— 双角粉紫+冷蓝光 ── */
 [data-theme="synthwave"] {
-  --bg-app: #0f0612;
-  --bg-panel: #160a1c;
-  --bg-sidebar: #0a0410;
-  --bg-bubble-user: #2a0a3a;
-  --bg-bubble-ai: #140818;
-  --border: #3d2050;
-  --text-primary: #f0e4f8;
-  --text-secondary: #a078b8;
-  --accent: #f472b6;
-  --accent-hover: #f9a8d4;
-  --accent-dim: rgba(244, 114, 182, 0.18);
-  --bubble-user-border: rgba(244, 114, 182, 0.35);
-  --active-bg: rgba(244, 114, 182, 0.2);
-  --green: #34d399;
-  --red: #f87171;
+  --bg-app: #221f29;
+  --bg-panel: #2d2934;
+  --bg-sidebar: #1a181f;
+  --bg-bubble-user: #3e3243;
+  --bg-bubble-ai: #2d2934;
+  --border: #413c4c;
+  --text-primary: #f1eef5;
+  --text-secondary: #bbb4c9;
+  --accent: #e1abc8;
+  --accent-hover: #f5cce0;
+  --accent-dim: #e1abc820;
+  --bubble-user-border: #413c4c;
+  --active-bg: #3e3243;
+  --green: #83d1b0;
+  --red: #f1909c;
 }
 
-/* ── 墨单色（Ink）— 纯色无渐变 ── */
 [data-theme="ink"] {
-  --bg-app: #0c0c0c;
-  --bg-panel: #141414;
-  --bg-sidebar: #080808;
-  --bg-bubble-user: #1a1a1a;
-  --bg-bubble-ai: #111111;
-  --border: #2a2a2a;
-  --text-primary: #e8e6e3;
-  --text-secondary: #787674;
-  --accent: #c4b8a8;
-  --accent-hover: #d8ccbc;
-  --accent-dim: rgba(196, 184, 168, 0.12);
-  --bubble-user-border: rgba(196, 184, 168, 0.25);
-  --active-bg: rgba(196, 184, 168, 0.12);
-  --green: #6b7280;
-  --red: #b91c1c;
+  --bg-app: #121313;
+  --bg-panel: #1e1f1f;
+  --bg-sidebar: #0c0d0d;
+  --bg-bubble-user: #292b2b;
+  --bg-bubble-ai: #1e1f1f;
+  --border: #333535;
+  --text-primary: #edeeee;
+  --text-secondary: #acafaf;
+  --accent: #d5d7d7;
+  --accent-hover: #ffffff;
+  --accent-dim: #d5d7d720;
+  --bubble-user-border: #333535;
+  --active-bg: #292b2b;
+  --green: #83d1b0;
+  --red: #f1909c;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -422,19 +430,9 @@ html, body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
-/* 同 .chat-main — 直接写死渐变到 body，防 Electron CSS变量渐变 bug */
-:root body, [data-theme="purple"] body { background: radial-gradient(ellipse at 18% 12%, #2e0c6e 0%, #160a30 40%, #0d0d1a 100%); }
-[data-theme="cursor"]   body { background: #1c1c1c; position: relative; }
-[data-theme="cursor"]   body::before { content: ''; position: fixed; left: 0; top: 0; bottom: 0; width: 4px; background: #007acc; opacity: 0.4; pointer-events: none; z-index: 0; }
-[data-theme="light"]    body { background: #f0eee8; }
-[data-theme="midnight"] body { background: radial-gradient(ellipse at 8% 92%, #0a2848 0%, #091624 45%, #0b0f19 100%); }
-[data-theme="nord"]     body { background: #2e3440; }
-[data-theme="matcha"]   body { background: #1a1f1c; }
-[data-theme="velvet"]  body { background: radial-gradient(ellipse at 30% 85%, #280650 0%, #160228 45%, #08080e 100%); }
-[data-theme="warm"]     body { background: radial-gradient(ellipse at 50% 115%, #4a1c06 0%, #2c1008 45%, #1c1710 100%); }
-[data-theme="rose"]     body { background: radial-gradient(ellipse at 50% 0%, #4a1a2a 0%, #1f0a12 50%, #1a0a0f 100%); }
-[data-theme="synthwave"] body { background: radial-gradient(ellipse at 20% 80%, #3d1a50 0%, transparent 45%), radial-gradient(ellipse at 80% 20%, #0a2840 0%, transparent 40%), #0f0612; }
-[data-theme="ink"]      body { background: #0c0c0c; }
+:root { color-scheme:dark; --on-accent:#17191d }
+:is([data-theme="light"],[data-theme="nord"],[data-theme="warm"]) { color-scheme:light; --on-accent:#fff }
+:where(button,input,textarea,select) { font-family:var(--font-ui) }
 
 [v-cloak] { display: none; }
 
@@ -461,12 +459,6 @@ html, body {
   display: flex;
   overflow: hidden;
 }
-[data-theme="nord"] .sidebar {
-  background: rgba(36, 42, 54, 0.75);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-}
-
 .sidebar-shortcuts {
   width: 43px;
   flex: 0 0 43px;
@@ -1000,44 +992,6 @@ html, body {
   background: var(--bg-app);
 }
 
-/* ── 直接写死渐变到 .chat-main，绕过 Electron CSS变量渐变 bug ── */
-:root .chat-main,
-[data-theme="purple"] .chat-main {
-  background: radial-gradient(ellipse at 18% 12%, #2e0c6e 0%, #160a30 40%, #0d0d1a 100%);
-}
-[data-theme="cursor"] .chat-main {
-  background: #1c1c1c;
-}
-[data-theme="light"] .chat-main {
-  background: #f0eee8;
-}
-[data-theme="midnight"] .chat-main {
-  background: radial-gradient(ellipse at 8% 92%, #0a2848 0%, #091624 45%, #0b0f19 100%);
-}
-[data-theme="nord"] .chat-main {
-  background: rgba(54, 63, 82, 0.6);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-}
-[data-theme="matcha"] .chat-main {
-  background: #1a1f1c;
-}
-[data-theme="velvet"] .chat-main {
-  background: radial-gradient(ellipse at 30% 85%, #160334 0%, #0e0120 55%, #08080e 100%);
-}
-[data-theme="warm"] .chat-main {
-  background: radial-gradient(ellipse at 50% 115%, #4a1c06 0%, #2c1008 45%, #1c1710 100%);
-}
-[data-theme="rose"] .chat-main {
-  background: radial-gradient(ellipse at 50% 0%, #4a1a2a 0%, #1f0a12 50%, #1a0a0f 100%);
-}
-[data-theme="synthwave"] .chat-main {
-  background: radial-gradient(ellipse at 20% 80%, #3d1a50 0%, transparent 45%), radial-gradient(ellipse at 80% 20%, #0a2840 0%, transparent 40%), #0f0612;
-}
-[data-theme="ink"] .chat-main {
-  background: #0c0c0c;
-}
-
 /* Header */
 .chat-header {
   padding: 14px 20px;
@@ -1406,6 +1360,15 @@ html, body {
   overflow-y: auto;
 }
 
+.input-area .input-row > textarea {
+  /* Two lines plus the existing padding and borders, capped at ten lines. */
+  min-width: 0;
+  min-height: calc(3em + 22px);
+  max-height: min(30vh, 15em + 22px);
+  max-height: min(30dvh, 15em + 22px);
+  field-sizing: content;
+}
+
 .input-area textarea:focus {
   border-color: var(--accent);
 }
@@ -1648,6 +1611,11 @@ html, body {
   .input-area textarea {
     font-size: var(--fs-lg); /* prevents iOS auto-zoom on focus */
     max-height: 90px;
+  }
+
+  .input-area .input-row > textarea {
+    max-height: min(28vh, 9em + 22px);
+    max-height: min(28dvh, 9em + 22px);
   }
 
   .send-btn {

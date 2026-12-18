@@ -11,9 +11,10 @@ const picker = html.split('<div class="theme-picker">')[1].split('<!--')[0];
 test('every selectable theme previews the same palette tokens as settings', () => {
   const cards = [...picker.matchAll(/data-theme-palette="([^"]+)"/g)].map(match => match[1]);
   const themes = [...picker.matchAll(/applyTheme\('([^']*)'\)/g)].map(match => match[1] || 'purple');
-  assert.equal(themes.length, 11);
+  assert.equal(themes.length, 12);
+  assert.ok(themes.includes('graphite'));
   assert.deepEqual(cards, themes);
-  assert.equal(new Set(cards).size, 11);
+  assert.equal(new Set(cards).size, 12);
   assert.doesNotMatch(picker, /class="theme-swatch-(?:bar|body)"\s+style=/);
   for (const theme of cards) {
     const selector = css.indexOf(`[data-theme-palette="${theme}"]`);
@@ -42,4 +43,28 @@ test('settings headings and field labels use the primary color, with drawer-loca
   assert.match(css, /\.settings-drawer :is\(\.s-card-title, \.form-label\)\s*\{\s*color: var\(--text-primary\)/);
   const block = css.match(/(?:^|\n)\.settings-drawer\s*\{([^}]+)\}/)[1];
   assert.match(block, /--text-tertiary: color-mix\(in srgb, var\(--text-secondary\) \d+%, var\(--bg-app\)\)/);
+});
+
+test('chat and settings share readable theme colours', () => {
+  const styles = readFileSync(join(root, 'static', 'css', 'styles.css'), 'utf8');
+  function luminance(hex) {
+    const channels = hex.match(/../g).map(c => parseInt(c,16) / 255)
+      .map(c => c <= .04045 ? c/12.92 : ((c+.055)/1.055)**2.4);
+    return .2126*channels[0] + .7152*channels[1] + .0722*channels[2];
+  }
+  for (const [,theme] of picker.matchAll(/data-theme-palette="([^"]+)"/g)) {
+    const tokens = styles.split('[data-theme="'+theme+'"] {')[1].split('}')[0];
+    const palette = css.split('[data-theme-palette="'+theme+'"] {')[1].split('}')[0];
+    const values = Object.fromEntries([...tokens.matchAll(/--([a-z-]+): #([a-f0-9]{6});/gi)].map(([,k,v])=>[k,v]));
+    for (const [role,key] of Object.entries({page:'bg-app',card:'bg-panel',nav:'bg-sidebar',
+      border:'border',primary:'text-primary',secondary:'text-secondary',accent:'accent'})) {
+      assert.ok(palette.includes('--settings-palette-'+role+': #'+values[key]+';'),theme+' '+role);
+    }
+    for (const bg of ['bg-app','bg-panel','bg-sidebar','bg-bubble-user']) {
+      for (const fg of ['text-primary','text-secondary','accent']) {
+        const a=luminance(values[bg]), b=luminance(values[fg]);
+        assert.ok((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5,theme+' '+bg+' '+fg);
+      }
+    }
+  }
 });

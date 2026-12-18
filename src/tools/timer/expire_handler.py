@@ -17,8 +17,8 @@ logger = logging.getLogger(__name__)
 
 
 async def _on_expire(app, timer_info: dict):
-    """在 asyncio 事件循环中运行，复用 system_trigger 的核心逻辑。"""
-    import json
+    """Generate and persist the owning role's reply after a timer comes due."""
+    import time
     label = timer_info.get("label", "计时器")
     session_id = (timer_info.get("session_id") or "").strip()
     timer_id = timer_info.get("id", "")
@@ -35,6 +35,15 @@ async def _on_expire(app, timer_info: dict):
     if session is None:
         logger.warning("[timer_expire] session 不存在，跳过 system_trigger session=%s label=%s", session_id, label)
         return
+
+    # A linked reminder may have become stale if cancellation and expiry raced.
+    todo_id = timer_info.get("todo_id")
+    if todo_id:
+        from src.tools.todo.store import TodoStore
+        item = TodoStore(session.storage_root).get_by_id(todo_id)
+        if item is None or item.owner != "user" or item.done:
+            logger.info("[timer_expire] linked todo is no longer pending id=%s", todo_id)
+            return
 
     # Record the observation once for its original persona, even when the
     # existing reminder cannot run (e.g. no model configured). No extra LLM.
@@ -54,7 +63,6 @@ async def _on_expire(app, timer_info: dict):
     from src.prompt.pipeline import build_messages
     from src.config.effective_config import get_effective_max_history_turns
     from src.llm.registry import get_provider
-    from src.core.broadcast import broadcast
 
     store = session.conversation_store
     n_turns = get_effective_max_history_turns(app, session.profile_id)
@@ -64,11 +72,15 @@ async def _on_expire(app, timer_info: dict):
         n_history_turns=n_turns,
         preset=preset, app=app,
     )
-    # 移除末尾空 user 占位
     if messages and messages[-1].get("role") == "user" and not messages[-1].get("content", "").strip():
         messages.pop()
 
-    trigger_msg = f"⏰ 你设置的计时器「{label}」已经到时了！"
+    if todo_id:
+        trigger_msg = f"⏰ 用户待办「{label}」已到截止时间。请自然地提醒用户，不要声称它已经完成。"
+    elif timer_info.get("kind") == "reminder":
+        trigger_msg = f"⏰ 你设置的提醒「{label}」已经到时了！请自然地提醒用户。"
+    else:
+        trigger_msg = f"⏰ 你设置的计时器「{label}」已经到时了！"
     messages.append({"role": "user", "content": trigger_msg})
 
     llm = get_provider(preset)
@@ -81,7 +93,6 @@ async def _on_expire(app, timer_info: dict):
     full_response = ""
     try:
         async for token in llm.stream_chat(messages, **gen_kwargs):
-            # The provider may yield its error sentinel after partial response text.
             if token.lstrip().startswith("[LLM Error:"):
                 logger.warning("[timer_expire] LLM 生成失败 label=%s", label)
                 return
@@ -93,21 +104,21 @@ async def _on_expire(app, timer_info: dict):
             return
 
         assistant_message_id = store.append("assistant", full_response, sender=session.display_name or "")
-        # Open the UI/TTS stream only after a complete, valid reply has been saved.
+        notice = {"message_id": assistant_message_id, "timestamp": time.time()}
+        session.last_proactive_message = notice
+        session.save_runtime_state()
+        source = "todo_reminder" if todo_id else ("reminder" if timer_info.get("kind") == "reminder" else "timer")
         await broadcast.push(session.id, {"type": "token", "token": full_response, "done": False})
         await broadcast.push(session.id, {
-            "type": "new_message",
-            "message_id": assistant_message_id,
-            "role": "assistant",
-            "content": full_response,
-            "client_id": "",
-            "sender": session.display_name or "",
-            "done": True,
+            "type": "new_message", **notice, "role": "assistant", "content": full_response,
+            "client_id": "", "sender": session.display_name or "", "done": True, "source": source,
         })
         await broadcast.push(session.id, {
             "type": "token", "token": "", "done": True,
             "message_id": assistant_message_id, "message_role": "assistant",
         })
+        await broadcast.push_all({"type": "proactive_message", "session_id": session.id,
+                                  "source": source, **notice})
         logger.info("[timer_expire] 回复完成 label=%s chars=%d", label, len(full_response))
 
     except Exception as e:
@@ -115,8 +126,8 @@ async def _on_expire(app, timer_info: dict):
         logger.error("[timer_expire] 异常 label=%s: %s", label, e)
 
 
-async def publish_reminder_expiry(reminder: dict):
-    """A dated reminder only sends the deterministic, profile-scoped notice."""
+async def publish_reminder_expiry(app, reminder: dict):
+    """Send the deterministic notice, then let the owning role deliver the reminder."""
     await broadcast.push_all({
         "type": "timer_expired",
         "kind": "reminder",
@@ -124,6 +135,7 @@ async def publish_reminder_expiry(reminder: dict):
         "label": reminder["label"],
         "timer_id": reminder["id"],
     })
+    await _on_expire(app, reminder)
 
 
 def make_expire_callback(app, loop: asyncio.AbstractEventLoop):
@@ -135,14 +147,11 @@ def make_expire_callback(app, loop: asyncio.AbstractEventLoop):
         timer_id = timer_info.get("id", "")
         label = timer_info.get("label", "计时器")
         session_id = (timer_info.get("session_id") or "").strip()
-        payload = {"type": "timer_expired", "label": label, "timer_id": timer_id}
+        payload = {"type": "timer_expired", "kind": "timer", "session_id": session_id,
+                   "label": label, "timer_id": timer_id}
         log_debug("timer_expire_callback", timer_id=timer_id, label=label, session_id=session_id)
-        if session_id:
-            asyncio.run_coroutine_threadsafe(
-                _broadcast.push_one_for_session(session_id, payload), loop
-            )
-        else:
-            asyncio.run_coroutine_threadsafe(_broadcast.push_one(payload), loop)
+        # Generation is server-side now, so every open client can safely show the notice.
+        asyncio.run_coroutine_threadsafe(_broadcast.push_all(payload), loop)
 
         # 后端直接触发 LLM 回复
         asyncio.run_coroutine_threadsafe(_on_expire(app, timer_info), loop)

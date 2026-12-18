@@ -57,6 +57,7 @@
         pendingAfterPipUninstall: null,
         _lastPipTarget: null,
         _unsub: null,
+        voicePlan: 'live', skipNext: false, proceeding: false, voiceLaunching: false,
         gptsovitsDir: '',
         gptsovitsSaveMsg: '',
         /** @type {'zh'|'en'} 与 localStorage locale 一致，供语言按钮高亮 */
@@ -206,6 +207,7 @@
               return;
             }
           }
+          this.voiceLaunching = false;
           this.busy = false;
           if (ev.exitCode !== 0) {
             if (ev.op === 'pip-uninstall') this.pendingAfterPipUninstall = null;
@@ -271,8 +273,20 @@
           this.statusRefreshing = false;
         }
       },
+      voiceSetupAction(action) {
+        if (this.busy || this.statusRefreshing) return;
+        switch (action) {
+          case 'runtime': return this.pipInstall(['sherpa-onnx','soundfile'], 'sherpa_onnx', '');
+          case 'model': return this.doDownload('sherpa_sense_voice', 'hf');
+          case 'mirror': return this.doDownload('sherpa_sense_voice', 'modelscope');
+          case 'pick': return this.pickStt();
+          case 'vad': return this.doDownload('silero_vad', 'direct');
+          case 'advanced': this.voicePlan = 'custom'; break;
+        }
+      },
       startOp(payload) {
         this.clearOpErrors();
+        this.voiceLaunching = payload.op === 'launch-gptsovits';
         this.busy = true;
         this.lastLog = '';
         if (payload.op === 'pip-install') this._lastPipTarget = payload.target || null;
@@ -349,8 +363,16 @@
         this.startOp({ op: 'apply-stt', model_path: r.path });
       },
       async proceed() {
-        if (this.busy && !window.confirm(this.tw('setupWizardAbortBusyConfirm'))) return;
-        await api.setupWizardProceed();
+        if (this.busy || this.proceeding) return;
+        this.proceeding = true;
+        try {
+          const result = await api.setupWizardProceed(this.skipNext);
+          if (result?.ok === false) throw new Error();
+        } catch (_) {
+          this.proceeding = false;
+          this.skipNext = false;
+          this.statusError = this.tw('guideSaveFailed');
+        }
       },
       /** @param {'zh'|'en'} lang */
       setWizardLocale(lang) {
@@ -367,6 +389,7 @@
     },
   });
 
+  app.component('voice-setup', window.VoiceSetup);
   app.component('app-icon', window.SK_ICONS.component);
   app.mount('#wiz');
 })();

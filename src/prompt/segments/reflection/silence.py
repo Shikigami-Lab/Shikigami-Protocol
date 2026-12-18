@@ -19,7 +19,7 @@ class ReflectionSilenceSegment(PromptSegment):
     description = "向自省引擎注入用户最近说话的时间（分级描述）"
 
     def build(self, ctx) -> SegmentResult:  # ctx: ReflectionBuildContext
-        if not isinstance(ctx, ReflectionBuildContext):
+        if not isinstance(ctx, ReflectionBuildContext) or ctx.silent_seconds is None:
             return SegmentResult(messages=[])
         locale = ctx.locale or get_locale()
         silence_text = _format_silence_tier(ctx.silent_seconds, locale)

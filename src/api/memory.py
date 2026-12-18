@@ -116,7 +116,32 @@ async def get_memory_status(profile_id: str, request: Request):
             counts["archived"] += 1
         if fact.review_note:
             counts["review"] += 1
-    return {**mgr.status(), "curation": mgr.facts.curation_status(), "counts": counts}
+    state = mgr.facts.curation_snapshot()[-1].get("extraction", {})
+    progress = {k: state[k] for k in ("last_attempt", "last_success", "latest", "error") if k in state}
+    if getattr(mgr, "collects_reflections", False):
+        progress["thoughts"] = mgr.reflections.backlog(mgr.facts.source_cursors().get("reflection", 0))
+    progress["pending"] = len(state.get("pending", {}))
+    progress["issues"] = [dict(key=k, reason=v["reason"], attempts=v["attempts"])
+                          for k, v in state.get("pending", {}).items()]
+    sessions = getattr(request.app.state, "session_manager", None)
+    session = sessions.get_by_id(profile_id) if hasattr(sessions, "get_by_id") else None
+    if session and hasattr(getattr(session, "conversation_store", None), "extraction_backlog"):
+        cursors = mgr.facts.source_cursors()
+        if "single" in cursors:
+            progress["backlog"] = session.conversation_store.extraction_backlog(cursors["single"])
+    return {**mgr.status(), "curation": mgr.facts.curation_status(), "counts": counts, "extraction": progress}
+
+
+@router.post("/{profile_id}/extraction/{key}/retry")
+async def retry_extraction(profile_id: str, key: str, request: Request):
+    from src.api.agent import same_origin
+    from src.config.profile_loader import load_profile_card
+    same_origin(request)
+    mgr = _require_manager(request, profile_id)
+    session = request.app.state.session_manager.get_by_id(profile_id)
+    if not session or not await mgr.retry_deferred(session, load_profile_card(profile_id), request.app, key):
+        raise HTTPException(409, detail="Memory retry unavailable or sources changed")
+    return {"ok": True}
 
 
 # ── Facts CRUD ────────────────────────────────────────────────────────────────
@@ -146,7 +171,7 @@ async def get_facts(profile_id: str, request: Request, view: Optional[Literal["f
     mgr = _require_manager(request, profile_id)
     pool = RecallCandidates(mgr.facts)
     return {"facts": [
-        {**fact.to_dict(), "archive_recallable": fact.id in pool.cold or fact.id in pool.aliases,
+        {**fact.to_dict(), "character_only": fact.character_only, "event_status": fact.status_on(), "archive_recallable": fact.id in pool.cold or fact.id in pool.aliases,
          "recallable": fact.id in pool.indexable,
          "action_revision": _profile_action_revision(mgr._profile_id, fact_action_revision(fact))}
         for fact in pool.facts
@@ -168,6 +193,8 @@ async def get_fact_evidence(profile_id: str, fact_id: str, request: Request):
     allowed_groups = set(groups.get_group_ids_for_profile(profile_id)) if groups else set()
     stores = {"single": session.conversation_store} if session and session.profile_id == profile_id else {}
     items = []
+    if getattr(manager, "collects_reflections", False):
+        stores["reflection"] = manager.reflections
     for ref in fact.evidence:
         if not isinstance(ref, dict):
             continue

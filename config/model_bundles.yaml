@@ -72,3 +72,13 @@ bundles:
     local_subdir: "."
     install_check_file: voices-v1.0.bin
     size_hint: "~27 MB"
+
+# Optional downloads kept separate for installations with custom model lists.
+voice_bundles:
+  - id: silero_vad
+    category: stt
+    recommended: false
+    direct_url: https://raw.githubusercontent.com/snakers4/silero-vad/v5.1.2/src/silero_vad/data/silero_vad.onnx
+    local_subdir: "."
+    install_check_file: silero_vad.onnx
+    size_hint: "~2 MB"

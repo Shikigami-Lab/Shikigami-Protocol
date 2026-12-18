@@ -58,6 +58,10 @@ class TodoItem:
     source_path: str = ""
     evidence_path: str = ""
     last_run_id: str = ""
+    last_prompted_at: Optional[float] = None
+    review_prompt_count: int = 0
+    progress: str = ""
+    planned_for: str = ""
 
     def __post_init__(self):
         _validate_owner(self.owner)
@@ -65,6 +69,15 @@ class TodoItem:
         self.evidence_path = _relative_path(self.evidence_path)
         if not isinstance(self.last_run_id, str):
             raise ValueError("last_run_id must be a string")
+        if (self.last_prompted_at is not None
+                and (isinstance(self.last_prompted_at, bool)
+                     or not isinstance(self.last_prompted_at, (int, float))
+                     or self.last_prompted_at < 0)):
+            raise ValueError("last_prompted_at must be a nonnegative timestamp or null")
+        if (isinstance(self.review_prompt_count, bool)
+                or not isinstance(self.review_prompt_count, int)
+                or self.review_prompt_count < 0):
+            raise ValueError("review_prompt_count must be a nonnegative integer")
 
     def to_dict(self):
         return asdict(self)
@@ -82,6 +95,10 @@ class TodoItem:
             source_path=d.get("source_path", ""),
             evidence_path=d.get("evidence_path", ""),
             last_run_id=d.get("last_run_id", ""),
+            last_prompted_at=d.get("last_prompted_at"),
+            review_prompt_count=d.get("review_prompt_count", 0),
+            progress=d.get("progress", ""),
+            planned_for=d.get("planned_for", ""),
         )
 
 
@@ -206,8 +223,9 @@ class TodoStore:
         return None
 
     def update(self, todo_id: str, done: Optional[bool] = None, content: Optional[str] = None, *,
+               due_date: Optional[float] = None, change_due_date: bool = False,
                evidence_path: Optional[str] = None, last_run_id: Optional[str] = None,
-               expected_owner: Optional[str] = None) -> Optional[TodoItem]:
+               expected_owner: Optional[str] = None, expected_content: Optional[str] = None) -> Optional[TodoItem]:
         if expected_owner is not None:
             _validate_owner(expected_owner)
         if content is not None:
@@ -223,16 +241,40 @@ class TodoStore:
             item = self._find_by_id(todo_id)
             if item is None or (expected_owner is not None and item.owner != expected_owner):
                 return None
+            if expected_content is not None and item.content != expected_content:
+                return None
             if done is not None:
                 item.done = done
             if content is not None:
+                if item.content != content:
+                    item.progress = ""
+                    item.planned_for = ""
                 item.content = content
+            if change_due_date:
+                item.planned_for = ""
+                item.due_date = due_date
             if evidence_path is not None:
                 item.evidence_path = evidence_path
             if last_run_id is not None:
                 item.last_run_id = last_run_id
             self._save()
             return item
+
+    def apply_user_progress(self, expected, changes):
+        """Compare the full selected snapshots and replace all rows in one file write."""
+        with self._lock:
+            self._items = self._load()
+            current = {item.id: item for item in self._items}
+            if not changes or any(
+                key not in current or current[key] != expected.get(key)
+                or current[key].owner != "user" or current[key].done
+                or updated.id != key or updated.owner != "user"
+                for key, updated in changes.items()
+            ):
+                return False
+            self._items = [changes.get(item.id, item) for item in self._items]
+            self._save()
+            return True
 
     def get_pending(self, owner: Optional[str] = None) -> List[TodoItem]:
         """Return undone items sorted by priority (high first), then created_at."""
@@ -242,6 +284,21 @@ class TodoStore:
             self._items = self._load()
             pending = [t for t in self._items if not t.done and (owner is None or t.owner == owner)]
             return sorted(pending, key=lambda t: (-t.priority, t.created_at))
+
+    def mark_review_prompted(self, todo_id: str, *, now: Optional[float] = None) -> Optional[TodoItem]:
+        """Record an actual user-todo review message without changing its lifecycle state."""
+        stamp = time.time() if now is None else now
+        if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or stamp < 0:
+            raise ValueError("now must be a nonnegative timestamp")
+        with self._lock:
+            self._items = self._load()
+            item = self._find_by_id(todo_id)
+            if item is None or item.owner != "user" or item.done:
+                return None
+            item.last_prompted_at = float(stamp)
+            item.review_prompt_count += 1
+            self._save()
+            return item
 
     def delete_by_id(self, todo_id: str, *, expected_owner: Optional[str] = None) -> Optional[TodoItem]:
         if expected_owner is not None:

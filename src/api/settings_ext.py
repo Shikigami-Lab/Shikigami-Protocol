@@ -22,7 +22,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path, PureWindowsPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Literal, Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config.app_config import DEFAULT_CURATION_ACTIVE_LIMIT, DEFAULT_CURATION_BATCH_SIZE, MAX_CURATION_BATCH_SIZE
 from src.config.emotion_keys import emotion_keys_csv_for_wizard
-from src.config.memory_prompts import memory_prompt_settings
+from src.config.memory_prompts import memory_prompt_settings, profile_memory_settings
 from src.llm.registry import get_provider
 from src.lorebooks.entry_utils import normalize_lorebook_entry_for_storage
 from src.memory.embedding import (
@@ -727,6 +727,8 @@ class TTSSaveBody(BaseModel):
     gptsovits_dir: str = ""
     gptsovits_text_lang: str = "zh"
     gptsovits_prompt_lang: str = "zh"
+    gptsovits_half: bool = False
+    gptsovits_stream: Literal[0, 2, 3] = 2
     gptsovits_speed: float = 1.0
     gptsovits_temperature: float = 1.0
     gptsovits_top_p: float = 1.0
@@ -839,6 +841,8 @@ async def save_tts_config(request: Request, body: TTSSaveBody):
     gs["dir"] = body.gptsovits_dir
     gs["text_lang"] = body.gptsovits_text_lang
     gs["prompt_lang"] = body.gptsovits_prompt_lang
+    gs["half_precision"] = body.gptsovits_half
+    gs["streaming_mode"] = body.gptsovits_stream
     gs["speed_factor"] = body.gptsovits_speed
     gs["temperature"] = body.gptsovits_temperature
     gs["top_p"] = body.gptsovits_top_p
@@ -882,6 +886,8 @@ async def save_tts_config(request: Request, body: TTSSaveBody):
         "dir": body.gptsovits_dir,
         "text_lang": body.gptsovits_text_lang,
         "prompt_lang": body.gptsovits_prompt_lang,
+        "half_precision": body.gptsovits_half,
+        "streaming_mode": body.gptsovits_stream,
         "speed_factor": body.gptsovits_speed,
         "temperature": body.gptsovits_temperature,
         "top_p": body.gptsovits_top_p,
@@ -1015,12 +1021,19 @@ async def test_tts_config(request: Request):
 
     if not tts_type or tts_type == "none":
         return {"ok": False, "error": "TTS is disabled"}
+    import httpx
+    from src.tts.local_service import ensure_local, VoiceStartupError
     try:
         from src.tts.registry import get_tts_provider
 
         if tts_type not in ("edge_tts", "gpt_sovits", "kokoro", "qwen3_tts"):
             return {"ok": False, "error": f"Unknown TTS type: {tts_type}"}
 
+        if tts_cfg.get("ref_audio_path"):
+            from src.api.ws_tts import _resolve_ref_audio_path
+            tts_cfg["ref_audio_path"] = _resolve_ref_audio_path(tts_cfg["ref_audio_path"])
+        if tts_type == "gpt_sovits":
+            await ensure_local(request, tts_cfg)
         provider = get_tts_provider(tts_cfg)
 
         # Pick test text that matches the voice language to avoid synthesis failure
@@ -1056,6 +1069,12 @@ async def test_tts_config(request: Request):
         audio_b64 = base64.b64encode(audio_bytes).decode()
         mime = "audio/mpeg" if tts_type == "edge_tts" else "audio/wav"
         return {"ok": True, "audio": audio_b64, "mime": mime}
+    except VoiceStartupError as exc:
+        return {"ok": False, "code": exc.code, "error": "Local speech startup failed"}
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        if tts_type == "gpt_sovits":
+            return {"ok": False, "code": "voice_unreachable", "error": "GPT-SoVITS unreachable"}
+        return {"ok": False, "error": "Speech service unreachable"}
     except Exception as e:
         logger.warning(f"[tts/test] {e}")
         return {"ok": False, "error": str(e)}
@@ -1110,6 +1129,7 @@ class ProfileUpdateBody(BaseModel):
     chaos_enabled: bool = False
     avatar: str = ""
     # Per-profile GPT-SoVITS overrides (None = don't modify; "" = clear/use global default)
+    tts_engine: Optional[Literal["", "edge_tts", "gpt_sovits", "qwen3_tts", "kokoro"]] = None
     gpt_sovits_ref_audio_path: Optional[str] = None
     gpt_sovits_ref_text: Optional[str] = None
     # Per-profile Qwen3-TTS overrides
@@ -1210,6 +1230,11 @@ async def update_profile(profile_id: str, body: ProfileUpdateBody):
     if body.avatar is not None:
         card["avatar"] = body.avatar
     # Per-profile GPT-SoVITS overrides: None = don't touch; "" = clear; non-empty = set
+    if body.tts_engine is not None:
+        if body.tts_engine:
+            card["tts_engine"] = body.tts_engine
+        else:
+            card.pop("tts_engine", None)
     if body.gpt_sovits_ref_audio_path is not None:
         if body.gpt_sovits_ref_audio_path:
             card["gpt_sovits_ref_audio_path"] = body.gpt_sovits_ref_audio_path
@@ -2284,11 +2309,14 @@ async def save_segment_config_endpoint(profile_id: str, body: SaveSegmentConfigB
 
     for s in body.segments:
         enabled = s.enabled
-        if enabled:
+        if enabled or s.segment_id == "reflection_state":
             seg_cls = get_segment_class(s.segment_id)
             requires = tuple(getattr(seg_cls, "requires", ()) or ()) if seg_cls else ()
             if requires and not seg_cls.is_core and unavailable_reason(
                     requires, request.app, profile_id, profile_card):
+                # Older clients send an unchecked value for a locked row.
+                if s.segment_id == "reflection_state":
+                    continue
                 enabled = False
         cfg.set_meta(SegmentMeta(
             segment_id=s.segment_id,
@@ -2651,7 +2679,7 @@ async def get_profile_engine_config(profile_id: str, request: Request):
         g_em  = cfg.engines.get("emotion",  {})
         g_af  = cfg.engines.get("affinity", {})
         g_en  = cfg.engines.get("energy",   {})
-        g_rf  = cfg.reflection  # Dict[str, Any]
+        g_rf  = cfg.get_reflection_config()
         g_ase = cfg.ase         # Dict[str, Any]
         global_defaults = {
             "emotion_enabled":      g_em.get("enabled", True),
@@ -2661,7 +2689,7 @@ async def get_profile_engine_config(profile_id: str, request: Request):
             "affinity_delta_clamp": g_af.get("delta_clamp", 15),
             "energy_enabled":       g_en.get("enabled", True),
             "energy_interval":      g_en.get("refresh_interval", 300),
-            "reflection_enabled":   g_rf.get("enabled", True),
+            "reflection_enabled":   g_rf.get("enabled", False),
             "ase_enabled":          g_ase.get("enabled", True),
             "topic_discovery_enabled": cfg.get_topic_discovery_config().get("enabled", True),
         }
@@ -2999,6 +3027,7 @@ class MemoryConfigBody(BaseModel):
     extraction_weight_threshold: float = 0.5  # 自动抽取：weight 大于此值才采纳
     max_facts_in_prompt: int = 8
     max_history_turns: int = 20
+    reflection_history_enabled: bool = False
     day_summary_enabled: bool = False
     day_summary_keep_days: int = 14
     day_summary_max_messages: int = 100      # 写日记单日最多消息条数
@@ -3324,10 +3353,9 @@ class ProfileMemoryConfigBody(BaseModel):
     extraction_weight_threshold: Optional[float] = None
     max_facts_in_prompt: Optional[int] = None
     max_history_turns: Optional[int] = None
+    reflection_history_enabled: Optional[bool] = None
     day_summary_enabled: Optional[bool] = None
     rolling_summary_enabled: Optional[bool] = None
-    extraction_prompt: Optional[str] = None
-    day_summary_prompt: Optional[str] = None
     extraction_llm_preset: Optional[str] = None
     embedding_provider: Optional[str] = None
     # 检索槽位配额（人格级可覆盖全局）
@@ -3614,7 +3642,7 @@ async def get_profile_memory_config(profile_id: str):
         raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
     with open(path, "r", encoding="utf-8") as f:
         card = json.load(f)
-    memory = card.get("memory_config") or {}
+    memory = profile_memory_settings(card.get("memory_config"))
     if isinstance(memory.get("embedding"), dict):
         memory["embedding"] = _public_embedding_fields(memory["embedding"])
     return {"memory_config": memory}
@@ -3631,7 +3659,7 @@ async def save_profile_memory_config(profile_id: str, body: ProfileMemoryConfigB
     with open(path, "r", encoding="utf-8") as f:
         card = json.load(f)
 
-    mc = card["memory_config"] = card.get("memory_config") or {}
+    mc = card["memory_config"] = profile_memory_settings(card.get("memory_config"))
     updates = body.model_dump(exclude_unset=True)
     if "embedding_provider" in updates:
         provider = updates.pop("embedding_provider")

@@ -92,6 +92,7 @@ python_embed.zip
 get-pip.py
 user_packages/
 /assets/readme/raw
+/desktop-pet/live2dcubismcore.min.js
 test_models.py
 test_models_results.md
 test_models_lmstudio.py

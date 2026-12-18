@@ -83,9 +83,9 @@ class ToolCapabilitySegment(PromptSegment):
                      'Give the local time as HH:MM and the report instructions on creation.')
 
         if origin == "user" and not ctx.extras.get("continue_run_id"):
-            from src.agent.chat_routing import DISPATCH_INSTRUCTION
+            from src.agent.chat_routing import dispatch_instruction
 
-            text += "\n\n" + DISPATCH_INSTRUCTION
+            text += "\n\n" + dispatch_instruction(access.get("history_enabled"))
 
         return SegmentResult(messages=[{"role": "system", "content": text}])
 

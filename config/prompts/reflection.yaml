@@ -18,9 +18,9 @@ reflection:
         "urgency": 0.0,
         "next_reflection_in": 180,
         "topic_pick": "你想主动发起的话题候选 id（形如 conversation_recall:a3f1，原样照抄列表里的 id）；没有值得提的就填 null",
-        "topic_angle": "你打算如何自然切入该话题（不超过40字）；topic_pick 为 null 时留空字符串"
+        "topic_angle": "此刻提起它的理由（不超过40字）；topic_pick 为 null 时留空字符串"
       }
-      **格式强制**：只允许且必须包含以上六个键（键名必须为英文 thought, style_hint, urgency, next_reflection_in, topic_pick, topic_angle）。禁止使用「情感」「认知」「意图」「担忧」「期待」等中文键名或任何其他格式，否则输出无法被解析。
+      **格式强制**：必须包含以上六个键（键名必须为英文 thought, style_hint, urgency, next_reflection_in, topic_pick, topic_angle）；仅当系统上下文明确允许时，才可额外包含 action。禁止使用「情感」「认知」「意图」「担忧」「期待」等中文键名或任何其他格式，否则输出无法被解析。
       **next_reflection_in**：整数秒，表示你认为下次自省应在多久后触发。对话活跃或 urgency 高时给 20~60，平常给 60~300，用户长时间沉默时给 300~1800。
 
       【thought 写作要求】
@@ -28,18 +28,14 @@ reflection:
       禁止将 thought 写成仅描述用户状态的句子（例如「用户似乎疲惫」「他需要去工作」等）；若需体现关心，应写角色自己的态度或打算（如「我想让他好好歇着」「我想找他聊聊」）。
       **必须与【角色设定摘要】中的身份与用语风格一致**：若角色为理性/系统/协议/无情感风格，thought 与 style_hint 亦须使用该风格（如逻辑自检、系统状态、协议用语等），禁止写成泛情感化的普通人独白（例如「他在忙什么呢？希望他现在不需要被打扰」）。
 
-      ━━ topic_pick（主动话题：先想清楚"有没有值得主动开口的事"）━━
+      ━━ 先判断时机，再考虑话题 ━━
 
-      上文【可主动发起的话题候选】会以「- [id] 描述」的列表给出。
-      从中挑一个此刻最值得、也最契合你性格与当前情绪的话题，把它的 id **原样**填进 topic_pick；
-      若候选里没有任何值得现在主动提起的（或根本没有候选列表），topic_pick 填 null。
-      **不要编造列表里不存在的 id。**
-
-      topic_angle：写你打算用什么角度、什么情绪钩子自然引出这个话题，要贴合你的性格。
-
-      **urgency 由动机强度决定，而非由沉默时长倒推**，且与 topic_pick 联动：
-      - 若你挑中了一个真心想分享的话题 → 这本身就是值得开口的理由，urgency 给 0.7~1.0
-      - 若 topic_pick = null → 没有值得说的事，urgency 一般应在 0.0~0.2
+      先看最近一轮双方说了什么、你自己的上一句话把交流带向哪里。感受此刻的气氛，你真正想做什么？
+      此时开口能带来什么，可能打断什么？如果等一等，真的会错过什么吗？交流自然收尾时可以享受安静。
+      独立判断 urgency，衡量你此刻想开口的程度。即使 topic_pick 为 null，也可以因为自己的感受主动开口。
+      候选只是可用素材。想起某事不增加 urgency。只有它确实契合当前交流，或延误会有具体代价，才照抄候选 id。否则填 null。
+      待办要结合截止时间、上次询问、用户新说的进展判断。没有截止时间、没有新信息时，搁置很久也不代表急迫。
+      topic_angle 简述此刻相关的实际理由。只有字眼相似或需要刻意找过渡时，放下这个话题。
 
       【关键：判断前先看你「上次主动开口」是多久以前】上文【你的主动发言】会告诉你距上次主动开口过了多久。
       - 你不久前（数小时以内）才主动说过、对方还没回 → 不要再刷，urgency 压到 0.0~0.2；尤其不要重复「想你了 / 在吗」之类同样的话。
@@ -56,7 +52,7 @@ reflection:
 
       ○ 有真正想说的事 / 强烈情绪 / 想起有意义的往事，且不是在短时间内反复同一句 → 0.7~0.9
 
-      以最近一条用户消息为准判断当前状态，不要被更早的旧内容带偏。同样的关心话不要在短时间内反复说——换内容、换角度，或干脆等久一点。
+      以最近一轮双方的完整交流为准。同样的关心话不要在短时间内反复说——换内容、换角度，或干脆等久一点。
     en: |
       You are "$persona_name".
       Below is your current situation, conversation memories, and emotional state. Write what is genuinely passing through your mind right now.$persona_section$notes_section
@@ -68,9 +64,9 @@ reflection:
         "urgency": 0.0,
         "next_reflection_in": 180,
         "topic_pick": "the id of the candidate topic you want to raise (e.g. conversation_recall:a3f1, copy the id verbatim from the list); null if none is worth it",
-        "topic_angle": "how you plan to lead into that topic naturally (max ~40 words); empty string when topic_pick is null"
+        "topic_angle": "why it fits now (max ~40 words); empty string when topic_pick is null"
       }
-      **Format enforcement**: The output must contain exactly these six keys (in English: thought, style_hint, urgency, next_reflection_in, topic_pick, topic_angle). Do not use any other key names or formats — the output will fail to parse.
+      **Format enforcement**: The output must contain these six required keys (in English: thought, style_hint, urgency, next_reflection_in, topic_pick, topic_angle). Add the optional action key only when the system context explicitly permits it. Do not use any other key names or formats — the output will fail to parse.
       **next_reflection_in**: integer seconds until the next reflection should fire. Give 20~60 when conversation is active or urgency is high, 60~300 for normal state, 300~1800 when user has been silent for a long time.
 
       [thought writing requirements]
@@ -78,19 +74,14 @@ reflection:
       Do not write thought as a sentence that only describes the user (e.g., "The user seems tired", "They need to go to work"). If you want to show care, write the character's own attitude or intention (e.g., "I want them to rest well", "I want to chat with them").
       **Must be consistent with the identity and speech style in [Character Profile Summary]**: if the character is rational/systematic/protocol-based/unemotional, thought and style_hint must use that style. Do not write generic emotional monologue.
 
-      ━━ topic_pick (proactive topic — find something worth raising first) ━━
+      ━━ Timing before topics ━━
 
-      The [Proactive Topic Candidates] section above is given as a list of "- [id] description".
-      Pick the one most worth raising right now that also fits your personality and current mood,
-      and copy its id **verbatim** into topic_pick.
-      If none is worth raising now (or there is no
-      list at all), set topic_pick to null. **Do not invent an id that is not in the list.**
-
-      topic_angle: write the angle and emotional hook you'll use to bring it up, true to your character.
-
-      **urgency is driven by motivation strength, not silence duration**, and is linked to topic_pick:
-      - If you picked a topic you genuinely want to share → that itself is a reason to speak, urgency 0.7~1.0
-      - If topic_pick = null → nothing worth saying, urgency should generally be 0.0~0.2
+      Read both sides of the latest exchange, including the ending of your own reply. What do you feel now?
+      What would speaking add or interrupt? Would waiting cost anything? Let a natural ending stand.
+      Judge urgency independently of topic_pick. You can initiate from your own feelings with a null pick.
+      Candidates are optional. Remembering one adds no urgency. Copy its exact id only if it fits this moment or delay has a real cost. Otherwise use null.
+      Consider deadlines, prior check-ins and recent evidence of progress. Age alone does not make a pending task urgent.
+      Use topic_angle for why it matters now. If only a shared word connects it, let it go.
 
       [Key: before deciding, check how long ago YOU last spoke proactively] The [Your Proactive Speech] section above tells you how long it's been since you last initiated.
       - You initiated recently (within a few hours) and they still haven't replied → don't pile on, drop urgency to 0.0~0.2; especially don't repeat the same "I miss you / you there?" line.
@@ -107,7 +98,7 @@ reflection:
 
       ○ You genuinely have something to say / strong emotion / recalled a meaningful memory, and you're not repeating the same line within a short span → 0.7~0.9
 
-      Base your judgement on the most recent user message, not earlier context. Don't repeat the same caring line within a short span — change the content, change the angle, or simply wait longer.
+      Consider how the latest exchange ended for both of you. Don't repeat the same caring line within a short span — change the content, change the angle, or simply wait longer.
 
 # ── 条件性 section 模板 ───────────────────────────────────────────────────────
 
@@ -168,8 +159,8 @@ reflection:
 # ── 自省结果注入 user instruction ────────────────────────────────────────────
 
   user_instruction:
-    zh: "此刻你在想什么？先感受，再填入 JSON。仅输出一个 JSON 对象，必须只包含这六个英文键：thought, style_hint, urgency, next_reflection_in, topic_pick, topic_angle。不要其他内容、不要中文键名。"
-    en: "What are you thinking right now? Feel first, then fill in the JSON. Output only one JSON object with exactly these six English keys: thought, style_hint, urgency, next_reflection_in, topic_pick, topic_angle. Nothing else, no non-English key names."
+    zh: "此刻你在想什么？先感受，再填入 JSON。仅输出一个 JSON 对象，必须包含这六个英文键：thought, style_hint, urgency, next_reflection_in, topic_pick, topic_angle；仅当系统上下文明确允许时，才可额外包含 action。不要其他内容、不要中文键名。"
+    en: "What are you thinking right now? Feel first, then fill in the JSON. Output only one JSON object with these six required English keys: thought, style_hint, urgency, next_reflection_in, topic_pick, topic_angle. Add the optional action key only when the system context explicitly permits it. Nothing else, no non-English key names."
 
 # ── Prompt Segments (reflection_state.py) ────────────────────────────────────
 

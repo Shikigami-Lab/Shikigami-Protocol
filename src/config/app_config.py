@@ -126,6 +126,7 @@ class AppConfig:
             "extraction_weight_threshold": 0.5,
             "max_facts_in_prompt": 8,
             "max_history_turns": 60,
+            "reflection_history_enabled": False,
             "day_summary_enabled": False,
             "day_summary_keep_days": 14,
             "day_summary_max_messages": 100,      # 写日记/日摘要时单日最多取多少条对话（超出截断）
@@ -215,6 +216,8 @@ class AppConfig:
             "web_research":        {"enabled": False},
             "conversation_recall": {"enabled": True},
             "user_life":           {"enabled": True},
+            "user_todo_review":    {"enabled": True, "min_age_seconds": 21600,
+                                    "base_cooldown_seconds": 86400},
             "ai_self":             {"enabled": True},
             "random_api": {
                 "enabled": False,

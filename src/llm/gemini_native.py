@@ -19,12 +19,14 @@ preset 示例（config/app.yaml 的 llm_presets 下）：
         - category: HARM_CATEGORY_HARASSMENT
           threshold: BLOCK_ONLY_HIGH
 """
+import json
 import logging
 import traceback
 from typing import AsyncGenerator, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from src.llm.base import LLMProvider
+from src.llm.message_normalization import normalize_messages
 from src.llm.think_filter import ThinkTagFilter, strip_think_tags
 from src.utils.debug_logger import log_error, log_debug
 
@@ -138,6 +140,13 @@ class GeminiNativeProvider(LLMProvider):
                 v = int(merged_kwargs["max_tokens"])
             if v is not None and src_key not in self._unsupported:
                 cfg[src_key] = v
+        if merged_kwargs.get("reply_only"):
+            cfg["response_mime_type"] = "application/json"
+            cfg["response_schema"] = {
+                "type": "OBJECT",
+                "properties": {"reply": {"type": "STRING", "description": "Only the visible in-character dialogue."}},
+                "required": ["reply"],
+            }
         if system_instruction:
             cfg["system_instruction"] = system_instruction
         if self._safety_settings:
@@ -149,12 +158,40 @@ class GeminiNativeProvider(LLMProvider):
         return types.GenerateContentConfig(**cfg)
 
     def _build_contents(self, types, messages: List[Dict[str, str]]):
-        system_instruction, convo = _split_system(messages)
+        # Provider boundary owns final wire normalization: history timestamps are
+        # PromptMessage metadata until this renders the system time index.
+        system_instruction, convo = _split_system(normalize_messages(messages))
         contents = [
             types.Content(role=role, parts=[types.Part.from_text(text=text)])
             for role, text in convo
         ]
         return system_instruction, contents
+
+    async def describe_image(self, image: bytes, mime: str, prompt: str, *, max_tokens: int) -> str:
+        """One native multimodal request with the same routing and safety options as chat."""
+        _, types = _lazy_import()
+        parts = [
+            types.Part.from_bytes(data=image, mime_type=mime),
+            types.Part.from_text(text=prompt),
+        ]
+        config = self._build_config(types, "", {"max_tokens": max_tokens})
+        client = self._get_client()
+        try:
+            response = await client.aio.models.generate_content(
+                model=self.model,
+                contents=[types.Content(role="user", parts=parts)],
+                config=config,
+            )
+            text = (response.text or "").strip()
+            if not text:
+                raise RuntimeError("Gemini returned no image description")
+            return text
+        finally:
+            self._client = None
+            try:
+                await client.aio.aclose()
+            finally:
+                client.close()
 
     async def list_models(self) -> List[str]:
         client = self._get_client()
@@ -180,7 +217,11 @@ class GeminiNativeProvider(LLMProvider):
                 config=config,
             )
             flt = ThinkTagFilter()
+            reported_call = False
             async for chunk in stream:
+                if not reported_call and getattr(chunk, "function_calls", None):
+                    log_debug("llm_unexpected_function_call", model=self.model, streaming=True)
+                    reported_call = True
                 try:
                     text = chunk.text
                 except (ValueError, AttributeError):
@@ -199,6 +240,10 @@ class GeminiNativeProvider(LLMProvider):
             log_debug("llm_stream_error", model=self.model, error=err_msg)
             yield f"[LLM Error: {e}]"
 
+    async def recover_reply(self, messages: List[Dict[str, str]]) -> str:
+        """Use the existing retry for speech, never for another tool call."""
+        return await self.chat(messages, reply_only=True)
+
     async def chat(self, messages: List[Dict[str, str]], **kwargs) -> str:
         try:
             _, types = _lazy_import()
@@ -211,6 +256,10 @@ class GeminiNativeProvider(LLMProvider):
                 contents=contents,
                 config=config,
             )
+            if getattr(result, "function_calls", None):
+                log_debug("llm_unexpected_function_call", model=self.model, streaming=False)
+                if merged.get("reply_only"):
+                    return ""
             try:
                 content = result.text
             except (ValueError, AttributeError):
@@ -222,6 +271,15 @@ class GeminiNativeProvider(LLMProvider):
                 log_error("llm", err, {"model": self.model})
                 log_debug("llm_chat_error", model=self.model, error=err)
                 return f"[LLM Error: {err}]"
+            if merged.get("reply_only"):
+                try:
+                    payload = json.loads(content)
+                except (TypeError, ValueError):
+                    payload = None
+                if not isinstance(payload, dict) or set(payload) != {"reply"} or not isinstance(payload["reply"], str):
+                    log_debug("llm_invalid_reply_shape", model=self.model)
+                    return ""
+                content = payload["reply"]
             return strip_think_tags(content)
         except Exception as e:
             err_msg = str(e)

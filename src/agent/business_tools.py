@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 import inspect
 import json
+import re
 from pathlib import Path
 import sqlite3
 from typing import Annotated, Any, Literal
@@ -41,7 +42,7 @@ DateText = Annotated[str, Field(strict=True, pattern=r"^(?:[0-9]{4}-[0-9]{2}-[0-
 HistoryLimit = Annotated[int, Field(strict=True, ge=1, le=MAX_MESSAGES)]
 MemoryLimit = Annotated[int, Field(strict=True, ge=1, le=10)]
 HistoryOffset = Annotated[int, Field(strict=True, ge=0, le=MAX_HISTORY_OFFSET)]
-HistoryOrder = Literal["newest", "oldest"]
+HistoryOrder = Literal["newest", "oldest", "relevance"]
 MessageId = Annotated[int, Field(strict=True, ge=1, le=9223372036854775807)]
 ContextCount = Annotated[int, Field(strict=True, ge=0, le=MAX_CONTEXT)]
 RunId = Annotated[str, Field(strict=True, max_length=128)]
@@ -83,7 +84,13 @@ class HistorySearchArgs(_Arguments):
     @model_validator(mode="after")
     def valid_range(self):
         history_date_bounds(self.start_date, self.end_date)
+        if self.order == "relevance" and not 1 <= len(self.terms) <= 8:
+            raise ValueError("Relevance search needs 1 to 8 distinct terms")
         return self
+
+    @property
+    def terms(self):
+        return tuple(dict.fromkeys(self.query.split()))
 
 
 class HistoryContextArgs(_Arguments):
@@ -239,10 +246,70 @@ def read_task_message(session, message_id: int, *, expected_run_id: str | None =
     return result
 
 
+def _recent_phrases(db, terms):
+    """Recover longer clues from the same user turns as the search words.
+
+    Only for unbounded topical search. A phrase can break ties or boost a hit,
+    never introduce unrelated messages. Read a bounded prefix, not whole files.
+    """
+    rows = db.execute("SELECT substr(content, 1, 800), id FROM messages WHERE role='user' "
+                      "ORDER BY timestamp DESC, id DESC LIMIT 3")
+    known = {term.lower() for term in terms}
+    phrases = {}
+    for row in rows:
+        text = (row[0] or "").lower()
+        if not any(term in text for term in known):
+            continue
+        for phrase in re.findall(r"\w+", text):
+            if 4 <= len(phrase) <= 48 and phrase not in known:
+                phrases.setdefault(phrase, row[1])
+    # A phrase should help find an earlier match, not promote its own source.
+    preferred = sorted(phrases, key=lambda word: any(term in word for term in known), reverse=True)
+    return [(word, phrases[word]) for word in preferred[:6]]
+
+
+def _ranked_history(db, args, clauses, values):
+    """Rank literal clues within the date window, without storing a second index.
+
+    Each distinct clue contributes the inverse of its message frequency. A
+    repeated word in one turn counts once. Only project bounded excerpts after
+    pagination, anchored on the rarest requested clue.
+    """
+    clues = args.terms
+    extra = _recent_phrases(db, clues) if not clauses else []
+    terms = []
+    for i, (term, source_id) in enumerate([(q, None) for q in clues] + extra):
+        values[f"term{i}"] = term
+        values[f"source{i}"] = source_id
+        terms.append(f"(:term{i}, :source{i})")
+    where = " AND ".join(clauses) or "1=1"
+    return db.execute(f"""
+        WITH clues(term, source_id) AS (VALUES {', '.join(terms)}),
+        hits AS (
+            SELECT id, source_id IS NULL AS requested, instr(lower(content), lower(term)) AS position,
+                   count(*) OVER (PARTITION BY term) AS frequency
+            FROM clues CROSS JOIN messages
+            WHERE {where} AND id IS NOT source_id AND instr(lower(content), lower(term)) > 0
+        ),
+        ranked AS (
+            SELECT id, sum(1.0 / frequency) OVER (PARTITION BY id) AS score,
+                   max(requested) OVER (PARTITION BY id) AS direct_hit,
+                   position AS anchor, row_number() OVER (
+                       PARTITION BY id ORDER BY requested DESC, frequency, position
+                   ) AS pick
+            FROM hits
+        )
+        SELECT {_projection(db, 'max(1, anchor - 200)')}
+        FROM ranked JOIN messages USING (id) WHERE pick=1 AND direct_hit=1
+        ORDER BY score DESC, (role='user') DESC, timestamp DESC, id DESC
+        LIMIT :limit OFFSET :offset
+    """, values).fetchall()
+
+
 def _history_search(session, args: HistorySearchArgs) -> dict:
     start, end = history_date_bounds(args.start_date, args.end_date)
     clauses, values = [], {"excerpt_query": args.query, "limit": args.limit + 1}
-    if args.query:
+    if args.query and args.order != "relevance":
         # Literal substring: model-supplied % and _ are not SQL wildcards.
         query = args.query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         clauses.append("content LIKE :query ESCAPE '\\'")
@@ -254,14 +321,17 @@ def _history_search(session, args: HistorySearchArgs) -> dict:
         clauses.append("timestamp < :end")
         values["end"] = end
     with _history_db(session) as db:
-        # Keep the first literal match in view, with up to 200 preceding chars.
-        content_start = "max(1,instr(lower(content),lower(:excerpt_query))-200)" if args.query else "1"
-        direction = "ASC" if args.order == "oldest" else "DESC"
-        rows = db.execute(
-            f"SELECT {_projection(db, content_start)} FROM messages WHERE {' AND '.join(clauses) or '1=1'} "
-            f"ORDER BY timestamp {direction}, id {direction} LIMIT :limit OFFSET :offset",
-            {**values, "offset": args.offset},
-        ).fetchall()
+        values["offset"] = args.offset
+        if args.order == "relevance":
+            rows = _ranked_history(db, args, clauses, values)
+        else:
+            # Keep the first literal match in view, with up to 200 preceding chars.
+            content_start = "max(1,instr(lower(content),lower(:excerpt_query))-200)" if args.query else "1"
+            direction = "ASC" if args.order == "oldest" else "DESC"
+            rows = db.execute(
+                f"SELECT {_projection(db, content_start)} FROM messages WHERE {' AND '.join(clauses) or '1=1'} "
+                f"ORDER BY timestamp {direction}, id {direction} LIMIT :limit OFFSET :offset", values,
+            ).fetchall()
     messages = [_message(row) for row in rows[:args.limit]]
     has_more = len(rows) > args.limit
     next_offset = args.offset + len(messages)
@@ -358,7 +428,7 @@ def _memory_search_results(manager, session, pool, query, limit, vectors):
     store = getattr(session, "_store", None)
     rows = []
     for fact in facts:
-        content = fact.content
+        content = fact.contextual_content()
         message_ids = []
         for ref in fact.evidence if store else ():
             if not isinstance(ref, dict) or ref.get("source") != "single":
@@ -437,7 +507,12 @@ def _history_search_wrapper(call_tool):
     ) -> dict[str, Any]:
         """Search original profile messages; dates are inclusive YYYY-MM-DD host-local days.
 
-        Empty query browses history; order selects newest (default) or oldest.
+        For past topics use order="relevance" with 1-8 short space-separated
+        literal clues. Keep unusual words intact. Any clue may match. Recent user
+        wording can boost matches without date filters. Rare clues rank higher, then user turns
+        on ties. Try distinctive words from preceding turns, inspect nearby
+        messages with history_context. For an exact phrase or date use newest
+        (default) or oldest, where an empty query browses chronologically.
         To recall the first chat day, find the earliest saved local_date with
         order=oldest and an empty query, then search that date in chronological
         pages. Keep filters/order and follow next_offset while has_more is true.

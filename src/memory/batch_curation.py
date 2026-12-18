@@ -1,6 +1,7 @@
 """Bounded scheduled review with a capacity target and reversible decisions."""
 
 from dataclasses import dataclass
+from datetime import date
 import hashlib
 import json
 
@@ -19,11 +20,8 @@ the limit, retire as many safely redundant or disposable subjects as needed, up
 to the excess. Keep protected or useful information even if the limit cannot
 be reached. Age determines review order and does not justify retirement.
 
-Keep concrete real-world actions and meaningful experiences, even if they occurred
-once. Archive only when the entire record is a disposable passing interaction,
-a bare question without a reusable conclusion, pure roleplay, or unsupported
-speculation with no durable content. Keep mixed or uncertain records, and keep
-commitments with unresolved dates. A named perfume the user wore is useful history.
+Apply the review instructions to the whole subject. Keep mixed or uncertain
+records and unresolved commitments. A past date alone does not prove completion.
 Choose merge only if the supplied comparison preserves every fact, condition and
 scope of the subject without adding a conflicting claim. Keep different events,
 negations, dates or qualifications. Never propose permanent deletion.
@@ -49,6 +47,8 @@ class ReviewBatch:
 def batch_review_key(fact: LongTermFact) -> str:
     fields = (fact.content.strip(), fact.kind, fact.category, fact.event_date,
               fact.expires_at, fact.occurred_from, fact.occurred_to)
+    if fact.kind in ("event", "experience") and fact.status_on():
+        fields += (fact.status_on(),)
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -100,7 +100,7 @@ def review_batch_messages(batch, *, review_prompt):
     return [
         {"role":"system", "content":review_prompt + "\n\n" + _BATCH_PROTOCOL},
         {"role":"user", "content":json.dumps(
-            {"capacity":{"active":batch.active,"limit":batch.limit,"excess":batch.excess},"records":records},
+            {"today":date.today().isoformat(), "capacity":{"active":batch.active,"limit":batch.limit,"excess":batch.excess},"records":records},
             ensure_ascii=False,
         )},
     ]

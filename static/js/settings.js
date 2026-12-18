@@ -163,7 +163,7 @@ const SettingsMixin = {
         // GPT-SoVITS
         gptsovits_host: '127.0.0.1', gptsovits_port: 9880, gptsovits_dir: '',
         gptsovits_text_lang: 'zh', gptsovits_prompt_lang: 'zh',
-        gptsovits_speed: 1.0, gptsovits_temperature: 1.0,
+        gptsovits_half: false, gptsovits_stream: 2, gptsovits_speed: 1.0, gptsovits_temperature: 1.0,
         gptsovits_top_p: 1.0, gptsovits_top_k: 15, gptsovits_repetition_penalty: 1.35,
         gptsovits_ref_audio_path: '', gptsovits_prompt_text: '',
         // KokoroTTS
@@ -179,7 +179,7 @@ const SettingsMixin = {
         qwen3_use_sentence_chunking: false, qwen3_sentence_max_chars: 0,
       },
       ttsLoading: false,
-      ttsSubTab: 'tts',   // 'tts' | 'stt'
+      ttsSubTab: 'conversation',
       ttsAdvancedOpen: { gptsovits: false, qwen3: false },
       ttsTestState: null, // null | 'loading' | 'ok' | 'error'
       ttsSaveState: null, // null | 'saving' | 'saved'
@@ -190,6 +190,7 @@ const SettingsMixin = {
       profiles: [],
       selectedProfileId: '',
       profileForm: {
+        tts_engine: '',
         profile_id: '', display_name: '', base_prompt: '',
         style_constraint: '', avatar: '',
         lorebook_ref: '',  // lorebooks/<id>.json，空=不绑定文件（可用内嵌世界书）
@@ -292,6 +293,8 @@ const SettingsMixin = {
 
       // ── Inline action confirmation (replaces window.confirm to avoid Electron focus-loss) ──
       confirmingAction: null,  // { key, label, data }
+      contextResetPending: {},
+      contextResetProgress: {},
 
       // ── Segment config (Prompt 增强) ──
       segmentsExpanded: false,
@@ -312,7 +315,7 @@ const SettingsMixin = {
       systemSaving: false,
       systemEnvSaving: false,
       uiPrefsShowLauncher: true,
-      uiPrefsSaving: false,
+      uiPrefsSaving: false, launcherPrefRevision: 0,
       settingsSaveStates: {},
       settingsWrites: new Map(),
       settingsWriteTimers: new Map(),
@@ -372,6 +375,7 @@ const SettingsMixin = {
       chatHistoryContextSince: 0,
       chatHistoryContextStart: 0,
       memoryStatus: null,
+      memoryRetrying: false,
       memoryGlobalExpanded: false,
       memoryGlobalForm: {
         enabled: false,
@@ -380,6 +384,7 @@ const SettingsMixin = {
         extraction_weight_threshold: 0.5,
         max_facts_in_prompt: 8,
         max_history_turns: 60,
+        reflection_history_enabled: false,
         day_summary_enabled: false,
         day_summary_keep_days: 14,
         day_summary_max_messages: 100,
@@ -489,6 +494,7 @@ const SettingsMixin = {
       factSortBy: 'time',    // 'time' | 'category' | 'weight'
       factSearch: '',
       factFilterStatus: 'active',
+      factFilterCategory: '',
       factFilterEmotional: 'all',  // 'all' | 'with_note' 有情感注记
       vectorSortBy: 'time',  // 'time' (only option for now)
       factsDisplayLimit: 30,
@@ -542,6 +548,7 @@ const SettingsMixin = {
           sources: {
             web_research:        { enabled: false },
             conversation_recall: { enabled: true },
+            user_todo_review:    { enabled: true, min_age_seconds: 21600, base_cooldown_seconds: 86400 },
             ai_self:             { enabled: true },
             random_api: {
               enabled: false, builtin_pool: 'icebreaker',
@@ -642,8 +649,17 @@ const SettingsMixin = {
         .replace('{max}', String(max));
     },
 
+    memoryCategories() {
+      const categories = new Set(['career', 'education', 'health', 'finance', 'project', 'family', 'hobby', 'location', 'ai_insight']);
+      for (const f of this.memoryFacts) if (f.category) categories.add(f.category);
+      return [...categories].sort();
+    },
+    extraMemoryCategories() {
+      return this.memoryCategories.filter(k => !['habit','preference','taboo','relationship','milestone','other'].includes(k));
+    },
     sortedMemoryFacts() {
       let facts = this.memoryFacts.filter(fact => {
+        if (this.factFilterCategory && (fact.category || 'other') !== this.factFilterCategory) return false;
         if (this.factFilterStatus === 'review') return !!fact.review_note;
         const recallable = fact.recallable ?? !(fact.archived || this.memoryFactExpired(fact));
         if (this.factFilterStatus === 'archived') return !recallable;
@@ -1008,7 +1024,7 @@ const SettingsMixin = {
         clearInterval(this.setupDownloadPollId);
         this.setupDownloadPollId = null;
       }
-      if (newTab === 'onboarding' && this.settingsOpen) {
+      if ((newTab === 'onboarding' || newTab === 'tts') && this.settingsOpen) {
         this.loadSetupGuide();
       }
       if (newTab === 'behavior' && this.settingsOpen) {
@@ -1089,15 +1105,33 @@ const SettingsMixin = {
 
     /* ─────────────── Toast ─────────────── */
 
+    formatNotice({ key, params = {}, suffix = '', originalZh }) {
+      if (this.locale === 'zh' && originalZh) return originalZh;
+      return this.t(key).replace(/\{(\w+)\}/g, (token, name) =>
+        Object.hasOwn(params, name) ? String(params[name]) : token) + suffix;
+    },
+    showToastKey(key, type, suffix = '', params, originalZh) {
+      const source = { key, suffix, params, originalZh };
+      const msg = this.formatNotice(source);
+      const toast = this.showToast(msg, type);
+      if (toast?.id) {
+        toast.source = { ...source, text: msg };
+        this.statusSource = toast.source;
+      }
+    },
+
     showToast(msg, type) {
-      // 1. 状态栏（聊天界面底部）
       this.statusText = msg;
-      clearTimeout(this._toastTimer);
-      this._toastTimer = setTimeout(() => { this.statusText = this.t('statusReady'); }, 3000);
-      // 2. 固定悬浮 toast（设置面板打开时也可见）
+      this.statusSource = null;
       const id = Date.now() + Math.random();
       this.toasts.push({ id, msg, type });
+      const toast = this.toasts.at(-1);
+      clearTimeout(this._toastTimer);
+      this._toastTimer = setTimeout(() => {
+        if (this.statusText === toast.msg && this.statusSource === (toast.source || null)) this.setStatus('statusReady');
+      }, 3000);
       setTimeout(() => { this.toasts = this.toasts.filter(t => t.id !== id); }, 3500);
+      return toast;
     },
 
     /** Render pip install/uninstall API errors: strings pass through; `{ key, detail?, pkg?, dir?, prefix? }` uses i18n. */
@@ -1228,6 +1262,7 @@ const SettingsMixin = {
 
     handleSettingsDialogKeydown(event) {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (this.prefPopup) return; // The native picker owns focus and Escape.
       const name = this.settingsDialogName;
       const dialog = this.$refs[name + 'Dialog'];
       if (!dialog) return;
@@ -1357,7 +1392,7 @@ const SettingsMixin = {
         });
         const j = await res.json().catch(() => ({}));
         if (res.ok && j.ok) {
-          this.showToast(this.t('onboardingGptsovitsSaved'), 'success');
+          this.showToastKey('onboardingGptsovitsSaved', 'success');
           await this.loadSetupGuide();
         } else {
           this.showToast((j.detail || j.error || res.statusText || 'Save failed'), 'error');
@@ -1369,7 +1404,7 @@ const SettingsMixin = {
 
     async pickOnboardingSttModelDir() {
       if (!window.electronAPI || typeof window.electronAPI.setupWizardPickSttModel !== 'function') {
-        this.showToast(this.t('setupWizardPickSttModelNeedElectron'), 'error');
+        this.showToastKey('setupWizardPickSttModelNeedElectron', 'error');
         return;
       }
       let picked;
@@ -1388,7 +1423,7 @@ const SettingsMixin = {
         });
         const j = await res.json().catch(() => ({}));
         if (res.ok && j.ok !== false) {
-          this.showToast(this.t('setupWizardPickSttModelSaved'), 'success');
+          this.showToastKey('setupWizardPickSttModelSaved', 'success');
           await this.loadSetupGuide();
         } else {
           this.showToast((j.error || j.detail || res.statusText || 'Save failed'), 'error');
@@ -1399,20 +1434,19 @@ const SettingsMixin = {
     },
 
     async launchOnboardingGptsovits() {
-      if (this.setupGuide?.tts?.gpt_sovits_port_open) {
-        return;
-      }
+      const tts = this.setupGuide?.tts;
+      if (this.voiceLaunching || tts?.gpt_sovits_port_open || tts?.gpt_sovits_local === false) return;
+      this.voiceLaunching = true;
       try {
-        const res = await fetch(getBaseUrl() + '/api/setup/launch-gptsovits', { method: 'POST' });
-        const j = await res.json().catch(() => ({}));
-        if (res.ok && j.ok !== false) {
-          this.showToast(this.t('onboardingTtsGptSoVitsLaunch') + ' …', 'success');
-          await this.loadSetupGuide();
-        } else {
-          this.showToast((j.error || j.detail || 'Launch failed'), 'error');
-        }
-      } catch (e) {
-        this.showToast(String(e.message || e), 'error');
+        const res = await fetch(getBaseUrl() + '/api/setup/launch-gptsovits', {method:'POST'});
+        const result = await res.json();
+        if (res.ok && result.ok === true) this.showToastKey('onboardingTtsGptSoVitsRunning', 'success');
+        else this.showToastKey(this.voiceErrorKey(result.code), 'error');
+      } catch (_) {
+        this.showToastKey('voiceStartFailed', 'error');
+      } finally {
+        this.voiceLaunching = false;
+        await this.loadSetupGuide();
       }
     },
 
@@ -1507,6 +1541,7 @@ const SettingsMixin = {
       const data = await response.json().catch(() => null);
       if (!response.ok || !data || (requireOk && data.ok !== true)) {
         const detail = [data?.error, data?.detail].find(value => typeof value === 'string' && value);
+        if (data?.code?.startsWith?.('voice_')) throw new Error(this.t(this.voiceErrorKey(data.code)));
         throw new Error(detail || (response.ok ? this.t('errSave') : `HTTP ${response.status}`));
       }
       return data;
@@ -1731,11 +1766,11 @@ const SettingsMixin = {
         );
         await this._readSettingsResult(res, true);
       } catch (e) {
-        this.showToast(`${this.t('errSave')}: ${e.message}`, 'error');
+        this.showToastKey('errSave', 'error', `: ${e.message}`);
         this.presetSaving = false;
         return;
       }
-      this.showToast(this.t('toastLLMSaved'), 'success');
+      this.showToastKey('toastLLMSaved', 'success');
       this.llmTestResult = null;
       if (this.selectedPresetName === presetName) this.selectedPresetName = savedPresetName;
       try {
@@ -1776,7 +1811,7 @@ const SettingsMixin = {
         });
         await this._readSettingsResult(res, true);
       } catch (e) {
-        this.showToast(`创建失败: ${e.message}`, 'error');
+        this.showToastKey('uiCreateFailed', 'error', `: ${e.message}`);
         return;
       }
       if (await this.loadLLMPresets()) this.selectPreset(name);
@@ -1785,7 +1820,7 @@ const SettingsMixin = {
     async deleteLLMPreset() {
       if (!this.selectedPresetName) return;
       if (this.selectedPresetName === this.llmActivePreset) {
-        this.showToast(this.t('toastCannotDeleteActive'), 'error');
+        this.showToastKey('toastCannotDeleteActive', 'error');
         return;
       }
       const roles = this.modelPresetDependencies(this.selectedPresetName);
@@ -1806,7 +1841,7 @@ const SettingsMixin = {
         );
         await this._readSettingsResult(res, true);
       } catch (e) {
-        this.showToast(`删除失败: ${e.message}`, 'error');
+        this.showToastKey('uiDeleteFailed', 'error', `: ${e.message}`);
         return;
       }
       delete this.llmPresets[presetName];
@@ -1827,11 +1862,11 @@ const SettingsMixin = {
         });
         await this._readSettingsResult(res, true);
       } catch (e) {
-        this.showToast(`激活失败: ${e.message}`, 'error');
+        this.showToastKey('uiActivateFailed', 'error', `: ${e.message}`);
         return;
       }
       this.llmActivePreset = name;
-      this.showToast(`已激活 ${name}`, 'success');
+      this.showToastKey('noticeActivated', 'success', '', { name });
       await this.loadLLMPresets();
     },
 
@@ -1900,6 +1935,8 @@ const SettingsMixin = {
         if (gs.dir != null)        this.ttsForm.gptsovits_dir = gs.dir || '';
         if (gs.text_lang)          this.ttsForm.gptsovits_text_lang = gs.text_lang;
         if (gs.prompt_lang)        this.ttsForm.gptsovits_prompt_lang = gs.prompt_lang;
+        this.ttsForm.gptsovits_half = !!gs.half_precision;
+        this.ttsForm.gptsovits_stream = gs.streaming_mode ?? 2;
         if (gs.speed_factor != null) this.ttsForm.gptsovits_speed = gs.speed_factor;
         if (gs.temperature != null)  this.ttsForm.gptsovits_temperature = gs.temperature;
         if (gs.top_p != null)        this.ttsForm.gptsovits_top_p = gs.top_p;
@@ -1984,6 +2021,8 @@ const SettingsMixin = {
         gptsovits_dir:               this.ttsForm.gptsovits_dir || '',
         gptsovits_text_lang:         this.ttsForm.gptsovits_text_lang,
         gptsovits_prompt_lang:       this.ttsForm.gptsovits_prompt_lang,
+        gptsovits_half:              !!this.ttsForm.gptsovits_half,
+        gptsovits_stream:            this.ttsForm.gptsovits_stream,
         gptsovits_speed:             parseFloat(this.ttsForm.gptsovits_speed) || 1.0,
         gptsovits_temperature:       parseFloat(this.ttsForm.gptsovits_temperature) || 1.0,
         gptsovits_top_p:             parseFloat(this.ttsForm.gptsovits_top_p) || 1.0,
@@ -2036,7 +2075,7 @@ const SettingsMixin = {
       this._ttsSavedStateTimer = setTimeout(() => {
         if (this.ttsSaveState === 'saved') this.ttsSaveState = null;
       }, 2000);
-      if (!silent) this.showToast(this.t('toastTtsSaved'), 'success');
+      if (!silent) this.showToastKey('toastTtsSaved', 'success');
       if (this.ttsEnabled) {
         try {
           this.disconnectTTS();
@@ -2047,7 +2086,7 @@ const SettingsMixin = {
       }
     },
 
-    async testTTSVoice() {
+    async testTTSVoice(override) {
       if (this.ttsTestState === 'loading') return;
       clearTimeout(this._ttsTestStateTimer);
       this.ttsTestState = 'loading';
@@ -2055,7 +2094,7 @@ const SettingsMixin = {
         const res = await fetch(getBaseUrl() + API_PATHS.settingsTtsTest(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(this.buildTtsSavePayload()),
+          body: JSON.stringify(override?.engine ? override : this.buildTtsSavePayload()),
         });
         const data = await this._readSettingsResult(res, true);
         if (!data.mime || !data.audio) throw new Error(this.t('ttsTestFail'));
@@ -2095,11 +2134,11 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (data.ok) {
-          this.showToast(this.t('toastOrderSaved'), 'success');
+          this.showToastKey('toastOrderSaved', 'success');
           if (typeof this.loadSessions === 'function') await this.loadSessions();
         }
       } catch (e) {
-        this.showToast(`保存顺序失败: ${e.message}`, 'error');
+        this.showToastKey('uiSortFailed', 'error', `: ${e.message}`);
       }
     },
     async saveProfileLoadIntoChat(profileId, loadIntoChat) {
@@ -2119,11 +2158,11 @@ const SettingsMixin = {
           // 只刷 loadSessions 会出现「标题切到 B、气泡还是 A」
           if (typeof this.syncSessionsFromServer === 'function') await this.syncSessionsFromServer();
           else if (typeof this.loadSessions === 'function') await this.loadSessions();
-          this.showToast(loadIntoChat ? '已加入侧栏，可与其对话' : '已从侧栏移除，仅作储存（群聊用到时会按需加载）', 'success');
-        } else { p.load_into_chat = prev; this.showToast(`保存失败: ${data.detail || data.error || ''}`, 'error'); }
+          this.showToastKey(loadIntoChat ? 'uiAddSidebar' : 'uiRemoveSidebar', 'success');
+        } else { p.load_into_chat = prev; this.showToastKey('uiSaveFailed', 'error', `: ${data.detail || data.error || ''}`); }
       } catch (e) {
         p.load_into_chat = prev;
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
       }
     },
     /** 与主界面侧栏 session 列表相同的 HTML5 拖拽（桌面） */
@@ -2237,6 +2276,7 @@ const SettingsMixin = {
           name:         (p.user_persona || {}).name         || '',
           introduction: (p.user_persona || {}).introduction || '',
         },
+        tts_engine: p.tts_engine || '',
         gpt_sovits_ref_audio_path: p.gpt_sovits_ref_audio_path || '',
         gpt_sovits_ref_text: p.gpt_sovits_ref_text || '',
         qwen3_tts_ref_audio_path: p.qwen3_tts_ref_audio_path || '',
@@ -2402,7 +2442,7 @@ const SettingsMixin = {
         const res = await fetch(getBaseUrl() + API_PATHS.lorebookById(lorebookId));
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          this.showToast(this.t('toastLorebookLoadFail'), 'error');
+          this.showToastKey('toastLorebookLoadFail', 'error');
           return;
         }
         this.lorebookEditId = data.lorebook_id || lorebookId;
@@ -2417,7 +2457,7 @@ const SettingsMixin = {
           entries: this._mapApiEntriesToEditRows(data.entries, this.lorebookEditId),
         };
       } catch (e) {
-        this.showToast(`${this.t('toastLorebookLoadFail')}: ${e.message}`, 'error');
+        this.showToastKey('toastLorebookLoadFail', 'error', `: ${e.message}`);
       }
     },
 
@@ -2450,7 +2490,7 @@ const SettingsMixin = {
     async confirmCreateLorebookFile() {
       const name = (this.lorebookCreateNameDraft || '').trim();
       if (!name) {
-        this.showToast(this.t('toastLorebookCreateNeedName'), 'error');
+        this.showToastKey('toastLorebookCreateNeedName', 'error');
         return;
       }
       if (this.lorebookCreateSaving) return;
@@ -2467,13 +2507,13 @@ const SettingsMixin = {
           this.lorebookCreateNameDraft = '';
           await this.loadLorebooksList();
           await this.selectLorebookForEdit(data.lorebook_id);
-          this.showToast(this.t('toastLorebookCreated'), 'success');
+          this.showToastKey('toastLorebookCreated', 'success');
         } else {
           const err = data.detail || data.error || `HTTP ${res.status}`;
-          this.showToast(`${this.t('toastLorebookCreateFail')}: ${typeof err === 'string' ? err : JSON.stringify(err)}`, 'error');
+          this.showToastKey('toastLorebookCreateFail', 'error', `: ${typeof err === 'string' ? err : JSON.stringify(err)}`);
         }
       } catch (e) {
-        this.showToast(`${this.t('toastLorebookCreateFail')}: ${e.message}`, 'error');
+        this.showToastKey('toastLorebookCreateFail', 'error', `: ${e.message}`);
       } finally {
         this.lorebookCreateSaving = false;
       }
@@ -2498,13 +2538,13 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (data.ok) {
-          this.showToast(this.t('toastLorebookFileSaved'), 'success');
+          this.showToastKey('toastLorebookFileSaved', 'success');
           await this.loadLorebooksList();
         } else {
           this.showToast(data.detail || this.t('toastLorebookSaveFail'), 'error');
         }
       } catch (e) {
-        this.showToast(`${this.t('toastLorebookSaveFail')}: ${e.message}`, 'error');
+        this.showToastKey('toastLorebookSaveFail', 'error', `: ${e.message}`);
       } finally {
         this.lorebookLibrarySaving = false;
       }
@@ -2532,12 +2572,12 @@ const SettingsMixin = {
           this.lorebookEditId = '';
           this.lorebookEditForm = { display_name: '', scan_turns: 10, default_entry_mode: 'keyword', entries: [] };
           await this.loadLorebooksList();
-          this.showToast(this.t('toastLorebookDeleted'), 'success');
+          this.showToastKey('toastLorebookDeleted', 'success');
         } else {
-          this.showToast(this.t('toastLorebookDeleteFail'), 'error');
+          this.showToastKey('toastLorebookDeleteFail', 'error');
         }
       } catch (e) {
-        this.showToast(`${this.t('toastLorebookDeleteFail')}: ${e.message}`, 'error');
+        this.showToastKey('toastLorebookDeleteFail', 'error', `: ${e.message}`);
       } finally {
         this.lorebookLibraryDeleting = false;
       }
@@ -2561,15 +2601,17 @@ const SettingsMixin = {
           });
           const data = await res.json().catch(() => ({}));
           if (res.ok && data.ok) {
-            this.showToast(data.message || this.t('toastLorebookImportOk'), 'success');
+            if (data.display_name) {
+              this.showToastKey('noticeBookImported', 'success', '', { name: data.display_name, count: data.entry_count }, data.message);
+            } else this.showToastKey('toastLorebookImportOk', 'success');
             await this.loadLorebooksList();
             await this.selectLorebookForEdit(data.lorebook_id);
           } else {
             const detail = data.detail || data.error || `HTTP ${res.status}`;
-            this.showToast(`${this.t('toastLorebookImportFail')}: ${detail}`, 'error');
+            this.showToastKey('toastLorebookImportFail', 'error', `: ${detail}`);
           }
         } catch (err) {
-          this.showToast(`${this.t('toastLorebookImportFail')}: ${err.message}`, 'error');
+          this.showToastKey('toastLorebookImportFail', 'error', `: ${err.message}`);
         } finally {
           this.lorebookImporting = false;
         }
@@ -2586,6 +2628,7 @@ const SettingsMixin = {
         base_prompt: this.profileForm.base_prompt,
         style_constraint: this.profileForm.style_constraint,
         avatar: this.profileForm.avatar,
+        tts_engine: this.profileForm.tts_engine,
         gpt_sovits_ref_audio_path: this.profileForm.gpt_sovits_ref_audio_path,
         gpt_sovits_ref_text: this.profileForm.gpt_sovits_ref_text,
         qwen3_tts_ref_audio_path: this.profileForm.qwen3_tts_ref_audio_path,
@@ -2627,7 +2670,7 @@ const SettingsMixin = {
         );
         const data = await res.json();
         if (res.ok && data.ok) {
-          if (skipToast) this.setAutoSaveState('profile', 'saved', profileId); else this.showToast(this.t('toastProfileSaved'), 'success');
+          if (skipToast) this.setAutoSaveState('profile', 'saved', profileId); else this.showToastKey('toastProfileSaved', 'success');
           await this.loadProfiles();
           if (this.profileWriteSnapshots.get(profileId) === body) {
             this.profileWriteSnapshots.delete(profileId);
@@ -2635,11 +2678,11 @@ const SettingsMixin = {
           await this.loadSessions(); // refresh sidebar display names
         } else {
           if (skipToast) this.setAutoSaveState('profile', 'error', profileId);
-          if (!skipToast) this.showToast(`保存失败: ${data.error || ''}`, 'error');
+          if (!skipToast) this.showToastKey('uiSaveFailed', 'error', `: ${data.error || ''}`);
         }
       } catch (e) {
         if (skipToast) this.setAutoSaveState('profile', 'error', profileId);
-        if (!skipToast) this.showToast(`保存失败: ${e.message}`, 'error');
+        if (!skipToast) this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
       } finally {
         this.profileSaving = false;
       }
@@ -2706,7 +2749,8 @@ const SettingsMixin = {
         return `${sec} ${t('lblEnergyIntervalUnit')}`;
       }
       if (part === 'reflection') {
-        return g.reflection_enabled ? t('optOn') : t('optOff');
+        const enabled = this._reflectionFormLoaded ? this.reflectionForm.reflection_enabled : g.reflection_enabled;
+        return enabled ? t('optOn') : t('optOff');
       }
       if (part === 'ase') {
         return g.ase_enabled ? t('optOn') : t('optOff');
@@ -2747,9 +2791,9 @@ const SettingsMixin = {
           URL.revokeObjectURL(this.profileForm.voiceGenPreviewUrl);
         }
         this.profileForm.voiceGenPreviewUrl = URL.createObjectURL(blob);
-        this.showToast(this.t('toastVoiceGenDone'), 'success');
+        this.showToastKey('toastVoiceGenDone', 'success');
       } catch (e) {
-        this.showToast(`${this.t('toastVoiceGenFailed')}: ${e.message}`, 'error');
+        this.showToastKey('toastVoiceGenFailed', 'error', `: ${e.message}`);
       } finally {
         this.profileForm.voiceGenGenerating = false;
       }
@@ -2784,13 +2828,13 @@ const SettingsMixin = {
             if (targets.includes('gpt_sovits')) this.profileForm.gpt_sovits_ref_text = refText;
             if (targets.includes('qwen3_tts'))  this.profileForm.qwen3_tts_ref_text  = refText;
           }
-          this.showToast(this.t('toastVoiceGenSaved'), 'success');
+          this.showToastKey('toastVoiceGenSaved', 'success');
         } else {
           const d = await res.json().catch(() => ({}));
           this.showToast(d.detail || this.t('toastSaveFailed'), 'error');
         }
       } catch (e) {
-        this.showToast(`${this.t('toastSaveFailed')}: ${e.message}`, 'error');
+        this.showToastKey('toastSaveFailed', 'error', `: ${e.message}`);
       } finally {
         this.profileForm.voiceGenSaving = false;
       }
@@ -2818,10 +2862,10 @@ const SettingsMixin = {
           { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
         );
         const data = res.ok ? await res.json().catch(() => null) : null;
-        if (data && data.ok) { if (skipToast) this.setAutoSaveState('profileEngine', 'saved', profileId); else this.showToast(this.t('toastEngineConfigSaved'), 'success'); }
-        else { if (skipToast) this.setAutoSaveState('profileEngine', 'error', profileId); else this.showToast('保存失败', 'error'); }
+        if (data && data.ok) { if (skipToast) this.setAutoSaveState('profileEngine', 'saved', profileId); else this.showToastKey('toastEngineConfigSaved', 'success'); }
+        else { if (skipToast) this.setAutoSaveState('profileEngine', 'error', profileId); else this.showToastKey('uiSaveFailed', 'error'); }
       } catch (e) {
-        if (skipToast) this.setAutoSaveState('profileEngine', 'error', profileId); else this.showToast(`保存失败: ${e.message}`, 'error');
+        if (skipToast) this.setAutoSaveState('profileEngine', 'error', profileId); else this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
       } finally {
         this.profileEnginesSaving = false;
       }
@@ -2855,8 +2899,8 @@ const SettingsMixin = {
             body: JSON.stringify({ dates: this.specialDates }),
           }
         );
-        if (r.ok) { if (!skipToast) this.showToast(this.t('toastSpecialDatesSaved'), 'success'); }
-        else { if (!skipToast) this.showToast('保存失败', 'error'); }
+        if (r.ok) { if (!skipToast) this.showToastKey('toastSpecialDatesSaved', 'success'); }
+        else { if (!skipToast) this.showToastKey('uiSaveFailed', 'error'); }
       } catch (e) { if (!skipToast) this.showToast(`${e.message}`, 'error'); }
     },
 
@@ -2876,12 +2920,12 @@ const SettingsMixin = {
           // Reload so sidebar also picks up the new avatar
           await this.loadProfiles();
           await this.loadSessions();
-          this.showToast(this.t('toastAvatarUpdated'), 'success');
+          this.showToastKey('toastAvatarUpdated', 'success');
         } else {
-          this.showToast(data.error || '上传失败', 'error');
+          this.showToast(data.error || this.t('uiUploadFailed'), 'error');
         }
       } catch (e) {
-        this.showToast(`上传失败: ${e.message}`, 'error');
+        this.showToastKey('uiUploadFailed', 'error', `: ${e.message}`);
       }
       // Reset file input so the same file can be reselected
       event.target.value = '';
@@ -2900,7 +2944,7 @@ const SettingsMixin = {
     async confirmProfileCreate() {
       const displayName = (this.profileCreateNameDraft || '').trim();
       if (!displayName) {
-        this.showToast(this.t('toastProfileCreateNeedName'), 'error');
+        this.showToastKey('toastProfileCreateNeedName', 'error');
         return;
       }
       if (this.profileCreateSaving) return;
@@ -2918,13 +2962,13 @@ const SettingsMixin = {
           await this.loadProfiles();
           this.selectProfile(data.profile_id);
           await this.loadSessions();
-          this.showToast(this.t('toastProfileCreated'), 'success');
+          this.showToastKey('toastProfileCreated', 'success');
         } else {
           const err = data.detail || data.error || `HTTP ${res.status}`;
-          this.showToast(`${this.t('toastProfileCreateFail')}: ${typeof err === 'string' ? err : JSON.stringify(err)}`, 'error');
+          this.showToastKey('toastProfileCreateFail', 'error', `: ${typeof err === 'string' ? err : JSON.stringify(err)}`);
         }
       } catch (e) {
-        this.showToast(`${this.t('toastProfileCreateFail')}: ${e.message}`, 'error');
+        this.showToastKey('toastProfileCreateFail', 'error', `: ${e.message}`);
       } finally {
         this.profileCreateSaving = false;
       }
@@ -2939,7 +2983,7 @@ const SettingsMixin = {
         const file = e.target.files[0];
         if (!file) return;
         this.importingTavern = true;
-        this.showToast('正在导入角色卡…', '');
+        this.showToastKey('uiCardImporting', '');
         const formData = new FormData();
         formData.append('file', file);
         try {
@@ -2951,10 +2995,13 @@ const SettingsMixin = {
           try {
             data = await res.json();
           } catch (_) {
-            throw new Error(`服务器返回了非 JSON 响应 (HTTP ${res.status})`);
+            throw new Error(this.locale === 'en' ? `Expected JSON from the server (HTTP ${res.status})` : `服务器返回了非 JSON 响应 (HTTP ${res.status})`);
           }
           if (res.ok) {
-            this.showToast(data.message || '导入成功', 'success');
+            if (data.display_name) {
+              this.showToastKey(data.lorebook_count ? 'noticeWithBook' : 'noticeProfileImported', 'success', '',
+                { name: data.display_name, count: data.lorebook_count }, data.message);
+            } else this.showToastKey('uiCardImported', 'success');
             await this.loadProfiles();
             this.selectProfile(data.profile_id);
             // 有世界书条目时自动切到 Prompt 子标签并展开世界书区块
@@ -2966,10 +3013,10 @@ const SettingsMixin = {
             await this.loadSessions();
           } else {
             const detail = data.detail || data.error || `HTTP ${res.status}`;
-            this.showToast(`导入失败: ${detail}`, 'error');
+            this.showToastKey('uiImportFailed', 'error', `: ${detail}`);
           }
         } catch (err) {
-          this.showToast(`导入失败: ${err.message}`, 'error');
+          this.showToastKey('uiImportFailed', 'error', `: ${err.message}`);
         } finally {
           this.importingTavern = false;
         }
@@ -3018,10 +3065,10 @@ const SettingsMixin = {
             );
           }
         } else {
-          this.showToast(data.error || '删除失败', 'error');
+          this.showToast(data.error || this.t('uiDeleteFailed'), 'error');
         }
       } catch (e) {
-        this.showToast(`删除失败: ${e.message}`, 'error');
+        this.showToastKey('uiDeleteFailed', 'error', `: ${e.message}`);
       }
     },
 
@@ -3066,30 +3113,71 @@ const SettingsMixin = {
           this.messages = [];
           this.clearAgentTaskSearch?.();
         }
-        this.showToast(this.t('toastHistoryCleared'), 'success');
+        this.showToastKey('toastHistoryCleared', 'success');
         if (profileId === this.memoryProfileId) {
           this.chatHistory = [];
           this.chatHistoryTotal = this.chatHistoryOffset = 0;
           this.chatHistoryContextSince = this.chatHistoryContextStart = 0;
           await this.loadChatHistory(profileId, true, this.chatHistoryAppliedSearch);
         }
-      } catch (e) { this.showToast(`清空失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToastKey('uiClearFailed', 'error', `: ${e.message}`); }
+    },
+
+    async _readResetResult(res, profileId) {
+      if (!res.headers?.get('content-type')?.includes('application/x-ndjson')) {
+        return await res.json().catch(() => ({}));
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '', result;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          buffer += decoder.decode(value, { stream: !done });
+          const lines = buffer.split('\n');
+          buffer = done ? '' : lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const frame = JSON.parse(line);
+            if (typeof frame.ok === 'boolean') result = frame;
+            else if (Number.isInteger(frame.processed)) this.contextResetProgress[profileId] = frame;
+          }
+          if (done) break;
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return result || { ok: false, reason: 'compression_incomplete' };
     },
 
     async _doClearShortMem(profileId) {
+      if (!profileId || this.contextResetPending[profileId]) return;
+      this.contextResetPending[profileId] = true;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.sessionHistoryRecent(profileId), { method: 'DELETE' });
-        const data = await res.json().catch(() => ({}));
+        const res = await fetch(getBaseUrl() + API_PATHS.sessionHistoryRecent(profileId), {
+          method: 'DELETE', headers: { Accept: 'application/x-ndjson' },
+        });
+        const data = await this._readResetResult(res, profileId);
         if (!res.ok || !data.ok) {
-          const reasons = ['memory_manager_unavailable', 'compression_incomplete', 'compression_failed'];
+          const reasons = ['memory_manager_unavailable', 'compression_incomplete', 'compression_failed',
+                           'compression_changed', 'compression_budget'];
           const message = reasons.includes(data.reason) ? this.t('memReset_' + data.reason) :
             (data.detail || data.error || this.t('toastSaveFailed'));
+          if (data.reason === 'compression_budget' || data.reason === 'compression_changed') {
+            this.showToast(message, 'info');
+            return;
+          }
           throw new Error(message);
         }
-        this.showToast(this.t('toastShortMemCleared'), 'success');
+        this.showToastKey('toastShortMemCleared', 'success');
         // Refresh the context marker without appending the current page again.
         await this.refreshChatHistoryContext(profileId);
-      } catch (e) { this.showToast(this.t('memResetFailed').replace('{error}', () => e.message), 'error'); }
+      } catch (e) {
+        this.showToastKey('memResetFailed', 'error', '', { error: e.message });
+      } finally {
+        delete this.contextResetProgress[profileId];
+        delete this.contextResetPending[profileId];
+      }
     },
 
     async loadChatHistory(profileId, reset = true, search = this.chatHistorySearch || '') {
@@ -3103,7 +3191,7 @@ const SettingsMixin = {
       this.chatHistoryLoading = true;
       try {
         const url = getBaseUrl() + API_PATHS.sessionChatHistory(profileId, this.chatHistoryLimit, offset, query);
-        const res = await fetch(url);
+        const res = await fetch(url, { cache: 'no-store' });
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         if (!current()) return;
@@ -3120,7 +3208,7 @@ const SettingsMixin = {
           this.chatHistoryContextStart = data.context_start_ts || 0;
         }
       } catch (e) {
-        if (current()) this.showToast(`加载历史失败: ${e.message}`, 'error');
+        if (current()) this.showToastKey('uiHistoryFailed', 'error', `: ${e.message}`);
       } finally {
         if (current()) this.chatHistoryLoading = false;
       }
@@ -3130,7 +3218,8 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'historyContext');
       if (!current) return;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.sessionChatHistory(profileId, 1, 0, this.chatHistoryAppliedSearch));
+        const res = await fetch(getBaseUrl() + API_PATHS.sessionChatHistory(profileId, 1, 0, this.chatHistoryAppliedSearch),
+          { cache: 'no-store' });
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         if (current()) {
@@ -3138,13 +3227,27 @@ const SettingsMixin = {
           this.chatHistoryContextStart = data.context_start_ts || 0;
         }
       } catch (e) {
-        if (current()) this.showToast(`加载历史失败: ${e.message}`, 'error');
+        if (current()) this.showToastKey('uiHistoryFailed', 'error', `: ${e.message}`);
       }
     },
 
     async chatHistoryLoadMore() {
       if (this.chatHistory.length >= this.chatHistoryTotal) return;
       await this.loadChatHistory(this.memoryProfileId, false);
+    },
+
+    removeMemoryHistoryMessage(profileId, msgId) {
+      if (!profileId || profileId !== this.memoryContentProfileId) return;
+      const loadedCount = this.chatHistory.length;
+      this.chatHistory = this.chatHistory.filter(row => row.id !== msgId);
+      if (this.chatHistory.length < loadedCount) {
+        this.chatHistoryTotal = Math.max(0, this.chatHistoryTotal - 1);
+      }
+      if (this.chatHistoryLoading && profileId === this.memoryProfileId) {
+        // A pre-delete snapshot could restore the row or append shifted offsets.
+        // Restart the pending search; its request sequence invalidates the old page.
+        void this.loadChatHistory(profileId, true, this.chatHistoryPendingSearch);
+      }
     },
 
     async deleteChatMessage(msgId) {
@@ -3157,26 +3260,23 @@ const SettingsMixin = {
         );
         if (!res.ok) throw new Error(await res.text());
         this._applyMessageDeleted(msgId, profileId);
-        if (profileId === this.memoryProfileId && this.chatHistoryLoading) {
-          await this.loadChatHistory(profileId, true, this.chatHistoryPendingSearch);
-        }
       } catch (e) {
-        this.showToast(`删除失败: ${e.message}`, 'error');
+        this.showToastKey('uiDeleteFailed', 'error', `: ${e.message}`);
       }
     },
 
     async _doBackupMemory(profileId) {
-      if (!profileId) { this.showToast('请先在下拉框中选择一个人格', 'error'); return; }
+      if (!profileId) { this.showToastKey('uiSelectProfile', 'error'); return; }
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.sessionBackup(profileId), { method: 'POST' });
         const data = await res.json();
         if (res.ok && data.ok) {
-          const warn = data.warnings && data.warnings.length ? `（${data.warnings.length} 个文件跳过）` : '';
-          this.showToast(`已备份 ${data.files.length} 个文件至 ${data.path}${warn}`, 'success');
+          const skipped = data.warnings?.length || 0;
+          this.showToastKey('noticeBackup', 'success', '', { path: data.path, count: data.files.length, skipped });
         } else {
-          this.showToast(`备份失败: ${data.detail || data.error || '未知错误'}`, 'error');
+          this.showToastKey('uiBackupFailed', 'error', `: ${data.detail || data.error || this.t('uiUnknownError')}`);
         }
-      } catch (e) { this.showToast(`备份失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToastKey('uiBackupFailed', 'error', `: ${e.message}`); }
     },
 
     async _doClearFacts(profileId) {
@@ -3191,12 +3291,12 @@ const SettingsMixin = {
             this.replaceMemoryFacts([]);
             this.memoryEditingFact = null;
           }
-          this.showToast(`已清空事实库（${data.deleted} 条）`, 'success');
+          this.showToastKey('noticeFactsCleared', 'success', '', { count: data.deleted });
           await Promise.all([this.loadMemoryFacts(profileId), this.loadMemoryStatus(profileId), this.loadMemoryChangelog(profileId)]);
         } else {
-          this.showToast(`清空失败: ${data.detail || data.error || ''}`, 'error');
+          this.showToastKey('uiClearFailed', 'error', `: ${data.detail || data.error || ''}`);
         }
-      } catch (e) { this.showToast(`清空失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToastKey('uiClearFailed', 'error', `: ${e.message}`); }
     },
 
     async _doClearSummaries(profileId) {
@@ -3210,14 +3310,23 @@ const SettingsMixin = {
           if (profileId === this.memoryProfileId) this.memorySummaries = [];
           await this.loadMemorySummaries(profileId);
           await this.loadMemoryStatus(profileId);
-          this.showToast(`已清空摘要（${data.deleted ?? 0} 条）`, 'success');
+          this.showToastKey('noticeSummariesCleared', 'success', '', { count: data.deleted ?? 0 });
         } else {
-          this.showToast(`清空失败: ${data.detail || data.error || ''}`, 'error');
+          this.showToastKey('uiClearFailed', 'error', `: ${data.detail || data.error || ''}`);
         }
-      } catch (e) { this.showToast(`清空失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToastKey('uiClearFailed', 'error', `: ${e.message}`); }
     },
 
     /* ─────────────── Segment Config ─────────────── */
+
+    chatSegmentDisabledReason(segment) {
+      if (segment.segment_id !== 'reflection_state' || !this._reflectionFormLoaded ||
+          this.profileEnginesFormProfileId !== this.selectedProfileId) return segment.disabled_reason;
+      if (!this.reflectionForm.reflection_enabled || this.profileEnginesForm.reflection_enabled === false) {
+        return this.locale === 'en' ? 'Reflection is disabled (Behavior)' : '自省引擎已关闭（行为设置）';
+      }
+      return null;
+    },
 
     async loadSegmentConfig(profileId) {
       if (!profileId || profileId !== this.selectedProfileId) return;
@@ -3237,9 +3346,7 @@ const SettingsMixin = {
         if (!current()) return;
         this.segmentList = (data.segments || []).filter(s =>
             s.inject_into === 'chat'
-        // Dependency-locked segments render disabled; keep the local model
-        // consistent with what the server will persist (enabled=false).
-        ).map(s => ({ ...s, enabled: s.disabled_reason ? false : s.enabled }));
+        ).map(s => ({ ...s, enabled: s.disabled_reason && s.segment_id !== 'reflection_state' ? false : s.enabled }));
         this.reflectionSegmentList = (data.segments || []).filter(s =>
             s.inject_into === 'reflection' && !s.is_core
         ).map(s => ({ ...s }));
@@ -3257,7 +3364,9 @@ const SettingsMixin = {
       if (!profileId || profileId !== this.selectedProfileId) return;
       const skipToast = opts.skipToast === true;
       const body = JSON.stringify({
-        segments: this.segmentList.map(s => ({
+        segments: this.segmentList.filter(s =>
+          s.segment_id !== 'reflection_state' || !this.chatSegmentDisabledReason(s)
+        ).map(s => ({
           segment_id: s.segment_id,
           enabled: s.enabled,
           priority: parseInt(s.priority, 10),
@@ -3285,16 +3394,19 @@ const SettingsMixin = {
     async writeSegmentConfig(profileId, body, skipToast) {
       this.segmentSaving = true;
       try {
+        // A newly unlocked row can be edited before the switch's autosave finishes.
+        const switches = [this.flushSettingsWrite('reflection'), this.flushSettingsWrite(`profile-engine:${profileId}`)];
+        if (switches.some(Boolean)) await Promise.all(switches);
         const res = await fetch(
           getBaseUrl() + API_PATHS.profileSegments(profileId),
           { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body }
         );
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
-        if (!skipToast) this.showToast(this.t('toastSegmentSaved'), 'success');
+        if (!skipToast) this.showToastKey('toastSegmentSaved', 'success');
         return true;
       } catch (e) {
-        this.showToast(`段落保存失败: ${e.message}`, 'error');
+        this.showToastKey('uiSegmentFailed', 'error', `: ${e.message}`);
         return false;
       } finally {
         this.segmentSaving = false;
@@ -3326,9 +3438,9 @@ const SettingsMixin = {
         ) {
           await this.saveReflectionProfileConfig({ skipToast: true });
         }
-        this.showToast(this.t('toastProfileAllSaved'), 'success');
+        this.showToastKey('toastProfileAllSaved', 'success');
       } catch (e) {
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
       } finally {
         this.profileAllSaving = false;
       }
@@ -3424,7 +3536,7 @@ const SettingsMixin = {
       if (!profileId || this.promptAutofillBusy) return;
       const base = (this.profileForm.base_prompt || '').trim();
       if (base.length < 15) {
-        this.showToast(this.t('toastPromptAutofillNeedBase'), 'error');
+        this.showToastKey('toastPromptAutofillNeedBase', 'error');
         return;
       }
       this.promptAutofillBusy = true;
@@ -3453,22 +3565,22 @@ const SettingsMixin = {
         if (!res.ok) {
           const detail = data.detail || data.error || `HTTP ${res.status}`;
           this.promptAutofillErrorRaw = typeof detail === 'string' ? detail : JSON.stringify(detail);
-          this.showToast(this.t('toastPromptAutofillFail'), 'error');
+          this.showToastKey('toastPromptAutofillFail', 'error');
           return;
         }
         if (data.ok && data.patch && Object.keys(data.patch).length) {
           this.applyPromptAutofillPatch(data.patch);
           const keys = (data.filled_keys && data.filled_keys.length) ? data.filled_keys.join(', ') : '';
-          this.showToast(keys ? `${this.t('toastPromptAutofillOk')} (${keys})` : this.t('toastPromptAutofillOk'), 'success');
+          this.showToastKey('toastPromptAutofillOk', 'success', keys ? ` (${keys})` : '');
         } else if (data.ok) {
-          this.showToast(this.t('toastPromptAutofillNone'), 'success');
+          this.showToastKey('toastPromptAutofillNone', 'success');
         } else {
           this.promptAutofillErrorRaw = data.raw || data.error || '';
           this.showToast(data.error || this.t('toastPromptAutofillFail'), 'error');
         }
       } catch (e) {
         this.promptAutofillErrorRaw = String(e.message || e);
-        this.showToast(`${this.t('toastPromptAutofillFail')}: ${e.message}`, 'error');
+        this.showToastKey('toastPromptAutofillFail', 'error', `: ${e.message}`);
       } finally {
         this.promptAutofillBusy = false;
       }
@@ -3505,10 +3617,10 @@ const SettingsMixin = {
           };
           this.profileWizardPresetUsed = data.preset_used || '';
         } else {
-          this.profileWizardError = data.error || data.detail || '生成失败，请重试';
+          this.profileWizardError = data.error || data.detail || this.t('uiGenerateFailed');
         }
       } catch (e) {
-        this.profileWizardError = `请求失败：${e.message}`;
+        this.profileWizardError = `${this.t('uiRequestFailed')}: ${e.message}`;
       } finally {
         this.profileWizardGenerating = false;
       }
@@ -3588,16 +3700,16 @@ const SettingsMixin = {
           body: JSON.stringify({ display_name: name, profile_id: profileId }),
         });
         const data = await res.json();
-        if (!data.ok) { this.showToast(`创建失败：${data.error || ''}`, 'error'); return; }
+        if (!data.ok) { this.showToastKey('uiCreateFailed', 'error', `: ${data.error || ''}`); return; }
         const pid = data.profile_id || profileId;
         await this._saveWizardToProfile(pid);
         await this.loadProfiles();
         this.selectProfile(pid);
         this.profileWizardOpen = false;
         this.profileSubTab = 'prompts';
-        this.showToast('新人格已创建并保存', 'success');
+        this.showToastKey('uiProfileCreated', 'success');
       } catch (e) {
-        this.showToast(`创建失败：${e.message}`, 'error');
+        this.showToastKey('uiCreateFailed', 'error', `: ${e.message}`);
       }
     },
 
@@ -3611,9 +3723,9 @@ const SettingsMixin = {
         this.selectProfile(this.selectedProfileId);
         this.profileWizardOpen = false;
         this.profileSubTab = 'prompts';
-        this.showToast('已覆盖当前人格并保存', 'success');
+        this.showToastKey('uiProfileReplaced', 'success');
       } catch (e) {
-        this.showToast(`保存失败：${e.message}`, 'error');
+        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
       }
     },
 
@@ -3632,11 +3744,11 @@ const SettingsMixin = {
     confirmAddCustomSeg() {
       if (!this.newCustomSeg || this.segmentFormProfileId !== this.selectedProfileId) return;
       if (!this.newCustomSeg.label.trim()) {
-        this.showToast('请填写段落名称', 'error');
+        this.showToastKey('uiNeedSegmentName', 'error');
         return;
       }
       if (!this.newCustomSeg.content.trim()) {
-        this.showToast('请填写注入内容', 'error');
+        this.showToastKey('uiNeedSegmentContent', 'error');
         return;
       }
       this.customSegmentList.push({ ...this.newCustomSeg, inject_into: this.newCustomSeg.inject_into || 'chat' });
@@ -3653,7 +3765,8 @@ const SettingsMixin = {
     },
 
     segTriggerLabel(mode) {
-      return { always: '始终', probability: '概率', cooldown: '冷却' }[mode] || mode;
+      const keys = { always: 'optTriggerAlwaysShort', probability: 'optTriggerProbabilityShort', cooldown: 'optTriggerCooldownShort' };
+      return Object.hasOwn(keys, mode) ? this.t(keys[mode]) : mode;
     },
 
     async loadEmotionStandardKeys() {
@@ -3701,26 +3814,33 @@ const SettingsMixin = {
           if (current() && snapshot === JSON.stringify(this.systemEnvForm)) this.applySystemEnv(data);
         }
       } catch (_) {}
+      const revision = this.launcherPrefRevision;
       try {
         const res = await fetch(getBaseUrl() + '/api/preferences');
         if (res.ok) {
           const prefs = await res.json();
-          this.uiPrefsShowLauncher = prefs.show_startup_launcher !== false;
+          if (revision === this.launcherPrefRevision && !this.uiPrefsSaving)
+            this.uiPrefsShowLauncher = prefs.show_startup_launcher !== false;
         }
       } catch (_) {}
     },
 
     async saveUiPrefsLauncher() {
       if (this.uiPrefsSaving) return;
+      const next = !!this.uiPrefsShowLauncher;
+      this.launcherPrefRevision++;
       this.uiPrefsSaving = true;
       try {
-        await fetch(getBaseUrl() + '/api/preferences', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ show_startup_launcher: !!this.uiPrefsShowLauncher }),
+        const res = await fetch(getBaseUrl() + '/api/preferences', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({show_startup_launcher: next}),
         });
-      } catch (_) {}
-      finally {
+        if (!res.ok || (await res.json()).show_startup_launcher !== next) throw new Error();
+        this.showToastKey(next ? 'guideShowNext' : 'guideSkipNext', 'success');
+      } catch (_) {
+        this.uiPrefsShowLauncher = !next;
+        this.showToastKey('settingsSaveFailed', 'error');
+      } finally {
         this.uiPrefsSaving = false;
       }
     },
@@ -3740,11 +3860,11 @@ const SettingsMixin = {
           body,
         });
         const data = await res.json();
-        if (res.ok && data.ok) { if (silent) this.setAutoSaveState('system', 'saved'); else this.showToast(this.t('toastSystemSaved'), 'success'); }
-        else { if (silent) this.setAutoSaveState('system', 'error'); this.showToast(`${this.t('settingsSaveFailed')} · ${data.error || ''}`, 'error'); }
+        if (res.ok && data.ok) { if (silent) this.setAutoSaveState('system', 'saved'); else this.showToastKey('toastSystemSaved', 'success'); }
+        else { if (silent) this.setAutoSaveState('system', 'error'); this.showToastKey('settingsSaveFailed', 'error', ` · ${data.error || ''}`); }
       } catch (e) {
         if (silent) this.setAutoSaveState('system', 'error');
-        this.showToast(`${this.t('settingsSaveFailed')} · ${e.message}`, 'error');
+        this.showToastKey('settingsSaveFailed', 'error', ` · ${e.message}`);
       } finally {
         this.systemSaving = false;
       }
@@ -3777,10 +3897,10 @@ const SettingsMixin = {
         if (!res.ok || !data.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
         if (Object.hasOwn(data, 'http_proxy') && body === JSON.stringify(this.systemEnvForm)) this.applySystemEnv(data);
         this.setAutoSaveState('proxy', 'saved');
-        if (!silent) this.showToast(this.t('toastEnvSaved'), 'success');
+        if (!silent) this.showToastKey('toastEnvSaved', 'success');
       } catch (e) {
         this.setAutoSaveState('proxy', 'error');
-        this.showToast(`${this.t('settingsSaveFailed')} · ${e.message}`, 'error');
+        this.showToastKey('settingsSaveFailed', 'error', ` · ${e.message}`);
       } finally {
         this.systemEnvSaving = false;
       }
@@ -3858,12 +3978,12 @@ const SettingsMixin = {
           }),
         });
         const data = await res.json();
-        if (res.ok && data.ok) { if (silent) this.setAutoSaveState('engines', 'saved'); else this.showToast(this.t('toastEnginesSaved'), 'success'); }
+        if (res.ok && data.ok) { if (silent) this.setAutoSaveState('engines', 'saved'); else this.showToastKey('toastEnginesSaved', 'success'); }
         else if (silent) this.setAutoSaveState('engines', 'error');
-        else this.showToast(`保存失败: ${data.error || ''}`, 'error');
+        else this.showToastKey('uiSaveFailed', 'error', `: ${data.error || ''}`);
       } catch (e) {
         if (silent) this.setAutoSaveState('engines', 'error');
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
       } finally {
         this.enginesSaving = false;
       }
@@ -3896,11 +4016,11 @@ const SettingsMixin = {
           }),
         });
         const data = await res.json();
-        if (res.ok && data.ok) { if (silent) this.setAutoSaveState('myProfile', 'saved'); else this.showToast(this.t('toastSaved') || '已保存', 'success'); }
-        else { if (silent) this.setAutoSaveState('myProfile', 'error'); this.showToast(`${this.t('settingsSaveFailed')} · ${data.error || ''}`, 'error'); }
+        if (res.ok && data.ok) { if (silent) this.setAutoSaveState('myProfile', 'saved'); else this.showToastKey('toastSaved', 'success'); }
+        else { if (silent) this.setAutoSaveState('myProfile', 'error'); this.showToastKey('settingsSaveFailed', 'error', ` · ${data.error || ''}`); }
       } catch (e) {
         if (silent) this.setAutoSaveState('myProfile', 'error');
-        this.showToast(`${this.t('settingsSaveFailed')} · ${e.message}`, 'error');
+        this.showToastKey('settingsSaveFailed', 'error', ` · ${e.message}`);
       } finally {
         this.userPersonaSaving = false;
       }
@@ -3923,7 +4043,7 @@ const SettingsMixin = {
         if (!data || data.ok !== true) throw new Error(this.locale === 'en' ? 'not found' : '未找到');
         this.userPortraitAddressForms = this.userPortraitAddressForms.filter(f => f.form !== form);
       } catch (e) {
-        this.showToast((this.locale === 'en' ? 'Delete failed: ' : '删除失败: ') + (e.message || ''), 'error');
+        this.showToastKey('uiDeleteFailed', 'error', ': ' + (e.message || ''));
         // Show what the server actually stores instead of guessing
         if (pid === this.selectedProfileId) this.loadUserPortrait(pid);
       }
@@ -3942,7 +4062,7 @@ const SettingsMixin = {
         if (!data || data.ok !== true) throw new Error(this.locale === 'en' ? 'not found' : '未找到');
         this.userPortraitRecentContext = { content: '', updated_at: 0, expires_at: 0, expired: false };
       } catch (e) {
-        this.showToast((this.locale === 'en' ? 'Clear failed: ' : '清除失败: ') + (e.message || ''), 'error');
+        this.showToastKey('uiClearFailed', 'error', ': ' + (e.message || ''));
         if (pid === this.selectedProfileId) this.loadUserPortrait(pid);
       }
     },
@@ -3962,7 +4082,7 @@ const SettingsMixin = {
         if (!data || data.ok !== true) throw new Error(this.locale === 'en' ? 'not found' : '未找到');
         this.userPortraitContextualDetails = this.userPortraitContextualDetails.filter(d => d.summary !== summary);
       } catch (e) {
-        this.showToast((this.locale === 'en' ? 'Delete failed: ' : '删除失败: ') + (e.message || ''), 'error');
+        this.showToastKey('uiDeleteFailed', 'error', ': ' + (e.message || ''));
         if (pid === this.selectedProfileId) this.loadUserPortrait(pid);
       }
     },
@@ -4023,10 +4143,10 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (res.ok && data.ok) { if (silent) this.setAutoSaveState('portraitContent', 'saved', pid); }
-        else { if (silent) this.setAutoSaveState('portraitContent', 'error', pid); this.showToast('画像保存失败', 'error'); }
+        else { if (silent) this.setAutoSaveState('portraitContent', 'error', pid); this.showToastKey('uiPortraitFailed', 'error'); }
       } catch (e) {
         if (silent) this.setAutoSaveState('portraitContent', 'error', pid);
-        this.showToast(`画像保存失败: ${e.message}`, 'error');
+        this.showToastKey('uiPortraitFailed', 'error', `: ${e.message}`);
       }
     },
 
@@ -4069,13 +4189,13 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (data.ok) {
-          this.showToast(this.locale === 'en' ? 'Portrait refreshed' : '画像已刷新', 'success');
+          this.showToastKey('noticePortraitUpdated', 'success');
           await this.loadUserPortrait(pid);
         } else {
           this.showToast(data.reason || (this.locale === 'en' ? 'Refresh skipped' : '刷新被跳过'), 'info');
         }
       } catch (e) {
-        this.showToast(`刷新失败: ${e.message}`, 'error');
+        this.showToastKey('uiRefreshFailed', 'error', `: ${e.message}`);
       } finally {
         this.userPortraitRefreshing = false;
       }
@@ -4096,10 +4216,10 @@ const SettingsMixin = {
         const data = await res.json();
         if (data.ok) {
           await this.loadUserPortrait(pid);
-          this.showToast(this.locale === 'en' ? 'Portrait cleared' : '画像已清空', 'success');
+          this.showToastKey('noticePortraitCleared', 'success');
         }
       } catch (e) {
-        this.showToast(`重置失败: ${e.message}`, 'error');
+        this.showToastKey('uiResetFailed', 'error', `: ${e.message}`);
       } finally {
         this.userPortraitResetting = false;
       }
@@ -4140,10 +4260,10 @@ const SettingsMixin = {
         if (data.ok) {
           await this.loadUserPortrait(pid);
           await this.loadUserPortraitChangelog(pid);
-          this.showToast(this.locale === 'en' ? 'Rolled back' : '已回滚', 'success');
+          this.showToastKey('uiRolledBack', 'success');
         }
       } catch (e) {
-        this.showToast(`回滚失败: ${e.message}`, 'error');
+        this.showToastKey('uiRollbackFailed', 'error', `: ${e.message}`);
       }
     },
 
@@ -4176,11 +4296,11 @@ const SettingsMixin = {
           }),
         });
         const data = await res.json();
-        if (res.ok && data.ok) { if (silent) this.setAutoSaveState('analysis', 'saved'); else this.showToast(this.t('toastAnalysisModelSaved'), 'success'); }
-        else { if (silent) this.setAutoSaveState('analysis', 'error'); this.showToast(`${this.t('settingsSaveFailed')} · ${data.error || ''}`, 'error'); }
+        if (res.ok && data.ok) { if (silent) this.setAutoSaveState('analysis', 'saved'); else this.showToastKey('toastAnalysisModelSaved', 'success'); }
+        else { if (silent) this.setAutoSaveState('analysis', 'error'); this.showToastKey('settingsSaveFailed', 'error', ` · ${data.error || ''}`); }
       } catch (e) {
         if (silent) this.setAutoSaveState('analysis', 'error');
-        this.showToast(`${this.t('settingsSaveFailed')} · ${e.message}`, 'error');
+        this.showToastKey('settingsSaveFailed', 'error', ` · ${e.message}`);
       } finally {
         this.analysisModelSaving = false;
       }
@@ -4212,6 +4332,7 @@ const SettingsMixin = {
           extraction_weight_threshold: data.extraction_weight_threshold ?? 0.5,
           max_facts_in_prompt:   data.max_facts_in_prompt   ?? 8,
           max_history_turns:     data.max_history_turns     ?? 60,
+          reflection_history_enabled: data.reflection_history_enabled ?? false,
           day_summary_enabled:     data.day_summary_enabled     ?? false,
           day_summary_keep_days:   data.day_summary_keep_days   ?? 14,
           day_summary_max_messages:   data.day_summary_max_messages   ?? 100,
@@ -4260,6 +4381,7 @@ const SettingsMixin = {
         extraction_weight_threshold: Math.max(0, Math.min(1, number('extraction_weight_threshold', 0.5, parseFloat))),
         max_facts_in_prompt:   parseInt(this.memoryGlobalForm.max_facts_in_prompt, 10) || 8,
         max_history_turns:    Math.max(1, Math.min(200, parseInt(this.memoryGlobalForm.max_history_turns, 10) || 60)),
+        reflection_history_enabled: !!this.memoryGlobalForm.reflection_history_enabled,
         day_summary_enabled:     this.memoryGlobalForm.day_summary_enabled,
         day_summary_keep_days:   parseInt(this.memoryGlobalForm.day_summary_keep_days, 10) || 14,
         day_summary_max_messages:   Math.max(10, Math.min(500, parseInt(this.memoryGlobalForm.day_summary_max_messages, 10) || 100)),
@@ -4308,17 +4430,17 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (res.ok && data.ok) {
-          if (!silent) this.showToast(this.t('toastMemoryGlobalSaved'), 'success');
+          if (!silent) this.showToastKey('toastMemoryGlobalSaved', 'success');
           this.memGlobalSaveState = 'saved';
           this._memGlobalSaveStateTimer = setTimeout(() => { this.memGlobalSaveState = null; }, 2000);
           return true;
         } else {
           this.memGlobalSaveState = null;
-          this.showToast(`保存失败: ${data.error || ''}`, 'error');
+          this.showToastKey('uiSaveFailed', 'error', `: ${data.error || ''}`);
         }
       } catch (e) {
         this.memGlobalSaveState = null;
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
       } finally {
         this.memoryGlobalSaving = false;
       }
@@ -4366,14 +4488,14 @@ const SettingsMixin = {
         if (res.ok && d.ok) {
           this.embeddingForm.api_key = '';
           await this.loadEmbeddingConfig();
-          if (silent) this.setAutoSaveState('embedding', 'saved'); else this.showToast(this.t('toastEmbeddingSaved'), 'success');
+          if (silent) this.setAutoSaveState('embedding', 'saved'); else this.showToastKey('toastEmbeddingSaved', 'success');
         } else {
           if (silent) this.setAutoSaveState('embedding', 'error');
           this.showToast(d.error || d.detail?.message || this.t('toastSaveFailed'), 'error');
         }
       } catch (e) {
         if (silent) this.setAutoSaveState('embedding', 'error');
-        this.showToast(this.t('toastSaveFailed') + ': ' + e.message, 'error');
+        this.showToastKey('toastSaveFailed', 'error', ': ' + e.message);
       } finally {
         this.embeddingSaving = false;
       }
@@ -4469,10 +4591,10 @@ const SettingsMixin = {
           }
         }
         this.memoryPrompts = data;
-        if (patch) this.showToast(this.t('toastSaved'), 'success');
+        if (patch) this.showToastKey('toastSaved', 'success');
       } catch {
         this.memoryPromptsError = patch ? 'settingsSaveFailed' : 'memoryPromptsLoadFailed';
-        if (patch) this.showToast(this.t('settingsSaveFailed'), 'error');
+        if (patch) this.showToastKey('settingsSaveFailed', 'error');
       } finally {
         this.memoryPromptsRequest = '';
         if (this.memoryPromptsRefreshQueued) {
@@ -4508,6 +4630,7 @@ const SettingsMixin = {
         this.memoryTabProfileForm = {
           enabled:              cfg.enabled              ?? null,
           vector_enabled:       cfg.vector_enabled       ?? null,
+          reflection_history_enabled: cfg.reflection_history_enabled ?? null,
           day_summary_enabled:  cfg.day_summary_enabled  ?? null,
           rolling_summary_enabled: cfg.rolling_summary_enabled ?? null,
           extraction_frequency:   _pn(cfg.extraction_frequency),
@@ -4550,7 +4673,7 @@ const SettingsMixin = {
       };
       const savedReview = this.memoryTabProfileSavedReview;
       const cfg = { extraction_llm_preset: form.extraction_llm_preset };
-      for (const key of ['enabled', 'vector_enabled', 'day_summary_enabled', 'rolling_summary_enabled', 'daily_forgetting_enabled',
+      for (const key of ['enabled', 'vector_enabled', 'reflection_history_enabled', 'day_summary_enabled', 'rolling_summary_enabled', 'daily_forgetting_enabled',
         'daily_reinforcement_enabled', 'daily_consolidation_enabled']) {
         cfg[key] = form[key];
       }
@@ -4607,7 +4730,7 @@ const SettingsMixin = {
         );
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
-        if (!silent) this.showToast(this.t('toastMemoryProfileSaved'), 'success');
+        if (!silent) this.showToastKey('toastMemoryProfileSaved', 'success');
         if (current()) {
           this.memProfileSaveState = 'saved';
           this._memProfileSaveStateTimer = setTimeout(() => {
@@ -4617,7 +4740,7 @@ const SettingsMixin = {
         return true;
       } catch (e) {
         if (current()) this.memProfileSaveState = null;
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
         return false;
       } finally {
         if (current()) this.memoryTabProfileSaving = false;
@@ -4672,6 +4795,7 @@ const SettingsMixin = {
       this.memoryBulkCurationPending = this.memoryBulkCurationError = false;
       this.memoryBulkCurationRestartRequired = false;
       this.factFilterStatus = 'active';
+      this.factFilterCategory = '';
       this.memoryChangelog = [];
       this.memoryChangelogLoading = this.memoryRollbackLoading = false;
       this.memChangelogExpanded = '';
@@ -4707,6 +4831,21 @@ const SettingsMixin = {
         ]);
       } finally {
         if (current()) this.memoryPanelLoading = false;
+      }
+    },
+
+    async retryMemoryExtraction(key) {
+      const pid = this.memoryProfileId;
+      if (!pid || pid !== this.memoryContentProfileId || this.memoryRetrying) return;
+      this.memoryRetrying = true;
+      try {
+        const res = await fetch(getBaseUrl() + API_PATHS.retryMemoryExtraction(pid, key), { method: 'POST' });
+        if (!res.ok) throw new Error('retry failed');
+      } catch (_) {
+        if (pid === this.memoryProfileId) this.showToastKey('memExtractionBlocked', 'error');
+      } finally {
+        this.memoryRetrying = false;
+        if (pid === this.memoryProfileId) await Promise.all([this.loadMemoryStatus(pid), this.loadMemoryFacts(pid)]);
       }
     },
 
@@ -4862,7 +5001,7 @@ const SettingsMixin = {
           return;
         }
         if (!res.ok) {
-          this.diaryMessage = (typeof data.detail === 'string' ? data.detail : data.error) || '请求失败';
+          this.diaryMessage = (typeof data.detail === 'string' ? data.detail : data.error) || this.t('uiRequestFailed');
           this.diaryMessageOk = false;
           return;
         }
@@ -4872,26 +5011,27 @@ const SettingsMixin = {
         const perDate = data.per_date || [];
         this.diaryResultPerDate = perDate;
 
+        const en = this.locale === 'en';
         if (gen.length > 0) {
-          let msg = `已生成 ${gen.length} 天：${gen.join('、')}`;
-          if (noMsg.length > 0) msg += `；其中 ${noMsg.length} 天无对话未生成：${noMsg.join('、')}`;
-          if (perDate.some(p => p.truncated)) msg += '（部分日期对话过多已截断至前100条）';
+          let msg = en ? `Summaries generated for ${gen.join(', ')}.` : `已生成 ${gen.length} 天：${gen.join('、')}`;
+          if (noMsg.length > 0) msg += en ? ` No messages for ${noMsg.join(', ')}.` : `；其中 ${noMsg.length} 天无对话未生成：${noMsg.join('、')}`;
+          if (perDate.some(p => p.truncated)) msg += en ? ' Some dates were limited to the first 100 messages.' : '（部分日期对话过多已截断至前100条）';
           this.diaryMessage = msg;
           this.diaryMessageOk = true;
           await this.loadMemorySummaries(profileId, 90);
         } else if (noMsg.length > 0 && gen.length === 0 && skip.length === 0) {
-          this.diaryMessage = '所选日期范围内无对话记录';
+          this.diaryMessage = this.t('uiNoDiary');
           this.diaryMessageOk = false;
         } else {
           const parts = [];
-          if (skip.length > 0) parts.push(`${skip.length} 天已跳过（已有摘要或生成失败）`);
-          if (noMsg.length > 0) parts.push(`${noMsg.length} 天无对话`);
-          this.diaryMessage = parts.length ? parts.join('；') : '未生成新摘要';
+          if (skip.length > 0) parts.push(en ? `Dates skipped due to existing summaries or generation errors: ${skip.length}` : `${skip.length} 天已跳过（已有摘要或生成失败）`);
+          if (noMsg.length > 0) parts.push(en ? `Dates with no messages: ${noMsg.length}` : `${noMsg.length} 天无对话`);
+          this.diaryMessage = parts.length ? parts.join(en ? '. ' : '；') : this.t('uiNoNewSummary');
           this.diaryMessageOk = false;
         }
       } catch (e) {
         if (!current()) return;
-        this.diaryMessage = (e && e.message) ? e.message : '网络或服务器错误';
+        this.diaryMessage = (e && e.message) ? e.message : this.t('uiNetworkError');
         this.diaryMessageOk = false;
       } finally {
         if (current()) this.diaryLoading = false;
@@ -4899,12 +5039,13 @@ const SettingsMixin = {
     },
 
     diaryResultStatusLabel(row) {
-      if (row.status === 'generated') return row.truncated ? '已生成（已截断）' : '已生成';
-      if (row.status === 'no_messages') return '无对话';
-      return row.note || '已跳过';
+      if (row.status === 'generated') return row.truncated ? this.t('uiDiaryTruncated') : this.t('uiDiaryGenerated');
+      if (row.status === 'no_messages') return this.t('uiDiaryEmpty');
+      return row.note || this.t('uiDiarySkipped');
     },
 
     memoryFactExpired(fact) {
+      if (fact?.kind === 'event' && fact.event_date) return false;
       return fact.expires_at != null && fact.expires_at * 1000 <= Date.now();
     },
 
@@ -4923,6 +5064,7 @@ const SettingsMixin = {
       this.factFilterStatus = fact.archived || this.memoryFactExpired(fact) ? 'archived' : 'experiences';
       this.factSearch = '';
       this.factFilterEmotional = 'all';
+      this.factFilterCategory = '';
       const index = this.sortedMemoryFacts.indexOf(fact);
       this.factsDisplayLimit = Math.max(this.factsDisplayLimit, index + 1);
       this.memoryActiveSubTab = 'facts';
@@ -4953,17 +5095,19 @@ const SettingsMixin = {
     },
 
     memoryFactCanColdArchive(fact) {
-      if (fact.kind !== 'experience' || fact.event_date || fact.expires_at != null) return false;
+      if (fact.kind !== 'experience' || fact.expires_at != null) return false;
+      if ((fact.event_date || fact.event_status) && fact.event_status !== 'completed') return false;
       // Mirror the store's cold-archive checks for option visibility. The server validates the write.
       const floatingDate = /(?:上|下|这|本)(?:一?个)?(?:星期|礼拜|周)|(?:上|下|这|本)个?月|(?:明|今|去|后|前)年|(?:明|昨|今|后|前)天|(?:今|明|昨)晚|\b(?:today|tomorrow|yesterday|tonight)\b|\b(?:next|last|this)\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i;
       if (floatingDate.test(fact.content)) return false;
-      const dates = [fact.occurred_from, fact.occurred_to].filter(value => value != null);
+      if (fact.occurred_from && fact.occurred_to && fact.occurred_from > fact.occurred_to) return false;
+      const dates = [fact.occurred_from, fact.occurred_to, fact.event_date].filter(value => value != null);
       const today = new Date().toLocaleDateString('sv-SE');
-      if (!dates.every((value, index) => {
+      if (!dates.every(value => {
         if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
         const date = new Date(value);
         return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
-          && value <= today && (index === 0 || value >= dates[index - 1]);
+          && value <= today;
       })) return false;
       const evidence = fact.evidence || [];
       return evidence.some(ref => ref?.speaker_role === 'user') && evidence.every(ref => {
@@ -5031,13 +5175,13 @@ const SettingsMixin = {
             this.refreshMemoryAfterCuration(profileId),
             refreshSummaries ? this.loadMemorySummaries(profileId) : null,
           ]);
-          if (current()) this.showToast(this.t(successKey), 'success');
+          if (current()) this.showToastKey(successKey, 'success');
         } else {
-          this.showToast(this.t('toastMemoryFactActionFailed'), 'error');
+          this.showToastKey('toastMemoryFactActionFailed', 'error');
           if (res.status === 409) await Promise.all([this.loadMemoryFacts(profileId), this.loadMemoryStatus(profileId)]);
         }
       } catch {
-        if (current()) this.showToast(this.t('toastMemoryFactActionFailed'), 'error');
+        if (current()) this.showToastKey('toastMemoryFactActionFailed', 'error');
       } finally {
         if (current()) this.memoryCurationPending = '';
       }
@@ -5122,14 +5266,14 @@ const SettingsMixin = {
         const data = await res.json();
         if (!current()) return;
         if (!res.ok || data.ok !== true) {
-          this.showToast(this.t('toastMemoryFactRestoreFail'), 'error');
+          this.showToastKey('toastMemoryFactRestoreFail', 'error');
           await this.loadMemoryFacts(profileId);
           return;
         }
         await this.refreshMemoryAfterCuration(profileId);
-        if (current()) this.showToast(this.t('toastMemoryFactRestored'), 'success');
+        if (current()) this.showToastKey('toastMemoryFactRestored', 'success');
       } catch {
-        if (current()) this.showToast(this.t('toastMemoryFactRestoreFail'), 'error');
+        if (current()) this.showToastKey('toastMemoryFactRestoreFail', 'error');
       } finally {
         if (current()) this.memoryRestoringFactId = '';
       }
@@ -5158,12 +5302,12 @@ const SettingsMixin = {
               && draft.content === content && draft.category === category && draft.weight === weight) {
             this.memoryFactForm = { content: '', category: 'other', weight: 1.0 };
           }
-          this.showToast('事实已添加', 'success');
+          this.showToastKey('uiFactAdded', 'success');
           await Promise.all([this.loadMemoryFacts(profileId), this.loadMemoryStatus(profileId)]);
         } else {
-          this.showToast(`添加失败: ${data.detail || data.error || ''}`, 'error');
+          this.showToastKey('uiAddFailed', 'error', `: ${data.detail || data.error || ''}`);
         }
-      } catch (e) { this.showToast(`添加失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToastKey('uiAddFailed', 'error', `: ${e.message}`); }
     },
 
     startEditMemoryFact(fact) {
@@ -5200,12 +5344,12 @@ const SettingsMixin = {
           if (this.memoryEditingFact === draft && draft.content === content
               && draft.category === category && draft.weight === weight) this.memoryEditingFact = null;
           await this.loadMemoryFacts(profileId);
-          if (current()) this.showToast('事实已更新', 'success');
+          if (current()) this.showToastKey('uiFactSaved', 'success');
         } else {
-          this.showToast(`更新失败: ${data.error || ''}`, 'error');
+          this.showToastKey('uiUpdateFailed', 'error', `: ${data.error || ''}`);
         }
       } catch (e) {
-        if (current()) this.showToast(`更新失败: ${e.message}`, 'error');
+        if (current()) this.showToastKey('uiUpdateFailed', 'error', `: ${e.message}`);
       } finally {
         if (current()) this.memoryCurationPending = '';
       }
@@ -5221,12 +5365,12 @@ const SettingsMixin = {
         );
         const data = await res.json();
         if (res.ok && data.ok) {
-          this.showToast('事实已删除', 'success');
+          this.showToastKey('uiFactRemoved', 'success');
           await Promise.all([this.loadMemoryFacts(profileId), this.loadMemoryStatus(profileId)]);
         } else {
-          this.showToast(`删除失败: ${data.error || ''}`, 'error');
+          this.showToastKey('uiDeleteFailed', 'error', `: ${data.error || ''}`);
         }
-      } catch (e) { this.showToast(`删除失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToastKey('uiDeleteFailed', 'error', `: ${e.message}`); }
     },
 
     async toggleMemoryFactPin(fact) {
@@ -5243,20 +5387,20 @@ const SettingsMixin = {
         );
         if (!current()) return;
         if (res.status === 409) {
-          this.showToast(this.t('toastMemoryFactPinConflict'), 'error');
+          this.showToastKey('toastMemoryFactPinConflict', 'error');
           await this.loadMemoryFacts(profileId);
           return;
         }
         const data = await res.json();
         if (!current()) return;
         if (res.ok && data.ok) {
-          this.showToast(newPinned ? '已设为永久显示' : '已取消永久显示', 'success');
+          this.showToastKey(newPinned ? 'uiFactPinned' : 'uiFactUnpinned', 'success');
           await this.loadMemoryFacts(profileId);
         } else {
-          this.showToast(`操作失败: ${data.error || ''}`, 'error');
+          this.showToastKey('uiActionFailed', 'error', `: ${data.error || ''}`);
         }
       } catch (e) {
-        if (current()) this.showToast(`操作失败: ${e.message}`, 'error');
+        if (current()) this.showToastKey('uiActionFailed', 'error', `: ${e.message}`);
       } finally {
         if (current()) this.memoryCurationPending = '';
       }
@@ -5268,7 +5412,7 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'syncFacts');
       if (!current) return;
       this.syncFactsLoading = true;
-      this.syncFactsResult = { text: '同步中…', ok: false };
+      this.syncFactsResult = { text: this.t('uiSyncing'), ok: false };
       try {
         const res = await fetch(
           getBaseUrl() + API_PATHS.memoryVectorsSyncFacts(profileId),
@@ -5283,10 +5427,10 @@ const SettingsMixin = {
           await this.loadMemoryVectors(profileId);
           await this.loadMemoryStatus(profileId);
         } else if (current()) {
-          this.syncFactsResult = { text: `同步失败: ${data.detail || ''}`, ok: false };
+          this.syncFactsResult = { text: `${this.t('uiSyncFailed')}: ${data.detail || ''}`, ok: false };
         }
       } catch (e) {
-        if (current()) this.syncFactsResult = { text: `同步失败: ${e.message}`, ok: false };
+        if (current()) this.syncFactsResult = { text: `${this.t('uiSyncFailed')}: ${e.message}`, ok: false };
       } finally {
         if (current()) this.syncFactsLoading = false;
       }
@@ -5304,9 +5448,9 @@ const SettingsMixin = {
           this.forgettingPreview = data;
           return data;
         }
-        this.showToast(this.t('toastMemoryMaintenancePreviewFail'), 'error');
+        this.showToastKey('toastMemoryMaintenancePreviewFail', 'error');
       } catch {
-        if (current()) this.showToast(this.t('toastMemoryMaintenancePreviewFail'), 'error');
+        if (current()) this.showToastKey('toastMemoryMaintenancePreviewFail', 'error');
       } finally {
         if (current()) this.forgettingPreviewLoading = false;
       }
@@ -5333,13 +5477,13 @@ const SettingsMixin = {
             this.loadMemoryVectors(profileId),
           ]);
           if (current() && preview && !preview.skip) {
-            this.showToast(this.t('toastMemoryMaintenanceRequestDone'), 'success');
+            this.showToastKey('toastMemoryMaintenanceRequestDone', 'success');
           }
         } else {
-          this.showToast(this.t('toastMemoryMaintenanceRunFail'), 'error');
+          this.showToastKey('toastMemoryMaintenanceRunFail', 'error');
         }
       } catch {
-        if (current()) this.showToast(this.t('toastMemoryMaintenanceRunFail'), 'error');
+        if (current()) this.showToastKey('toastMemoryMaintenanceRunFail', 'error');
       } finally {
         if (current()) this.forgettingRunLoading = false;
       }
@@ -5384,12 +5528,12 @@ const SettingsMixin = {
         const data = await res.json();
         if (!current()) return;
         if (!res.ok || !this.acceptMemoryCurationPreview(data, profileId)) {
-          this.showToast(this.t('toastMemoryCurationPreviewFail'), 'error');
+          this.showToastKey('toastMemoryCurationPreviewFail', 'error');
           return;
         }
         await this.focusMemoryCurationPreview(current);
       } catch {
-        if (current()) this.showToast(this.t('toastMemoryCurationPreviewFail'), 'error');
+        if (current()) this.showToastKey('toastMemoryCurationPreviewFail', 'error');
       } finally {
         if (current()) this.memoryCurationPending = '';
       }
@@ -5458,12 +5602,12 @@ const SettingsMixin = {
         if (!current()) return;
         if (!this.acceptMemoryCurationPreview(data, profileId, true)) {
           if (res.status === 409) this.markMemoryBulkCurationStale(profileId);
-          this.showToast(this.t('toastMemoryBulkCurationPromoteFail'), 'error');
+          this.showToastKey('toastMemoryBulkCurationPromoteFail', 'error');
           return;
         }
         await this.focusMemoryCurationPreview(current);
       } catch {
-        if (current()) this.showToast(this.t('toastMemoryBulkCurationPromoteFail'), 'error');
+        if (current()) this.showToastKey('toastMemoryBulkCurationPromoteFail', 'error');
       } finally {
         if (current()) this.memoryCurationPending = '';
       }
@@ -5492,14 +5636,14 @@ const SettingsMixin = {
         if (!current()) return;
         if (data?.ok !== true) {
           if (promoted && res.status === 409) this.markMemoryBulkCurationStale(profileId);
-          this.showToast(this.t('toastMemoryCurationApplyFail'), 'error');
+          this.showToastKey('toastMemoryCurationApplyFail', 'error');
           return;
         }
         this.memoryCurationResult = data;
         if (promoted) this.markMemoryBulkCurationStale(profileId);
         await this.refreshMemoryAfterCuration(profileId);
       } catch {
-        if (current()) this.showToast(this.t('toastMemoryCurationApplyFail'), 'error');
+        if (current()) this.showToastKey('toastMemoryCurationApplyFail', 'error');
       } finally {
         if (current()) {
           this.clearMemoryCurationPreview();
@@ -5546,16 +5690,15 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (res.ok && data.ok) {
-          this.showToast(this.t('toastMemoryRollbackDone')
-            .replace('{r}', data.restored).replace('{s}', data.skipped), 'success');
+          this.showToastKey('toastMemoryRollbackDone', 'success', '', { r: data.restored, s: data.skipped });
           await this.loadMemoryChangelog(profileId);
           await this.loadMemoryFacts(profileId);
           await this.loadMemoryStatus(profileId);
         } else {
-          this.showToast(`${this.t('toastMemoryRollbackFail')}: ${data.detail || data.error || ''}`, 'error');
+          this.showToastKey('toastMemoryRollbackFail', 'error', `: ${data.detail || data.error || ''}`);
         }
       } catch (e) {
-        this.showToast(`${this.t('toastMemoryRollbackFail')}: ${e.message}`, 'error');
+        this.showToastKey('toastMemoryRollbackFail', 'error', `: ${e.message}`);
       } finally {
         if (current()) this.memoryRollbackLoading = false;
       }
@@ -5580,12 +5723,12 @@ const SettingsMixin = {
         );
         const data = await res.json();
         if (res.ok && data.ok) {
-          this.showToast('摘要已删除', 'success');
+          this.showToastKey('uiSummaryRemoved', 'success');
           await Promise.all([this.loadMemorySummaries(profileId), this.loadMemoryStatus(profileId)]);
         } else {
-          this.showToast(`删除失败: ${data.error || ''}`, 'error');
+          this.showToastKey('uiDeleteFailed', 'error', `: ${data.error || ''}`);
         }
-      } catch (e) { this.showToast(`删除失败: ${e.message}`, 'error'); }
+      } catch (e) { this.showToastKey('uiDeleteFailed', 'error', `: ${e.message}`); }
     },
 
     /* ─────────────── Reflection / ASE / VLM ─────────────── */
@@ -5664,14 +5807,14 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (res.ok && data.ok) {
-          if (silent) this.setAutoSaveState('reflection', 'saved'); else this.showToast(this.t('settingsSaved'), 'success');
+          if (silent) this.setAutoSaveState('reflection', 'saved'); else this.showToastKey('settingsSaved', 'success');
         } else {
           if (silent) this.setAutoSaveState('reflection', 'error');
-          this.showToast(`${this.t('settingsSaveFailed')} · ${data.detail || ''}`, 'error');
+          this.showToastKey('settingsSaveFailed', 'error', ` · ${data.detail || ''}`);
         }
       } catch (e) {
         if (silent) this.setAutoSaveState('reflection', 'error');
-        this.showToast(`${this.t('settingsSaveFailed')} · ${e.message}`, 'error');
+        this.showToastKey('settingsSaveFailed', 'error', ` · ${e.message}`);
       } finally {
         this.reflectionSaving = false;
       }
@@ -5865,14 +6008,14 @@ const SettingsMixin = {
         );
         const data = res.ok ? await res.json().catch(() => null) : null;
         if (data && data.ok) {
-          if (skipToast) this.setAutoSaveState('profileReflection', 'saved', profileId); else this.showToast('该人格自省 Prompt 已保存', 'success');
+          if (skipToast) this.setAutoSaveState('profileReflection', 'saved', profileId); else this.showToastKey('uiReflectionSaved', 'success');
         } else {
           if (skipToast) this.setAutoSaveState('profileReflection', 'error', profileId);
-          this.showToast('保存失败', 'error');
+          this.showToastKey('uiSaveFailed', 'error');
         }
       } catch (e) {
         if (skipToast) this.setAutoSaveState('profileReflection', 'error', profileId);
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
       } finally {
         this.reflectionProfileSaving = false;
       }
@@ -5963,12 +6106,12 @@ const SettingsMixin = {
         const data = res.ok ? await res.json().catch(() => null) : null;
         if (data && data.ok) {
           this.personaEvolutionForm.core_anchor = data.core_anchor || '';
-          this.showToast('核心锚点已提炼', 'success');
+          this.showToastKey('uiAnchorsReady', 'success');
         } else {
-          this.showToast('提炼失败', 'error');
+          this.showToastKey('uiExtractFailed', 'error');
         }
       } catch (e) {
-        this.showToast(`提炼失败: ${e.message}`, 'error');
+        this.showToastKey('uiExtractFailed', 'error', `: ${e.message}`);
       } finally {
         this.personaEvolutionExtracting = false;
       }
@@ -5977,7 +6120,7 @@ const SettingsMixin = {
     async rollbackPersonaEvolution(version) {
       const profileId = this.selectedProfileId;
       if (!profileId) return;
-      if (!confirm(`确定回滚到第 ${version} 次演化之前的版本吗？`)) return;
+      if (!confirm(this.t('confirmRevertEvolution').replace('{version}', () => version))) return;
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.profilePersonaEvolutionRollback(profileId), {
           method: 'POST',
@@ -5986,13 +6129,13 @@ const SettingsMixin = {
         });
         const data = res.ok ? await res.json().catch(() => null) : null;
         if (data && data.ok) {
-          this.showToast('已回滚', 'success');
+          this.showToastKey('uiRolledBack', 'success');
           await this.loadPersonaEvolution(profileId);
         } else {
-          this.showToast('回滚失败', 'error');
+          this.showToastKey('uiRollbackFailed', 'error');
         }
       } catch (e) {
-        this.showToast(`回滚失败: ${e.message}`, 'error');
+        this.showToastKey('uiRollbackFailed', 'error', `: ${e.message}`);
       }
     },
 
@@ -6008,14 +6151,14 @@ const SettingsMixin = {
         });
         const data = res.ok ? await res.json().catch(() => null) : null;
         if (data && data.ok) {
-          this.showToast(this.locale === 'en' ? 'Evolution complete' : '演化完成', 'success');
+          this.showToastKey('noticeEvolutionDone', 'success');
           await this.loadPersonaEvolution(profileId);
         } else {
           const reason = (data && data.reason) || (this.locale === 'en' ? 'Evolution skipped' : '演化被跳过');
           this.showToast(reason, 'error');
         }
       } catch (e) {
-        this.showToast((this.locale === 'en' ? 'Evolution failed: ' : '演化失败：') + e.message, 'error');
+        this.showToastKey('noticeEvolutionFailed', 'error', ': ' + e.message);
       } finally {
         this.personaEvolutionTriggering = false;
       }
@@ -6081,12 +6224,12 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (data.ok) {
-          this.showToast('VLM 设置已保存', 'success');
+          this.showToastKey('uiVlmSaved', 'success');
         } else {
-          this.showToast(`保存失败: ${data.detail || ''}`, 'error');
+          this.showToastKey('uiSaveFailed', 'error', `: ${data.detail || ''}`);
         }
       } catch (e) {
-        this.showToast(`保存失败: ${e.message}`, 'error');
+        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
       } finally {
         this.vlmSaving = false;
       }
@@ -6271,7 +6414,7 @@ const SettingsMixin = {
         this.agentSettingsError = error.message;
         return;
       } finally { this.agentSettingsBusy = false; }
-      this.showToast(this.t('savedOk'), 'success');
+      this.showToastKey('savedOk', 'success');
       if (this.activeTab === 'tools') await this.loadAgentStatus();
     },
 
@@ -6291,7 +6434,7 @@ const SettingsMixin = {
       } catch (e) {
         if (sequence === this.toolsLoadSequence && selected === this.selectedProfileId && tab === this.activeTab) {
           this.toolsList = [];
-          this.showToast(this.t('errLoadTools'), 'error');
+          this.showToastKey('errLoadTools', 'error');
         }
       } finally {
         if (sequence === this.toolsLoadSequence) this.toolsLoading = false;
@@ -6312,18 +6455,18 @@ const SettingsMixin = {
         });
         await this._readSettingsResult(res, true);
       } catch (e) {
-        if (isCurrent()) this.showToast(`${this.t('errSave')}: ${e.message}`, 'error');
+        if (isCurrent()) this.showToastKey('errSave', 'error', `: ${e.message}`);
         this.toolsSaving = { ...this.toolsSaving, [toolId]: false };
         return false;
       }
       try {
         if (isCurrent()) {
-          this.showToast(this.t('savedOk'), 'success');
+          this.showToastKey('savedOk', 'success');
           if (toolId === 'agent' || toolId === 'timer' || toolId === 'todo') await this.loadProfiles();
           if (isCurrent()) await this.loadToolsConfig(pid);
         }
       } catch (e) {
-        if (isCurrent()) this.showToast(this.t('errLoadTools'), 'error');
+        if (isCurrent()) this.showToastKey('errLoadTools', 'error');
       } finally {
         this.toolsSaving = { ...this.toolsSaving, [toolId]: false };
       }

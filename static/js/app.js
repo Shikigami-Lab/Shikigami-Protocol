@@ -27,6 +27,40 @@ function getWsUrl() {
 window.getBaseUrl = getBaseUrl;
 window.getWsUrl = getWsUrl;
 
+function observeChatInput(vm) {
+  const input = vm.$refs.chatTextarea;
+  const messages = vm.$refs.messagesArea;
+  const nativeSizing = window.CSS?.supports('field-sizing', 'content');
+  // Older browsers need explicit sizing, including drafts inserted by Vue.
+  const fit = () => {
+    const top = messages.scrollTop;
+    input.style.height = 'auto';
+    if (!input.value) return;
+    const border = input.offsetHeight - input.clientHeight;
+    input.style.height = (input.scrollHeight + border) + 'px';
+    // The temporary shrink can clamp the scroll offset while we measure.
+    if (messages.scrollTop !== top) messages.scrollTop = top;
+  };
+  if (!nativeSizing) vm.$watch('inputText', fit, { flush: 'post' });
+  if (!window.ResizeObserver) return;
+  let width = 0;
+  let height = input.offsetHeight;
+  const observer = new ResizeObserver(() => {
+    if (!nativeSizing && width !== input.clientWidth) {
+      fit();
+      width = input.clientWidth;
+    }
+    const growth = input.offsetHeight - height;
+    height = input.offsetHeight;
+    // Keep the latest bubble in view without pulling a reader out of history.
+    if (growth > 0 && messages.scrollHeight - messages.clientHeight - messages.scrollTop <= growth + 2) {
+      messages.scrollTop = messages.scrollHeight;
+    }
+  });
+  observer.observe(input);
+  return observer;
+}
+
 // ── Chat command registry: the single source for the ⌘ panel and inline "/" suggestions ──
 // Trailing space in insert = takes an argument; run: true = no argument, runs on click; kw = zh/en search words
 const CHAT_COMMANDS = [
@@ -249,6 +283,7 @@ const App = {
 
       // UI state
       statusText: '',
+      statusSource: null,
       ttsEnabled: false,
       isElectron: IS_ELECTRON,
       sidebarOpen: window.innerWidth >= 769,
@@ -257,21 +292,16 @@ const App = {
 
       // TTS WebSocket
       _ttsWs: null,
-      _audioQueue: [],
       isPlayingAudio: false,
       _audioCtx: null,
       _audioUnlockAttached: false,
       _audioUnlockRef: null,       // ref for removing unlock listener on unmount
-      _currentAudioSource: null,   // P5: track playing source for interrupt
 
-      // TTS audio cache — key=message content, value=ArrayBuffer[] (raw chunks)
+      // Completed replays are scoped to the speaking profile and message.
       // Only committed to _ttsCache on natural playback completion (not on interrupt).
       _ttsCache: {},
-      _ttsCachingKey: null,         // content key being accumulated during current playback
-      _ttsCacheAccumulator: [],     // temporary chunks for the in-progress stream
+      _voiceSequence: 0,
       _ttsCacheOrder: [],           // insertion order for LRU eviction (max 10 entries)
-      _ttsStopRequested: false,     // true after stop: discard any further segments (e.g. GPT-SoVITS) until next sendToTTS
-      _ttsPendingReplayText: null,  // { text, profileId } when replay (no cache) needs to send after reconnect
 
       // SSE broadcast subscription (multi-client sync)
       _sseSource: null,
@@ -369,7 +399,7 @@ const App = {
       _bargeInCtx: null,
       sttNoSpeechThreshold: 0.9,
       sttLogProbThreshold: -2.0,
-      voiceSilenceTimeoutMs: 1500,
+      voiceSilenceTimeoutMs: 500,
       voiceMaxDurationMs: 30000,
       voiceMinDurationMs: 500,
       voiceVadEnabled: true,
@@ -377,6 +407,7 @@ const App = {
   },
 
   async mounted() {
+    this._composerObserver = observeChatInput(this);
     this._sidebarMedia = window.matchMedia('(max-width: 768px)');
     this._sidebarMedia.addEventListener('change', this.onSidebarMediaChange);
     // Locale 优先级：服务端 ui_prefs > localStorage > 浏览器语言推断（仅当两者皆无有效值）
@@ -429,7 +460,7 @@ const App = {
       await this.loadEmotionStandardKeys();
 
     // Set initial statusText with correct locale
-    this.statusText = this.t('statusConnecting');
+    this.setStatus('statusConnecting');
 
     // 移动端/触屏环境：HTML5 draggable 通常不可用 → 用 Pointer Events 自己做拖拽排序
     try {
@@ -445,13 +476,13 @@ const App = {
     if (savedTts === 'true') this.ttsEnabled = true;
     const savedVoiceMode = localStorage.getItem('voiceInputResultMode');
     if (savedVoiceMode === 'send' || savedVoiceMode === 'fill') this.voiceInputResultMode = savedVoiceMode;
-    this.voiceConversationMode = localStorage.getItem('voiceConversationMode') === 'true';
+    // Continuous capture always starts from the conversation button or an active call.
     const resumeDelay = localStorage.getItem('voiceConversationResumeDelayMs');
     if (resumeDelay != null) this.voiceConversationResumeDelayMs = Math.max(2000, Math.min(30000, parseInt(resumeDelay, 10) || 3500));
-    const v = localStorage.getItem('voiceInputLang'); if (v === 'zh' || v === 'en') this.voiceInputLang = v;
+    const v = localStorage.getItem('voiceInputLang'); if (['zh','en','ja','ko','auto'].includes(v)) this.voiceInputLang = v;
     const ns = localStorage.getItem('sttNoSpeechThreshold'); if (ns != null) this.sttNoSpeechThreshold = Math.max(0.5, Math.min(0.95, parseFloat(ns) || 0.9));
     const lp = localStorage.getItem('sttLogProbThreshold'); if (lp != null) this.sttLogProbThreshold = Math.max(-3, Math.min(0, parseFloat(lp) || -2));
-    const t = localStorage.getItem('voiceSilenceTimeoutMs'); if (t != null) this.voiceSilenceTimeoutMs = Math.max(500, parseInt(t, 10) || 1500);
+    const t = localStorage.getItem('voiceSilenceTimeoutMs'); if (t != null) this.voiceSilenceTimeoutMs = Math.max(300, parseInt(t, 10) || 500);
     const m = localStorage.getItem('voiceMaxDurationMs'); if (m != null) this.voiceMaxDurationMs = Math.max(5000, parseInt(m, 10) || 30000);
     const n = localStorage.getItem('voiceMinDurationMs'); if (n != null) this.voiceMinDurationMs = Math.max(200, parseInt(n, 10) || 500);
     this.voiceVadEnabled = localStorage.getItem('voiceVadEnabled') !== 'false';
@@ -494,11 +525,12 @@ const App = {
       await this.loadHistory(this.currentSessionId);
       this.subscribeEvents(this.currentSessionId);
       this.fetchStatus();
+      this.fetchAseStatus();
       if (!this._statusPollTimer) {
         this._statusPollTimer = setInterval(() => this.fetchStatus(), 30000);
       }
     }
-    this.statusText = this.t('statusReady');
+    this.setStatus('statusReady');
     this.loadSystemConfig();
     this.loadSttConfig();
     this._loadToolbarConfig();
@@ -602,6 +634,7 @@ const App = {
   },
 
   unmounted() {
+    this._composerObserver?.disconnect();
     this._sidebarMedia?.removeEventListener('change', this.onSidebarMediaChange);
     if (this._captureErrorResetTimer) clearTimeout(this._captureErrorResetTimer);
     if (this._audioUnlockRef) {
@@ -633,18 +666,30 @@ const App = {
     /* ─────────────────── i18n ─────────────────── */
 
     t(key) {
-      return (window.LOCALES && window.LOCALES[this.locale] && window.LOCALES[this.locale][key]) || key;
+      return window.LOCALES?.[this.locale]?.[key] ?? key;
+    },
+    displaySender(message) {
+      if (message.role === 'user' && (!message.sender || message.sender === '用户')) return this.t('groupSettingsRoleUser');
+      return message.sender || '';
+    },
+    setStatus(key, params, suffix = '') {
+      // Preserve the string interface for integrations and keep the translation
+      // key separately. Never infer a key from chat text or an error string.
+      const source = { key, params, suffix };
+      this.statusText = params ? this.formatNotice(source) : this.t(key) + suffix;
+      this.statusSource = { ...source, text: this.statusText };
     },
     setLocale(lang) {
       this.locale = lang;
       localStorage.setItem('locale', lang);
       document.documentElement.lang = lang;
       this.persistLocale(lang);
-      // Update statusText to reflect new locale if it is the "ready" state
-      if (this.statusText === this.t('statusReady') ||
-          (lang === 'zh' && this.statusText === 'Ready') ||
-          (lang === 'en' && this.statusText === '就绪')) {
-        this.statusText = (window.LOCALES[lang] && window.LOCALES[lang].statusReady) || '就绪';
+      const source = this.statusSource;
+      if (source && this.statusText === source.text) {
+        source.text = this.statusText = this.formatNotice(source);
+      }
+      for (const toast of this.toasts || []) {
+        if (toast.source) toast.msg = this.formatNotice(toast.source);
       }
     },
     persistLocale(lang) {
@@ -789,7 +834,7 @@ const App = {
         }
         this.outOfSyncWithServer = false;
       } catch (e) {
-        this.statusText = `${this.t('statusCannotConnect')}: ${e.message}`;
+        this.setStatus('statusCannotConnect', {}, `: ${e.message}`);
       }
     },
 
@@ -804,9 +849,9 @@ const App = {
         this.fetchStatus();
         this.fetchAseStatus();
         if (this.currentSessionId) await this.refreshTodos();
-        this.statusText = `${this.t('statusSyncedTo').replace('{name}', this.currentSessionName)}`;
+        this.setStatus('statusSyncedTo', { name: this.currentSessionName });
       } else {
-        this.statusText = this.t('statusSynced');
+        this.setStatus('statusSynced');
       }
     },
 
@@ -898,12 +943,12 @@ const App = {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok) {
-          this.statusText = this.t('statusOrderSaved');
+          this.setStatus('statusOrderSaved');
         } else {
-          this.statusText = res.ok ? this.t('statusOrderSaveFailed') : `${this.t('statusOrderSaveFailed')}: HTTP ${res.status}`;
+          this.setStatus('statusOrderSaveFailed', {}, res.ok ? '' : `: HTTP ${res.status}`);
         }
       } catch (e) {
-        this.statusText = `${this.t('statusOrderSaveFailed')}: ${e.message}`;
+        this.setStatus('statusOrderSaveFailed', {}, `: ${e.message}`);
       }
     },
 
@@ -957,7 +1002,7 @@ const App = {
           this.messages = [];
           this.streamingText = '';
           this.msgDisplayCount = 60;
-          this.statusText = this.t('statusSwitchedTo').replace('{name}', data.display_name);
+          this.setStatus('statusSwitchedTo', { name: data.display_name });
           this.sessions = this.sessions.map(s => ({
             ...s,
             is_current: s.id === sessionId,
@@ -973,7 +1018,7 @@ const App = {
           if (this.sidebarMobile && this.sidebarOpen) this.closeSidebar();
         }
       } catch (e) {
-        this.statusText = `${this.t('statusSwitchFailed')}: ${e.message}`;
+        this.setStatus('statusSwitchFailed', {}, `: ${e.message}`);
       }
     },
 
@@ -1009,9 +1054,8 @@ const App = {
       this.msgDisplayCount = 60;
       this.outOfSyncWithServer = false;
       this.showStatusPanel = false;
-      this.showAsePanel = false;
       try { localStorage.setItem('currentGroupId', group.group_id); } catch (_) {}
-      this.statusText = this.t('statusGroupEntered').replace('{name}', group.display_name || group.group_id);
+      this.setStatus('statusGroupEntered', { name: group.display_name || group.group_id });
       this.selectedStatusProfileId = (group.participants && group.participants[0]) ? group.participants[0].profile_id : null;
       this.selectedCadenceProfileId = (group.participants && group.participants[0]) ? group.participants[0].profile_id : null;
       await this.loadGroupHistory(group.group_id);
@@ -1053,11 +1097,11 @@ const App = {
         this.subscribeEvents(this.currentSessionId);
         this.fetchStatus();
       }
-      this.statusText = this.t('statusGroupLeft');
+      this.setStatus('statusGroupLeft');
     },
     closeCreateGroupModal() {
       this.showCreateGroupModal = false;
-      this.$nextTick(() => this.$refs.sidebarGroupsTrigger?.focus());
+      this.$nextTick(() => (this.$refs.railCreate || this.$refs.sidebarGroupsTrigger)?.focus());
     },
     async openCreateGroupModal() {
       this.showCreateGroupModal = true;
@@ -1086,7 +1130,16 @@ const App = {
     },
     async openGroupSettings() {
       if (!this.currentGroup || !this.currentGroupId) return;
+      const token = this._groupEditToken = Symbol();
+      const gid = this.currentGroupId;
       this.confirmingDeleteGroup = false;
+      this.inviteQuery = '';
+      this.groupSettingsRecordFilter = '';
+      this.groupSettingsRecordList = [];
+      this.groupSettingsRecordTotal = 0;
+      this.groupSettingsRecordSearchQuery = '';
+      this.groupSettingsRecordSearchResults = [];
+      this.groupSettingsInviteProfiles = [];
       this.showGroupSettingsModal = true;
       this.groupSettingsName = this.currentGroup.display_name || '';
       this.groupSettingsParticipants = (this.currentGroup.participants || []).map(p => ({ ...p, muted: !!p.muted }));
@@ -1096,20 +1149,21 @@ const App = {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.profiles());
         const data = res.ok ? await res.json() : { profiles: [] };
+        if (this._groupEditToken !== token || gid !== this.currentGroupId) return;
         const all = data.profiles || [];
         const inGroup = new Set((this.currentGroup.participants || []).map(p => p.profile_id));
         this.groupSettingsInviteProfiles = all.filter(p => !inGroup.has(p.profile_id));
       } catch (e) {
+        if (this._groupEditToken !== token || gid !== this.currentGroupId) return;
         this.groupSettingsInviteProfiles = [];
       }
-      this.groupSettingsRecordSearchQuery = '';
-      this.groupSettingsRecordSearchResults = [];
-      this.loadGroupSettingsRecords(true);
+      if (this.showGroupSettingsModal) this.loadGroupSettingsRecords(true);
     },
     /** 打开设置时加载最近记录；reset=true 清空并拉第一页，false 追加下一页 */
     async loadGroupSettingsRecords(reset) {
       const gid = this.currentGroupId;
       if (!gid) return;
+      const token = this._groupEditToken;
       if (reset) {
         this.groupSettingsRecordOffset = 0;
         this.groupSettingsRecordList = [];
@@ -1123,14 +1177,16 @@ const App = {
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         const msgs = data.messages || [];
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
         if (reset) this.groupSettingsRecordList = msgs;
         else this.groupSettingsRecordList.push(...msgs);
         this.groupSettingsRecordTotal = data.total ?? 0;
         this.groupSettingsRecordOffset = this.groupSettingsRecordList.length;
       } catch (e) {
-        this.showToast('加载记录失败: ' + (e.message || '未知错误'), 'error');
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
+        this.showToastKey('uiChatLoadFailed', 'error', e.message ? ': ' + e.message : '');
       } finally {
-        this.groupSettingsRecordLoading = false;
+        if (token === this._groupEditToken) this.groupSettingsRecordLoading = false;
       }
     },
     loadGroupSettingsRecordsMore() {
@@ -1140,6 +1196,7 @@ const App = {
     /** 群组设置弹窗内：仅搜索本群记录，结果只显示在弹窗内，不影响主聊天视图 */
     async runGroupSettingsRecordSearch() {
       const gid = this.currentGroupId;
+      const token = this._groupEditToken;
       const q = (this.groupSettingsRecordSearchQuery || '').trim();
       if (!gid) return;
       if (!q) {
@@ -1150,10 +1207,12 @@ const App = {
         const res = await fetch(getBaseUrl() + API_PATHS.groupMessagesSearch(gid, q, 100));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (gid !== this.currentGroupId || token !== this._groupEditToken || q !== this.groupSettingsRecordSearchQuery.trim()) return;
         this.groupSettingsRecordSearchResults = data.items || [];
       } catch (e) {
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
         this.groupSettingsRecordSearchResults = [];
-        this.showToast('搜索失败: ' + (e.message || '未知错误'), 'error');
+        this.showToastKey('uiSearchFailed', 'error', e.message ? ': ' + e.message : '');
       }
     },
     deleteCurrentGroup() {
@@ -1170,16 +1229,24 @@ const App = {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.group(groupId), { method: 'DELETE' });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
-        this.showGroupSettingsModal = false;
+        this.channelDrafts?.delete('group:' + groupId);
+        if (this.currentGroupId === groupId) {
+          this.inputText = '';
+          this.pendingScreenshot = null;
+          this.showGroupSettingsModal = false;
+        }
         this.groups = (this.groups || []).filter(g => g.group_id !== groupId);
         if (this.currentGroupId === groupId) await this.leaveGroupChat();
-        this.statusText = this.t('statusGroupDeleted');
+        this.setStatus('statusGroupDeleted');
       } catch (e) {
-        this.statusText = `${this.t('statusGroupDeleteFailed')}: ${e.message}`;
+        this.setStatus('statusGroupDeleteFailed', {}, `: ${e.message}`);
       }
     },
     async saveGroupSettings() {
-      if (!this.currentGroupId) return;
+      if (!this.currentGroupId || this.groupSaving) return;
+      const token = this._groupEditToken;
+      const gid = this.currentGroupId;
+      this.groupSaving = true;
       const name = (this.groupSettingsName || '').trim() || '未命名群组';
       const participants = this.groupSettingsParticipants.map(p => ({
         profile_id: p.profile_id,
@@ -1201,12 +1268,16 @@ const App = {
         });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
         const updated = await res.json();
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
         this.currentGroup = updated;
         await this.loadGroups();
+        if (gid !== this.currentGroupId || token !== this._groupEditToken) return;
         this.showGroupSettingsModal = false;
-        this.statusText = this.t('statusGroupSettingsSaved');
+        this.setStatus('statusGroupSettingsSaved');
       } catch (e) {
-        this.statusText = `${this.t('statusSaveFailed')}: ${e.message}`;
+        if (token === this._groupEditToken) this.setStatus('statusSaveFailed', {}, `: ${e.message}`);
+      } finally {
+        if (token === this._groupEditToken) this.groupSaving = false;
       }
     },
     removeGroupParticipant(profileId) {
@@ -1216,20 +1287,23 @@ const App = {
       this.groupSettingsInviteProfiles = [...(this.groupSettingsInviteProfiles || []), { profile_id: profileId, display_name: displayName }];
     },
     async clearGroupHistory() {
-      if (!this.currentGroupId) return;
-      if (!confirm('确定清空本群全部聊天记录？无法恢复。')) return;
+      const gid = this.currentGroupId;
+      if (!gid) return;
+      if (!confirm(this.t('uiGroupErase'))) return;
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.groupMessagesClear(this.currentGroupId), { method: 'DELETE' });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
+        if (gid !== this.currentGroupId) return;
         this.showGroupSettingsModal = false;
         this.messages = [];
-        this.statusText = this.t('statusGroupHistoryCleared');
+        this.setStatus('statusGroupHistoryCleared');
       } catch (e) {
-        this.statusText = `${this.t('statusGroupClearFailed')}: ${e.message}`;
+        this.setStatus('statusGroupClearFailed', {}, `: ${e.message}`);
       }
     },
     async exportGroupHistory(format) {
-      if (!this.currentGroupId) return;
+      const gid = this.currentGroupId;
+      if (!gid) return;
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.groupHistoryExport(this.currentGroupId, format));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1237,12 +1311,12 @@ const App = {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `group_${this.currentGroupId}_${format || 'json'}.${format === 'txt' ? 'txt' : format === 'json' ? 'json' : 'txt'}`;
+        a.download = `group_${gid}_${format || 'json'}.${format === 'txt' ? 'txt' : format === 'json' ? 'json' : 'txt'}`;
         a.click();
         URL.revokeObjectURL(url);
-        this.statusText = this.t('statusGroupHistoryExported');
+        this.setStatus('statusGroupHistoryExported');
       } catch (e) {
-        this.statusText = `${this.t('statusGroupExportFailed')}: ${e.message}`;
+        this.setStatus('statusGroupExportFailed', {}, `: ${e.message}`);
       }
     },
     groupChatMessageVisible(msg) {
@@ -1263,10 +1337,10 @@ const App = {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         this.groupSearchResults = data.items || [];
-        this.statusText = this.groupSearchResults.length ? this.t('statusSearchResults').replace('{n}', this.groupSearchResults.length) : this.t('statusNoMatch');
+        this.setStatus(this.groupSearchResults.length ? 'statusSearchResults' : 'statusNoMatch', { n: this.groupSearchResults.length });
       } catch (e) {
         this.groupSearchResults = [];
-        this.statusText = `${this.t('statusSearchFailed')}: ${e.message}`;
+        this.setStatus('statusSearchFailed', {}, `: ${e.message}`);
       }
     },
     addGroupParticipant(profile) {
@@ -1289,7 +1363,7 @@ const App = {
     async createGroupSubmit() {
       const name = (this.createGroupName || '').trim() || '未命名群组';
       if (this.createGroupSelectedIds.length === 0) {
-        this.statusText = this.t('statusSelectParticipant');
+        this.setStatus('statusSelectParticipant');
         return;
       }
       const profiles = this.createGroupProfiles.filter(p => this.createGroupSelectedIds.includes(p.profile_id));
@@ -1306,16 +1380,16 @@ const App = {
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          this.statusText = err.detail || `${this.t('statusGroupCreateFailed')}: HTTP ${res.status}`;
+          this.setStatus('statusGroupCreateFailed', {}, `: ${err.detail || 'HTTP ' + res.status}`);
           return;
         }
         const group = await res.json();
         this.closeCreateGroupModal();
         await this.loadGroups();
         this.switchToGroup(group);
-        this.statusText = this.t('statusGroupCreated').replace('{name}', name);
+        this.setStatus('statusGroupCreated', { name });
       } catch (e) {
-        this.statusText = `${this.t('statusGroupCreateFailed')}: ${e.message}`;
+        this.setStatus('statusGroupCreateFailed', {}, `: ${e.message}`);
       }
     },
 
@@ -1325,7 +1399,7 @@ const App = {
       const viewVersion = this.agentViewVersion, sequence = ++this.agentHistorySequence;
       const before = this.messages.map(message => ({ ...message }));
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.sessionHistory(sessionId) + '?limit=200');
+        const res = await fetch(getBaseUrl() + API_PATHS.sessionHistory(sessionId) + '?limit=200', { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         if (sessionId !== this.currentSessionId || this.currentGroupId || viewVersion !== this.agentViewVersion || sequence !== this.agentHistorySequence) return;
@@ -1356,7 +1430,7 @@ const App = {
         this.msgDisplayCount = 60;
         if (total > msgs.length) {
           this.messages = [
-            { role: 'system_notice', content: `── 仅显示最近 ${msgs.length} 条，共 ${total} 条历史记录 ──` },
+            { role: 'system_notice', notice: { key: 'noticeRecentMessages', params: { count: msgs.length, total } } },
             ...msgs,
           ];
         } else {
@@ -1392,28 +1466,39 @@ const App = {
             return;
           }
           if (source !== this._sseSource) return;
+          if (data.type === 'todos_changed') {
+            if (!this.currentGroupId && this.currentSessionId === sessionId) this.refreshTodos();
+            return;
+          }
           if (data.type === 'connected' && data.proactive_notices) {
             this.reconcileProactiveNotices(data.proactive_notices);
             return;
           }
           if (data.type === 'proactive_message') {
             this.receiveProactiveNotice(data.session_id, data);
+            if (data.source === 'daily_report') {
+              this.notifyDatedReminder(`daily-report-${data.message_id}`, this.t('dailyReportTitle'));
+            }
             return;
           }
-          if (data.type === 'timer_expired' && data.kind === 'reminder' && data.session_id) {
+          if (data.type === 'timer_expired' && data.session_id) {
             this.notifyDatedReminder(data.timer_id, data.label);
             if (data.session_id === this.currentSessionId && !this.currentGroupId && this.agentRemindersVisible) {
               this.refreshTimers();
             }
             return;
           }
-          if (sessionId !== this.currentSessionId || this.currentGroupId) return;
+          if (sessionId !== this.currentSessionId || this.currentGroupId ||
+              (data.session_id != null && data.session_id !== sessionId) ||
+              (data.profile_id != null && data.profile_id !== sessionId)) return;
 
           if (data.type === 'proactive_stream_discard') {
+            const discarded = this._aseStreaming;
             const index = this.messages.findLastIndex(message => message._streaming);
             if (this._aseStreaming && index >= 0) this.messages.splice(index, 1);
             this._aseStreaming = false;
             this._aseStreamBuf = '';
+            if (discarded) this.petFeed?.reset(sessionId);
             return;
           }
 
@@ -1430,6 +1515,7 @@ const App = {
                 if (this.ttsEnabled && this._aseStreamBuf.trim()) {
                   this.sendToTTS(this._aseStreamBuf);
                 }
+                this.petFeed?.bubble(sessionId, this._aseStreamBuf);
                 this._aseStreaming = false;
                 this._aseStreamBuf = '';
                 this.$nextTick(() => this.scrollToBottom());
@@ -1480,16 +1566,16 @@ const App = {
               return;
             }
             const reconciled = this.reconcileChatMessage(message, true);
-            // TTS for server-originated messages (system_trigger, etc.) not streamed as tokens
-            if (reconciled.added && data.role === 'assistant' && data.client_id === '' && !data.partial && this.ttsEnabled && data.content?.trim()) {
-              this.sendToTTS(data.content);
+            if (reconciled.added && message.role === 'assistant' && !message.partial && message.content?.trim()) {
+              // Only server-originated messages start playback here. Our own stream owns its final bubble.
+              if (data.client_id === '' && this.ttsEnabled) this.sendToTTS(message.content);
+              if (!own) this.petFeed?.bubble(sessionId, message.content);
             }
             this.$nextTick(() => this.scrollToBottom());
           } else if (data.type === 'message_deleted') {
             this._applyMessageDeleted(data.message_id, sessionId);
           } else if (data.type === 'timer_expired') {
-            if (data.kind === 'reminder') this.notifyDatedReminder(data.timer_id, data.label);
-            else this.showToast(`计时器「${data.label}」到时了！`, 'timer');
+            this.notifyDatedReminder(data.timer_id, data.label);
             if (this.agentRemindersVisible) this.refreshTimers();
             // system_trigger 已由后端直接处理，前端只负责 UI 刷新
           } else if (data.type === 'heartbeat_screenshot_request') {
@@ -1506,12 +1592,18 @@ const App = {
 
     /* ─────────────────── Chat ─────────────────── */
 
-    async sendMessage() {
-      const text = (this.inputText || '').trim();
-      const hasImage = !!this.pendingScreenshot;
+    async sendMessage(options) {
+      // A desktop reply shares the conversation, never the main composer's draft.
+      const quick = typeof options?.petText === 'string';
+      const text = (quick ? options.petText : this.inputText || '').trim();
+      if (quick && (this.currentGroupId || text.startsWith('/'))) return;
+      const attachment = quick ? options.petImage : this.pendingScreenshot;
+      const hasImage = !!attachment;
+      const continueRunId = quick ? undefined : this.agentContinueRunId || undefined;
       if ((!text && !hasImage) || this.isStreaming) return;
       const backgroundReply = this.agentOwnTaskActive || this.agentChatReplyPending;
-      if (this.agentContinueRunId && (backgroundReply || text.startsWith('/'))) { this.statusText = this.t('agentContinueBlocked'); return; }
+      if (this._speechTurn) this.stopTTSPlayback();
+      if (continueRunId && (backgroundReply || text.startsWith('/'))) { this.setStatus('agentContinueBlocked'); return; }
       if (text.startsWith('/')) this._recordRecentCommand(text);
 
       if (this.currentGroupId) {
@@ -1523,14 +1615,14 @@ const App = {
       // must reuse context.requestId rather than minting an ID per fetch attempt.
       const context = { sessionId: this.currentSessionId, viewVersion: this.agentViewVersion,
         runKey: null, requestId: createChatRequestId(),
-        continueRunId: this.agentContinueRunId || undefined, conversationOnly: backgroundReply || undefined };
+        continueRunId, conversationOnly: backgroundReply || undefined };
       this.agentChatContext = context;
       const controller = new AbortController();
       const displayText = text || '请根据当前画面回复';
-      this.inputText = '';
+      if (!quick) this.inputText = '';
       this.isStreaming = true;
       this.streamingText = '';
-      this.statusText = this.t('statusThinking');
+      this.setStatus('statusThinking');
       this._chatAbortController = controller;
 
       // Show user bubble immediately (sender 与后端一致，单聊为「用户」)
@@ -1542,11 +1634,13 @@ const App = {
 
       // VLM: if screenshot/image is pending, describe it and append context to the message
       let messageToSend = displayText;
-      if (this.pendingScreenshot) {
-        const screenshotB64 = this.pendingScreenshot.split(',')[1]; // strip data: prefix
-        const imageType = this.pendingImageType || 'screenshot';
-        this.pendingScreenshot = null;
-        this.pendingImageType = 'screenshot';
+      if (hasImage) {
+        const screenshotB64 = attachment.split(',')[1];
+        const imageType = quick ? 'upload' : this.pendingImageType || 'screenshot';
+        if (!quick) {
+          this.pendingScreenshot = null;
+          this.pendingImageType = 'screenshot';
+        }
         try {
           uiLog('VLM', 'image pending, requesting description...', { imageType });
           const vlmResp = await fetch(getBaseUrl() + API_PATHS.vlm(), {
@@ -1560,8 +1654,10 @@ const App = {
               image_type: imageType,
             }),
           });
+          if (quick && !vlmResp.ok) throw Error('Image request failed');
           if (vlmResp.ok) {
             const vlmData = await vlmResp.json();
+            if (quick && !vlmData.description) throw Error('No image description');
             if (vlmData.description) {
               messageToSend = `${messageToSend}\n[当前屏幕：${vlmData.description}]`;
               uiLog('VLM', 'description received', vlmData.description.slice(0, 80));
@@ -1569,6 +1665,15 @@ const App = {
           }
         } catch (e) {
           uiLog('VLM', 'description request failed', e.message);
+          if (quick) {
+            if (this.agentChatIsVisible(context)) {
+              this.messages = this.messages.filter(m => m.request_id !== context.requestId);
+              this._chatAbortController = null;
+              this.isStreaming = false;
+              this.setStatus('statusSendFailed');
+            }
+            return;
+          }
         }
       }
 
@@ -1591,7 +1696,7 @@ const App = {
 
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-        if (this.agentChatIsVisible(context) && this.agentContinueRunId === context.continueRunId) this.agentContinueRunId = '';
+        if (continueRunId && this.agentChatIsVisible(context) && this.agentContinueRunId === continueRunId) this.agentContinueRunId = '';
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1613,7 +1718,7 @@ const App = {
                 continue;
               }
               if (context.detached) { this.receiveDetachedChatFrame(context, data); continue; }
-              if (!this.agentChatIsVisible(context)) continue;
+              if (!this.agentChatIsVisible(context) || controller.signal.aborted || context.replyDone) continue;
 
               if (data.message_role === 'user' && data.message_id != null) {
                 localUserMessage.id = data.message_id;
@@ -1621,7 +1726,7 @@ const App = {
 
               if (data.error) {
                 this.preserveChatReply(context);
-                this.statusText = `${this.t('statusError')}: ${data.error}`;
+                this.setStatus('statusError', {}, `: ${data.error}`);
                 this.isStreaming = false;
                 this.streamingText = '';
                 return;
@@ -1629,6 +1734,7 @@ const App = {
 
               if (data.token) {
                 this.streamingText += data.token;
+                if (this.ttsEnabled && this.speakChat) this.speakChat(context, this.streamingText, false);
                 await this.$nextTick();
                 this.scrollToBottom();
               }
@@ -1647,13 +1753,21 @@ const App = {
                 }
                 const finalText = reply?.content || '';
                 context.replyDone = true;
+                if (quick) context.petComplete = !!finalText.trim() && !partial;
                 this.streamingText = '';
                 this.isStreaming = false;
-                this.statusText = run ? this.agentStateLabel(run) : this.t('statusReady');
+                if (run) this.setAgentStatus(run);
+                else this.setStatus('statusReady');
 
-                if (this.ttsEnabled && !partial && !reply?.partial && finalText.trim()) {
-                  this.sendToTTS(finalText);
+                const complete = !partial && !reply?.partial && !controller.signal.aborted && finalText.trim();
+                if (this.ttsEnabled && complete) {
+                  if (this.speakChat) this.speakChat(context, finalText, true);
+                  else this.sendToTTS(finalText);
+                } else if (context.voice && this._speechTurn === context.voice) {
+                  this.stopTTSPlayback();
                 }
+                if (complete) this.petFeed?.bubble(context.sessionId, finalText);
+                else this.petFeed?.reset(context.sessionId);
 
                 // Refresh status panel after reply (engines may have updated state)
                 setTimeout(() => { this.fetchStatus(); if (this.showCadencePanel) this.fetchUserActivity(); }, 1500);
@@ -1667,23 +1781,26 @@ const App = {
         this.preserveChatReply(context);
         if (e && e.name === 'AbortError') {
           const run = this.agentRuns[context.runKey];
-          this.statusText = run ? this.agentStateLabel(run) : this.t('statusAborted');
-          // 对话模式下用户取消回复：TTS 不会播放，_playNext 不会触发，需手动调度下一轮
+          if (run) this.setAgentStatus(run);
+          else this.setStatus('statusAborted');
+          // Cancelled replies have no playback completion event.
           if (this.voiceConversationMode && !this.voiceRecording) {
             this._scheduleVoiceConversationNext();
           }
         } else {
-          this.statusText = `${this.t('statusSendFailed')}: ${e.message}`;
+          this.setStatus('statusSendFailed', {}, `: ${e.message}`);
         }
         this.isStreaming = false;
         this.streamingText = '';
       } finally {
+        if (!context.replyDone && context.voice && context.voice === this._speechTurn) this.stopTTSPlayback();
         delete this.agentPendingChatReplies[context.requestId];
         if (this.agentChatIsVisible(context)) {
           if (!context.replyDone) this.preserveChatReply(context);
           this._chatAbortController = null;
           this.isStreaming = false;
           this.streamingText = '';
+          if (!context.replyDone) this.petFeed?.reset(context.sessionId);
         }
       }
     },
@@ -1706,7 +1823,10 @@ const App = {
         if (controller) controller.abort();
       } else if (context && this.agentChatIsVisible(context)) {
         const errors = runs.map(run => this.agentRuns[this.agentRunKey(run)]?.error).filter(Boolean);
-        this.statusText = errors.join('; ') || this.t('agentCancelRejected');
+        if (errors.length) {
+          this.statusSource = null;
+          this.statusText = errors.join('; ');
+        } else this.setStatus('agentCancelRejected');
       }
     },
 
@@ -1718,7 +1838,7 @@ const App = {
       this.streamingText = '';
       this.groupChatStreamingSender = '';
       this._groupChatAbortController = new AbortController();
-      this.statusText = this.t('statusGroupReplying');
+      this.setStatus('statusGroupReplying');
       const localUserMessage = { role: 'user', content: displayText, timestamp: this._now(), sender: userSender };
       this.messages.push(localUserMessage);
       await this.$nextTick();
@@ -1771,7 +1891,7 @@ const App = {
                 localUserMessage.id = data.message_id;
               }
               if (data.error) {
-                this.statusText = `${this.t('statusError')}: ${data.error}`;
+                this.setStatus('statusError', {}, `: ${data.error}`);
                 this.isStreaming = false;
                 this.streamingText = '';
                 this.groupChatStreamingSender = '';
@@ -1805,7 +1925,7 @@ const App = {
                 }
                 if (!data.sender) {
                   this.isStreaming = false;
-                  this.statusText = this.t('statusReady');
+                  this.setStatus('statusReady');
                 }
               }
             } catch (_) { /* ignore */ }
@@ -1814,12 +1934,12 @@ const App = {
         this.isStreaming = false;
         this.streamingText = '';
         this.groupChatStreamingSender = '';
-        this.statusText = this.t('statusReady');
+        this.setStatus('statusReady');
       } catch (e) {
         if (e.name === 'AbortError') {
-          this.statusText = this.t('statusAborted');
+          this.setStatus('statusAborted');
         } else {
-          this.statusText = `${this.t('statusGroupSendFailed')}: ${e.message}`;
+          this.setStatus('statusGroupSendFailed', {}, `: ${e.message}`);
         }
         this.isStreaming = false;
         this.streamingText = '';
@@ -1834,7 +1954,7 @@ const App = {
     async _sendSystemTrigger(label) {
       if (!this.currentSessionId) return;
       // Insert a timer_notice bubble (frontend-only, not saved to history)
-      this.messages.push({ role: 'timer_notice', content: `计时器「${label}」时间到了！`, timestamp: this._now() });
+      this.messages.push({ role: 'timer_notice', notice: { key: 'noticeTimerDone', params: { label } }, timestamp: this._now() });
       await this.$nextTick();
       this.scrollToBottom();
 
@@ -1908,7 +2028,7 @@ const App = {
           uiLog('heartbeat', 'Electron screenshot captured');
         } catch (e) {
           uiLog('heartbeat', 'Electron capture failed', e.message);
-          this._setCaptureErrorStatus('主动发言截图失败：屏幕捕获不可用。可尝试更新显卡驱动或使用工具栏「上传图片」。');
+          this._setCaptureErrorStatus('uiCaptureProactive');
         }
       } else if (this._screenStream) {
         // Browser path — use pre-authorized getDisplayMedia stream
@@ -1918,7 +2038,7 @@ const App = {
 
       if (!b64) {
         uiLog('heartbeat', 'no screenshot available (enable screen share in toolbar)');
-        this._setCaptureErrorStatus('主动发言截图失败：屏幕捕获不可用。可尝试更新显卡驱动或使用工具栏「上传图片」。');
+        this._setCaptureErrorStatus('uiCaptureProactive');
         return;
       }
 
@@ -1961,7 +2081,7 @@ const App = {
       } catch (e) {
         this.screenShareActive = false;
         uiLog('VLM', 'screen capture failed', e.message);
-        this._setCaptureErrorStatus('屏幕共享失败：无法获取画面。可尝试更新显卡驱动、关闭多余显示器，或使用「上传图片」代替。');
+        this._setCaptureErrorStatus('uiScreenShare');
       }
     },
 
@@ -2010,7 +2130,7 @@ const App = {
     /* ─────────────────── TTS ─────────────────── */
 
     connectTTS() {
-      if (this._ttsWs && this._ttsWs.readyState === WebSocket.OPEN) return;
+      if (this._ttsWs && this._ttsWs.readyState <= WebSocket.OPEN) return;
 
       // Create AudioContext if needed; do NOT resume here — page may have loaded without user gesture (e.g. HTTPS tunnel).
       // Resume on first user interaction so autoplay policy doesn't block (see _attachAudioUnlock).
@@ -2023,37 +2143,23 @@ const App = {
         this._ttsWs = new WebSocket(`${getWsUrl()}/ws/tts`);
         this._ttsWs.binaryType = 'arraybuffer';
 
-        this._ttsWs.onopen = () => {
-          this.statusText = 'TTS 已连接';
-          const pending = this._ttsPendingReplayText;
-          if (pending) {
-            this._ttsPendingReplayText = null;
-            this.sendToTTS(pending.text, 0, pending.profileId);
-          }
-        };
 
-        this._ttsWs.onmessage = (event) => {
-          if (this._ttsStopRequested) return; // user clicked stop — discard all in-flight segments (e.g. GPT-SoVITS)
-          if (event.data && event.data.byteLength > 0) {
-            this._audioQueue.push(event.data);
-            // Accumulate a copy for the cache (slice avoids shared-buffer issues)
-            if (this._ttsCachingKey) {
-              this._ttsCacheAccumulator.push(event.data.slice(0));
-            }
-            if (!this.isPlayingAudio) this._playNext();
-          }
-        };
 
-        this._ttsWs.onerror = () => {
-          this.statusText = this.locale === 'en' ? 'TTS connection failed' : 'TTS 连接失败';
+        const socket = this._ttsWs;
+        socket.onmessage = event => { if (socket === this._ttsWs) this.receiveVoice(event); };
+        socket.onerror = () => {
+          if (socket !== this._ttsWs) return;
+          this.setStatus('statusTtsConnectError');
           this.ttsEnabled = false;
         };
 
-        this._ttsWs.onclose = () => {
-          if (this.ttsEnabled) this.statusText = this.locale === 'en' ? 'TTS disconnected' : 'TTS 已断开';
+        socket.onclose = () => {
+          if (socket !== this._ttsWs) return;
+          if (this._speechTurn) this.voiceFailed(this._speechTurn);
+          if (this.ttsEnabled) this.setStatus('statusTtsDisconnected');
         };
       } catch (e) {
-        this.statusText = `TTS WebSocket 错误: ${e.message}`;
+        this.setStatus('uiTtsSocket', {}, `: ${e.message}`);
       }
     },
 
@@ -2075,11 +2181,11 @@ const App = {
     },
 
     disconnectTTS() {
+      this.stopTTSPlayback();
       if (this._ttsWs) {
         this._ttsWs.close();
         this._ttsWs = null;
       }
-      this._audioQueue = [];
       this.isPlayingAudio = false;
       if (this._audioCtx) {
         this._audioCtx.close();
@@ -2095,17 +2201,16 @@ const App = {
     },
 
     stopTTSPlayback() {
-      this._ttsStopRequested = true;
-      // Clear queue and stop current audio source immediately
-      this._audioQueue = [];
-      if (this._currentAudioSource) {
-        try { this._currentAudioSource.stop(); } catch (_) {}
-        this._currentAudioSource = null;
+      const state = this._speechTurn;
+      this._speechTurn = null;
+      this.voiceBusy = this.isPlayingAudio = false;
+      if (!state) return;
+      this.petFeed?.ended(state, true);
+      if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify({op:'cancel'}));
+      for (const source of state.sources) {
+        source.onended = null;
+        source.stop();
       }
-      this.isPlayingAudio = false;
-      // Discard any partial cache accumulation on interrupt
-      this._ttsCachingKey = null;
-      this._ttsCacheAccumulator = [];
     },
 
     /** 群聊下根据消息的 sender 显示名解析出 profile_id，供 TTS 按人选音色。 */
@@ -2121,65 +2226,19 @@ const App = {
     sendToTTS(text, retryCount, profileId) {
       // 群聊下仅当带 profile_id（播放键）时才播；单聊无 profile_id 照常播
       if (this.currentGroupId && profileId == null) return;
-      if (retryCount === undefined) retryCount = 0;
-      const maxRetries = 5;
-      if (!this._ttsWs || this._ttsWs.readyState !== WebSocket.OPEN) {
-        if (retryCount >= maxRetries) {
-          this.statusText = this.t('statusTTSFailed');
-          return;
-        }
-        this.connectTTS();
-        setTimeout(() => this.sendToTTS(text, retryCount + 1, profileId), 600);
-        return;
-      }
-      // Interrupt any currently playing audio before starting new speech
-      this.stopTTSPlayback();
-      this._ttsStopRequested = false; // allow new segments to be queued
-      // Begin caching for this text
-      this._ttsCachingKey = text.trim();
-      this._ttsCacheAccumulator = [];
-
-      // ── Pre-strip multi-line constructs BEFORE sentence splitting ──
-      // Code fences (```...```) span multiple lines; if we split first,
-      // each line becomes its own sentence and the fence regex never matches.
-      text = text
-        .replace(/```[\s\S]*?```/g, '')     // fenced code blocks
-        .replace(/^\|.*\|[ \t]*$/gm, '')    // markdown table rows
-        .replace(/^[ \t]*[-=*_]{3,}[ \t]*$/gm, ''); // horizontal rules
-
-      if (!text.trim()) return;
-
-      // Split on sentence-ending punctuation first, then re-split long clauses on commas.
-      // Deliberately exclude ".", "!", "?" to avoid cutting decimal numbers like "99.9%".
-      // Second pass: clauses longer than 20 chars get split further on ，、； for faster synthesis.
-      const rawSentences = text.match(/[^。！？\n]+[。！？\n]?/g) || [text];
-      const sentences = [];
-      for (const raw of rawSentences) {
-        if (raw.length > 20) {
-          const sub = raw.match(/[^，、；]+[，、；]?/g) || [raw];
-          for (const s of sub) { if (s.trim()) sentences.push(s); }
-        } else {
-          if (raw.trim()) sentences.push(raw);
-        }
-      }
-      for (const s of sentences) {
-        if (!s.trim()) continue;
-        if (profileId) {
-          this._ttsWs.send(JSON.stringify({ text: s.trim(), profile_id: profileId }));
-        } else {
-          this._ttsWs.send(s.trim());
-        }
-      }
+      const state = this.startVoiceTurn(profileId);
+      if (!state) return;
+      state.cacheKey = this.voiceCacheKey(text, profileId);
+      this.voicePacket(state, {op:'text', text});
+      this.voicePacket(state, {op:'finish'});
     },
-
-    /* ─────────────────── STT 语音输入（方案 B：服务端 faster-whisper）────────────────── */
 
     async loadSttConfig() {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.sttConfig());
         if (res.ok) {
           const d = await res.json();
-          this.sttConfig = { enabled: !!d.enabled, language: d.language || 'zh' };
+          this.sttConfig = { silero: !!d.silero, enabled: !!d.enabled, language: d.language || 'zh' };
         }
       } catch (e) {
         this.sttConfig = { enabled: true, language: 'zh' };
@@ -2204,7 +2263,7 @@ const App = {
         }
         await this.loadSttConfig();
         if (ev && ev.target) ev.target.checked = !!this.sttConfig.enabled;
-        if (this.showToast) this.showToast(this.t('toastSttEnabledSaved'), 'success');
+        if (this.showToast) this.showToastKey('toastSttEnabledSaved', 'success');
       } catch (e) {
         if (ev && ev.target) ev.target.checked = prev;
         if (this.showToast) this.showToast(String(e.message || e), 'error');
@@ -2212,9 +2271,10 @@ const App = {
     },
 
     async toggleVoiceInput() {
+      if (this._liveMic) return;
       if (!this.toolbarConfig.voiceInput || !this.toolbarConfig.voiceInput.enabled) return;
       if (!this.sttConfig.enabled) {
-        this.showToast?.(this.t('toastSTTNotEnabled'), 'error') || (this.statusText = this.t('toastSTTNotEnabled'));
+        this.showToastKey('toastSTTNotEnabled', 'error');
         return;
       }
       if (this.voiceRecording) {
@@ -2224,19 +2284,29 @@ const App = {
       await this._startVoiceRecording();
     },
 
-    async _startVoiceRecording() {
+    async _startVoiceRecording(clip) {
+      if (this._liveMic || this._startingVoice || this.voiceRecording) {
+        if (clip) clip.finish(null);
+        return;
+      }
+      this._startingVoice = true;
       this._voiceChunks = [];
       this._voiceVadSilenceStart = null;
       this._voiceHadSpeech = false;
       this._voiceRecordStartTime = Date.now();
-      this._sttBaseText = this.inputText;
-      const silenceTimeoutMs = this.voiceSilenceTimeoutMs || 1500;
+      if (!clip) this._sttBaseText = this.inputText;
+      const silenceTimeoutMs = this.voiceSilenceTimeoutMs || 500;
       const maxDurationMs = this.voiceMaxDurationMs || 30000;
       const minDurationMs = this.voiceMinDurationMs || 500;
       const vadEnabled = this.voiceVadEnabled;
 
       try {
-        this._voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (clip && !clip.current()) { stream.getTracks().forEach(t => t.stop()); return; }
+        const track = stream.getAudioTracks?.()[0];
+        if (track?.applyConstraints) await track.applyConstraints(this.voiceConstraints().audio).catch(() => {});
+        if (clip && !clip.current()) { stream.getTracks().forEach(t => t.stop()); return; }
+        this._voiceStream = stream;
         const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
         this._voiceMime = mime;
         this._mediaRecorder = new MediaRecorder(this._voiceStream);
@@ -2247,9 +2317,10 @@ const App = {
           this._cleanupVoiceStream();
           const blob = new Blob(this._voiceChunks, { type: mime });
           this._voiceChunks = [];
+          if (clip) { clip.finish(blob); return; }
           // 整段录音从未检测到声音：跳过 STT 请求，直接重启监听
           if (!this._voiceHadSpeech && this.voiceConversationMode) {
-            this.statusText = this.t('statusReady');
+            this.setStatus('statusReady');
             this._scheduleVoiceConversationNext(0);
             return;
           }
@@ -2257,7 +2328,7 @@ const App = {
         };
         this._mediaRecorder.start(500);
         this.voiceRecording = true;
-        this.statusText = this.t('statusListening');
+        this.setStatus('statusListening');
 
         this._voiceMaxTimer = setTimeout(() => {
           if (this.voiceRecording) this._stopVoiceRecording();
@@ -2288,12 +2359,13 @@ const App = {
           this._voiceVadCtx = ctx;
         }
       } catch (e) {
-        this.showToast?.('无法访问麦克风: ' + e.message, 'error') || (this.statusText = '麦克风不可用');
-      }
+        if (clip) { this._cleanupVoiceStream(); clip.finish(null); return; }
+        this.showToastKey('uiMicAccess', 'error', ': ' + e.message);
+      } finally { this._startingVoice = false; }
     },
 
     _stopVoiceRecording() {
-      if (!this.voiceRecording) return;
+      if (this._liveMic || !this.voiceRecording) return;
       this.voiceRecording = false;
       if (this._voiceConversationTimerId) {
         clearTimeout(this._voiceConversationTimerId);
@@ -2317,7 +2389,7 @@ const App = {
         this._cleanupVoiceStream();
       }
       this._mediaRecorder = null;
-      this.statusText = this.t('statusReady');
+      this.setStatus('statusReady');
     },
 
     _cleanupVoiceStream() {
@@ -2343,9 +2415,14 @@ const App = {
 
     /** 开启 barge-in 监听器：TTS 播放期间检测到麦克风有声音就立即打断。 */
     async _startBargeInMonitor() {
+      if (this.voicePrefs.live && this.voiceLiveAvailable && this.voiceVadEnabled) {
+        await this.openLiveMic();
+        return;
+      }
+      if (!this.voicePrefs.interrupt) return;
       if (this._bargeInMonitorId) return; // 已在运行
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        const stream = await navigator.mediaDevices.getUserMedia(this.voiceConstraints());
         this._bargeInStream = stream;
         const ctx = new (window.AudioContext || window.webkitAudioContext)();
         const src = ctx.createMediaStreamSource(stream);
@@ -2380,6 +2457,7 @@ const App = {
     },
 
     _stopBargeInMonitor() {
+      this.closeLiveMic();
       if (this._bargeInMonitorId) {
         clearInterval(this._bargeInMonitorId);
         this._bargeInMonitorId = null;
@@ -2409,17 +2487,17 @@ const App = {
       localStorage.setItem('voiceConversationMode', String(this.voiceConversationMode));
       if (this.voiceConversationMode) {
         if (!this.sttConfig || !this.sttConfig.enabled) {
-          this.showToast?.(this.t('toastSTTNotEnabled'), 'error') || (this.statusText = this.t('toastSTTNotEnabled'));
+          this.showToastKey('toastSTTNotEnabled', 'error');
           this.voiceConversationMode = false;
           localStorage.setItem('voiceConversationMode', 'false');
           return;
         }
         // TTS 建议开启（barge-in 依赖 TTS 播放状态）
         if (!this.ttsEnabled) {
-          this.statusText = this.locale === 'en' ? 'Tip: enable TTS for best conversation experience' : '提示：建议同时开启 TTS 以获得最佳对话体验';
+          this.setStatus('statusTtsTip');
         }
         await this._startBargeInMonitor();
-        if (!this.voiceRecording && this.currentSessionId) {
+        if (this.voiceConversationMode && !this.voiceRecording && this.currentSessionId) {
           await this._startVoiceRecording();
         }
       } else {
@@ -2432,7 +2510,7 @@ const App = {
           clearTimeout(this._voiceConversationTimerId);
           this._voiceConversationTimerId = null;
         }
-        this.statusText = this.t('statusReady');
+        this.setStatus('statusReady');
       }
     },
 
@@ -2468,18 +2546,19 @@ const App = {
       return new Blob([buf], { type: 'audio/wav' });
     },
 
-    async _sendAudioToStt(blob) {
-      this.statusText = this.t('statusRecognizing');
+    async _sendAudioToStt(blob, transcribeOnly = false) {
+      this.setStatus('statusRecognizing');
       const lang = this.voiceInputLang || this.sttConfig.language || 'zh';
-      const params = new URLSearchParams({ lang });
+      const params = new URLSearchParams({ lang, short: '1' });
 
       // SenseVoice 需要 WAV；用 Web Audio API 在前端转换
       let audioBlob;
       try {
         audioBlob = await this._blobToWav(blob);
       } catch (e) {
+        if (transcribeOnly) return '';
         uiLog('stt', 'wav convert failed', e.message);
-        this.showToast?.('语音识别失败: 音频转换错误，请重试', 'error');
+        this.showToastKey('uiAudioConversion', 'error');
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
         return;
       }
@@ -2493,18 +2572,20 @@ const App = {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+          if (transcribeOnly) return '';
           const err = data.error || res.statusText;
-          this.showToast?.('语音识别失败: ' + err, 'error') || (this.statusText = err);
+          this.showToastKey('uiSttFailed', 'error', ': ' + err);
           if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
           return;
         }
         const text = (data.text || '').trim();
+        if (transcribeOnly) return text;
         const baseText = this._sttBaseText ?? '';
         this._sttBaseText = '';
         if (!text) {
           // 无识别结果（静默/噪声）：立即重新监听，不等 resumeDelay
           this.inputText = baseText;
-          this.statusText = this.t('statusReady');
+          this.setStatus('statusReady');
           if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
           return;
         }
@@ -2512,97 +2593,49 @@ const App = {
         if (mode === 'send') {
           this.inputText = text;
           await this.sendMessage();
-          // 对话模式 + TTS 开启：不用固定延迟，等 _playNext() 队列清空后自动恢复录音
+          // TTS completion resumes listening after the last scheduled source ends.
           // 对话模式 + TTS 关闭：用固定延迟（给 AI 一些时间回答）
           if (this.voiceConversationMode && !this.ttsEnabled) this._scheduleVoiceConversationNext();
         } else {
           // fill 模式：用 baseText + 最终识别结果（而非 partial+拼接）
           this.inputText = (baseText + (baseText && text ? ' ' : '') + text).trim();
         }
-        this.statusText = this.t('statusReady');
+        this.setStatus('statusReady');
       } catch (e) {
-        this.showToast?.('语音识别请求失败: ' + e.message, 'error') || (this.statusText = '识别失败');
+        if (transcribeOnly) return '';
+        this.showToastKey('uiSttRequestFailed', 'error', ': ' + e.message);
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
-      }
-    },
-
-    async _playNext() {
-      if (this._audioQueue.length === 0) {
-        this.isPlayingAudio = false;
-        // Natural playback end — commit accumulated chunks to cache
-        if (this._ttsCachingKey && this._ttsCacheAccumulator.length > 0) {
-          const key = this._ttsCachingKey;
-          this._ttsCache[key] = this._ttsCacheAccumulator.slice();
-          this._ttsCacheOrder = this._ttsCacheOrder.filter(k => k !== key);
-          this._ttsCacheOrder.push(key);
-          // LRU eviction — keep max 10 entries
-          while (this._ttsCacheOrder.length > 10) {
-            delete this._ttsCache[this._ttsCacheOrder.shift()];
-          }
-        }
-        this._ttsCachingKey = null;
-        this._ttsCacheAccumulator = [];
-        // 对话模式：TTS 播完后立即开始下一轮录音（无需等待固定延迟）
-        if (this.voiceConversationMode && !this.voiceRecording && !this.isStreaming &&
-            this.sttConfig && this.sttConfig.enabled && this.currentSessionId) {
-          this._startVoiceRecording();
-        }
-        return;
-      }
-      this.isPlayingAudio = true;
-      const data = this._audioQueue.shift();
-
-      try {
-        if (!this._audioCtx) {
-          this._audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        }
-        // Re-resume in case context was auto-suspended (e.g. page went to background)
-        if (this._audioCtx.state === 'suspended') {
-          await this._audioCtx.resume();
-        }
-        const buffer = await this._audioCtx.decodeAudioData(data.slice(0));
-        const source = this._audioCtx.createBufferSource();
-        source.buffer = buffer;
-        source.connect(this._audioCtx.destination);
-        this._currentAudioSource = source;
-        source.onended = () => {
-          this._currentAudioSource = null;
-          this._playNext();
-        };
-        source.start();
-      } catch (e) {
-        // Skip this chunk, play next
-        this._playNext();
       }
     },
 
     /* ─────────────────── Electron IPC ─────────────────── */
 
-    _setCaptureErrorStatus(message) {
-      this.statusText = message;
+    _setCaptureErrorStatus(key) {
+      this.setStatus(key);
+      const source = this.statusSource;
       if (this._captureErrorResetTimer) clearTimeout(this._captureErrorResetTimer);
       this._captureErrorResetTimer = setTimeout(() => {
         this._captureErrorResetTimer = null;
-        if (this.statusText === message) this.statusText = this.t('statusReady');
+        if (this.statusSource === source && this.statusText === source.text) this.setStatus('statusReady');
       }, 10000);
     },
 
     async takeScreenshot() {
       if (!IS_ELECTRON || !window.electronAPI) return;
-      this.statusText = this.t('statusScreenshotting');
+      this.setStatus('statusScreenshotting');
       try {
         const dataUrl = await window.electronAPI.captureScreen();
         if (!dataUrl) {
-          this._setCaptureErrorStatus('截图失败：屏幕捕获不可用。可尝试更新显卡驱动、关闭多余显示器，或使用「上传图片」代替。');
+          this._setCaptureErrorStatus('uiCaptureScreen');
           return;
         }
         // Store screenshot for VLM; description appended to next message automatically
         this.pendingScreenshot = dataUrl;
         this.pendingImageType = 'screenshot';
         uiLog('VLM', 'screenshot captured', {size: dataUrl.length});
-        this.statusText = this.locale === 'en' ? 'Screenshot captured, will analyze on send' : '截图已捕获，发送消息时将自动分析画面';
+        this.setStatus('statusScreenshotReady');
       } catch (e) {
-        this._setCaptureErrorStatus('截图失败：屏幕捕获不可用。可尝试更新显卡驱动、关闭多余显示器，或使用「上传图片」代替。');
+        this._setCaptureErrorStatus('uiCaptureScreen');
       }
     },
 
@@ -2619,12 +2652,12 @@ const App = {
         if (dataUrl) {
           this.pendingScreenshot = dataUrl;
           this.pendingImageType = imageType;
-          this.statusText = this.locale === 'en' ? 'Image attached, will analyze on send' : '已附加图片，发送消息时将一并分析';
+          this.setStatus('statusUploadReady');
           uiLog('VLM', 'image attached', { type: file.type, imageType });
         }
       };
       reader.onerror = () => {
-        this.statusText = this.locale === 'en' ? 'Failed to attach image' : '图片附加失败';
+        this.setStatus('statusUploadError');
       };
       reader.readAsDataURL(file);
     },
@@ -2798,11 +2831,14 @@ const App = {
     async fetchStatus() {
       const sid = this.currentGroupId ? this.selectedStatusProfileId : this.currentSessionId;
       if (!sid) return;
+      const request = this._statusRequest = Symbol();
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.sessionStatus(sid));
         if (!res.ok) return;
         const data = await res.json();
+        if (request !== this._statusRequest || sid !== (this.currentGroupId ? this.selectedStatusProfileId : this.currentSessionId)) return;
         this.currentStatus = data;
+        if (!this.currentGroupId) this.petFeed?.status(sid);
         const es = data.emotion_state;
         if (es) {
           this.editEnergy = Math.round(es.energy_level ?? 80);
@@ -2812,26 +2848,18 @@ const App = {
       } catch (_) {}
     },
 
-    toggleStatusPanel() {
-      this.showStatusPanel = !this.showStatusPanel;
-      if (this.showStatusPanel) this.fetchStatus();
-    },
-
     async fetchUserActivity() {
-      const sid = this.currentGroupId ? this.selectedCadenceProfileId : this.currentSessionId;
+      const sid = this.cadenceProfileId;
       if (!sid) return;
+      const token = this._activityRequest = Symbol();
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.sessionUserActivity(sid));
         if (!res.ok) return;
-        this.userActivity = await res.json();
+        const result = await res.json();
+        if (token === this._activityRequest && this.cadenceProfileId === sid) this.userActivity = result;
       } catch (_) {
-        this.userActivity = {};
+        if (token === this._activityRequest && this.cadenceProfileId === sid) this.userActivity = {};
       }
-    },
-
-    toggleCadencePanel() {
-      this.showCadencePanel = !this.showCadencePanel;
-      if (this.showCadencePanel) this.fetchUserActivity();
     },
 
     async saveStatusAdjust() {
@@ -2849,26 +2877,30 @@ const App = {
           body: JSON.stringify(body),
         });
         const data = await res.json();
+        if (sid !== (this.currentGroupId ? this.selectedStatusProfileId : this.currentSessionId)) return;
         if (data.ok) {
-          this.statusText = this.t('statusAdjustSaved');
+          this.setStatus('statusAdjustSaved');
           this.editAffinityDelta = 0;
           await this.fetchStatus();
         } else {
-          this.statusText = `更新失败: ${data.error || ''}`;
+          this.setStatus('uiUpdateFailed', {}, `: ${data.error || ''}`);
         }
       } catch (e) {
-        this.statusText = `更新失败: ${e.message}`;
+        this.setStatus('uiUpdateFailed', {}, `: ${e.message}`);
       }
     },
 
     /* ─────────────────── ASE / Reflection panel ─────────────────── */
 
     async fetchAseStatus() {
-      if (!this.currentSessionId) return;
+      const sid = this.currentGroupId ? this.detailMember : this.currentSessionId;
+      if (!sid) return;
+      const token = this._aseRequest = Symbol();
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.sessionAseStatus(this.currentSessionId));
+        const res = await fetch(getBaseUrl() + API_PATHS.sessionAseStatus(sid));
         if (!res.ok) return;
-        this.aseStatus = await res.json();
+        const result = await res.json();
+        if (token === this._aseRequest && sid === (this.currentGroupId ? this.detailMember : this.currentSessionId)) this.aseStatus = result;
       } catch (_) {}
     },
 
@@ -2880,7 +2912,7 @@ const App = {
       if (this.showAsePanel) {
         this.fetchAseStatus();
         this._asePollTimer = setInterval(() => this.fetchAseStatus(), 5000);
-      } else {
+      } else if (this.currentSessionId && !this.currentGroupId) {
         this._asePollTimer = setInterval(() => this.fetchAseStatus(), 30000);
       }
     },
@@ -3079,7 +3111,28 @@ const App = {
       this._seenDatedReminders.add(id);
       try { localStorage.setItem('datedReminderNotices', JSON.stringify([...this._seenDatedReminders].slice(-256))); }
       catch (_) {}
-      this.showToast(this.t('timerReminderNotice').replace('{label}', () => label), 'timer');
+      const message = this.t('timerReminderNotice').replace('{label}', () => label);
+      this.showToastKey('timerReminderNotice', 'timer', '', { label });
+      const payload = { id: String(id), label: String(label || ''), message };
+      if (typeof window.electronAPI?.showReminderNotification === 'function') {
+        Promise.resolve(window.electronAPI.showReminderNotification(payload)).catch(() => {});
+        return;
+      }
+      if (typeof Notification === 'undefined') return;
+      const showBrowserNotice = () => {
+        const notice = new Notification('Shikigami Protocol', {
+          body: message, tag: `shikigami-reminder-${id}`,
+        });
+        notice.onclick = () => { window.focus(); notice.close(); };
+      };
+      try {
+        if (Notification.permission === 'granted') showBrowserNotice();
+        else if (Notification.permission === 'default') {
+          Promise.resolve(Notification.requestPermission()).then(permission => {
+            if (permission === 'granted') showBrowserNotice();
+          }).catch(() => {});
+        }
+      } catch (_) { /* The in-app toast and due state remain available. */ }
     },
 
     async createTimer() {
@@ -3164,19 +3217,12 @@ const App = {
       const before = this.messages.length;
       const activeChannelId = this.currentGroupId ? `group:${this.currentGroupId}` : this.currentSessionId;
       if (!channelId || channelId === activeChannelId) {
+        this.agentHistorySequence++;
         this.messages = this.messages.filter(m => m.id !== messageId);
         if (!this.currentGroupId) this.clearAgentTaskSearch?.();
       }
 
-      if (Array.isArray(this.chatHistory)
-          && channelId
-          && channelId === this.memoryContentProfileId) {
-        const historyBefore = this.chatHistory.length;
-        this.chatHistory = this.chatHistory.filter(m => m.id !== messageId);
-        if (this.chatHistory.length < historyBefore) {
-          this.chatHistoryTotal = Math.max(0, this.chatHistoryTotal - 1);
-        }
-      }
+      this.removeMemoryHistoryMessage?.(channelId, messageId);
       return this.messages.length < before;
     },
 
@@ -3187,9 +3233,7 @@ const App = {
       if (msg.id == null) {
         if (this.currentGroupId) await this.loadGroupHistory(this.currentGroupId);
         else if (this.currentSessionId) await this.loadHistory(this.currentSessionId);
-        this.showToast(this.locale === 'en'
-          ? 'Chat history was refreshed. Please delete the message again.'
-          : '聊天记录已刷新，请重新点击删除。', 'error');
+        this.showToastKey('noticeHistoryRefreshed', 'error');
         return;
       }
 
@@ -3205,7 +3249,7 @@ const App = {
         }
         this._applyMessageDeleted(msg.id, channelId);
       } catch (e) {
-        this.showToast(`${this.locale === 'en' ? 'Delete failed' : '删除失败'}: ${e.message}`, 'error');
+        this.showToastKey('uiDeleteFailed', 'error', `: ${e.message}`);
       }
     },
 
@@ -3256,33 +3300,30 @@ const App = {
 
     replayTTS(displayIdx) {
       if (!this.ttsEnabled) {
-        const prev = this.statusText;
-        this.statusText = this.t('statusEnableTtsFirst');
-        setTimeout(() => { this.statusText = prev; }, 2000);
+        const previous = this.statusSource, text = this.statusText;
+        this.setStatus('statusEnableTtsFirst');
+        const hint = this.statusSource;
+        setTimeout(() => {
+          if (this.statusSource !== hint || this.statusText !== hint.text) return;
+          if (previous && previous.text === text) this.setStatus(previous.key, previous.params, previous.suffix);
+          else { this.statusSource = null; this.statusText = text; }
+        }, 2000);
         return;
       }
       const absIdx = this._absoluteIdx(displayIdx);
       const msg = this.messages[absIdx];
       if (!msg || msg.partial) return;
-      const cacheKey = msg.content.trim();
-      const cached = this._ttsCache[cacheKey];
-      if (cached && cached.length > 0) {
-        // Cache hit — replay from stored chunks without calling TTS model
-        this.stopTTSPlayback();
-        this._ttsCachingKey = null; // don't re-cache a replay
-        cached.forEach(chunk => this._audioQueue.push(chunk.slice(0)));
-        if (!this.isPlayingAudio) this._playNext();
-      } else {
-        // 无缓存重播：先断连再重连并发送，避免后端仍在发「上一批」残留句子的音频导致听起来从「下一句」开始（Qwen / GPT-SoVITS 同逻辑）
-        const profileId = this.currentGroupId && msg.sender ? this._getProfileIdForSender(msg.sender) : undefined;
-        this.stopTTSPlayback();
-        if (this._ttsWs && this._ttsWs.readyState === WebSocket.OPEN) {
-          this._ttsWs.close();
-          this._ttsWs = null;
-        }
-        this._ttsPendingReplayText = { text: msg.content.trim(), profileId };
-        this.connectTTS();
-      }
+      const profile = this.currentGroupId && msg.sender ? this._getProfileIdForSender(msg.sender) : undefined;
+      if (this.currentGroupId && !profile) return;
+      const cached = this._ttsCache[this.voiceCacheKey(msg.content,profile)];
+      if (!cached?.length) return this.sendToTTS(msg.content, 0, profile);
+      this.stopTTSPlayback();
+      const state = Vue.markRaw({sources:new Set(), frames:[], ready:Promise.resolve(), time:0});
+      this._speechTurn = state;
+      this.petFeed?.track(state, profile);
+      this.voiceBusy = true;
+      for (const frame of cached) this.queueVoice(state, frame);
+      state.ready.then(() => { state.done = true; this.finishVoice(state); });
     },
   },
 
@@ -3447,14 +3488,14 @@ const App = {
     /** 上次聊天时间文案（与 time_context 一致），放 computed 避免模板里当方法引用显示成 function） */
     lastUserActivityLabel() {
       const ts = this.userActivity && this.userActivity.last_user_ts;
-      if (ts == null) return '尚未有过对话记录';
+      if (ts == null) return this.locale === 'en' ? 'No messages yet' : '尚未有过对话记录';
       const s = (Date.now() / 1000) - ts;
       const min = Math.floor(s / 60);
-      if (min < 2) return '刚刚';
-      if (min < 60) return min + ' 分钟前';
+      if (min < 2) return this.locale === 'en' ? 'Just now' : '刚刚';
+      if (min < 60) return min + (this.locale === 'en' ? ' min ago' : ' 分钟前');
       const h = Math.floor(min / 60);
-      if (h < 24) return h + ' 小时前';
-      return Math.floor(h / 24) + ' 天前';
+      if (h < 24) return h + (this.locale === 'en' ? ' hr ago' : ' 小时前');
+      return Math.floor(h / 24) + (this.locale === 'en' ? ' d ago' : ' 天前');
     },
     hasMessages() {
       return this.messages.length > 0 || this.isStreaming;
@@ -3505,7 +3546,7 @@ const App = {
     },
     statusSummary() {
       const es = this.currentStatus.emotion_state;
-      if (!es) return '状态';
+      if (!es) return this.locale === 'en' ? 'Status' : '状态';
       const topEmotion = this.emotionLayers[0] ? this.emotionLayers[0].emotion : '-';
       return `${topEmotion} E:${Math.round(es.energy_level ?? 80)}`;
     },
@@ -3547,6 +3588,10 @@ const App = {
   },
 };
 
+if (typeof ConversationLayoutMixin !== 'undefined') App.mixins.push(ConversationLayoutMixin);
+if (typeof PreferencesMixin !== 'undefined') App.mixins.push(PreferencesMixin);
+if (typeof VoiceMixin !== "undefined") App.mixins.push(VoiceMixin);
+if (typeof PetBridgeMixin !== "undefined" && window.electronAPI?.pet) App.mixins.push(PetBridgeMixin);
 const vueApp = Vue.createApp(App);
 // 注册全局组件（定义见 components.js）
 Object.entries(window.SK_COMPONENTS || {}).forEach(([name, def]) => vueApp.component(name, def));

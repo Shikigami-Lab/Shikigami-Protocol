@@ -1,11 +1,28 @@
-"""reflection_ase_context — Last ASE proactive speech context for reflection.
+"""Give reflection verified speech times and counts for the current period of silence."""
 
-Only injects content when the user has NOT replied since the last ASE
-proactive message, so the reflection LLM knows the AI is waiting for a reply.
-"""
+import time
+from datetime import datetime
+
+from src.config.prompt_loader import get_locale
 from src.prompt.base import PromptSegment, ReflectionBuildContext, SegmentResult
 from src.prompt.registry import register
-from src.config.prompt_loader import get_locale, get_prompt, render
+
+
+_RECENT_CHECK_IN_SECONDS = 6 * 3600
+
+
+def _elapsed(timestamp: float, now: float, english: bool) -> str:
+    hours, minutes = divmod(int((now - timestamp) // 60), 60)
+    if english:
+        return f"{hours}h {minutes}m ago"
+    return f"{hours} 小时 {minutes} 分钟前" if hours else f"{minutes} 分钟前"
+
+
+def _time_fact(timestamp, now: float, english: bool) -> str:
+    if timestamp is None:
+        return "no verified record" if english else "暂无可核实记录"
+    stamp = datetime.fromtimestamp(timestamp).astimezone().isoformat(sep=" ", timespec="minutes")
+    return f"{stamp} ({_elapsed(timestamp, now, english)})"
 
 
 @register
@@ -16,79 +33,70 @@ class ReflectionAseContextSegment(PromptSegment):
     is_core = False
     priority = 60
     label = "上次ASE发言"
-    description = "向自省引擎注入上次主动发言内容（仅当用户尚未回复时）"
+    description = "提供用户与角色最近发言的时间，以及本次沉默期间实际发生的主动发言"
 
-    def build(self, ctx) -> SegmentResult:  # ctx: ReflectionBuildContext
-        if not isinstance(ctx, ReflectionBuildContext):
+    def build(self, ctx) -> SegmentResult:
+        if not isinstance(ctx, ReflectionBuildContext) or ctx.ase_context is None:
             return SegmentResult(messages=[])
-        ase_context = ctx.ase_context
-        if ase_context is None:
-            return SegmentResult(messages=[])
-        locale = ctx.locale or get_locale()
-        last_speak_time = ase_context.get("last_speak_time")
-        last_user_message_time = ctx.last_user_message_time
-        secs = ase_context.get("seconds_since_last_speak")
-        user_replied_since_last_ase = (
-            last_user_message_time is not None
-            and last_speak_time is not None
-            and last_user_message_time > last_speak_time
+
+        now = time.time()
+        english = (ctx.locale or get_locale()) == "en"
+        last_user = ctx.last_user_message_time
+        if type(last_user) not in (int, float) or not 0 < last_user <= now:
+            last_user = None
+
+        # The ASE context already resolves entries to completed messages that
+        # still exist. A cached time or counter can outlive a deleted message.
+        speeches = [entry for entry in ctx.ase_context.get("proactive_log", [])
+                    if type(entry.get("timestamp")) in (int, float)
+                    and 0 < entry["timestamp"] <= now]
+        last_speech = max((entry["timestamp"] for entry in speeches), default=None)
+        cutoff = now - _RECENT_CHECK_IN_SECONDS
+        since_user = [entry for entry in speeches if last_user is not None and entry["timestamp"] > last_user]
+        recent_check_ins = sum(
+            entry["timestamp"] >= cutoff
+            and entry.get("speak_reason", entry.get("reason")) == "silence_concern"
+            and entry.get("source") != "user_todo_review"  # previously stored under silence_concern
+            for entry in since_user
         )
-        # 仅当"上一条是 AI 主动发言、用户尚未回复"时才提供等待语境；
-        # 用户已回复 / 从未主动说过 → 本段不注入（沉默时长由 reflection_silence 负责）。
-        if last_speak_time is None or secs is None or user_replied_since_last_ase:
-            return SegmentResult(messages=[])
 
-        parts = []
-        content = (ase_context.get("last_speak_content") or "").strip()
-        if content:
-            excerpt = content[:150] + ("…" if len(content) > 150 else "")
-            parts.append(render("reflection.last_spoke_label", locale=locale,
-                                default=("You last initiated with: \"$excerpt\""
-                                         if locale == "en"
-                                         else "你上次主动说的是：「$excerpt」"), excerpt=excerpt))
-
-        # 按"距上次主动开口"选档；每档自带 intention，随时长升温但不催促。
-        delta = _format_delta(secs, locale)
-        if secs < 6 * 3600:
-            tier_key, show_consec = "reflection.ase_speak_ago_recent", True
-        elif secs < 36 * 3600:
-            tier_key, show_consec = "reflection.ase_speak_ago_day", False
-        elif secs < 5 * 86400:
-            tier_key, show_consec = "reflection.ase_speak_ago_days", False
+        last_user_fact = _time_fact(last_user, now, english)
+        last_speech_fact = _time_fact(last_speech, now, english)
+        current_time = datetime.fromtimestamp(now).astimezone().isoformat(sep=" ", timespec="minutes")
+        responded = None if last_user is None or last_speech is None else last_user > last_speech
+        # The preserved speech history is bounded to the last 15 messages.
+        count = f"{len(since_user)}+" if len(since_user) >= 15 else str(len(since_user))
+        if english:
+            response_fact = {True: "yes", False: "no", None: "unknown"}[responded]
+            lines = [
+                "[Your Proactive Speech]",
+                f"Current time: {current_time}",
+                f"Last user message: {last_user_fact}.",
+                f"Last actual proactive message: {last_speech_fact}.",
+                f"User spoke after your last proactive message: {response_fact}.",
+            ]
+            if last_user is not None:
+                lines.extend([
+                    f"Proactive messages since the user's last message: {count}.",
+                    f"Silence check-ins in the last 6 hours since then: {recent_check_ins}.",
+                ])
+            if recent_check_ins >= 2:
+                lines.append("If you would only check in about their silence again, lower urgency to 0.0–0.2.")
         else:
-            tier_key, show_consec = "reflection.ase_speak_ago_long", False
-        tier_line = render(tier_key, locale=locale, default="", delta=delta)
-        if tier_line:
-            parts.append(tier_line)
+            response_fact = {True: "是", False: "否", None: "未知"}[responded]
+            lines = [
+                "【你的主动发言】",
+                f"当前时间：{current_time}",
+                f"用户上次发消息：{last_user_fact}。",
+                f"你上次实际主动发言：{last_speech_fact}。",
+                f"用户在你上次主动发言后说过话：{response_fact}。",
+            ]
+            if last_user is not None:
+                lines.extend([
+                    f"自用户上次发消息以来，你实际主动发言 {count} 次。",
+                    f"其中最近 6 小时内因用户沉默而问候 {recent_check_ins} 次。",
+                ])
+            if recent_check_ins >= 2:
+                lines.append("如果这次还是想因为用户沉默而问候，请将 urgency 压低至 0.0～0.2。")
 
-        # "连续 N 次没回"只在 recent 档出现——过了几小时它就是过去式，不该再压制自省。
-        consec = int(ase_context.get("consecutive_speaks", 0) or 0)
-        if show_consec and consec > 0:
-            parts.append(render("reflection.ase_consec_speaks", locale=locale,
-                                default=("You have initiated $consec consecutive times without a reply;"
-                                         if locale == "en"
-                                         else "你已连续主动发言 $consec 次，用户均未回复；"),
-                                consec=consec))
-
-        if not parts:
-            return SegmentResult(messages=[])
-        return SegmentResult(messages=[{"role": "system", "content": "\n\n".join(parts)}])
-
-
-def _format_delta(secs: float, locale: str) -> str:
-    """无后缀的人类可读时长：分钟 / 小时 / 天。
-
-    48 小时以内用"小时"，避免出现"1 天 / 1 days"这种别扭表达；
-    与带"前/ago"后缀的 time_context.human_delta 区分，专供"距…已 $delta"句式。
-    """
-    if secs < 3600:
-        return render("reflection.delta_bare.minutes", locale=locale,
-                      default=("$minutes minutes" if locale == "en" else "$minutes 分钟"),
-                      minutes=max(1, int(secs / 60)))
-    if secs < 48 * 3600:
-        return render("reflection.delta_bare.hours", locale=locale,
-                      default=("$hours hours" if locale == "en" else "$hours 小时"),
-                      hours=int(secs / 3600))
-    return render("reflection.delta_bare.days", locale=locale,
-                  default=("$days days" if locale == "en" else "$days 天"),
-                  days=int(secs / 86400))
+        return SegmentResult(messages=[{"role": "system", "content": "\n".join(lines)}])

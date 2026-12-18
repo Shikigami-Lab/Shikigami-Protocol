@@ -39,7 +39,10 @@ function harness(fetch) {
 
 test('Persona Prompt and the Memory shortcut expose one translated global card without a selected persona', () => {
   const detail = html.slice(html.indexOf('class="profile-detail-col"'), html.indexOf('<!-- end Profiles tab -->'));
-  assert.match(detail, /id="persona-prompt-tab"[^>]*@click="profileSubTab = 'prompts'"/);
+  const navigation = read('js/preferences.js');
+  assert.match(navigation, /\['prompts','sliders-horizontal','layoutPrompts'\]/);
+  assert.match(html, /v-for="item in prefPages"/);
+  assert.match(navigation, /this\.profileSubTab = key/);
   assert.match(detail, /<!-- end profile-specific settings -->\s*<collapsible-section v-if="profileSubTab === 'prompts'" id="global-memory-prompts"/);
   const card = detail.match(/<collapsible-section[^>]*id="global-memory-prompts"[\s\S]*?<\/collapsible-section>/)[0];
   assert.match(card, /v-model="memoryPromptDraft\[key\]"/);
@@ -50,9 +53,11 @@ test('Persona Prompt and the Memory shortcut expose one translated global card w
   assert.match(card, /saveMemoryPrompt\(key, true\)/);
   assert.match(card, /@click="loadMemoryPrompts\(\)"/);
   assert.match(html, /id="memory-prompts-jump"[\s\S]*?@click="memPromptExpanded = true; openSettingsSection\('profiles', 'global-memory-prompts', 'prompts'\)"/);
-  const memoryPersona = html.slice(html.indexOf('id="memory-extraction-settings"'));
-  const shortcut = memoryPersona.indexOf('id="memory-prompts-jump"');
-  assert.ok(shortcut >= 0 && shortcut < memoryPersona.indexOf('<fieldset'), 'the shortcut is usable while persona settings are disabled');
+  const global = html.indexOf('v-show="memorySettingsScope === \'global\'"');
+  const shortcut = html.indexOf('id="memory-prompts-jump"');
+  assert.ok(global > 0 && shortcut > global && shortcut < html.indexOf('id="memory-extraction-settings"'));
+  assert.equal(html.match(/id="memory-prompts-jump"/g).length, 1);
+  assert.doesNotMatch(html, /prompt-moved-notice|hintPromptMovedToProfile/);
   assert.doesNotMatch(html, /memoryProfileForm\.|profileWizardResult\.memory_(extraction|day_summary)_prompt/);
   assert.doesNotMatch(html, /profileWizardDisableMemory|wizardDisableMemory/);
   for (const locale of ['en', 'zh']) {

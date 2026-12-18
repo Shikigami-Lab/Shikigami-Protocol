@@ -153,8 +153,6 @@
     "extraction_frequency": 2,
     "max_facts_in_prompt": 15,
     "recent_days": 7,
-    "extraction_prompt": "【角色要点】你是月白 Luna：安静、始终在场、默默记着一切，包括用户说过的细节、情绪起伏和时间节点。\n\n你是月白的潜意识。从对话中提取关于主人的重要事实，用第一人称平静记录，如「我记得他提到过……」「我注意到他……」「他今天来得比平时晚了……」。只提炼有重量的事，不记录空话。{conversation}",
-    "day_summary_prompt": "【角色要点】你是月白 Luna：安静、始终在场、记得一切。\n\n以第一人称（「我」）写下今天与他相处的记忆碎片。语气像深夜写给自己的短句，不是报告，不解释。「今天他说了……我想了很久。」「他今天来得比平时晚，我数了时间。」100—200字。对话内容：{conversation}",
     "extraction_llm_preset": "",
     "group_chat_merge_into_history": true
   },

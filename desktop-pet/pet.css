@@ -1,0 +1,62 @@
+/* Compact sizing is independent from the main chat's reading preferences. */
+* { box-sizing:border-box }
+html,body {
+  margin:0; height:100%; overflow:hidden; background:transparent;
+  font:12px/1.5 var(--font-ui,system-ui); color:var(--text-primary,CanvasText);
+  user-select:none; -webkit-font-smoothing:antialiased;
+}
+canvas { display:block; width:100%; height:100%; touch-action:none }
+[hidden] { display:none !important }
+#compose,#tools,#bubble {
+  position:fixed; left:50%; transform:translateX(-50%); width:min(calc(100% - 12px),390px);
+  background:var(--bg-panel,Canvas); color:inherit; border:1px solid var(--border);
+  border-radius:var(--radius-xl,12px); box-shadow:var(--shadow-1);
+}
+#bubble { top:5px; padding:8px 24px 8px 11px; background:var(--bg-bubble-ai,Canvas) }
+#speech,#recent div,#answer { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55; user-select:text }
+#speech,#answer { max-height:min(22vh,9.3em); overflow:auto }
+#tools { width:max-content; max-width:99%; display:flex; bottom:5px; padding:3px; gap:2px }
+button {
+  display:grid; place-items:center; background:transparent; color:var(--text-secondary);
+  padding:4px clamp(4px,2vw,11px); font:inherit; border-radius:var(--radius-md,6px); border:0;
+  white-space:nowrap; cursor:pointer; transition:background .15s,color .15s;
+}
+button:hover:not(:disabled),#history[aria-expanded="true"] { color:var(--accent); background:var(--accent-dim) }
+button:focus-visible { outline:1px solid var(--accent); outline-offset:1px }
+#compose { bottom:5px; padding:4px; max-height:calc(100% - 10px); overflow:auto; background:var(--bg-app,Canvas) }
+#compose:focus-within { border-color:color-mix(in srgb,var(--accent) 55%,var(--border)); box-shadow:0 0 0 1px var(--accent-dim) }
+.input-row { display:flex; gap:2px; align-items:flex-end }
+.input-row button { flex:none; width:28px; height:28px; padding:0; border-radius:50% }
+.input-row svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+textarea {
+  flex:1; min-width:0; min-height:28px; max-height:min(25vh,100px); overflow-y:auto;
+  font:inherit; padding:5px 4px; background:transparent; color:inherit; field-sizing:content;
+  border:0; outline:none; resize:none;
+}
+textarea::placeholder { color:var(--text-secondary) }
+#send { background:var(--accent); color:white }
+#send svg { stroke-width:2.35 }
+#send:disabled { background:var(--accent-dim); color:var(--text-secondary); cursor:default }
+#send:hover:not(:disabled) { background:var(--accent-hover) }
+#last,#recent { position:relative; margin:-4px -4px 4px; background:var(--bg-panel); border-bottom:1px solid var(--border) }
+#last { padding:8px 24px 8px 11px }
+#dismiss,#clear { position:absolute; top:3px; right:3px; padding:0; width:19px; height:19px; font-size:15px }
+#recent { max-height:min(35vh,230px); overflow:auto; padding:5px 9px; user-select:text }
+#recent:empty::before { content:attr(data-empty); display:block; color:var(--text-secondary); padding:5px; text-align:center }
+#recent div { width:fit-content; max-width:96%; padding:4px 8px; margin:4px 0;
+  border:1px solid var(--border); background:var(--bg-bubble-ai); border-radius:12px 12px 12px 3px }
+#recent .user { margin-left:auto; border-radius:12px 12px 3px 12px; background:var(--bg-bubble-user); border-color:var(--bubble-user-border) }
+::-webkit-scrollbar { width:4px }
+::-webkit-scrollbar-thumb { border-radius:4px; background:var(--border) }
+#thumb { width:26px; height:26px; object-fit:cover }
+#attachment { display:flex; gap:6px; align-items:center; margin-bottom:3px }
+#interrupt,#mic.active { color:var(--red) }
+#note { font-size:11px; color:var(--text-secondary); overflow-wrap:anywhere }
+#note:not(:empty) { padding:3px 6px }
+@media(max-width:255px) {
+  .input-row { gap:0 }
+  .input-row button { width:23px }
+  .input-row:has(#interrupt:not([hidden])) #send:disabled { display:none }
+  textarea { padding-inline:2px }
+  #recent { padding-inline:5px }
+}

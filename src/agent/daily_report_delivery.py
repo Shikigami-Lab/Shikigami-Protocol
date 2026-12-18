@@ -111,5 +111,6 @@ async def run_daily_report(runtime, profile_id, instructions, still_current):
     await broadcast.push(session.id, {"type": "new_message", **notice, "role": "assistant",
                                       "content": content, "sender": session.display_name,
                                       "client_id": "", "source": "daily_report"})
-    await broadcast.push_all({"type": "proactive_message", "session_id": session.id, **notice})
+    await broadcast.push_all({"type": "proactive_message", "session_id": session.id,
+                              "source": "daily_report", **notice})
     return "completed"

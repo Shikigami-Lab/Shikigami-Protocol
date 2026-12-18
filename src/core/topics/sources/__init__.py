@@ -3,3 +3,4 @@ from src.core.topics.sources import conversation_recall    # noqa: F401
 from src.core.topics.sources import user_life              # noqa: F401
 from src.core.topics.sources import ai_self                # noqa: F401
 from src.core.topics.sources import random_api             # noqa: F401
+from src.core.topics.sources import user_todo_review       # noqa: F401

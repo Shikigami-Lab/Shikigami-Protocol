@@ -11,6 +11,24 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  pet: {
+    getSettings: () => ipcRenderer.invoke('pet:get-settings'),
+    saveSettings: (settings) => ipcRenderer.invoke('pet:save-settings', settings),
+    windows: typeof process !== 'undefined' && process.platform === 'win32',
+    preview: request => ipcRenderer.invoke('pet:preview', request),
+    modelLabels: id => ipcRenderer.invoke('pet:model-labels', id),
+    updateModel: id => ipcRenderer.invoke('pet:update-model', id),
+    removeModel: id => ipcRenderer.invoke('pet:remove-model', id),
+    importModel: () => ipcRenderer.invoke('pet:import-model'),
+    importScene: () => ipcRenderer.invoke('pet:import-scene'),
+    emit: (event) => ipcRenderer.send('pet:emit', event),
+    onCommand: (handler) => {
+      const listener = (_event, command) => handler(command);
+      ipcRenderer.on('pet:command', listener);
+      return () => ipcRenderer.removeListener('pet:command', listener);
+    },
+  },
+
   /**
    * Capture the primary screen.
    * Returns a base64 PNG data URL string, or null on failure.
@@ -29,6 +47,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * @param {string} url
    */
   openExternal: (url) => ipcRenderer.invoke('open-external-url', url),
+
+  /** Show an operating-system reminder notification even while hidden to tray. */
+  showReminderNotification: (payload) => ipcRenderer.invoke('show-reminder-notification', payload),
 
   /**
    * True when running inside Electron (absent in browser).
@@ -76,7 +97,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   setupWizardGetStatus: () => ipcRenderer.invoke('setup-wizard:get-status'),
   setupWizardSaveGptsovitsDir: (dir) => ipcRenderer.invoke('setup-wizard:save-gptsovits-dir', dir),
-  setupWizardProceed: () => ipcRenderer.invoke('setup-wizard:proceed'),
+  setupWizardProceed: skip => ipcRenderer.invoke('setup-wizard:proceed', skip === true),
   setupWizardPickSttModel: () => ipcRenderer.invoke('setup-wizard:pick-stt-model'),
   setupWizardStartOp: (payload) => ipcRenderer.send('setup-wizard:start-op', payload),
   onSetupWizardEvent: (cb) => {

@@ -15,7 +15,7 @@ import test_memory_daily_combined as daily
 import test_memory_maintenance_v2 as maintenance
 import test_rolling_summary as rolling
 
-from src.api import sessions
+from src.api import history, sessions
 from src.core import daily_memory_job as job
 from src.memory.conversation_store import ConversationStore
 from src.memory.rolling_store import RollingSummaryStore
@@ -219,6 +219,152 @@ class RollingReleaseTests(IsolatedAsyncioTestCase):
         self.addCleanup(reloaded.close)
         self.assertEqual(len(reloaded.get_recent()), 2)
 
+    def use_shared_root(self):
+        self.manager.rolling = RollingSummaryStore(self.store.storage_root)
+
+    async def test_uncovered_delete_rewrite_and_save_preserve_old_work(self):
+        self.use_shared_root()
+        self.seed_turns(20)
+        self.assertTrue(await self.compact())
+        before = self.manager.rolling.get()
+        for _ in range(10):
+            i = self.store.append("user", "latest")
+            self.store.append("assistant", "rewrite")
+            self.store.delete_from_index(self.store.count_all()-2)
+            self.assertIsNone(self.store.get_memory_source_message(i))
+        rows = self.store.get_all()
+        rows[-1].content = "edit"
+        self.store.save_all(rows)
+        self.store.delete_by_id(rows[-1].id)
+        self.store.delete_at_index(self.store.count_all()-1)
+        self.assertEqual(self.manager.rolling_data_for(self.store)["summary"], before["summary"])
+        self.assertFalse(await self.compact())
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_deleted_old_block_rebuilt_once_without_reading_other_blocks(self):
+        self.use_shared_root()
+        for letter in ("ALPHA", "BETA", "GAMMA"):
+            self.seed_turns(3, letter)
+            self.reply(letter + " digest")
+            self.assertTrue(await self.compact(force_all=True))
+        self.assertNotIn("ALPHA", self.calls[1][-1]["content"])
+        self.store.reset_context()
+        self.store.delete_at_index(6)
+        self.store.delete_at_index(6)
+        self.assertNotIn("BETA", (self.manager.rolling.get() or {}).get("summary", ""))
+        self.calls.clear()
+        self.reply("fixed")
+        self.assertTrue(await self.compact(force_all=True))
+        self.assertEqual(len(self.calls), 1)
+        prompt = self.calls[0][-1]["content"]
+        self.assertIn("BETA 1", prompt)
+        self.assertNotIn("BETA 0", prompt)
+        self.assertNotIn("ALPHA", prompt)
+        self.assertNotIn("GAMMA", prompt)
+        data = self.manager.rolling.get()
+        self.assertIn("ALPHA digest", data["summary"])
+        self.assertIn("GAMMA digest", data["summary"])
+        self.assertIn("fixed", data["summary"])
+
+    async def test_live_reset_stream_auto_continues_beyond_four_batches(self):
+        self.use_shared_root()
+        self.prepare_reset()
+        self.seed_turns(513)
+        api = FastAPI()
+        api.include_router(sessions.router)
+        api.state.session_manager = self.app.state.session_manager
+        api.state.config = self.app.state.config
+        async with AsyncClient(transport=ASGITransport(app=api), base_url="http://fixture") as client:
+            response = await client.delete("/sessions/a/history?type=recent",
+                                           headers={"accept": "application/x-ndjson"})
+        frames = [json.loads(line) for line in response.text.splitlines()]
+        self.assertTrue(frames[-1]["ok"])
+        self.assertEqual([e["processed"] for e in frames if "processed" in e], [0, 256, 512, 768, 1024, 1026])
+        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(self.store.count_all(), 1026)
+        self.assertEqual(self.store.get_recent(), [])
+
+    async def test_merged_digest_is_bounded_and_repair_uses_only_one_raw_source(self):
+        self.use_shared_root()
+        self.manager._cfg["rolling_summary_max_chars"] = 200
+        for idx in range(3):
+            self.seed_turns(2, "source" + str(idx))
+            self.reply(str(idx) * 154)
+            await self.compact(force_all=True)
+        self.store.delete_at_index(4)
+        self.assertFalse(self.manager.rolling.get()["summary"])
+        self.calls.clear()
+        self.reply("F" * 154)
+        self.assertTrue(await self.compact(force_all=True))
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn("source1", self.calls[0][-1]["content"])
+        rebuild = self.calls[1][-1]["content"]
+        self.assertNotIn("source", rebuild)
+        self.assertIn("0" * 154, rebuild)
+        self.assertIn("2" * 154, rebuild)
+        self.assertNotIn("1" * 154, rebuild)
+        self.assertLessEqual(len(self.manager.rolling.get()["summary"]), 200)
+
+    async def test_profile_window_beats_larger_keep_and_interval(self):
+        self.use_shared_root()
+        self.manager._cfg.update(max_history_turns=50, rolling_summary_keep_turns=60,
+                                 rolling_summary_interval_turns=60)
+        self.seed_turns(50)
+        self.assertTrue(await self.compact())
+        self.assertIn("聊了会儿天 0", self.calls[0][-1]["content"])
+        self.assertNotIn("聊了会儿天 49", self.calls[0][-1]["content"])
+        self.store.delete_from_index(98)
+        self.seed_turns(1)
+        self.assertFalse(await self.compact())
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_legacy_tail_deletes_keep_checkpoint_and_reset_skips_old_text(self):
+        self.use_shared_root()
+        self.seed_turns(3, "legacy secret")
+        self.manager.rolling.update("checkpoint", self.store.memory_tail_id())
+        self.store.reset_context()
+        self.seed_turns(2, "admitted")
+        self.store.delete_at_index(8)
+        self.assertEqual(self.manager.rolling_data_for(self.store)["summary"], "checkpoint")
+        await self.compact(force_all=True)
+        self.store.delete_at_index(0)
+        await self.compact(force_all=True)
+        self.assertNotIn("legacy secret", str(self.calls))
+        self.assertNotIn("checkpoint", self.manager.rolling.get()["summary"])
+
+    async def test_stream_budget_resumes_from_last_confirmed_character(self):
+        self.use_shared_root()
+        self.prepare_reset()
+        self.manager._cfg["day_summary_max_conv_chars"] = 2000
+        tail = self.store.append("user", "x" * 25000 + "final text")
+        async def run():
+            return [json.loads(chunk) async for chunk in sessions._reset_with_progress(
+                self.request, self.session, self.manager, {}, tail, self.store.source_revision, 1234)]
+        frames = await run()
+        self.assertEqual(frames[-1]["reason"], "compression_budget")
+        self.assertEqual(len(self.calls), 12)
+        self.assertTrue(self.store.get_recent())
+        self.manager.rolling = RollingSummaryStore(self.store.storage_root)
+        self.assertTrue((await run())[-1]["ok"])
+        self.assertEqual(len(self.calls), 13)
+        self.assertIn("final text", self.calls[-1][-1]["content"])
+        self.assertFalse(self.store.get_recent())
+
+    async def test_deletion_mid_stream_does_not_move_marker_or_save_stale_output(self):
+        self.use_shared_root()
+        self.prepare_reset()
+        self.seed_turns(3)
+        async def stream(_):
+            self.store.delete_at_index(1)
+            yield "stale output"
+        self.provider.stream_chat = stream
+        frames = [json.loads(chunk) async for chunk in sessions._reset_with_progress(
+            self.request, self.session, self.manager, {}, self.store.memory_tail_id(),
+            self.store.source_revision, 1234)]
+        self.assertEqual(frames[-1]["reason"], "compression_changed")
+        self.assertEqual(len(self.store.get_recent()), 5)
+        self.assertIsNone(self.manager.rolling.get())
+
     async def test_recent_reset_preserves_speech_arriving_during_compression(self):
         self.prepare_reset()
         self.seed_turns(2)
@@ -254,6 +400,30 @@ class RollingReleaseTests(IsolatedAsyncioTestCase):
         self.assertFalse(response.is_success)
         self.assertFalse(response.json()["ok"])
         self.assertEqual(len(self.store.get_recent()), 4)
+
+    async def test_bubble_delete_removes_the_exact_row_from_both_history_routes(self):
+        self.prepare_reset()
+        user_id = self.store.append("user", "shared synthetic wording")
+        assistant_id = self.store.append("assistant", "shared synthetic wording")
+        api = FastAPI()
+        api.include_router(sessions.router)
+        api.include_router(history.router)
+        api.state.session_manager = self.app.state.session_manager
+        api.state.config = self.app.state.config
+        bubble_history = "/sessions/a/history"
+        memory_history = "/sessions/a/chat_history?q=shared%20synthetic"
+        self.enterContext(patch("src.config.effective_config.get_effective_max_history_turns", return_value=4))
+        async with AsyncClient(transport=ASGITransport(app=api), base_url="http://fixture") as client:
+            before = await client.get(memory_history)
+            self.assertEqual({row["id"] for row in before.json()["messages"]}, {user_id, assistant_id})
+            for deleted_id, remaining in ((assistant_id, [user_id]), (user_id, [])):
+                result = await client.delete(f"/sessions/a/messages/by-id/{deleted_id}")
+                self.assertEqual(result.json(), {"ok": True})
+                for route in (bubble_history, memory_history):
+                    result = await client.get(route)
+                    self.assertEqual(result.headers["Cache-Control"], "no-store")
+                    self.assertEqual(result.json()["total"], len(remaining))
+                    self.assertEqual([row["id"] for row in result.json()["messages"]], remaining)
 
     async def test_effectively_disabled_reset_preserves_legacy_summary_and_raw_speech(self):
         self.prepare_reset()

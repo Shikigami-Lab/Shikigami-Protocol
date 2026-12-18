@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from src.core.broadcast import broadcast
@@ -88,6 +88,53 @@ async def _prune_proactive_message(session, store):
     await broadcast.push_all({"type": "proactive_message", "session_id": session.id, "removed": True, **notice})
 
 
+_RESET_STEP_LIMIT = 12
+
+
+async def _reset_with_progress(request, session, mgr, profile, boundary, revision, reset_ts):
+    """One click, one fixed boundary. Only completed steps consume the resume cursor."""
+    store = session.conversation_store
+
+    def frame(**payload):
+        return json.dumps(payload, ensure_ascii=False) + "\n"
+
+    try:
+        total = store.rolling_remaining(mgr.rolling_data_for(store) or {}, boundary)
+        steps = 0
+        while True:
+            if store.source_revision != revision:
+                yield frame(ok=False, reason="compression_changed")
+                return
+            data = mgr.rolling_data_for(store) or {}
+            remaining = store.rolling_remaining(data, boundary)
+            yield frame(processed=max(0, total - remaining), total=total, steps=steps,
+                        limit=_RESET_STEP_LIMIT, merging=bool(data.get("merge_pending") and not remaining))
+            if store.source_revision != revision:
+                yield frame(ok=False, reason="compression_changed")
+                return
+            if mgr.rolling_covers(store, boundary):
+                break
+            if steps >= _RESET_STEP_LIMIT:
+                yield frame(ok=False, reason="compression_budget")
+                return
+            advanced = await mgr.maybe_update_rolling_summary(
+                store, profile, request.app, force_all=True, up_to_id=boundary, single_step=True)
+            if not advanced and not mgr.rolling_covers(store, boundary):
+                reason = "compression_changed" if store.source_revision != revision else "compression_failed"
+                yield frame(ok=False, reason=reason)
+                return
+            steps += 1
+        store.reset_context(up_to_id=boundary, since_ts=reset_ts)
+    except Exception:
+        logger.exception("[sessions] Streaming context reset failed")
+        yield frame(ok=False, reason="compression_failed")
+        return
+    runtime = getattr(request.app.state, "agent_runtime", None)
+    if runtime:
+        await runtime.invalidate(session.profile_id)
+    yield frame(ok=True, compacted=bool(steps))
+
+
 @router.delete("/sessions/{session_id}/history")
 async def clear_session_history(
     session_id: str,
@@ -126,6 +173,12 @@ async def clear_session_history(
             return JSONResponse(status_code=503, content={"ok": False, "compacted": False,
                 "reason": "memory_manager_unavailable", "detail": "Could not prepare reset. Context was kept."})
         if mgr and mgr.rolling_compaction_enabled():
+            if "application/x-ndjson" in getattr(request, "headers", {}).get("accept", ""):
+                return StreamingResponse(
+                    _reset_with_progress(request, session, mgr, profile or {}, boundary, revision, reset_ts),
+                    media_type="application/x-ndjson",
+                    headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+                )
             try:
                 compacted = await mgr.maybe_update_rolling_summary(
                     store, profile or {}, request.app, force_all=True, up_to_id=boundary)

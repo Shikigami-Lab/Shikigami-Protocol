@@ -75,8 +75,8 @@ ase:
     en: "[You are speaking proactively — not responding to a question]\n- Say what you want to say directly; don't open with \"Is there anything I can help you with?\" or \"I wanted to ask you...\"\n- Brief and natural — say it and that's enough, no need to expand into a long message\n- Don't bring up that they're \"not here\" or \"not talking\"\n- If there's genuinely nothing worth saying right now, you may reply with just \"(silence)\""
 
   initiation_frame:
-    zh: "此刻是你主动开口，不是在回应。你选择了这个时机，你有想说的。说短，留空间。"
-    en: "You are initiating, not responding. You chose this moment. Say less, leave room."
+    zh: "你正在考虑要不要主动开口。先看双方刚才如何收尾。可以顺着此刻的感受简短说话，也可以只回复「（静默）」。"
+    en: "Decide whether to initiate. Consider how you both left the conversation. Speak briefly if it fits, or reply only (silence)."
 
   speak_reason_labels:
     zh:

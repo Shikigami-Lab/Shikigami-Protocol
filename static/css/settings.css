@@ -18,138 +18,149 @@
 /* ── Immersive Canvas — 全屏沉浸式面板 ── */
 :is(.settings-drawer, .profile-wizard-overlay) {
   --set-fs-section: 13px;
-  --set-fs-label: 13px;
-  --set-fs-hint: 12px;
+  --set-fs-label: 14px;
+  --set-fs-hint: 13px;
   --set-fs-body: 14px;
   --set-color-secondary: var(--text-secondary);
   --set-color-secondary: color-mix(in srgb, var(--text-secondary) 72%, var(--text-primary));
   --settings-accent-ink: #000;
 }
 
-[data-theme="light"] :is(.settings-drawer, .profile-wizard-overlay) { --settings-accent-ink: #fff; }
-[data-theme="light"] .settings-drawer { --settings-palette-hover-tint: #18181a; }
+:is([data-theme="light"],[data-theme="warm"],[data-theme="nord"]) :is(.settings-drawer, .profile-wizard-overlay) { --settings-accent-ink: #fff; }
+:is([data-theme="light"],[data-theme="warm"],[data-theme="nord"]) .settings-drawer { --settings-palette-hover-tint: #18181a; }
 
 /* Settings palettes are also used by each theme card's swatch. */
 
 :root,
 .theme-card[data-theme-palette="purple"] {
-  --settings-palette-page: #191627;
-  --settings-palette-card: #252035;
-  --settings-palette-nav: #161322;
-  --settings-palette-border: #403653;
-  --settings-palette-primary: #ede8f7;
-  --settings-palette-secondary: #c5b8da;
-  --settings-palette-accent: #a291d6;
+  --settings-palette-page: #22212a;
+  --settings-palette-card: #2c2b36;
+  --settings-palette-nav: #1c1b23;
+  --settings-palette-border: #413e4e;
+  --settings-palette-primary: #f2effa;
+  --settings-palette-secondary: #b9b4c9;
+  --settings-palette-accent: #c6b5f4;
 }
 
 :root[data-theme="light"],
 .theme-card[data-theme-palette="light"] {
-  --settings-palette-page: #f2efe9;
-  --settings-palette-card: #fafaf6;
-  --settings-palette-nav: #ebe6dd;
-  --settings-palette-border: #d6cec0;
-  --settings-palette-primary: #252520;
-  --settings-palette-secondary: #565149;
-  --settings-palette-accent: #376b94;
+  --settings-palette-page: #fafaf9;
+  --settings-palette-card: #ffffff;
+  --settings-palette-nav: #f2f2f0;
+  --settings-palette-border: #dcdeda;
+  --settings-palette-primary: #24272b;
+  --settings-palette-secondary: #5e646b;
+  --settings-palette-accent: #365e91;
 }
 
 :root[data-theme="velvet"],
 .theme-card[data-theme-palette="velvet"] {
-  --settings-palette-page: #14131a;
-  --settings-palette-card: #1d1b24;
-  --settings-palette-nav: #111017;
-  --settings-palette-border: #383343;
-  --settings-palette-primary: #efe8db;
-  --settings-palette-secondary: #c5bbc9;
-  --settings-palette-accent: #c6a46a;
+  --settings-palette-page: #211f20;
+  --settings-palette-card: #2d2a2b;
+  --settings-palette-nav: #191818;
+  --settings-palette-border: #443e3c;
+  --settings-palette-primary: #f6efe8;
+  --settings-palette-secondary: #bdb4aa;
+  --settings-palette-accent: #edc692;
+}
+
+:root[data-theme="graphite"],
+.theme-card[data-theme-palette="graphite"] {
+  --settings-palette-page: #1b1c20;
+  --settings-palette-card: #25272d;
+  --settings-palette-nav: #15161a;
+  --settings-palette-border: #373940;
+  --settings-palette-primary: #eeeff4;
+  --settings-palette-secondary: #aeb2c1;
+  --settings-palette-accent: #b7c6ff;
 }
 
 :root[data-theme="cursor"],
 .theme-card[data-theme-palette="cursor"] {
-  --settings-palette-page: #202124;
-  --settings-palette-card: #292b2f;
-  --settings-palette-nav: #191a1d;
-  --settings-palette-border: #3d4147;
-  --settings-palette-primary: #eceef0;
-  --settings-palette-secondary: #bec4cb;
-  --settings-palette-accent: #6a9bc1;
+  --settings-palette-page: #202122;
+  --settings-palette-card: #2b2c2d;
+  --settings-palette-nav: #191a1b;
+  --settings-palette-border: #404244;
+  --settings-palette-primary: #f3f3f4;
+  --settings-palette-secondary: #b4b7bb;
+  --settings-palette-accent: #b4d3e6;
 }
 
 :root[data-theme="midnight"],
 .theme-card[data-theme-palette="midnight"] {
-  --settings-palette-page: #101a28;
-  --settings-palette-card: #182637;
-  --settings-palette-nav: #0e1723;
-  --settings-palette-border: #2b425b;
-  --settings-palette-primary: #e1ebf5;
-  --settings-palette-secondary: #b5c7db;
-  --settings-palette-accent: #679fd0;
+  --settings-palette-page: #161f2c;
+  --settings-palette-card: #1e2a3b;
+  --settings-palette-nav: #101925;
+  --settings-palette-border: #304156;
+  --settings-palette-primary: #e9f0fa;
+  --settings-palette-secondary: #aabbd1;
+  --settings-palette-accent: #8cc3f7;
 }
 
 :root[data-theme="nord"],
 .theme-card[data-theme-palette="nord"] {
-  --settings-palette-page: #303845;
-  --settings-palette-card: #3a4553;
-  --settings-palette-nav: #29323e;
-  --settings-palette-border: #505c6c;
-  --settings-palette-primary: #edf2f6;
-  --settings-palette-secondary: #cdd8e2;
-  --settings-palette-accent: #8cbec5;
+  --settings-palette-page: #f4f7fb;
+  --settings-palette-card: #ffffff;
+  --settings-palette-nav: #e8eef5;
+  --settings-palette-border: #d1dae5;
+  --settings-palette-primary: #1c2e41;
+  --settings-palette-secondary: #4d6379;
+  --settings-palette-accent: #326274;
 }
 
 :root[data-theme="matcha"],
 .theme-card[data-theme-palette="matcha"] {
-  --settings-palette-page: #131e19;
-  --settings-palette-card: #1b2a23;
-  --settings-palette-nav: #101b16;
-  --settings-palette-border: #34473a;
-  --settings-palette-primary: #e4ebdf;
-  --settings-palette-secondary: #bac9be;
-  --settings-palette-accent: #8daa96;
+  --settings-palette-page: #192421;
+  --settings-palette-card: #222f2b;
+  --settings-palette-nav: #131d1a;
+  --settings-palette-border: #354840;
+  --settings-palette-primary: #e4f0ea;
+  --settings-palette-secondary: #a5bdb3;
+  --settings-palette-accent: #91d4bc;
 }
 
 :root[data-theme="warm"],
 .theme-card[data-theme-palette="warm"] {
-  --settings-palette-page: #211a16;
-  --settings-palette-card: #2d241e;
-  --settings-palette-nav: #1b1512;
-  --settings-palette-border: #49362a;
-  --settings-palette-primary: #efe5d7;
-  --settings-palette-secondary: #ccb9a6;
-  --settings-palette-accent: #ca965d;
+  --settings-palette-page: #faf6ee;
+  --settings-palette-card: #fffdf8;
+  --settings-palette-nav: #f1eadf;
+  --settings-palette-border: #e2d9c9;
+  --settings-palette-primary: #332e28;
+  --settings-palette-secondary: #6a6056;
+  --settings-palette-accent: #96502f;
 }
 
 :root[data-theme="rose"],
 .theme-card[data-theme-palette="rose"] {
-  --settings-palette-page: #21171e;
-  --settings-palette-card: #2d2029;
-  --settings-palette-nav: #1d141a;
-  --settings-palette-border: #503546;
-  --settings-palette-primary: #f3e7ee;
-  --settings-palette-secondary: #d2b9c8;
-  --settings-palette-accent: #c982a1;
+  --settings-palette-page: #291f23;
+  --settings-palette-card: #34282e;
+  --settings-palette-nav: #20191c;
+  --settings-palette-border: #4a373e;
+  --settings-palette-primary: #f8eef0;
+  --settings-palette-secondary: #cbb1b9;
+  --settings-palette-accent: #e7a8b4;
 }
 
 :root[data-theme="synthwave"],
 .theme-card[data-theme-palette="synthwave"] {
-  --settings-palette-page: #181222;
-  --settings-palette-card: #241b30;
-  --settings-palette-nav: #130e1e;
-  --settings-palette-border: #433452;
-  --settings-palette-primary: #f0e7f8;
-  --settings-palette-secondary: #d0badc;
-  --settings-palette-accent: #ea82b9;
+  --settings-palette-page: #221f29;
+  --settings-palette-card: #2d2934;
+  --settings-palette-nav: #1a181f;
+  --settings-palette-border: #413c4c;
+  --settings-palette-primary: #f1eef5;
+  --settings-palette-secondary: #bbb4c9;
+  --settings-palette-accent: #e1abc8;
 }
 
 :root[data-theme="ink"],
 .theme-card[data-theme-palette="ink"] {
-  --settings-palette-page: #171717;
-  --settings-palette-card: #222222;
-  --settings-palette-nav: #111111;
-  --settings-palette-border: #383838;
-  --settings-palette-primary: #f2f2ef;
-  --settings-palette-secondary: #c3c3c1;
-  --settings-palette-accent: #bfbfbf;
+  --settings-palette-page: #121313;
+  --settings-palette-card: #1e1f1f;
+  --settings-palette-nav: #0c0d0d;
+  --settings-palette-border: #333535;
+  --settings-palette-primary: #edeeee;
+  --settings-palette-secondary: #acafaf;
+  --settings-palette-accent: #d5d7d7;
 }
 
 .settings-drawer {
@@ -1526,7 +1537,7 @@ textarea.form-input {
   white-space: nowrap;
 }
 .s-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.s-btn-primary { background: var(--accent); color: var(--settings-accent-ink, #fff); }
+.s-btn-primary { background: var(--accent); color: var(--settings-accent-ink, var(--on-accent, #fff)); }
 .s-btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 .s-btn-secondary {
   background: none;
@@ -3635,19 +3646,6 @@ textarea.form-input {
 }
 .ok { color: #5a8; }
 .warn { color: #b85; }
-.prompt-moved-notice {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated, rgba(0,0,0,0.06));
-  border: 1px solid var(--border);
-  font-size: var(--set-fs-body, 14px);
-  color: var(--text-secondary);
-  margin: 4px 0 10px;
-}
 
 /* ══════════════════════════════════════════════════════════
    Profile Tab — Redesign (sub-tabs, wizard, prompt editor)
@@ -3788,7 +3786,7 @@ textarea.form-input {
 .tri-btn:last-child { border-right: none; }
 .tri-btn.active {
   background: var(--accent);
-  color: var(--settings-accent-ink, #fff);
+  color: var(--settings-accent-ink, var(--on-accent, #fff));
 }
 .tri-btn:hover:not(.active) {
   background: var(--bg-app);
@@ -4327,3 +4325,62 @@ details[open] > .settings-disclosure .settings-disclosure-icon { transform: rota
 }
 .settings-save-status:not(:empty) { margin-inline-start: 0.65em; }
 .settings-save-status.is-error { font-weight: 600; }
+
+/* Shared by the first steps page and the pre-launch installer. */
+.guide-intro, .guide-topic {
+  background: var(--bg-panel); border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+}
+.guide-intro { padding: 0 18px; }
+.guide-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+.guide-row p { flex: 1 1 220px; margin: 0; }
+.guide-row h3, .guide-heading { font-size: var(--fs-lg, 16px); font-weight: 600; color: var(--text-primary); }
+.guide-row h3 { margin: 15px 0; }
+.guide-heading { margin: 24px 0 8px; }
+.guide-step {
+  display: grid; align-items: center; gap: 12px; padding: 15px 0;
+  grid-template-columns: 20px minmax(0,1fr) auto; border-top: 1px solid var(--border);
+}
+.guide-step > .app-icon, .guide-topic > summary > .app-icon:first-child { color: var(--accent); }
+.guide-step p, .guide-launch p { color: var(--text-secondary); margin: 4px 0 0; line-height: 1.55; }
+.guide-launch { margin: 14px 0 16px; }
+.guide-launch .param-row { display: flex; justify-content: space-between; align-items: center; margin: 0; cursor: pointer; }
+.guide-topic { margin: 10px 0; padding: 0 16px; min-width: 0; overflow-wrap: anywhere; }
+.guide-topic > summary {
+  display: flex; align-items: center; gap: 10px; font-weight: 600; padding: 14px 0;
+  cursor: pointer; color: var(--text-primary); font-size: var(--fs-base, 14px); list-style: none;
+}
+.guide-topic > summary::-webkit-details-marker { display: none; }
+.guide-topic > summary span { flex: 1; }
+.guide-topic[open] > summary .app-icon:last-child { transform: rotate(180deg); }
+.guide-topic[open] { padding-bottom: 12px; }
+.guide-topic .setup-guide-section { margin: 14px 0; }
+.guide-skip { display: inline-flex; gap: 8px; align-items: center; margin: 12px 0 0; cursor: pointer; }
+.param-row > .param-label.launch-label { width: auto; min-width: 0; flex: 1; }
+.guide-skip input { accent-color: var(--accent); }
+@media(max-width: 650px) {
+  .guide-intro, .guide-topic { padding-inline: 12px; }
+  .guide-step { grid-template-columns: 18px minmax(0,1fr); gap: 7px; }
+  .guide-step > button { grid-column: 2; justify-self: start; }
+
+}
+
+/* Goal-specific speech checks, shared by the guide and installer. */
+.voice-setup { margin:4px 0; font-size:var(--set-fs-body,14px); line-height:1.5; }
+.voice-goal, .voice-checks li, .voice-check-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px;
+}
+.voice-goal { justify-content:space-between; }
+.voice-goal select { width:auto; max-width:100%; min-width:0; }
+.voice-setup .form-hint { margin:10px 0; }
+.voice-checks { list-style:none; padding:0; margin:6px 0 14px; }
+.voice-checks li { padding:12px 0; border-top:1px solid var(--border); }
+.voice-checks li > div:first-of-type { flex:1 1 190px; min-width:0; }
+.voice-checks li > .app-icon { flex:none; color:var(--text-secondary); }
+.voice-checks li.ready > .app-icon { color:var(--accent); }
+.voice-checks p { margin:2px 0 0; color:var(--text-secondary); font-size:var(--fs-sm,13px); }
+.voice-check-actions button { white-space:normal; }
+@media(max-width:650px) {
+  .voice-goal select { width:100%; }
+  .voice-checks .voice-check-actions { width:100%; margin-left:28px; }
+}

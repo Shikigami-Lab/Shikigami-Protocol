@@ -172,6 +172,13 @@ class ConversationStore:
         from src.memory.rolling_store import RollingSummaryStore
         RollingSummaryStore(self.storage_root).clear()
 
+    def _changed(self, ids):
+        """Invalidate only summaries built from the changed rows, in this write transaction."""
+        if ids:
+            from src.memory.rolling_store import RollingSummaryStore
+            self._bump_source_revision()
+            RollingSummaryStore(self.storage_root).invalidate(ids, self.source_revision)
+
     def _bump_source_revision(self):
         self._conn.execute("UPDATE memory_source_state SET revision=revision+1")
 
@@ -240,14 +247,19 @@ class ConversationStore:
             _validate_provenance(run_id, status)
             rows.append((getattr(m, "id", None), m.role, m.content, m.timestamp,
                          getattr(m, "sender", "") or "", run_id, status))
-        self._invalidate_rolling()
         with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            def snapshot():
+                return {row[0]: row[1:] for row in self._conn.execute(
+                    "SELECT id,role,content,timestamp,sender,agent_run_id,generation_status FROM messages")}
+            before = snapshot()
             self._conn.execute("DELETE FROM messages")
             self._conn.executemany(
                 "INSERT INTO messages (id, role, content, timestamp, sender, agent_run_id, generation_status) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)", rows
             )
-            self._bump_source_revision()
+            after = snapshot()
+            self._changed({key for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
 
     def delete_from_index(self, idx: int) -> bool:
         """Delete the idx-th message in time order (0-based, same order as get_all) and everything after it."""
@@ -257,12 +269,11 @@ class ConversationStore:
             cur = self._conn.execute("""
                 DELETE FROM messages WHERE id IN (
                     SELECT id FROM messages ORDER BY timestamp, id LIMIT -1 OFFSET ?
-                )
+                ) RETURNING id
             """, (idx,))
-            if cur.rowcount:
-                self._invalidate_rolling()
-                self._bump_source_revision()
-        return cur.rowcount > 0
+            ids = {row[0] for row in cur}
+            self._changed(ids)
+        return bool(ids)
 
     def delete_at_index(self, idx: int) -> bool:
         """Delete the idx-th message in time order (0-based, same order as get_all)."""
@@ -272,12 +283,11 @@ class ConversationStore:
             cur = self._conn.execute("""
                 DELETE FROM messages WHERE id IN (
                     SELECT id FROM messages ORDER BY timestamp, id LIMIT 1 OFFSET ?
-                )
+                ) RETURNING id
             """, (idx,))
-            if cur.rowcount:
-                self._invalidate_rolling()
-                self._bump_source_revision()
-        return cur.rowcount > 0
+            ids = {row[0] for row in cur}
+            self._changed(ids)
+        return bool(ids)
 
     # ── Read operations ──────────────────────────────────────────────────────
 
@@ -318,6 +328,37 @@ class ConversationStore:
         return [dict(zip(("id", "role", "content", "sender", "timestamp", "generation_status"), row))
                 for row in rows]
 
+    def rolling_range(self, first: int, last: int) -> List[Dict]:
+        """Rebuild a previously admitted block even after a prompt reset."""
+        rows = self._conn.execute(
+            "SELECT id,role,content,sender,timestamp,generation_status FROM messages "
+            "WHERE id BETWEEN ? AND ? ORDER BY id LIMIT 256", (first, last))
+        return [dict(zip(("id", "role", "content", "sender", "timestamp", "generation_status"), row))
+                for row in rows]
+
+    def rolling_remaining(self, data, through: int) -> int:
+        """Count extant messages, including local repairs behind the watermark."""
+        covered = data.get("covered_up_to_id", 0)
+        total = self.rolling_count(covered, through)
+        for block in data.get("blocks", []):
+            if not block["dirty"]:
+                continue
+            end = min(covered, through, block["last"])
+            if block.get("legacy"):
+                total += self.rolling_count(block["cursor"], end)
+            else:
+                total += self._conn.execute(
+                    "SELECT COUNT(*) FROM messages WHERE id > ? AND id <= ?",
+                    (block["cursor"], end)).fetchone()[0]
+        return total
+
+    def rolling_count(self, after: int, through: int) -> int:
+        cutoff = self._context_after_id
+        return self._conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE id > ? AND id <= ? AND timestamp >= ?",
+            (max(after, cutoff or 0), through, 0 if cutoff is not None else self.context_since_ts)
+        ).fetchone()[0]
+
     def rolling_user_count(self, after_id: int, up_to_id: int, cap: int) -> int:
         return self._conn.execute(
             "SELECT COUNT(*) FROM (SELECT 1 FROM messages WHERE role='user' AND id > ? AND id <= ? "
@@ -325,6 +366,9 @@ class ConversationStore:
             (after_id, up_to_id, self._context_after_id, self._context_after_id,
              self._context_after_id, self.context_since_ts, self.context_since_ts, cap),
         ).fetchone()[0]
+
+    def extraction_backlog(self, after_id: int) -> int:
+        return self._conn.execute("SELECT COUNT(*) FROM messages WHERE id > ?", (after_id,)).fetchone()[0]
 
     def memory_messages_after(self, after_id: int, limit: int) -> List[Dict]:
         """Durable extraction input; prompt resets do not discard pending facts."""
@@ -541,8 +585,7 @@ class ConversationStore:
         with self._conn:
             cur = self._conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
             if cur.rowcount:
-                self._invalidate_rolling()
-                self._bump_source_revision()
+                self._changed({msg_id})
         return cur.rowcount > 0
 
     def count_messages(self, q: str = "") -> int:
@@ -577,6 +620,20 @@ class ConversationStore:
             "SELECT timestamp FROM messages ORDER BY timestamp LIMIT 1"
         ).fetchone()
         return row[0] if row else None
+
+    def user_activity_rows(self, human_sender: str, start: float, now: float):
+        """Panel aggregates only. Keep older messages in one bucket, never load their text."""
+        return self._conn.execute(
+            """SELECT CASE WHEN timestamp >= ? THEN date(timestamp, 'unixepoch', 'localtime')
+                           ELSE '' END AS local_day,
+                      MIN(timestamp), MAX(timestamp), COUNT(*),
+                      SUM(timestamp >= ?), SUM(timestamp >= ?)
+               FROM messages
+               WHERE (sender = ? OR (role = 'user' AND (sender = '' OR sender IS NULL)))
+                 AND timestamp <= ?
+               GROUP BY local_day""",
+            (start, now - 86400, now - 7 * 86400, human_sender.strip(), now),
+        ).fetchall()
 
     def count_user_messages_since(self, since_ts: float, human_sender: Optional[str] = None) -> int:
         """Count human messages with timestamp >= since_ts. When human_sender set, includes

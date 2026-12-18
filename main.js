@@ -18,6 +18,7 @@ const {
   Tray,
   Menu,
   ipcMain,
+  Notification,
   desktopCapturer,
   nativeImage,
   screen,
@@ -46,9 +47,11 @@ let SERVER_PORT   = 8000;
 let SERVER_URL    = '';           // set after reading app.yaml
 
 const POLL_INTERVAL  = 500;      // ms between readiness checks
-const POLL_MAX_TRIES = 60;       // 30 s total wait
+const STARTUP_WAIT_MAX_MS = 5 * 60 * 1000;
+const PROBE_TIMEOUT_MS = 3000;
 
 let mainWindow       = null;
+let petHost          = null;
 let setupWizardWindow = null;
 let splashWindow     = null;
 let tray             = null;
@@ -425,7 +428,7 @@ function createSetupWizardWindow() {
     show: false,
     backgroundColor: approxWizardBackgroundColor(themeVal),
     icon: getAppIcon(),
-    title: 'Shikigami Protocol — 启动器',
+    title: getWizardInitialLocale(appRoot) === 'en' ? 'Shikigami Protocol — Launcher' : 'Shikigami Protocol — 启动器',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -585,37 +588,47 @@ function readStartupProgress() {
 }
 
 /**
- * Poll GET /sessions until HTTP 200 or retries exhausted.
- * Progress updates now come via stdout (SPLASH: lines) — no file polling needed.
+ * Keep the splash visible until the local API is actually serving requests.
+ * Count connection time as well as retry delays against the startup deadline.
  */
 function serverReady() {
+  const deadline = serverStartedAt + STARTUP_WAIT_MAX_MS;
+  const remaining = () => deadline - process.uptime() * 1000;
   return new Promise((resolve, reject) => {
-    let tries = 0;
-
     function attempt() {
-      tries += 1;
-      http.get(`${SERVER_URL}/sessions`, (res) => {
-        res.resume();
-        if (res.statusCode === 200) {
+      if (isQuitting || serverExited) {
+        reject(new Error('Local service exited before it became ready'));
+        return;
+      }
+      const left = remaining();
+      if (left <= 0) {
+        reject(new Error('Local service did not become ready in time'));
+        return;
+      }
+      // Each attempt settles exactly once, even when destroy() emits an error.
+      let settled = false;
+      function finish(ready) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (ready && !serverExited && !isQuitting) {
           setSplashProgress(100, 'Opening window...');
           resolve();
+        } else if (serverExited || isQuitting || remaining() <= 0) {
+          attempt();
         } else {
-          scheduleRetry();
+          setTimeout(attempt, Math.min(POLL_INTERVAL, remaining()));
         }
-      }).on('error', scheduleRetry);
-    }
-
-    function scheduleRetry() {
-      if (serverExited) {
-        reject(new Error(`Python server process exited before it became ready (${serverExitDetail})`));
-        return;
       }
-      if (tries >= POLL_MAX_TRIES) {
-        setSplashProgress(100, 'Connection timed out, opening window...');
-        reject(new Error('Python server did not become ready in time'));
-        return;
-      }
-      setTimeout(attempt, POLL_INTERVAL);
+      const req = http.get(`${SERVER_URL}/sessions`, res => {
+        res.resume();
+        finish(res.statusCode === 200);
+      });
+      req.on('error', () => finish(false));
+      const timer = setTimeout(() => {
+        finish(false);
+        req.destroy();
+      }, Math.min(PROBE_TIMEOUT_MS, left));
     }
 
     attempt();
@@ -811,6 +824,17 @@ function createWindow() {
     },
   });
 
+  if (typeof petHost !== 'undefined') {
+    try {
+      petHost = require('./desktop-pet/host').createPetHost({
+        chat: mainWindow, serverUrl: SERVER_URL, refreshTray: refreshTrayMenu,
+        getLocale: () => getWizardInitialLocale(getAppRoot()),
+      });
+    } catch (_) {
+      console.warn('[electron] desktop pet unavailable');
+    }
+  }
+
   // Load failures (e.g. the server is still starting) are handled by did-fail-load below.
   mainWindow.loadURL(SERVER_URL).catch(() => {});
   mainWindow.setMenuBarVisibility(false);
@@ -862,15 +886,8 @@ function createWindow() {
     openExternalHttp(url);
   });
 
-  // Startup race fallback: after a serverReady() poll timeout we still get here and call loadURL
-  // while the Python side may still be importing modules with its port not yet listening. The
-  // first load then fails with ERR_CONNECTION_REFUSED and the window would stay blank for good,
-  // even though the service usually comes up a few seconds later. Failed loads are retried here
-  // so the window recovers by itself.
-  const RELOAD_MAX = 60;          // at a 1 s interval: wait up to 60 more seconds
-  // A slow first run (heavy imports) can outlast RELOAD_MAX. While the process spawned by
-  // startServer() is still alive, startup keeps retrying until this long after the spawn.
-  const STARTUP_WAIT_MAX_MS = 5 * 60 * 1000;
+  // The backend can still restart between the successful probe and navigation.
+  const RELOAD_MAX = 60;
   // Once the page has loaded, only these connection-level failures are retried
   const RETRIABLE = new Set([
     -102,  // ERR_CONNECTION_REFUSED
@@ -959,18 +976,25 @@ function createTray() {
   tray = new Tray(icon);
   tray.setToolTip('Shikigami Protocol');
 
-  tray.setContextMenu(Menu.buildFromTemplate([
-    {
-      label: '显示窗口',
-      click: () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } },
-    },
-    { type: 'separator' },
-    { label: '退出 Shikigami', click: () => quitApp() },
-  ]));
+  refreshTrayMenu();
 
   tray.on('double-click', () => {
     if (mainWindow) { mainWindow.show(); mainWindow.focus(); }
   });
+}
+
+function refreshTrayMenu() {
+  if (!tray) return;
+  const en = (petHost?.getLocale?.() || getWizardInitialLocale(getAppRoot())) === 'en';
+  tray.setContextMenu(Menu.buildFromTemplate([
+    {
+      label: en ? 'Show window' : '显示窗口',
+      click: () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } },
+    },
+    ...(typeof petHost !== 'undefined' && petHost ? petHost.trayItems() : []),
+    { type: 'separator' },
+    { label: en ? 'Quit Shikigami' : '退出 Shikigami', click: () => quitApp() },
+  ]));
 }
 
 // ─────────────────── Clean quit ───────────────────
@@ -1003,6 +1027,26 @@ ipcMain.handle('quit-app', () => quitApp());
 ipcMain.handle('open-external-url', (_event, url) => {
   if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
     shell.openExternal(url);
+  }
+});
+
+ipcMain.handle('show-reminder-notification', (_event, payload) => {
+  try {
+    const label = String(payload?.label || '').trim().slice(0, 128);
+    const message = String(payload?.message || label).trim().slice(0, 300);
+    if (!label || !message || !Notification.isSupported()) return false;
+    const notice = new Notification({ title: 'Shikigami Protocol', body: message });
+    notice.on('click', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    });
+    notice.show();
+    return true;
+  } catch (e) {
+    console.error('[reminder] notification failed:', e.message);
+    return false;
   }
 });
 
@@ -1051,7 +1095,23 @@ ipcMain.handle('setup-wizard:get-status', async () => {
   }
 });
 
-ipcMain.handle('setup-wizard:proceed', async () => {
+ipcMain.handle('setup-wizard:proceed', async (event, skipNext) => {
+  if (!setupWizardWindow || event.sender !== setupWizardWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame) return { ok: false };
+  if (skipNext === true) {
+    const file = path.join(getAppRoot(), 'config', 'ui_prefs.json');
+    const temp = file + '.wizard-' + process.pid;
+    try {
+      const prefs = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+      if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return { ok: false };
+      prefs.show_startup_launcher = false;
+      fs.writeFileSync(temp, JSON.stringify(prefs, null, 2), { flag:'wx', mode:0o600 });
+      try { fs.renameSync(temp, file); }
+      finally { fs.rmSync(temp, { force:true }); }
+    } catch (_) {
+      return { ok: false };
+    }
+  }
   wizardUserLaunched = true;
   if (typeof wizardFlowResolve === 'function') {
     const fn = wizardFlowResolve;
@@ -1069,7 +1129,8 @@ ipcMain.handle('setup-wizard:pick-stt-model', async (event) => {
     : (setupWizardWindow && !setupWizardWindow.isDestroyed() ? setupWizardWindow : BrowserWindow.getFocusedWindow());
   if (!parent) return { path: '' };
   const r = await dialog.showOpenDialog(parent, {
-    title: 'Select SenseVoice model folder (tokens.txt + model.onnx) / 选择模型文件夹',
+    title: (petHost?.getLocale?.() || getWizardInitialLocale(getAppRoot())) === 'en'
+      ? 'Select the SenseVoice model folder (tokens.txt + model.onnx)' : '选择 SenseVoice 模型文件夹（tokens.txt 和 model.onnx）',
     properties: ['openDirectory'],
   });
   if (r.canceled || !r.filePaths || !r.filePaths[0]) return { path: '' };
@@ -1281,16 +1342,10 @@ app.whenReady().then(async () => {
     await serverReady();
     console.log('[electron] server ready — opening main window');
   } catch (e) {
-    // A poll timeout does not mean startup failed: the Python side is often just slow to import
-    // modules. Keep the splash; did-fail-load in createWindow() keeps retrying, ready-to-show
-    // closes the splash once the page renders, and an error box appears if retries run out.
-    if (serverExited) {
-      // Nothing to wait for: the first failed load in createWindow() reports the exit
-      console.error('[electron]', e.message);
-    } else {
-      console.error('[electron]', e.message, '— still retrying the connection');
-      setSplashProgress(95, 'Service is slow to start, still waiting…');
-    }
+    if (isQuitting) return;
+    console.error('[electron]', e.message);
+    reportServerUnreachable(true, serverExited);
+    return;
   }
 
   createWindow();
@@ -1338,6 +1393,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  if (typeof petHost !== 'undefined') petHost?.dispose();
   isQuitting = true;
   killServer();
 });

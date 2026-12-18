@@ -8,6 +8,27 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- [Desktop] **Optional desktop pets.** Import a PNG, layered model or compatible Cubism model for a character. Reply from the pet window while keeping your draft in the main chat. Layered models can combine emotions and sync mouth movement with speech. Cubism requires WebGL and a separately installed Cubism Core.
+- [Voice] **Live conversations.** Test the microphone and character voice without sending a chat message. Enable speech detection to stop recording automatically and interrupt playback when you start talking.
+- [Memory] **Sources and dates.** Review the messages behind a memory and keep start and end dates for shared experiences. Retry individual extraction issues.
+- [Reflection] **Optional reflection history.** Enabling this feature stores reflections locally and includes them in requests to the configured memory model, with a separate label for the character’s thoughts.
+- [Vision] Uploads and shared screenshots now work with native Gemini vision presets.
+
+### Changed
+
+- [UI] Switch between direct and group chats without losing drafts, browse the workspace in the side panel, and search settings by name.
+- [Voice] Compatible GPT-SoVITS API v2 servers can start playback before a whole clip is ready. Full-clip playback remains available. Live speech detection requires Silero VAD.
+- [Upgrade] **Back up your profiles before upgrading.** Global prompts now control memory extraction and daily summaries. Copy any instructions you want to keep from the old per-character prompts before saving profiles in this version.
+
+### Fixed
+
+- [Chat] Recover an empty character reply without repeating completed tool tasks. Keep delayed replies and attachments with their original conversation.
+- [Memory] Keep source attribution across edits and rebuild affected conversation summaries after message deletion.
+
+---
+
 ## [0.12.0] — 2026-11-13
 
 **Public Beta**

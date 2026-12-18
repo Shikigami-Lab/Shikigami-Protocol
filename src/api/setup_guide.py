@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
@@ -19,6 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from src.llm.registry import get_provider
+from src.tts import local_service
 from src.utils.paths import get_models_root, get_project_root, resolve_sense_voice_model_dir
 
 logger = logging.getLogger(__name__)
@@ -57,7 +59,10 @@ def _load_bundle_list() -> List[Dict[str, Any]]:
     try:
         with open(_BUNDLES_PATH, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
-        return list(data.get("bundles") or [])
+        bundles = list(data.get("bundles") or [])
+        existing = {b["id"] for b in bundles}
+        bundles.extend(b for b in data.get("voice_bundles", []) if b["id"] not in existing)
+        return bundles
     except Exception as e:
         logger.warning("[setup] model_bundles load failed: %s", e)
         return []
@@ -505,15 +510,12 @@ def _tts_status(config) -> Dict[str, Any]:
         "qwen3_model_path": "",
     }
 
-    # GPT-SoVITS：检查端口
-    port = int(gpt_cfg_early.get("port", 9880))
+    host, port = local_service.endpoint(gpt_cfg_early)
     result["gpt_sovits_port"] = port
-    try:
-        import socket
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-            result["gpt_sovits_port_open"] = True
-    except OSError:
-        pass
+    result["gpt_sovits_local"] = host in local_service.LOCAL
+    if result["gpt_sovits_local"]:
+        result["gpt_sovits_port_open"] = local_service.listening(port)
+        result["gpt_sovits_bundle"] = bool(local_service.bundle_dir(gpt_cfg_early))
 
     # KokoroTTS：检查 pip 包 + 模型文件
     try:
@@ -674,6 +676,7 @@ def build_setup_status_dict(config: Any) -> Dict[str, Any]:
         "embedding_local_on_disk": local_on_disk,
         "stt_enabled": bool(_stt_cfg_dict.get("enabled")),
         "stt_ready": stt_ok,
+        "silero_installed": (Path(get_models_root()) / "silero_vad.onnx").is_file(),
         "stt_hint": stt_reason,
         "stt_model_path": (_stt_cfg_dict.get("model_path") or ""),
         "sherpa_onnx_installed": _sherpa_onnx_installed(),
@@ -1351,41 +1354,51 @@ def wizard_apply_stt_model_cli(model_path: str) -> int:
     return 0
 
 
-def wizard_launch_gptsovits_cli(config: Any) -> int:
-    import platform
+def _half_launch_args(config):
+    return local_service.half_launch_args(config, get_project_root())
 
-    is_win = platform.system() == "Windows"
-    script = "scripts/start_gptsovits.bat" if is_win else "scripts/start_gptsovits.sh"
-    if not os.path.isfile(script):
-        return 1
-    script_abs = os.path.abspath(script)
-    env = os.environ.copy()
-    try:
-        gpt_dir = (config.tts_config.get("gpt_sovits") or {}).get("dir", "").strip()
-        if gpt_dir:
-            env["GPTSOVITS_DIR"] = os.path.abspath(gpt_dir)
-    except Exception:
-        pass
-    try:
-        if is_win:
-            subprocess.Popen(["cmd", "/c", "start", "", script_abs], shell=False, cwd=os.getcwd(), env=env)
+
+def _start_manual_voice(config):
+    """Start an already-installed engine. Never install packages on a chat request."""
+    options = config.tts_config.get("gpt_sovits") or {}
+    host, port = local_service.endpoint(options)
+    if host not in local_service.LOCAL or not 1 <= port <= 65535:
+        raise ValueError("Select a local GPT-SoVITS endpoint")
+    if local_service.listening(port):
+        return port
+    directory = local_service.bundle_dir(options)
+    if directory:
+        local_service.spawn_bundle(config, directory)
+    elif options.get("half_precision"):
+        args, directory = _half_launch_args(config)
+        subprocess.Popen(args, cwd=directory, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        win = os.name == "nt"
+        script = Path("scripts") / ("start_gptsovits.bat" if win else "start_gptsovits.sh")
+        if not script.is_file():
+            raise FileNotFoundError("Missing local voice launcher")
+        env = dict(os.environ, GPTSOVITS_PORT=str(port))
+        if options.get("dir"):
+            env["GPTSOVITS_DIR"] = os.path.abspath(options["dir"])
+        if win:
+            subprocess.Popen(["cmd", "/c", "start", "", str(script.resolve())], env=env)
         else:
-            subprocess.Popen(
-                ["bash", script_abs],
-                cwd=os.getcwd(),
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        return 0
-    except OSError:
-        return 1
+            subprocess.Popen(["bash", str(script.resolve())], env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return port
 
 
-def run_wizard_pip_uninstall_cli(packages: List[str], dirs: List[str]) -> int:
-    r = run_pip_uninstall_sync(packages, dirs)
-    _write_setup_stdout_line_utf8("SETUP_RESULT:" + json.dumps(r, ensure_ascii=False) + "\n")
-    return 0 if r.get("ok") else 1
+def wizard_launch_gptsovits_cli(config: Any) -> int:
+    try:
+        port = _start_manual_voice(config)
+        for _ in range(60):
+            if local_service.listening(port):
+                return 0
+            time.sleep(1)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        logger.warning("Voice launch failed (%s)", type(exc).__name__)
+    return 1
 
 
 # ─── Pip install / uninstall ─────────────────────────────────────────────────
@@ -1981,34 +1994,22 @@ async def pip_uninstall(body: PipUninstallBody) -> Dict[str, Any]:
 
 @router.post("/launch-gptsovits")
 async def launch_gptsovits(request: Request) -> Dict[str, Any]:
-    import subprocess
-    import platform
-    is_win = platform.system() == "Windows"
-    script = "scripts/start_gptsovits.bat" if is_win else "scripts/start_gptsovits.sh"
-    if not os.path.isfile(script):
-        return JSONResponse(status_code=404, content={"ok": False, "error": f"Script not found: {script}"})
-    script_abs = os.path.abspath(script)
-
-    # Pass GPTSOVITS_DIR env var if configured
-    env = os.environ.copy()
+    cfg = request.app.state.config
+    options = cfg.tts_config.get("gpt_sovits") or {}
+    if not local_service.local_request(request):
+        return JSONResponse(status_code=403, content={"ok": False, "code": "voice_local_only"})
     try:
-        cfg = request.app.state.config
-        gpt_dir = (cfg.tts_config.get("gpt_sovits") or {}).get("dir", "").strip()
-        if gpt_dir:
-            env["GPTSOVITS_DIR"] = os.path.abspath(gpt_dir)
-    except Exception:
-        pass
-
-    try:
-        if is_win:
-            subprocess.Popen(["cmd", "/c", "start", "", script_abs], shell=False,
-                             cwd=os.getcwd(), env=env)
-        else:
-            subprocess.Popen(["bash", script_abs], cwd=os.getcwd(), env=env,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return {"ok": True}
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"ok": False, "error": str(e)})
+        if await local_service.ensure_local(request, options):
+            return {"ok": True}
+        port = await asyncio.to_thread(_start_manual_voice, cfg)
+        for _ in range(60):
+            if await asyncio.to_thread(local_service.listening, port):
+                return {"ok": True}
+            await asyncio.sleep(1)
+        raise local_service.VoiceStartupError("voice_start_timeout")
+    except (local_service.VoiceStartupError, OSError, ValueError, yaml.YAMLError) as exc:
+        code = exc.code if isinstance(exc, local_service.VoiceStartupError) else "voice_start_failed"
+        return JSONResponse(status_code=503, content={"ok": False, "code": code})
 
 
 # ─── Apply STT model path ─────────────────────────────────────────────────────

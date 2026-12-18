@@ -206,6 +206,20 @@ class TodoStoreTests(unittest.TestCase):
         self.assertFalse(self.store.get_by_id(item.id).done)
         self.assertEqual(len(self.store.get_all()), 1)
 
+    def test_slash_complete_and_delete_cancel_linked_reminders(self):
+        from src.tools.timer.reminders import ReminderStore
+        reminders = ReminderStore(self.root / "reminders.sqlite3")
+        item = self.store.add("Interview")
+        reminders.schedule_todo("synthetic", item.id, "2028-01-01T19:00:00+08:00", item.content)
+        session = SimpleNamespace(id="synthetic", profile_id="synthetic", storage_root=str(self.root))
+        app = SimpleNamespace(state=SimpleNamespace(agent_runtime=SimpleNamespace(reminders=reminders)))
+        asyncio.run(handle_todo("complete", item.content, session, app))
+        self.assertEqual(reminders.cancel_todo("synthetic", item.id), 0)
+        self.store.update(item.id, done=False)
+        reminders.schedule_todo("synthetic", item.id, "2028-01-01T19:00:00+08:00", item.content)
+        asyncio.run(handle_todo("delete", item.content, session, app))
+        self.assertEqual([row for row in reminders.list_for("synthetic") if row["status"] == "scheduled"], [])
+
     def test_slash_list_and_chat_segment_exclude_ai_plans(self):
         self.store.add("USER RESPONSIBILITY")
         self.store.add("AI PRIVATE PLAN", owner="ai")

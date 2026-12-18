@@ -11,6 +11,7 @@ Content = Annotated[str, Field(strict=True, min_length=1, max_length=2000)]
 TodoId = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
 NotePath = Annotated[str, Field(strict=True, max_length=256)]
 Priority = Annotated[int, Field(strict=True, ge=1, le=5)]
+DueDate = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
 Owner = Literal['user', 'ai']
 
 
@@ -29,6 +30,7 @@ class TodoAddArgs(Arguments):
     owner: Owner | None = None
     priority: Priority = 3
     source_path: NotePath = ''
+    due_date: DueDate | None = None
 
 
 class TodoUpdateArgs(Arguments):
@@ -36,6 +38,7 @@ class TodoUpdateArgs(Arguments):
     content: Content | None = None
     done: bool | None = None
     evidence_path: NotePath | None = None
+    due_date: DueDate | None = None
 
 
 class TodoDeleteArgs(Arguments):
@@ -78,7 +81,8 @@ def execute_todo(runtime, run, name, arguments, request_id):
     elif name == 'todo_update':
         if args.content is not None and not args.content.strip():
             raise ValueError('Todo content must not be blank')
-        if all(v is None for v in (args.content, args.done, args.evidence_path)):
+        if (all(v is None for v in (args.content, args.done, args.evidence_path))
+                and 'due_date' not in args.model_fields_set):
             raise ValueError('Provide at least one todo update')
 
     # The receipt boundary disallows content fields. Hash validated arguments
@@ -103,15 +107,21 @@ def execute_todo(runtime, run, name, arguments, request_id):
     from src.agent.link_store import _json
     _json({'todo_id': identifier})
     if name == 'todo_add':
-        item = store.add(args.content, priority=args.priority, owner=owner,
+        item = store.add(args.content, due_date=args.due_date, priority=args.priority, owner=owner,
             source_path=args.source_path, item_id=identifier, last_run_id=run.id)
     elif name == 'todo_update':
         item = store.update(args.todo_id, content=args.content, done=args.done,
+            due_date=args.due_date, change_due_date='due_date' in args.model_fields_set,
             evidence_path=args.evidence_path, last_run_id=run.id, expected_owner=expected_owner)
     else:
         item = store.delete_by_id(args.todo_id, expected_owner=expected_owner)
     if item is None:
         raise ValueError('Todo not found in this character')
+    from src.tools.todo.reminders import cancel_todo_reminder, sync_todo_reminder
+    if name == 'todo_delete':
+        cancel_todo_reminder(runtime, run.profile_id, item.id)
+    else:
+        sync_todo_reminder(runtime, run.session, item)
     result = {'ok': True, 'todo_id': item.id, 'owner': item.owner, 'done': bool(item.done)}
     runtime.store.complete_action(run.id, call_id, result, publish_result=True)
     return result

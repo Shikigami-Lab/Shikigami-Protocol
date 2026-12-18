@@ -88,7 +88,8 @@ class MessageBroadcastIdTests(unittest.IsolatedAsyncioTestCase):
         self.events = []
         self.session = SimpleNamespace(
             id="fixture-profile", profile_id="fixture-profile", display_name="Fixture",
-            conversation_store=self.store,
+            conversation_store=self.store, last_proactive_message=None,
+            save_runtime_state=mock.Mock(return_value=True),
         )
         self.manager = SimpleNamespace(
             get_by_id=lambda _: self.session, get_current=lambda: self.session,

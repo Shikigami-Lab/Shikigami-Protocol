@@ -58,7 +58,7 @@ class ReflectionTopicCandidatesSegment(PromptSegment):
     # is_core：本段是主动话题发现的机制本体，不开放单独禁用 —— 真正的开关是
     # topic_discovery.enabled（build() 内部据此 short-circuit），避免两个开关相互矛盾。
     is_core = True
-    priority = 56
+    priority = 81  # After the recent dialogue (80) unless explicitly reordered.
     label = "主动话题候选"
     description = "把多来源话题候选注入自省 prompt，供生成 topic_pick"
 
@@ -132,15 +132,15 @@ class ReflectionTopicCandidatesSegment(PromptSegment):
 
         locale = ctx.locale or get_locale()
         if locale == "en":
-            header = ("[Proactive Topic Candidates] Pick the one most worth raising right "
-                      "now and put its id in topic_pick; if none is worth it, set topic_pick to null.")
-            footer = ("Use topic_angle for how to bring it up. For a previous event, "
+            header = ("[Proactive Topic Candidates] Optional material only. Leave topic_pick null "
+                      "unless a topic fits this moment. You can speak without one.")
+            footer = ("Use topic_angle for why it matters now. For a previous event, "
                       "only use a Conversation Recall candidate. Treat its quotation as evidence of what "
                       "the user said; never treat a plan as a completed event.")
         else:
-            header = ("【可主动发起的话题候选】从中挑一个此刻最值得聊的，把它的 id 填进 topic_pick；"
-                      "若都不值得提，topic_pick 填 null。")
-            footer = ("topic_angle 写打算怎样自然切入。想主动回忆过去的事，只选「对话回忆」候选。"
+            header = ("【可主动发起的话题候选】仅供参考。没有合适的就让 topic_pick 为 null，"
+                      "仍可顺着当下的感受开口。")
+            footer = ("topic_angle 写此刻提起它的理由。想主动回忆过去的事，只选「对话回忆」候选。"
                       "原话只证明用户当时说了什么，不能把计划说成已经发生。")
 
         lines = [header]

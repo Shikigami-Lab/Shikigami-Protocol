@@ -62,6 +62,20 @@ class CouldBeLlmErrorTests(unittest.TestCase):
 
 
 class ProactiveTopicSceneTests(unittest.TestCase):
+    def test_review_can_be_declined_even_after_reflection_selected_it(self):
+        ctx = SimpleNamespace(session=SimpleNamespace(), extras={"ase_chosen_topic": {
+            "source_id": "user_todo_review", "material": "Synthetic review",
+            "angle": "forced opening", "framing_hint": "mandatory question",
+        }})
+        for lang, silence in (("zh", "（静默）"), ("en", "(silence)")):
+            with mock.patch("src.prompt.segments.ase.scene_context.get_locale", return_value=lang):
+                text = AseSceneContextSegment().build(ctx).messages[0]["content"]
+                self.assertIn("Synthetic review", text)
+                self.assertIn(silence, text)
+                self.assertIn("<ase-topic>", text)
+                self.assertNotIn("forced opening", text)
+                self.assertNotIn("mandatory question", text)
+
     def test_local_topic_is_optional_in_both_languages(self):
         ctx = SimpleNamespace(session=SimpleNamespace(), extras={"ase_chosen_topic": {
             "source_id": "random_api",
@@ -118,7 +132,8 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
             storage_root=self.storage_root,
             last_user_message_time=0.0,
             conversation_store=SimpleNamespace(
-                append=self._append_message
+                append=self._append_message,
+                get_memory_source_message=self._get_message,
             ),
             reflection_state={"urgency": 0.9, "thought": "-"},
             save_runtime_state=lambda: None,
@@ -131,6 +146,12 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
         self.stored.append((role, content))
         self.stored_ids.append(message_id)
         return message_id
+
+    def _get_message(self, message_id):
+        if message_id in self.stored_ids:
+            role, content = self.stored[self.stored_ids.index(message_id)]
+            return {"role": role, "content": content, "generation_status": "completed"}
+        return None
 
     async def _speak(self, tokens=(), *, provider=None, build=None):
         async def push(session_id, data, exclude=None):
@@ -153,6 +174,125 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
                     log_ase_speak=mock.DEFAULT, log_ase_error=mock.DEFAULT,
                 ):
             await self.engine._speak(self.session, self.session.reflection_state, "medium", mode_cfg)
+
+    def _review(self):
+        self.session.reflection_state.update(
+            chosen_topic={"source": "user_todo_review", "item_id": "work"},
+            speak_reason="todo_review", topic_anchor="old task")
+        self.review_source = mock.Mock()
+        return mock.patch.object(self.engine, "_resolve_chosen_topic", return_value={
+            "source_id": "user_todo_review", "item_id": "work", "material": "Work",
+            "_source": self.review_source, "_tctx": None,
+        })
+
+    async def test_topic_veto_keeps_real_reply_but_no_review_link(self):
+        with self._review():
+            await self._speak(["那就明天再说，晚安。"])
+        self.review_source.mark_used.assert_not_called()
+        entry = self.engine._state["p1"]["proactive_log"][-1]
+        self.assertNotIn("source", entry)
+        self.assertNotIn("item_id", entry)
+        self.assertEqual(entry["speak_reason"], "none")
+        self.assertFalse(entry["topic_anchor"])
+        self.assertEqual(self.stored, [("assistant", "那就明天再说，晚安。")])
+
+    async def test_explicit_review_spans_are_not_chat_or_tts(self):
+        with self._review():
+            await self._speak(list("我也想到了。<ase-topic>报告快到期了，交了吗？</ase-topic>"))
+        self.review_source.mark_used.assert_called_once_with("work", None)
+        self.assertEqual(self.stored, [("assistant", "我也想到了。报告快到期了，交了吗？")])
+        self.assertEqual(self._streamed_text(), self.stored[0][1])
+        self.assertNotIn("ase-topic", str(self.pushed))
+        entry = self.engine._state["p1"]["proactive_log"][-1]
+        self.assertEqual(entry["item_id"], "work")
+        self.assertEqual(entry["message_id"], self.stored_ids[0])
+
+    async def test_work_question_and_veto_use_real_store_and_reply_routing(self):
+        import time
+        from src.tools.todo.store import TodoStore
+        from src.tools.todo.review_reply import find_review_reply
+
+        store = TodoStore(self.storage_root)
+        item = store.add("报告提交", due_date=time.time() + 900)
+        app = self.engine._app
+        runtime = SimpleNamespace(tools_allowed=lambda _: True, access_for=lambda _: {"todo_enabled": True})
+        app.state.agent_runtime = runtime
+        app.state.config.get_topic_discovery_config = lambda: {"sources": {
+            "user_todo_review": {"enabled": True, "min_age_seconds": 0}}}
+        self.session.conversation_store.get_recent_with_ts = lambda _: [
+            dict(self._get_message(self.stored_ids[-1]), id=self.stored_ids[-1])]
+        self.session.reflection_state.update(
+            chosen_topic={"source": "user_todo_review", "item_id": item.id, "picked_at": time.time()},
+            speak_reason="todo_review", topic_anchor="报告提交")
+
+        def prompt(*args, **kwargs):
+            topic = kwargs["extra_context"]["ase_chosen_topic"]
+            self.assertIn("截止于", topic["material"])
+            ctx = SimpleNamespace(session=self.session, extras=kwargs["extra_context"])
+            return AseSceneContextSegment().build(ctx).messages
+
+        with mock.patch("src.config.profile_loader.load_profile_card", return_value={}):
+            await self._speak(["你先休息吧。"], build=prompt)
+            self.assertIsNone(find_review_reply(runtime, self.session))
+            self.assertEqual(TodoStore(self.storage_root).get_by_id(item.id).review_prompt_count, 0)
+            self.session.reflection_state["urgency"] = 0.9
+            await self._speak(["<ase-topic>报告提交了吗？</ase-topic>"], build=prompt)
+            self.assertEqual(find_review_reply(runtime, self.session).todo_id, item.id)
+            self.assertEqual(TodoStore(self.storage_root).get_by_id(item.id).review_prompt_count, 1)
+            self.assertEqual(self.stored[-1], ("assistant", "报告提交了吗？"))
+
+    async def test_silent_veto_is_not_a_review(self):
+        with self._review():
+            await self._speak(["（静", "默）"])
+        self.assertFalse(self.stored)
+        self.assertFalse(self.pushed)
+        self.review_source.mark_used.assert_not_called()
+
+    async def test_unfinished_marker_does_not_leak_or_claim_review(self):
+        with self._review():
+            await self._speak(["晚安。<ase-", "topic>"])
+        self.assertEqual(self._streamed_text(), "晚安。")
+        self.assertEqual(self.stored, [("assistant", "晚安。")])
+        self.review_source.mark_used.assert_not_called()
+
+    async def test_marker_requires_one_nonempty_span_and_keeps_normal_punctuation(self):
+        from src.core.topics.speech import TopicSpeech
+        for raw, expected, used in (
+            ("x < y，<ase-topic>交了吗？</ase-topic>", "x < y，交了吗？", True),
+            ("<ase-topic> </ase-topic>晚安", " 晚安", False),
+            ("晚安<ase-top", "晚安", False),
+            ("<ase-topic>甲</ase-topic><ase-topic>乙</ase-topic>", "甲乙", False),
+            ("<ase-topic>晚安", "晚安", False),
+        ):
+            for i in range(1, len(raw)):
+                speech = TopicSpeech()
+                tokens = _FakeProvider([raw[:i], raw[i:]]).stream_chat([])
+                self.assertEqual("".join([s async for s in speech.visible(tokens)]), expected)
+                self.assertEqual(speech.used, used)
+
+    async def test_no_candidate_does_not_limit_initiative(self):
+        from src.core.reflection import _parse_reflection_response
+        result = await _parse_reflection_response(
+            '{"thought":"好想分享这一刻","style_hint":"","urgency":0.8,"topic_pick":null}')
+        self.assertEqual(result["urgency"], 0.8)
+        self.session.reflection_state = result
+        await self._speak(["我喜欢这样坐一会儿。"])
+        self.assertEqual(self.stored, [("assistant", "我喜欢这样坐一会儿。")])
+
+    async def test_unanswered_delegation_does_not_trigger_an_invented_date(self):
+        request = {"role": "user", "id": 38, "agent_run_id": "lookup"}
+        fallback = {"role": "assistant", "id": 39, "agent_run_id": "lookup", "generation_status": "failed"}
+        self.session.conversation_store.get_recent = mock.Mock(return_value=[request, fallback])
+        guessed_date = "It was November 29."
+
+        await self._speak([guessed_date])
+        self.assertEqual(self.pushed, [])
+        self.assertEqual(self.stored, [])
+
+        self.session.conversation_store.get_recent.return_value.append(
+            {"role": "user", "id": 40, "agent_run_id": None})
+        await self._speak(["A new topic."])
+        self.assertEqual(self.stored, [("assistant", "A new topic.")])
 
     async def test_proactive_chat_selects_query_and_writes_only_the_grounded_final_reply(self):
         runtime = SimpleNamespace(
@@ -279,7 +419,7 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("酒店还剩三天", material)
             return [{"role":"system","content":material}]
 
-        await self._speak(["想起你前阵子说修好了阳台门，现在开关顺手吗？"],build=prompt)
+        await self._speak(["<ase-topic>想起你前阵子说修好了阳台门，现在开关顺手吗？</ase-topic>"],build=prompt)
         self.assertEqual(len(self.stored),1)
         self.assertIn(candidates[0].item_id,self.engine._state["p1"]["recall_spoken"])
         self.assertIsNone(self.engine._resolve_chosen_topic(self.session))
@@ -312,6 +452,50 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(self.engine._state["p1"]["timestamps_24h"]))
         self.assertEqual(1, self.engine._state["p1"]["consecutive_speaks"])
         self.assertTrue(self.pushed[-1]["done"])
+
+    async def test_actual_reply_is_logged_and_supplied_to_the_next_proactive_prompt(self):
+        spoken = "上次说好等天文馆开门就去看星图；新展区还有三张海报要校对。"
+        await self._speak([spoken])
+
+        entry = self.engine._state["p1"]["proactive_log"][-1]
+        self.assertEqual(entry["message_id"], 41)
+        self.assertNotIn("content_excerpt", entry)
+
+        seen = {}
+        def prompt(*_args, **kwargs):
+            seen.update(kwargs["extra_context"])
+            return [{"role": "system", "content": "synthetic proactive context"}]
+        await self._speak(["换一个真正的新话题。"], build=prompt)
+        self.assertEqual(seen["ase_recent_proactive"], [spoken])
+
+    async def test_deleted_proactive_message_is_not_reintroduced_by_legacy_dedup_cache(self):
+        from src.core.ase import _save_ase_state, get_ase_context_for_reflection
+        from src.memory.conversation_store import ConversationStore
+
+        store = ConversationStore(self.storage_root)
+        self.addCleanup(store.close)
+        self.session.conversation_store = store
+        await self._speak(["A valid older proactive message."])
+        await self._speak(["An exact quote that was deleted."])
+        profile_state = self.engine._state["p1"]
+        self.assertTrue(store.delete_by_id(profile_state["proactive_log"][-1]["message_id"]))
+        # Even a pre-upgrade state file can contain a full copy of a deleted row.
+        profile_state["proactive_log"][-1]["content_excerpt"] = "An exact quote that was deleted."
+        profile_state["last_speak_content"] = "An exact quote that was deleted."
+        _save_ase_state(self.storage_root, profile_state)
+
+        seen = {}
+
+        def prompt(*_args, **kwargs):
+            seen.update(kwargs["extra_context"])
+            return [{"role": "system", "content": "synthetic proactive context"}]
+
+        await self._speak(["(silence)"], build=prompt)
+        self.assertEqual(seen["ase_recent_proactive"], ["A valid older proactive message."])
+        self.assertEqual(seen["ase_last_content"], "")
+        context = get_ase_context_for_reflection(self.storage_root, store)
+        self.assertNotIn("was deleted", str(context))
+        self.assertEqual(context["last_speak_content"], "")
 
     async def test_llm_error_is_not_sent_stored_or_counted(self):
         await self._speak(["[LLM", " Error: 500 Internal Server Error]"])

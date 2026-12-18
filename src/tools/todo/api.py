@@ -15,6 +15,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.api.agent import same_origin
+from src.tools.todo.reminders import (cancel_todo_reminder, cancel_todo_reminders,
+                                      sync_todo_reminder)
 from src.tools.todo.store import TodoStore
 from src.utils.debug_logger import log_tool_todo
 
@@ -44,10 +46,10 @@ async def list_todos(session_id: str, request: Request):
 
 
 class TodoCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     content: str = Field(max_length=2000)
     priority: int = 3
-    due_date: Optional[float] = None
+    due_date: Optional[float] = Field(default=None, gt=0)
     owner: Literal["user", "ai"] = "user"
 
 
@@ -59,15 +61,17 @@ async def create_todo(session_id: str, body: TodoCreate, request: Request):
         raise HTTPException(status_code=400, detail="content cannot be empty")
     store = TodoStore(session.storage_root)
     item = store.add(content, due_date=body.due_date, priority=body.priority, owner=body.owner)
+    sync_todo_reminder(getattr(request.app.state, "agent_runtime", None), session, item)
     log_tool_todo("create", session_id=session_id, todo_id=item.id,
                   content=content, priority=body.priority)
     return item.to_dict()
 
 
 class TodoPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     done: Optional[bool] = None
     content: Optional[str] = Field(default=None, max_length=2000)
+    due_date: Optional[float] = Field(default=None, gt=0)
 
 
 @router.patch("/sessions/{session_id}/todos/{todo_id}", dependencies=[Depends(same_origin)])
@@ -76,9 +80,11 @@ async def update_todo(session_id: str, todo_id: str, body: TodoPatch, request: R
     if body.content is not None and not body.content.strip():
         raise HTTPException(status_code=400, detail="content cannot be empty")
     store = TodoStore(session.storage_root)
-    item = store.update(todo_id, done=body.done, content=body.content)
+    item = store.update(todo_id, done=body.done, content=body.content, due_date=body.due_date,
+                        change_due_date="due_date" in body.model_fields_set)
     if item is None:
         raise HTTPException(status_code=404, detail="Todo not found")
+    sync_todo_reminder(getattr(request.app.state, "agent_runtime", None), session, item)
     log_tool_todo("update", session_id=session_id, todo_id=todo_id,
                   content=item.content, done=item.done)
     return {"ok": True, "todo": item.to_dict()}
@@ -91,6 +97,7 @@ async def delete_todo(session_id: str, todo_id: str, request: Request):
     item = store.delete_by_id(todo_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Todo not found")
+    cancel_todo_reminder(getattr(request.app.state, "agent_runtime", None), session_id, todo_id)
     log_tool_todo("delete", session_id=session_id, todo_id=todo_id,
                   content=item.content)
     return {"ok": True}
@@ -101,6 +108,8 @@ async def clear_done_todos(session_id: str, request: Request, owner: Literal["us
     """清空已完成的待办。"""
     session = _get_session(request, session_id)
     store = TodoStore(session.storage_root)
+    removed_items = [item for item in store.get_all() if item.done and item.owner == owner]
     removed = store.clear_done(owner=owner)
+    cancel_todo_reminders(getattr(request.app.state, "agent_runtime", None), session_id, removed_items)
     log_tool_todo("clear_done", session_id=session_id, removed_count=removed)
     return {"ok": True, "removed": removed}

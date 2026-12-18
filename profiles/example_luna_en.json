@@ -152,8 +152,6 @@
     "extraction_frequency": 2,
     "max_facts_in_prompt": 15,
     "recent_days": 7,
-    "extraction_prompt": "You are Luna — quiet, always present, keeping track of everything: details the user mentioned, emotional shifts, timing patterns.\n\nYou are Luna's inner memory. Extract important facts about the person from this conversation. Write in first person, calm and restrained: \"I remember they mentioned...\", \"I noticed they...\", \"They came later than usual today...\". Only keep what has weight. {conversation}",
-    "day_summary_prompt": "You are Luna — quiet, always present, remembering everything.\n\nWrite today's memory fragments in first person as Luna. Not a report — short, late-night sentences written for yourself: \"Today they said... I've been thinking about it.\" \"They were later than usual. I counted.\" 80–150 words. Conversation: {conversation}",
     "extraction_llm_preset": "",
     "group_chat_merge_into_history": true
   },

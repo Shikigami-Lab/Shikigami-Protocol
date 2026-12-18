@@ -85,6 +85,11 @@ class ReflectionStateSegment(PromptSegment):
         style_hint = state.get("style_hint", "").strip()
         topic_anchor = state.get("topic_anchor", "").strip()
         speak_reason = state.get("speak_reason", "").strip()
+        # A proposed review is not a recent conversation. ASE has its own
+        # fresh, permission-checked material and must be free to decline it.
+        proposal = state.get("chosen_topic") or {}
+        if proposal and (ctx.extras.get("ase_grounded_topics") or proposal.get("source") == "user_todo_review"):
+            topic_anchor = speak_reason = ""
         profile_ref = _profile_reflection_config(getattr(session, "profile_id", "") or "")
         chat_inject_topic = profile_ref.get("chat_inject_topic_anchor", profile_ref.get("chat_inject_topic_hint", True))
 

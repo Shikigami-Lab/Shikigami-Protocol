@@ -8,11 +8,27 @@ CLOSE = "</shikigami-task>"
 MAX_HANDOFF = 4096
 
 DISPATCH_INSTRUCTION = """[Task delegation]
-Answer ordinary conversation and ask any necessary clarification as usual.
-If you decide to execute a real task with the available tools, delegate it by
-outputting only <shikigami-task>{"goal":"task objective and constraints"}</shikigami-task>.
-Use valid JSON and a concise goal (at most 1000 characters). Never quote this
-format in a conversational reply. Never claim to have executed a delegated task."""
+When a real tool operation is needed, delegate first by outputting only
+<shikigami-task>{"goal":"task objective and constraints"}</shikigami-task>.
+Do not replace a required operation with roleplay alone. Answer ordinary
+conversation as usual only when no tool operation is needed; ask any necessary
+clarification as usual. Use valid JSON and a concise goal (at most 1000
+characters). Never quote this format in a conversational reply. Never claim to
+have executed a delegated task."""
+
+
+def dispatch_instruction(history_enabled):
+    if not history_enabled:
+        return DISPATCH_INSTRUCTION
+    return DISPATCH_INSTRUCTION + """
+[Before speaking in character]
+Does the user refer back to a specific past conversation or challenge your memory of it, even playfully?
+If yes and the original exchange is missing, your first response MUST be a lookup handoff, even if you
+know a plausible answer. Do not bluff or explain from general knowledge. Use this form, replacing the
+placeholder with distinctive wording from the last few user turns, including the turn before a correction:
+<shikigami-task>{"goal":"Use history_search to find the original exchange about [clues] and verify what the user said and why it mattered. Read only."}</shikigami-task>
+Skip this lookup for ordinary greetings, self-contained corrections, when the exchange is already in view,
+or if the user declines a lookup. If no clue is available, ask briefly instead."""
 
 
 async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True):

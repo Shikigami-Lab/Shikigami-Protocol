@@ -44,8 +44,8 @@ class MemoryLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("小雨", current.versions[0]["content"])
 
     async def test_expiry_on_read_and_reflection_without_maintenance(self):
-        await self.turn("2026-11-10有二面", {"op": "add", "kind": "event",
-            "content": "用户计划于2026-11-10参加二面", "event_date": "2026-11-10", "category": "milestone"})
+        await self.turn("这周在外地", {"op": "add", "kind": "temporary",
+            "content": "用户暂时在外地", "expires_on": "2026-11-10", "category": "milestone"})
         fact = self.manager.facts.get_all()[0]
         self.assertEqual(len(self.manager.facts.get_active(now=fact.expires_at - 1)), 1)
         self.assertEqual(self.manager.facts.get_active(now=fact.expires_at), [])
@@ -76,12 +76,10 @@ class MemoryLifecycleTests(unittest.IsolatedAsyncioTestCase):
         def recall(text):
             return LongTermFactsSegment().build(BuildContext(
                 session, {}, self.chat, text, extras={"app": self.app}))
-        with patch("time.time", return_value=fact.expires_at - 1):
-            self.assertIn("2026-11-10", recall("我的二面").messages[0]["content"])
-            self.assertFalse(recall("推荐一部电影").fired)
-        with patch("time.time", return_value=fact.expires_at):
-            self.assertFalse(recall("我的二面").fired)
-            self.assertIn("喝茶不加糖", recall("喝茶放什么").messages[0]["content"])
+        self.assertIsNone(fact.expires_at)
+        self.assertIn("2026-11-10", recall("我的二面").messages[0]["content"])
+        self.assertFalse(recall("推荐一部电影").fired)
+        self.assertIn("喝茶不加糖", recall("喝茶放什么").messages[0]["content"])
 
     async def test_chat_and_reflection_read_same_current_address(self):
         from src.prompt.base import BuildContext, ReflectionBuildContext
@@ -171,21 +169,21 @@ class MemoryLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.turn(f"{old_date}有二面", {"op": "add", "kind": "event",
                         "content": "用户计划参加二面", "event_date": old_date})
         fid = self.manager.facts.get_all()[0].id
-        await self.turn(f"二面由{old_date}改到{new_date}", {"op": "update", "kind": "event",
+        await self.turn(f"二面改到{new_date}", {"op": "update", "kind": "event",
                         "fact_id": fid, "content": "用户计划参加二面", "event_date": new_date})
         facts = self.manager.facts.get_active()
         self.assertEqual(len(facts), 1)
         self.assertEqual(facts[0].event_date, new_date)
         self.assertEqual(facts[0].versions[0]["event_date"], old_date)
 
-    async def test_legacy_auto_address_is_preserved_and_current_address_wins_recall(self):
+    async def test_legacy_auto_address_is_not_silently_filtered_by_wording(self):
         old = self.manager.facts.add("用户喜欢称呼AI为小雨", category="preference", source="auto")
         await self.turn("我之后会叫你小雪", {"op": "add", "kind": "address",
                         "content": "用户喜欢称呼AI为小雪"})
         self.assertEqual(self.manager.facts.count(), 2)
         self.assertIsNotNone(self.manager.facts.get_by_id(old.id))
         self.assertEqual([fact.content for fact in self.manager.facts.get_recallable()],
-                         ["用户喜欢称呼AI为小雪"])
+                         ["用户喜欢称呼AI为小雨", "用户喜欢称呼AI为小雪"])
 
     async def test_chinese_preference_paraphrases_find_the_existing_candidate(self):
         mid = await self.turn("我喝茶不加糖", {"op": "add", "kind": "stable",

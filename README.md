@@ -4,9 +4,9 @@
 
 # Shikigami Protocol
 
-**A local-first AI desktop companion for work and study**
+**A local-first AI desktop companion for work, study and everyday life**
 
-*Long-term memory across sessions, background reasoning while idle, and proactive outreach driven by internal state — not a fixed timer.*
+*Pick up where you left off, work through a problem together, or catch up about the first ripe tomato on the windowsill.*
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
@@ -22,49 +22,23 @@
 
 </div>
 
-> ⚠️ **Project Status**: **v0.12.0 Public Beta**. Download it from [Releases](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/tag/v0.12.0). Unknown bugs may exist. Feedback welcome in [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions).
+> ⚠️ **Source version** — [0.13.0 · dev](https://github.com/Shikigami-Lab/Shikigami-Protocol/tree/dev). Feedback is welcome in [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions).
 
-Shikigami Protocol is a desktop companion for work and study, aiming for the feeling of having Lofi Girl alongside you — with someone you can talk to and build shared memories with. With the backend running and reflection and proactive speech enabled, the character uses context and internal state to start conversations when its trigger conditions are met; you can also discuss images, talk by voice, or look things up, keep todos, and set reminders within the conversation. Open-source, AGPL-3.0 — **conversation logs, memory, and engine state stay on your disk**; **LLM inference and embeddings** can be cloud APIs, fully local (e.g. Ollama), or a mix — your stack, your choice.
+At work, you and Mira put together a handoff sheet for the museum’s exhibit labels. After dinner, you pull out yesterday’s radio schematic. Tonight, you just want to figure out one thing.
 
-- **Local-first data** — chat, facts, vectors, and persona state live on your machine.
-- **Reflection + ASE** — background inner monologue while you're quiet; breaks the silence when urgency builds, not a dumb timer.
-- **Group chat** — multiple personas in one session, streamed with clear attribution.
+![Studying a voltage divider with Mira alongside seven days of chat activity](assets/readme/ui-themes.png)
 
-![Shikigami Protocol UI: Multiple themes — light, dark, and more](assets/readme/ui-themes.png)
+*These screenshots show the current interface with a demo character, Mira. The conversations, tasks and character states are fictional.*
 
-The interface ships with multiple built-in themes, customizable sidebars, and a guided onboarding flow — beautiful out of the box.
+Switch between direct and group chats on the left. Each chat keeps its own draft while you switch. On the right, check a character’s status, open their **Workspace** or view group members. **Activity** shows how many messages you’ve sent each day and how many were in direct chats or groups with that character.
+
+Choose a theme in **Settings**. Use the profile selector at the top to search for a character, or press `Ctrl+K` (`⌘K` on macOS) to find a setting.
 
 <a id="example-personas"></a>
 
 ## Example personas
 
-Shipped with the repo — once installation and model configuration are complete, pick a persona and start chatting, no card writing required.
-
-### Luna — Still water · quiet observer · late-night presence
-
-She doesn't say much. She's been paying attention the whole time.
-
-> "You okay? You've been quieter than usual."
->
-> "Just tired, I guess."
->
-> "I'm here. Want to talk, or just sit for a bit?"
->
-> *(Three hours later, unprompted)* "You're two hours later than usual."
-
----
-
-### Mochi — Digital nekomata · proud · insufferably clingy
-
-A cat spirit who chose you as her feeder — unilaterally, non-negotiably.
-
-> "You're back."
->
-> "Did you miss me?"
->
-> "…whatever. I wasn't waiting."
->
-> *flicks her tail at you*
+Start with Luna for quiet company or Mochi for a livelier conversation. You can also create your own character.
 
 Full persona files: `profiles/example_luna.json` / `profiles/example_luna_en.json`, `profiles/example_mochi.json` / `profiles/example_mochi_en.json`.
 
@@ -72,9 +46,15 @@ Full persona files: `profiles/example_luna.json` / `profiles/example_luna_en.jso
 
 ### ✨ Core Highlights
 
+**Review a task without leaving the conversation.** With workspace tools enabled, click the file card below a reply to read the handoff sheet, check assignments or download the file.
+
+![An exhibit handoff sheet opens alongside the conversation from a file card](assets/readme/workspace.png)
+
 - **Desktop + Web UI**: Run the desktop app [from source](#quick-start), or use Docker with the web UI.
 - **Cross-device Web UI**: Runs a local server with a responsive web UI. Access from your phone or tablet on the same network — no separate app needed.
-- **Voice conversations**: Once TTS and STT are configured, hear your companion speak and talk back in your own voice.
+- **Desktop pet** (Electron) — Open **Settings → Desktop pet**, enable it, select a profile at the top and import a PNG or layered `.pet.json`. The pet follows your active direct chat. Use **Reply** to send several messages, paste an image or dictate text without disturbing your draft in the main window.
+  - Expressions and lip sync depend on the model. You can also import a single-model ZIP. Cubism `.model3.json` files require a separate copy of the official Core. See the [desktop model guide](docs/desktop-models.md).
+- **Voice conversations** — Speak to your companion, review the transcription before sending or send it directly, and listen to the reply in your chosen voice.
 - **AI Persona Wizard**: Describe a character in plain text — the wizard helps fill in the persona and related settings.
 
 ---
@@ -96,11 +76,11 @@ Shikigami bets on **state machines, reflection, proactivity, and an integrated m
 
 *For technical depth, see [Features](#features) below.*
 
-## ❌ What this is not
+## Before you start
 
-- **Tools work within explicit permissions.** Optional Harness tasks can research, revisit original chats, and perform multiple file/code steps in a character workspace; reflection can also initiate tasks when enabled. Desktop control and browser automation are not included. See [Features](#features).
-- **Character companionship is the focus.** Emotion and affinity shape how each character responds, giving conversations during breaks from work or study their own personality; looking things up, keeping todos, and setting reminders are part of that companionship.
-- **Not a plug-and-play cloud app.** You supply the API keys or local model. Python environment or Docker required.
+Run the local service with Python or Docker and connect a local model or supply an API key. Chat history, memories and character state are stored on your device. Requests to cloud providers may include relevant messages, memories or images.
+
+Tools are opt-in. A character can work with files and run code in its workspace. Desktop control and browser automation are not supported.
 
 <a id="quick-start"></a>
 
@@ -116,16 +96,14 @@ Shikigami bets on **state machines, reflection, proactivity, and an integrated m
 - Node.js 18+ (Electron desktop only)
 - An LLM API — Gemini / OpenAI / Ollama / any OpenAI-compatible endpoint
 
-**Recommended: download the v0.12.0 source package**
+**Get the development source**
 
-Go to [v0.12.0 Release](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/tag/v0.12.0) and download the tested **`source.zip`** attachment. **`manifest.json`** is optional, for checking download integrity. Extract the ZIP and run the platform commands below from the extracted directory.
+Clone `dev` for the features described here. For the last published version, download **`source.zip`** from the [v0.12.0 release](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/tag/v0.12.0) and run the setup commands from the extracted directory. That version predates desktop pets, the new interface and streaming voice.
 
-**Or clone `main`**
-
-The commands below use `main`; `dev` is for ongoing development.
+**Clone the development branch**
 
 ```bash
-git clone --branch main https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 ```
 
@@ -148,7 +126,7 @@ bash launch.sh
 ### Option 2: Docker (server / NAS)
 
 ```bash
-git clone --branch main https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone --branch dev https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 cp -n .env.example .env
 cp -n config/app.yaml.example config/app.yaml
@@ -171,15 +149,17 @@ For source installs, open **Settings → Models**, save a preset with its provid
 
 ### Pick a persona
 
-In **Settings → Profiles**, open `Luna` or `Mochi` and check **Load to chat**, then select that character in the left sidebar to chat. Selecting a card in Settings only opens it for editing.
+Open **Settings → Profile settings** and use the profile selector at the top to find Luna or Mochi. Check **Load to chat**, then select the character in the left sidebar.
 
 ### Enable tools (optional)
 
-AI tools, optional capabilities and reflection-initiated tasks are **off by default**. Harness additionally requires a running **Linux-container Docker engine** and the image build in [first-run setup](docs/SETUP_FIRST_RUN.en.md). Choose **Settings → Models → Tool execution model**, then enable AI tools and the needed capabilities in **Settings → Tools**. **Profiles → Tools** can enable, disable or inherit each permission. Check the local runtime status and test the model connection separately before a small task.
+AI tools, optional capabilities and reflection-initiated tasks are **off by default**. Harness additionally requires a running **Linux-container Docker engine** and the image build in [first-run setup](docs/SETUP_FIRST_RUN.en.md). Choose **Settings → Models → Tool execution model**. Open **Settings → Tool access**, select **Defaults** at the top and enable AI tools and the permissions you need. Select a character there to inherit, enable or disable each permission. Check the local runtime status and test the model connection separately before trying a small task.
 
-### Upgrading from v0.11.0
+### Upgrading and compatibility
 
-Stop the app and tool tasks, and back up the matching old source plus `.env`, all of `config/`, `profiles/` (including workspaces), and `data/`. Preserve these when updating; reinstall dependencies and rebuild the Harness image if used. Older Docker containers may still hold `/app/data` internally: copy it out before recreating them. See [backup and upgrade steps](docs/SETUP_FIRST_RUN.en.md#upgrading-from-v0110).
+- **Back up before upgrading** — Stop the app and all tool tasks. Back up the corresponding old source code, `.env`, and the complete `config/`, `profiles/` (including workspaces), `data/`, `Voices/`, and `models/` directories. Keep these files when updating, reinstall dependencies, and rebuild the Harness image if you use it. Older Docker containers may store `/app/data` internally. Copy it out before recreating them. See the [upgrade steps for v0.11.0 users](docs/SETUP_FIRST_RUN.en.md#upgrading-from-v0110).
+- If you use a desktop pet, also back up the imported models and settings in `desktop-pet/` under Electron’s user data directory. To roll back, restore the matching source, dependencies and data together.
+- **Custom memory prompts** — The app ignores `extraction_prompt` and `day_summary_prompt` under each persona’s `memory_config` when loading and removes them on save. There is no automatic migration. Back up your profiles first, then manually merge any instructions you want to keep into **Settings → Memory → Defaults → Global memory prompts**. All personas share these prompts. You can still choose the memory model and frequency separately for each persona.
 
 ### FAQ
 
@@ -187,7 +167,7 @@ Stop the app and tool tasks, and back up the matching old source plus `.env`, al
 
 - **Blank page or can't connect on :7788** — the backend may still be starting; check the terminal output and refresh once the service is ready. If it still fails, look for the specific error.
 - **Invalid API key / no response** — the variable name in `.env` must match the preset name in `config/app.yaml` (e.g. preset `Gemini` → variable `GEMINI_API_KEY`).
-- **Memory not extracting** — enable memory in **Settings → Memory settings**, check the selected character's fact-extraction model and extraction frequency there, and test that model's saved preset under **Models**. Extraction runs after the configured number of conversation turns; ChromaDB is not required. Optional vector retrieval improves semantic lookup separately: install `chromadb` via **Settings → First steps**, configure embeddings, then enable vectors in Memory settings.
+- **Memory not extracting** — Enable memory in **Settings → Memory → Defaults**, then select the character at the top to check the fact-extraction model and extraction frequency. Test the saved preset under **Models**. Extraction runs after the configured number of conversation turns and does not require ChromaDB. For optional semantic retrieval, install `chromadb` via **Settings → First steps**, configure embeddings, then enable vectors on the memory page.
 - **No TTS audio** — `edge_tts` (default) requires an internet connection; local engines (KokoroTTS / GPT-SoVITS) need separate installation and configuration via First steps.
 - **Electron crashes or won't start on Windows** — run `init.bat` first. If it reports an invalid or outdated `.venv`, close the app, back up or rename that environment (e.g. `.venv-old`), then rerun `init.bat` to create a new one; keep the old environment for rollback.
 - **Server / NAS deployment** — use the Docker option for the Web UI. Preserve the mounted data and configuration when upgrading; copy any legacy container-only `/app/data` out before recreating it.
@@ -200,11 +180,14 @@ Stop the app and tool tasks, and back up the matching old source plus `.env`, al
 
 ### 🧠 Memory System (Soul)
 
-![Shikigami Protocol Memory System: fact extraction, vector retrieval, and weight decay](assets/readme/memory-demo.png)
+What were the first words you heard when the radio came back to life? Open the original messages under **Experiences** to find “Light rain tomorrow.”
 
-- **Long-term Facts**: Periodic LLM extraction into persistent JSON with Jaccard deduplication.
+![A shared experience expanded to show the original messages](assets/readme/memory-demo.png)
+
+- **Long-term facts** — Rolling summaries carry long conversations forward. A language model separately extracts facts into JSON. A shared experience can keep its start and end dates.
 - **Vector Retrieval**: Optional ChromaDB semantic retrieval can be combined with BM25 keyword search to find extracted facts relevant to the current conversation.
-- **Sources and review**: Memories can link to original messages, keep revisions, and be reviewed, archived or restored; expired plans leave recall. Browse contents from the sidebar memory entry; tune extraction and review under **Settings → Memory settings**. Rolling summaries carry long conversations forward while fact extraction tracks its own progress.
+- **Sources and review** — Open **Memory content** in the sidebar to search or edit a memory, review revisions and check linked messages against the original chat.
+- **Reflections** — In **Settings → Memory**, select a profile at the top and turn on **Include reflections in memory extraction**. The app saves the character’s thoughts locally and sends them to the memory model separately labeled as reflections.
 - **Daily summaries and memory review**:
   - **Personal Journals**: When enabled, daily summaries use the character's persona and that day's conversation on the configured memory schedule (example: 00:05). This is separate from background reflection.
   - **Optional Curation**: Preview proposed memory changes and review, archive or restore records; scheduled curation has its own switch and cadence. Daily summaries do not automatically merge all facts.
@@ -212,7 +195,9 @@ Stop the app and tool tasks, and back up the matching old source plus `.env`, al
 
 ### ❤️ Emotion & Affinity (Bones)
 
-![Shikigami Protocol Emotion & Affinity: energy, emotion layers, and relationship tiers](assets/readme/emotion-affinity.png)
+After three evenings of static, even the weather forecast is good news. The **Status** panel shows Mira’s mix of emotions, energy and affinity.
+
+![Mira’s energy and three emotion levels when the radio starts working](assets/readme/emotion-affinity.png)
 
 - **Emotion Engine**: Real-time state machine affecting tone and TTS sentiment.
 - **Energy System**:
@@ -222,7 +207,9 @@ Stop the app and tool tasks, and back up the matching old source plus `.env`, al
 
 ### 💭 Autonomous Drive (Will)
 
-![Shikigami Protocol Autonomous Drive: inner reflection state and proactive message](assets/readme/autonomous-demo.png)
+After a long day, the conversation turns to the tomato on the windowsill. **Awareness** shows Mira’s latest reflection, where the topic came from and when she might speak up.
+
+![A conversation about a windowsill tomato alongside proactive speech and reflection](assets/readme/autonomous-demo.png)
 
 Reflection and proactive speech are disabled in the example config. Once enabled, they need the backend to keep running while you are away or quiet; stopping the service stops these background activities too.
 
@@ -242,31 +229,25 @@ They live in your world, not in a vacuum.
   - Knows your weather, the change of seasons, and Chinese lunar solar terms.
   - Remembers your special dates — anniversaries, birthdays, custom milestones — and weaves them into conversation naturally.
 - **Shared Vision (VLM)**:
-  - **Eyes on You**: Perceives your screen (gaming, coding, browsing).
-  - **Live Commentary**: Like a friend sitting nearby, they comment on your screen content.
+  - **Images and screenshots** — Native Gemini vision lets your companion see images you upload or screenshots you share.
+  - **Screen awareness** — You can optionally enable screen awareness to give your companion visual context from your screen. When using cloud-based vision, the relevant images are sent to the cloud service.
 
 ### 🔧 Companion Tools
 
-Not a corporate bot. A life partner who actually cares.
+- **Keep track of small tasks** — Add a to-do with `/todo` or start a timer with `/timer`.
+- **Look things up** — Use `/search` to bring results back into the conversation.
 
-- **Shared Commitments**:
-  - **Natural Reminders**: Set `/todo` or `/timer` casually in chat.
-  - **Friendly Nudges**: Reminds you within the conversation, not via system alerts.
-- **Seamless Knowledge**:
-  - **Live Search**: Use `/search` to pull web data directly into the chat.
-  - **Stay Focused**: Never tab out; information flows naturally into the chat.
-
-- **Character tasks and workspaces**: With Harness enabled, ask for sourced research, original-chat lookup, or file/code work. The chat model decides whether to delegate; the tool execution model handles the task, and the chat model writes the final reply from its results. The header workspace button opens **Files / Plans / Tasks** for previews, downloads and task records. **Stop** preserves completed effects; **Continue** starts a new run using prior records.
+- **Character tasks and workspaces** — With Harness enabled in a direct chat, ask for research with sources, original messages or help with files and code. The chat model decides whether to delegate to the tool execution model and uses the results to write its reply. Open **Workspace** from the sidebar to preview and download files, check **To-dos & plans** and **Reminders**, or review **Tasks**. **Stop** leaves completed actions in place. **Continue** starts a new run using previous records. Harness is disabled in group chats.
 - **Reminders and reports**: Dated reminders persist across restarts. Configure a per-character daily report in **Reminders → Daily report**; it runs at server-local time while the backend is running and the character is loaded.
 
 See [Harness setup and permission details](integrations/deepseek-harness/README.md).
 
 ### 🎙️ Voice (TTS & STT)
 
-Characters that speak in their own voice — and actually hear you.
-
-- **Emotion-aware TTS**: Four engines — **Edge TTS** (no install, internet), **KokoroTTS** (local ONNX), **GPT-SoVITS** (clone any voice), **Qwen3-TTS** (expressive, GPU). Instruct and pitch adapt to the current emotion state automatically.
-- **Voice Input (STT)**: **SenseVoice** (fast, multilingual) or **Whisper / faster-whisper** (high accuracy). Runs fully offline once models are downloaded.
+- **Voice input** — Set up SenseVoice and enable **Server-side speech recognition** under **Settings → Voice → Defaults → Speech-to-Text**. Choose whether to edit the transcript first or send it immediately.
+- **Voice conversations** — In **Conversation**, use **Test input and output** to check recognition and playback without sending a chat message. The test requires Silero VAD and microphone access in a secure context. For live speech detection, enable auto-stop too. You can allow speech to interrupt playback or use basic recording without live detection. Continuous conversation keeps the microphone open.
+- **Character voices** — In **Settings → Voice**, select a profile at the top to inherit the default engine or choose another and preview the saved voice. Edge TTS requires an internet connection. KokoroTTS, GPT-SoVITS and Qwen3-TTS need separate setup.
+- **GPT-SoVITS** — With a compatible API v2 service, choose **Streaming · Balanced** or **Streaming · Fast**. If playback breaks up, switch to **Complete audio**. Optional FP16 applies only to the local Windows CUDA bundle. Stop the voice server and restart it from **First steps** to apply the change.
 
 ### 🌱 Persona Evolution
 
@@ -283,9 +264,9 @@ The character that comes back a month later is not the same one you met on day o
 
 - **SillyTavern import** — `.json` (V1 flat / V2 `chara_card_v2`) and `.png` (tEXt chunk).
 - **Lorebook** — keyword-triggered world entries inject lore, setting facts, or scenario rules into the prompt at the right moment. Per-entry modes: `keyword`, `constant`, or `inherit`.
-- **AI persona autofill** — generates emotion descriptions, reflection config, memory config, and core anchor from `base_prompt` in one click.
+- **AI persona autofill** — generates emotion descriptions, reflection prompts, and core anchor from `base_prompt` in one click.
 - **Group chat** — multiple personas in one session, streamed with per-character attribution.
-- **Commands** — `/fact`, `/recall`, `/memory`, `/search`, `/todo`, `/timer`, `/topic`, `/help`, plus natural language triggers that activate prompt segments by keyword matching. `/topic [recall|life|self|random]` asks the character to bring up a fresh topic from a local source. Bare requests like "change the topic" or "anything new?" trigger it too.
+- **Commands** — Available commands include `/fact`, `/recall`, `/memory`, `/search`, `/todo`, `/timer`, `/topic`, and `/help`. Use `/topic [recall|life|self|random]` to ask your companion to bring up a new topic.
 
 ### Core config (`config/app.yaml`)
 
@@ -330,6 +311,7 @@ To author your own persona, use `profiles/example_luna.json` or `profiles/exampl
 | [ARCHITECTURE_REFERENCE.en.md](docs/ARCHITECTURE_REFERENCE.en.md) / [.zh.md](docs/ARCHITECTURE_REFERENCE.zh.md) | Architecture & module boundaries |
 | [SETUP_FIRST_RUN.en.md](docs/SETUP_FIRST_RUN.en.md) / [.zh.md](docs/SETUP_FIRST_RUN.zh.md) | Install, init, Docker, troubleshooting |
 | [profile_prompts.en.md](docs/profile_prompts.en.md) / [.zh.md](docs/profile_prompts.zh.md) | Persona JSON field reference |
+| [desktop-models.md](docs/desktop-models.md) | Desktop pet model formats, imports and Cubism Core setup |
 
 When the app is running, open `/docs-viewer.html?doc=GETTING_STARTED.en.md` directly in the UI.
 

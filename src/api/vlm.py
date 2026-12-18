@@ -11,6 +11,8 @@ POST /sessions/{session_id}/screenshot
     Frontend uploads a screenshot for ASE to read.
     Stores base64 in session.last_screenshot_b64 (in-memory, no persistence).
 """
+import base64
+import binascii
 import logging
 import time
 import traceback
@@ -157,38 +159,23 @@ async def _call_vlm(
     """Call the vision-capable model to describe the image.
 
     image_type: "screenshot" = 屏幕截图（应用/窗口/用户活动/文字谨慎）；"upload" = 用户上传的任意图片（通用描述）。
-    Uses the OpenAI-compat SDK (same as all other LLM calls in this project).
-    Gemini via the OpenAI-compat endpoint supports image_url content blocks.
-
-    If ocr_text is provided (e.g. from a future OCR step), it is prepended to the
-    prompt so the model can use exact text instead of guessing from the image.
+    The provider is selected explicitly. A failed request never switches gateways.
     """
-    from openai import AsyncOpenAI
-
-    # gemini 原生 preset 走 google-genai SDK，此处直连 AsyncOpenAI 会把 key 发到错误端点；
-    # 在原生视觉接入前明确拒绝，而不是静默打去 api.openai.com。
     ptype = (preset.get("type") or "openai_compat").strip()
-    if ptype == "gemini":
-        raise RuntimeError(
-            "VLM 暂不支持 gemini 原生 preset（视觉调用未接入原生 SDK）；"
-            "请为 VLM 单独配置一个 openai_compat 类型的 preset"
-        )
-
-    api_key = preset.get("api_key", "sk-placeholder")
-    base_url = preset.get("base_url")
     model = preset.get("model", "gemini-2.5-flash")
-
-    # Detect MIME type from base64 header
+    try:
+        image = base64.b64decode(image_b64, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("Invalid base64 image") from exc
+    if not image:
+        raise ValueError("Empty image")
     mime = "image/jpeg"
-    if image_b64.startswith("iVBORw0KGgo"):
+    if image.startswith(b"\x89PNG\r\n\x1a\n"):
         mime = "image/png"
-    elif image_b64.startswith("/9j/"):
-        mime = "image/jpeg"
-
-    client = AsyncOpenAI(
-        api_key=api_key,
-        base_url=_normalize_base_url(base_url) or None,
-    )
+    elif image.startswith(b"RIFF") and image[8:12] == b"WEBP":
+        mime = "image/webp"
+    elif image.startswith((b"GIF87a", b"GIF89a")):
+        mime = "image/gif"
 
     _ocr_prefix = ""
     if ocr_text and ocr_text.strip():
@@ -201,22 +188,6 @@ async def _call_vlm(
         _text_prompt = _upload_image_prompt()
     else:
         _text_prompt = _screen_prompt(_ocr_prefix)
-
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:{mime};base64,{image_b64}"},
-                },
-                {
-                    "type": "text",
-                    "text": _text_prompt,
-                },
-            ],
-        }
-    ]
 
     # Screenshots (incl. ASE) and uploads both use a higher token limit.
     _max_tokens = 5000
@@ -232,13 +203,26 @@ async def _call_vlm(
     )
 
     _t0 = time.time()
-    result = await client.chat.completions.create(
-        model=model,
-        messages=messages,
-        stream=False,
-        max_tokens=_max_tokens,
-    )
-    description = result.choices[0].message.content.strip()
+    if ptype == "gemini":
+        from src.llm.gemini_native import GeminiNativeProvider
+
+        provider = GeminiNativeProvider(**preset)
+        description = await provider.describe_image(image, mime, _text_prompt, max_tokens=_max_tokens)
+    else:
+        from openai import AsyncOpenAI
+
+        client = AsyncOpenAI(
+            api_key=preset.get("api_key", "sk-placeholder"),
+            base_url=_normalize_base_url(preset.get("base_url")) or None,
+        )
+        messages = [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
+            {"type": "text", "text": _text_prompt},
+        ]}]
+        result = await client.chat.completions.create(
+            model=model, messages=messages, stream=False, max_tokens=_max_tokens,
+        )
+        description = result.choices[0].message.content.strip()
     log_secondary_llm_response(
         role="vlm",
         response=description,

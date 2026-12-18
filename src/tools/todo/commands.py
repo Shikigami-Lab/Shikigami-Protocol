@@ -55,6 +55,9 @@ async def handle_todo(sub: str, args: str, session, app) -> CommandResult:
             )
         item = store.complete(query)
         if item:
+            from src.tools.todo.reminders import cancel_todo_reminder
+            cancel_todo_reminder(getattr(getattr(app, "state", None), "agent_runtime", None),
+                                 session.profile_id, item.id)
             log_todo(session.id, "complete", content=item.content, todo_id=item.id)
             return CommandResult(
                 context_for_llm=(
@@ -76,6 +79,9 @@ async def handle_todo(sub: str, args: str, session, app) -> CommandResult:
             )
         item = store.delete(query)
         if item:
+            from src.tools.todo.reminders import cancel_todo_reminder
+            cancel_todo_reminder(getattr(getattr(app, "state", None), "agent_runtime", None),
+                                 session.profile_id, item.id)
             log_todo(session.id, "delete", content=item.content, todo_id=item.id)
             return CommandResult(
                 context_for_llm=(

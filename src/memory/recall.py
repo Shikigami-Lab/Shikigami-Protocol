@@ -19,9 +19,10 @@ def semantic_version(fact: LongTermFact) -> str:
         "content": fact.content,
         "category": fact.category,
         "kind": fact.kind,
+        **({"subject": fact.subject} if fact.subject != "user" else {}),
         "event_date": fact.event_date,
         "expires_at": fact.expires_at,
-        **({"occurred_from": fact.occurred_from, "occurred_to": fact.occurred_to} if fact.kind == "experience" else {}),
+        **({"occurred_from": fact.occurred_from, "occurred_to": fact.occurred_to} if fact.kind == "experience" or fact.occurred_from or fact.occurred_to else {}),
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

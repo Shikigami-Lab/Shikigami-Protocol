@@ -14,7 +14,7 @@ function harness(fetch) {
   const timers = new Map();
   let timerId = 0;
   const sandbox = {
-    console, fetch, getBaseUrl: () => '',
+    console, fetch, TextDecoder, getBaseUrl: () => '',
     API_PATHS: new Proxy({}, { get: (_, key) => (...args) => [key, ...args].join('/') }),
     setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
     clearTimeout: id => timers.delete(id),
@@ -34,6 +34,26 @@ function harness(fetch) {
     }
   } };
 }
+
+test('reflection extraction preserves on, off and inherited persona selection', async () => {
+  const writes = [];
+  const {model} = harness(async (url, options) => {
+    if (options?.method === 'PUT') {
+      writes.push(JSON.parse(options.body).reflection_history_enabled);
+      return response({ok:true});
+    }
+    return response({memory_config:{reflection_history_enabled:false}});
+  });
+  assert.equal(model.memoryGlobalForm.reflection_history_enabled, false);
+  await model.onMemorySettingsProfileChange('a');
+  assert.equal(model.memoryTabProfileForm.reflection_history_enabled, false);
+  for (const choice of [true, false, null]) {
+    model.memoryTabProfileForm.reflection_history_enabled = choice;
+    await model.saveMemoryTabProfileConfig(true, false);
+    await tick();
+  }
+  assert.deepEqual(writes, [true,false,null]);
+});
 
 test('older Memory reads cannot replace facts, vectors, summaries, history or maintenance for the current profile', async () => {
   const delayed = [];
@@ -132,6 +152,67 @@ test('incomplete compression reports that reset can continue without refreshing 
   assert.equal(toasts.length, 1);
   assert.equal(toasts[0].type, 'error');
   assert.match(toasts[0].message, /Retry the reset to continue/);
+});
+
+test('context reset stays pending through marker refresh and blocks duplicate requests per profile', async () => {
+  let finishReset;
+  let finishRefresh;
+  let requests = 0;
+  const { model, toasts } = harness(() => {
+    requests += 1;
+    return new Promise(resolve => { finishReset = () => resolve(response({ ok: true })); });
+  });
+  model.refreshChatHistoryContext = () => new Promise(resolve => { finishRefresh = resolve; });
+  const pending = model._doClearShortMem('a');
+  assert.equal(model.contextResetPending.a, true);
+  model.memoryProfileId = 'b';
+  assert.equal(model.contextResetPending.b, undefined);
+  await model._doClearShortMem('a');
+  assert.equal(requests, 1);
+  finishReset();
+  await tick();
+  assert.equal(model.contextResetPending.a, true);
+  finishRefresh();
+  await pending;
+  assert.equal(model.contextResetPending.a, undefined);
+  assert.equal(toasts.at(-1).type, 'success');
+});
+
+test('streaming reset reports real progress per profile before moving the marker', async () => {
+  let controller;
+  const stream = new ReadableStream({ start(c) { controller = c; } });
+  const { model, toasts } = harness(async (url, options) => {
+    assert.equal(options.headers.Accept, 'application/x-ndjson');
+    return new Response(stream, { headers: { 'content-type': 'application/x-ndjson' } });
+  });
+  let refreshed = 0;
+  model.refreshChatHistoryContext = async () => { refreshed++; };
+  const promise = model._doClearShortMem('a');
+  controller.enqueue(Buffer.from('{"processed":102'));
+  controller.enqueue(Buffer.from('4,"total":1026,"steps":4,"limit":12}\n'));
+  await tick();
+  assert.equal(model.contextResetProgress.a.processed, 1024);
+  assert.equal(model.contextResetProgress.b, undefined);
+  assert.equal(refreshed, 0);
+  controller.enqueue(Buffer.from('{"ok":true}\n'));
+  controller.close();
+  await promise;
+  assert.equal(refreshed, 1);
+  assert.equal(toasts.at(-1).type, 'success');
+  assert.equal(model.contextResetProgress.a, undefined);
+});
+
+test('failed context reset releases its pending state so it can be retried', async () => {
+  let requests = 0;
+  const { model, toasts } = harness(async () => {
+    requests += 1;
+    throw new Error('connection interrupted');
+  });
+  await model._doClearShortMem('a');
+  assert.equal(model.contextResetPending.a, undefined);
+  await model._doClearShortMem('a');
+  assert.equal(requests, 2);
+  assert.deepEqual(toasts.map(toast => toast.type), ['error', 'error']);
 });
 
 test('a successful short-context reset refreshes its marker without duplicating loaded pages', async () => {
@@ -284,6 +365,42 @@ test('late Reflection reload cannot overwrite an edit queued during the request'
   await tick();
   assert.equal(model.reflectionForm.reflection_interval, 280);
   assert.deepEqual(writes, [280]);
+});
+
+test('reflection lock follows both switches without overwriting the chat segment choice', async () => {
+  const writes = [];
+  const { model } = harness(async (url, options) => {
+    if (options) {
+      writes.push(JSON.parse(options.body).segments);
+      return response({ ok: true });
+    }
+    return response({ segments: [
+      { segment_id: 'reflection_state', inject_into: 'chat', enabled: true, disabled_reason: '自省引擎已关闭（行为设置）' },
+    ] });
+  });
+  model.selectedProfileId = model.profileEnginesFormProfileId = 'a';
+  model._reflectionFormLoaded = true;
+  model.reflectionForm.reflection_enabled = false;
+  await model.loadSegmentConfig('a');
+  const row = model.segmentList[0];
+  assert.ok(model.chatSegmentDisabledReason(row));
+  await model.saveSegmentConfig();
+  assert.equal(writes[0].length, 0);
+  model.reflectionForm.reflection_enabled = true;
+  assert.ok(!model.chatSegmentDisabledReason(row));
+  assert.equal(row.enabled, true);
+  model.profileEnginesForm.reflection_enabled = false;
+  assert.ok(model.chatSegmentDisabledReason(row));
+  model.profileEnginesForm.reflection_enabled = null;
+  row.enabled = false;
+  let finishSwitch;
+  model.queueSettingsWrite('profile-engine:a', () => new Promise(resolve => { finishSwitch = resolve; }), true);
+  const save = model.saveSegmentConfig();
+  await tick();
+  assert.equal(writes.length, 1);
+  finishSwitch();
+  await save;
+  assert.equal(writes[1][0].enabled, false);
 });
 
 test('a late Persona A segment load cannot appear in Persona B or be saved to B', async () => {
@@ -741,6 +858,9 @@ test('cold archive requires a completed, evidence-backed experience and protecte
     ] };
   const reasons = fact => Array.from(model.memoryFactArchiveReasons(fact));
   assert.deepEqual(reasons(experience), ['low_value', 'unsupported', 'cold_memory']);
+  assert.ok(reasons({ ...experience, event_date: '2026-01-02', event_status: 'completed' }).includes('cold_memory'));
+  assert.ok(!reasons({ ...experience, event_status: 'unconfirmed' }).includes('cold_memory'));
+  assert.ok(!reasons({ ...experience, event_date: '2099-05-01', event_status: 'completed' }).includes('cold_memory'));
   for (const overrides of [
     { evidence: [{ ...experience.evidence[0], id: 0 }] }, { occurred_to: '2026-01-01' },
     { occurred_to: '2026-02-31' }, { event_date: '2026-01-02' }, { expires_at: 9999999999 },
@@ -1500,4 +1620,16 @@ test('vector sync reports incomplete coverage and refreshes the index view', asy
   assert.equal(model.syncFactsResult.text, '2 of 3');
   assert.equal(model.syncFactsResult.ok, false);
   assert.deepEqual(calls, ['memoryVectorsSyncFacts/a', 'memoryVectors/a', 'memoryStatus/a']);
+});
+
+test('fact panel isolates category selection and handles new subjects and past events', () => {
+  const { model } = harness();
+  model.memoryFacts = [
+    { id:'a', kind:'stable', category:'academic_research', subject:'self', content:'Lab', updated_at:1 },
+    { id:'b', kind:'event', category:'career', content:'Interview', event_date:'2024-03-01', expires_at:1 },
+  ];
+  assert.ok(model.extraMemoryCategories.includes('academic_research'));
+  assert.equal(model.memoryFactExpired(model.memoryFacts[1]), false);
+  model.factFilterCategory = 'academic_research';
+  assert.deepEqual(Array.from(model.sortedMemoryFacts, f => f.id), ['a']);
 });
