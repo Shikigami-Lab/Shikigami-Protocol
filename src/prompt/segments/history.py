@@ -18,7 +18,7 @@ from collections import defaultdict, deque
 from datetime import datetime
 from typing import Any, Dict, List
 
-from src.llm.message_normalization import PromptMessage
+from src.config.prompt_loader import get_locale
 from src.memory.merged_history import get_merged_recent_messages
 from src.prompt.base import HISTORY_PRIORITY, BuildContext, PromptSegment, SegmentResult
 from src.prompt.registry import register
@@ -87,19 +87,39 @@ def _result_with_time_sources(
     current_user_message: str,
 ) -> SegmentResult:
     formatted, source = _exclude_current_user_message(formatted, source, current_user_message)
-    # Reserve the index's system priority, but defer numbering until the final
-    # wire structure is known. Attributes never enter the store or JSON payload.
-    messages = ([PromptMessage({"role": "system", "content": ""},
-                               time_index_span=(0, 0))] if source else [])
+    if not source:
+        return SegmentResult(messages=[])
+    english = get_locale() == "en"
+    rule = (
+        "Each historical fragment starts with a <time> tag giving its local send time. "
+        "Tags are metadata, never dialogue or the current clock. Never copy them into replies. "
+        "Use the system clock for now. Missing evidence proves neither that an event happened nor that it did not."
+        if english else
+        "每段历史发言开头的 <time> 仅表示当时的本地发送时间，不是台词，回复中不要输出标签。"
+        "现在几点以本轮系统时钟为准，不能用最后一条历史时间代替。"
+        "缺少记录时，不能断定事情发生过，也不能断定没发生过。"
+    )
+    messages = [{"role": "system", "content": rule}]
+    incomplete = []
     for message, original in zip(formatted, source):
-        metadata = "历史 " + (_format_timestamp(original.get("timestamp")) or "时间未知")
-        status = original.get("generation_status", "completed")
+        stamp = _format_timestamp(original.get("timestamp")) or "unknown"
+        status = original.get("generation_status")
+        attr = ""
         if original.get("role") == "assistant" and status in ("cancelled", "failed"):
-            # Fixed, trusted metadata attached to this fragment survives role
-            # conversion/merging and is rendered only in the system time index.
-            metadata += (f"；AI 回复未完成（generation_status={status}），仅为部分输出，"
-                         "不代表任务或工具执行成功；不可据此重复有副作用的操作")
-        messages.append(PromptMessage(message, time_sources=(metadata,)))
+            # Keep trusted failure metadata separate even for group replies
+            # mapped to the user role. Use the same ordinal as the source tag.
+            incomplete.append(f"history #{len(messages)} ({stamp}): generation_status={status}")
+            attr = f' generation_status="{status}"'
+        # Only the model-facing copy is annotated. Preserve a timestamp per
+        # source even if normalization combines several messages into one.
+        messages.append({**message, "content": f"<time{attr}>{stamp}</time>\n{message['content']}"})
+    if incomplete:
+        warning = (
+            "These replies are incomplete. They do not prove success. Do not repeat side effects based on them."
+            if english else
+            "以上 AI 回复未完成，仅为部分输出，不代表任务或工具执行成功；不可据此重复有副作用的操作。"
+        )
+        messages[0]["content"] = "\n".join([rule, *incomplete, warning])
     return SegmentResult(messages=messages)
 
 

@@ -136,7 +136,8 @@ class TaskHistoryTests(unittest.TestCase):
         self.assertIn("cancelled", wire[0]["content"])
         self.assertIn("failed", wire[0]["content"])
         self.assertIn("未完成", wire[0]["content"])
-        self.assertEqual(wire[-1]["content"], "partial\n\nfailed part")
+        self.assertRegex(wire[-1]["content"], r'^<time generation_status="cancelled">[^<]+</time>\npartial\n\n'
+                                              r'<time generation_status="failed">[^<]+</time>\nfailed part$')
         self.assertEqual(normalize_messages(wire), wire)
 
     def test_real_single_history_does_not_lose_status_in_merge_projection(self):
@@ -147,7 +148,7 @@ class TaskHistoryTests(unittest.TestCase):
                               session=SimpleNamespace(conversation_store=store))
         wire = normalize_messages(HistorySegment().build(ctx).messages)
         self.assertIn("failed", wire[0]["content"])
-        self.assertEqual(wire[-1]["content"], "partial")
+        self.assertRegex(wire[-1]["content"], r'^<time generation_status="failed">[^<]+</time>\npartial$')
 
     def test_single_provenance_survives_enabled_group_manager_and_configured_cap(self):
         store = self.chat()
@@ -162,10 +163,12 @@ class TaskHistoryTests(unittest.TestCase):
                               session=SimpleNamespace(conversation_store=store, profile_id="synthetic"))
         wire = normalize_messages(HistorySegment().build(ctx).messages)
         self.assertIn("cancelled", wire[0]["content"])
-        self.assertEqual([m["content"] for m in wire[1:]], ["request", "partial"])
+        self.assertRegex(wire[1]["content"], r"^<time>[^<]+</time>\nrequest$")
+        self.assertRegex(wire[2]["content"], r'^<time generation_status="cancelled">[^<]+</time>\npartial$')
         ctx.extras = {}
         wire = normalize_messages(HistorySegment().build(ctx).messages)
-        self.assertEqual([m["content"] for m in wire[1:]], ["request", "partial"])
+        self.assertRegex(wire[1]["content"], r"^<time>[^<]+</time>\nrequest$")
+        self.assertRegex(wire[2]["content"], r'^<time generation_status="cancelled">[^<]+</time>\npartial$')
 
     def test_old_link_schema_additive_migration(self):
         with closing(sqlite3.connect(self.root / "links.db")) as db, db:

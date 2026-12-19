@@ -19,7 +19,6 @@ from deepseek_harness import DeepSeekHarness
 
 sys.path.insert(0, '/opt/app')
 from src.agent.context import build_turn_context
-from src.llm.message_normalization import PromptMessage
 
 
 TOKEN = secrets.token_hex(24)
@@ -114,12 +113,10 @@ def main():
                 persona = 'Character fixture {{literal}}. Persona for: ' + (profile or name) + '.\n'
                 body = build_turn_context(profile_id=profile or name, request_id=name,
                     context_revision=revision, origin=origin, messages=[
-                        PromptMessage({'role': 'system', 'content': persona + 'TIME_SLOT'},
-                            time_index_span=(len(persona), len(persona) + 9)),
-                        *[PromptMessage({'role': role, 'content': content}, time_sources=(stamp,))
+                        {'role': 'system', 'content': persona},
+                        *[{'role': role, 'content': f'<time>{stamp}</time>\n{content}'}
                           for role, content, stamp in history],
-                        PromptMessage({'role': 'user', 'content': 'case:' + case + ' run:' + name},
-                            time_sources=('2026-10-30 09:00',))])
+                        {'role': 'user', 'content': 'case:' + case + ' run:' + name}])
                 body['session_id'] = sid
                 if submit:
                     control('/start', body)
@@ -136,7 +133,7 @@ def main():
             first = WIRES[0]
             systems = [m for m in first['messages'] if m['role'] == 'system']
             assert len(systems) == 1 and '{{literal}}' in systems[0]['content']
-            assert '1. user：片段1：2026-10-30 09:00' in systems[0]['content']
+            assert '<time>' not in systems[0]['content']
             assert first['messages'][1]['content'] == 'case:plain run:plain'
             assert [t['function']['name'] for t in first['tools']] == ['read']
             CHECKS.append('real full SDK, scoped persona, literal braces, reply streaming, restricted native tool schema')
@@ -247,8 +244,10 @@ def main():
             assert len(imported_wires) == 2, 'history initialization must make no extra model calls'
             for wire in imported_wires:
                 assert wire['messages'][1:6] == historic['messages'][1:]
-                assert '2. assistant：片段1：2026-05-10 10:01；片段2：2026-05-10 10:02' in wire['messages'][0]['content']
-                assert '5. user：片段1：2026-10-30 09:00' in wire['messages'][0]['content']
+                assert wire['messages'][2]['content'] == (
+                    '<time>2026-05-10 10:01</time>\nHISTORY_REPLY_A1\n\n'
+                    '<time>2026-05-10 10:02</time>\nHISTORY_REPLY_A2')
+                assert wire['messages'][5]['content'] == 'case:read run:history'
                 for marker in ('HISTORY_USER_A', 'HISTORY_REPLY_A1', 'HISTORY_REPLY_A2', 'HISTORY_USER_B', 'HISTORY_REPLY_B'):
                     assert json.dumps(wire['messages']).count(marker) == 1
             visible = [e for e in control('/inspect')['events'] if e.get('request_id') == 'history' and e['type'] == 'reply_delta']
@@ -282,16 +281,16 @@ def main():
             wait_event(leading, {'completed'})
             assert WIRES[-1]['messages'][1:4] == leading['messages'][1:]
             assert WIRES[-1]['messages'][1]['content'] == '（对话开始）'
-            assert '2. assistant：片段1：2026-05-01 08:00' in WIRES[-1]['messages'][0]['content']
-            CHECKS.append('history window starting with assistant keeps the existing normalizer placeholder and correct time index')
+            assert WIRES[-1]['messages'][2]['content'] == '<time>2026-05-01 08:00</time>\nLEADING_OLD_REPLY'
+            CHECKS.append('history window starting with assistant keeps the existing normalizer placeholder and timestamp')
 
             for wire in WIRES:
                 assert sum(m['role'] == 'system' for m in wire['messages']) == 1
                 assert '{{literal}}' in wire['messages'][0]['content']
                 assert [t['function']['name'] for t in wire.get('tools', [])] == ['read']
                 assert wire['messages'][1]['role'] == 'user'
-                assert wire['messages'][1]['content'].startswith(('case:', 'HISTORY_', '（对话开始）'))
-            CHECKS.append('every captured model step preserves a single system and the indexed current-message position')
+                assert wire['messages'][1]['content'].startswith(('case:', '<time>', '（对话开始）'))
+            CHECKS.append('every captured model step preserves a single system and the expected conversation roles')
 
             print(json.dumps({'status': 'protocol-passed', 'sdk': '0.2.1rc2', 'profile': 'sdk', 'model': 'offline fixture',
                 'model_requests': len(WIRES), 'checks': CHECKS, 'catalog': catalog,

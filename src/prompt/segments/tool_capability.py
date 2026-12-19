@@ -74,6 +74,8 @@ class ToolCapabilitySegment(PromptSegment):
             local_now = datetime.now().astimezone().isoformat(timespec='seconds')
             text += (f'\nCurrent host-local time with offset is {local_now}. '
                      'Use timer_create for a countdown with a duration. '
+                     'Pass the requested duration and label without inventing a start or end time. '
+                     'Never treat a historical message timestamp as the current clock. '
                      'Delegate a one-time reminder for a specific date/time to timer_schedule '
                      'with due_at as an ISO date and time and a label. Omit the offset for local time. '
                      'Use local time unless the user specifies another zone. Resolve relative dates '
