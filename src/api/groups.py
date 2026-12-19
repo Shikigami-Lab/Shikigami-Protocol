@@ -26,6 +26,7 @@ from src.config.profile_loader import ProfileLoader
 from src.core.broadcast import broadcast
 from src.core.session import Session
 from src.llm.registry import get_provider, preset_config_missing
+from src.llm.time_labels import without_time_labels
 from src.prompt.pipeline import build_messages
 from src.utils.debug_logger import (
     log_chat_request,
@@ -387,7 +388,11 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                 # 先发 sender，前端在收到第一个 token 前就能显示「正在说话的 AI」头像
                 yield f"data: {json.dumps({'sender': display_name})}\n\n"
                 try:
-                    async for token in llm.stream_chat(messages):
+                    async for token in without_time_labels(llm.stream_chat(messages), body.message):
+                        if token.startswith("[LLM Error:"):
+                            # Never show or store a provider error as the end of a reply.
+                            full_response = token
+                            break
                         full_response += token
                         yield f"data: {json.dumps({'token': token, 'done': False, 'sender': display_name})}\n\n"
                 except Exception as e:

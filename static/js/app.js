@@ -1876,7 +1876,7 @@ const App = {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
-        let buffer = '';
+        let buffer = '', failed = false;
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -1892,9 +1892,10 @@ const App = {
               }
               if (data.error) {
                 this.setStatus('statusError', {}, `: ${data.error}`);
-                this.isStreaming = false;
                 this.streamingText = '';
                 this.groupChatStreamingSender = '';
+                if (data.sender) { failed = true; continue; } // Other members still reply.
+                this.isStreaming = false;
                 return;
               }
               // 仅 sender：后端在每条 AI 回复开始前先发，用于立即显示「正在说话的 AI」头像
@@ -1925,7 +1926,7 @@ const App = {
                 }
                 if (!data.sender) {
                   this.isStreaming = false;
-                  this.setStatus('statusReady');
+                  if (!failed) this.setStatus('statusReady');
                 }
               }
             } catch (_) { /* ignore */ }
@@ -1934,7 +1935,7 @@ const App = {
         this.isStreaming = false;
         this.streamingText = '';
         this.groupChatStreamingSender = '';
-        this.setStatus('statusReady');
+        if (!failed) this.setStatus('statusReady');
       } catch (e) {
         if (e.name === 'AbortError') {
           this.setStatus('statusAborted');

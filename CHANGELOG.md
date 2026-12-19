@@ -8,6 +8,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- [Chat] Reuse the TLS setup for OpenAI-compatible models, removing a short wait before each reply.
+
+### Fixed
+
+- [Chat] Keep copied time labels out of replies, speech and saved history, and run a tool task that follows one.
+- [Chat] Discard a group reply when its model connection fails midway instead of saving the error as dialogue. Other members can still reply.
+- [Voice] Keep the next spoken line after interrupting playback on a slow connection.
+
 ## [0.13.0] — 2026-12-19
 
 **Public Beta**

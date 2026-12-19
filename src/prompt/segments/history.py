@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any, Dict, List
 
 from src.config.prompt_loader import get_locale
+from src.llm.time_labels import strip_time_labels
 from src.memory.merged_history import get_merged_recent_messages
 from src.prompt.base import HISTORY_PRIORITY, BuildContext, PromptSegment, SegmentResult
 from src.prompt.registry import register
@@ -170,7 +171,13 @@ def _result_with_time_sources(
             cue = ", you spoke proactively without user input" if english else "，用户没有发言，你主动开口"
         if cue:
             messages.append({"role": "user", "content": f"[{stamp}{cue}]"})
-        messages.append(dict(message))
+        # Replies stored before output filtering may start with a copied label. Clean this copy
+        # only, so the model does not learn to repeat it. Stored history stays unchanged.
+        spoken = message["content"] or ""
+        if message["role"] == "assistant":
+            quoted = source[index - 2].get("content") if index > 1 else ""
+            spoken = strip_time_labels(spoken, quoted) or spoken
+        messages.append({**message, "content": spoken})
     if incomplete:
         warning = (
             "These replies are incomplete. They do not prove success. Do not repeat side effects based on them."

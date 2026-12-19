@@ -169,6 +169,7 @@
 !src/llm/openai_compat.py
 !src/llm/registry.py
 !src/llm/think_filter.py
+!src/llm/time_labels.py
 !src/lorebooks/__init__.py
 !src/lorebooks/entry_utils.py
 !src/lorebooks/store.py
@@ -282,6 +283,7 @@
 !src/utils/memory_time.py
 !src/utils/paths.py
 !src/utils/persona_context.py
+!src/utils/websocket_protocol.py
 !static/avatars/Luna.png
 !static/avatars/Mochi.png
 !static/avatars/assistant.svg

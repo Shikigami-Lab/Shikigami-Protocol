@@ -8,6 +8,7 @@ import re
 
 from src.agent.chat_routing import route_chat_reply
 from src.agent.public_topics import is_public_query
+from src.llm.time_labels import without_time_labels
 
 
 _DISPATCH = """[Optional public topic research]
@@ -52,7 +53,8 @@ def _source_id(url):
 async def stream_reply(llm, messages, research, still_valid, recent, outcome):
     """Keep ordinary speech on its first call and expose only final grounded speech after tools."""
     query = None
-    async with aclosing(llm.stream_chat(_with_context(messages, _DISPATCH))) as tokens:
+    async with aclosing(without_time_labels(
+            llm.stream_chat(_with_context(messages, _DISPATCH)))) as tokens:
         async for token, query in route_chat_reply(tokens):
             if not still_valid():
                 return
@@ -86,7 +88,8 @@ async def stream_grounded_reply(llm, messages, evidence, still_valid, recent, ou
             evidence["summary"], ensure_ascii=False,
         )
     reply = ""
-    async with aclosing(llm.stream_chat(_with_context(messages, ground))) as tokens:
+    async with aclosing(without_time_labels(
+            llm.stream_chat(_with_context(messages, ground)))) as tokens:
         async for token, _ in route_chat_reply(tokens, allow_delegation=False):
             if not still_valid():
                 return

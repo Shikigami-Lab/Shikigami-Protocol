@@ -63,6 +63,7 @@ async def _on_expire(app, timer_info: dict):
     from src.prompt.pipeline import build_messages
     from src.config.effective_config import get_effective_max_history_turns
     from src.llm.registry import get_provider
+    from src.llm.time_labels import without_time_labels
 
     store = session.conversation_store
     n_turns = get_effective_max_history_turns(app, session.profile_id)
@@ -92,7 +93,7 @@ async def _on_expire(app, timer_info: dict):
 
     full_response = ""
     try:
-        async for token in llm.stream_chat(messages, **gen_kwargs):
+        async for token in without_time_labels(llm.stream_chat(messages, **gen_kwargs)):
             if token.lstrip().startswith("[LLM Error:"):
                 logger.warning("[timer_expire] LLM 生成失败 label=%s", label)
                 return

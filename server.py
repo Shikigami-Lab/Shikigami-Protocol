@@ -541,10 +541,12 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     config = AppConfig.load()
+    from src.utils.websocket_protocol import websocket_protocol
     uvicorn.run(
         app,
         host=config.host,
         port=config.port,
         reload=False,
         log_level=config.log_level,
+        ws=websocket_protocol(),
     )
