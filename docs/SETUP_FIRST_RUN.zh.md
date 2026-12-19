@@ -9,7 +9,7 @@
 
 ## 快速路径
 
-下方命令会克隆 `v0.13.0` 标签。也可在 [Releases](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases) 中查找该版本的 **`source.zip`**，解压后在项目根目录运行启动命令。**`manifest.json`** 列出了对应的提交和 SHA-256 校验值。
+以下命令使用默认分支 `main`。也可以[直接下载源码 ZIP](https://github.com/Shikigami-Lab/Shikigami-Protocol/archive/refs/heads/main.zip)，解压后打开项目目录，跳过 `git clone` 和 `cd`。如需指定版本，请从[标签列表](https://github.com/Shikigami-Lab/Shikigami-Protocol/tags)选择。
 
 发布流程在 Windows、Linux 和 macOS 上检查安装、后端启动、升级与 Electron 聊天，并在 x64 和 ARM64 上测试 Docker 和 Harness。聊天验收使用本机模拟模型。请在本机单独测试麦克风、GPU、语音服务和云模型。
 
@@ -17,7 +17,7 @@
 
 #### Windows（PowerShell）
 ```powershell
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 .\init.bat
 .\launch.bat
@@ -25,12 +25,12 @@ cd Shikigami-Protocol
 
 `init.bat` 会检测 Python、准备 `.venv`、安装核心依赖，并在有 Node 时安装 Node 依赖，复制缺失的配置模板。若提示环境无效或过旧，先保留或重命名旧 `.venv`，再重新运行。
 
-> **AI 增强组件**：ChromaDB、ModelScope、Qwen3-TTS 等较重依赖库不再默认安装，请在启动后的 **设置 → 新手引导** 页面点击一键安装。
+> **可选组件** — 文字聊天无需安装语音或向量模型。如需安装，请使用桌面端启动时的「环境准备」窗口。若已隐藏，请开启**设置 → 系统 → 启动时显示环境准备窗口**，从托盘完全退出后重新打开应用。
 
 ### macOS / Linux
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 bash init.sh
 bash launch.sh
@@ -39,7 +39,7 @@ bash launch.sh
 ### Docker（服务器 / NAS / 无 Electron）
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 cp -n .env.example .env
 cp -n config/app.yaml.example config/app.yaml

@@ -12,17 +12,14 @@
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](https://github.com/Shikigami-Lab/Shikigami-Protocol)
-[![Release](https://img.shields.io/github/v/release/Shikigami-Lab/Shikigami-Protocol)](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/latest)
 
 <a href="README_zh.md">简体中文</a>
 
 <br>
 
-[Quick start](#quick-start) · [Example personas](#example-personas) · [Features](#features) · [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions) · [License](#license-community) · [Documentation](#documentation) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Example personas](#example-personas) · [Architecture](#architecture) · [Features](#features) · [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions) · [License](#license-community) · [Documentation](#documentation) · [Changelog](CHANGELOG.md)
 
 </div>
-
-> ⚠️ **Source version** — [v0.13.0 Public Beta](https://github.com/Shikigami-Lab/Shikigami-Protocol/tree/v0.13.0). Feedback is welcome in [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions).
 
 At work, you and Mira put together a handoff sheet for the museum’s exhibit labels. After dinner, you pull out yesterday’s radio schematic. Tonight, you just want to figure out one thing.
 
@@ -96,14 +93,12 @@ Tools are opt-in. A character can work with files and run code in its workspace.
 - Node.js 18+ (Electron desktop only)
 - An LLM API — Gemini / OpenAI / Ollama / any OpenAI-compatible endpoint
 
-**Get the v0.13.0 source**
+**Get the source**
 
-The commands below check out the `v0.13.0` tag. You can also check [Releases](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases) for the matching **`source.zip`**. Extract it and run the setup commands from the project root. **`manifest.json`** lists the commit and SHA-256 checksums.
-
-**Clone the release tag**
+These commands use the default branch (`main`). You can also [download the source ZIP](https://github.com/Shikigami-Lab/Shikigami-Protocol/archive/refs/heads/main.zip), extract it and open the extracted folder instead of running `git clone` and `cd`.
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 ```
 
@@ -126,7 +121,7 @@ bash launch.sh
 ### Option 2: Docker (server / NAS)
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 cp -n .env.example .env
 cp -n config/app.yaml.example config/app.yaml
@@ -167,8 +162,8 @@ AI tools, optional capabilities and reflection-initiated tasks are **off by defa
 
 - **Blank page or can't connect on :7788** — the backend may still be starting; check the terminal output and refresh once the service is ready. If it still fails, look for the specific error.
 - **Invalid API key / no response** — the variable name in `.env` must match the preset name in `config/app.yaml` (e.g. preset `Gemini` → variable `GEMINI_API_KEY`).
-- **Memory not extracting** — Enable memory in **Settings → Memory → Defaults**, then select the character at the top to check the fact-extraction model and extraction frequency. Test the saved preset under **Models**. Extraction runs after the configured number of conversation turns and does not require ChromaDB. For optional semantic retrieval, install `chromadb` via **Settings → First steps**, configure embeddings, then enable vectors on the memory page.
-- **No TTS audio** — `edge_tts` (default) requires an internet connection; local engines (KokoroTTS / GPT-SoVITS) need separate installation and configuration via First steps.
+- **Memory not extracting** — Enable memory in **Settings → Memory → Defaults**, then select the character at the top to check the fact-extraction model and extraction frequency. Test the saved preset under **Models**. Extraction runs after the configured number of conversation turns and does not require ChromaDB. For optional semantic retrieval, install `chromadb` in the desktop setup window at startup, configure embeddings, then enable vectors on the memory page.
+- **No TTS audio** — `edge_tts` (default) requires an internet connection; local engines (KokoroTTS / GPT-SoVITS) require separate installation. Check the selected service in **Settings → Voice**.
 - **Electron crashes or won't start on Windows** — run `init.bat` first. If it reports an invalid or outdated `.venv`, close the app, back up or rename that environment (e.g. `.venv-old`), then rerun `init.bat` to create a new one; keep the old environment for rollback.
 - **Server / NAS deployment** — use the Docker option for the Web UI. Preserve the mounted data and configuration when upgrading; copy any legacy container-only `/app/data` out before recreating it.
 
@@ -176,7 +171,11 @@ AI tools, optional capabilities and reflection-initiated tasks are **off by defa
 
 ## Features
 
-![Shikigami Protocol Core Architecture (Whiteboard Style)](assets/readme/shikigami_architecture_excalidraw.png)
+<a id="architecture"></a>
+
+### System architecture
+
+![User messages and background reflection draw on the same persona, memories and state. Tool results return to the chat model.](assets/readme/architecture.svg)
 
 ### 🧠 Memory System (Soul)
 

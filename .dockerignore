@@ -11,7 +11,9 @@
 !README.md
 !README_zh.md
 !assets/readme/README.md
+!assets/readme/architecture-zh.svg
 !assets/readme/architecture.mmd
+!assets/readme/architecture.svg
 !assets/readme/autonomous-demo-zh.png
 !assets/readme/autonomous-demo.png
 !assets/readme/emotion-affinity-zh.png
@@ -23,7 +25,6 @@
 !assets/readme/hero-placeholder.svg
 !assets/readme/memory-demo-zh.png
 !assets/readme/memory-demo.png
-!assets/readme/shikigami_architecture_excalidraw.png
 !assets/readme/ui-themes-zh.png
 !assets/readme/ui-themes.png
 !assets/readme/workspace-zh.png

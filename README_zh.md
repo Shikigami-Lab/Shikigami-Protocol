@@ -12,17 +12,14 @@
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](https://github.com/Shikigami-Lab/Shikigami-Protocol)
-[![Release](https://img.shields.io/github/v/release/Shikigami-Lab/Shikigami-Protocol)](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases/latest)
 
 <a href="README.md">English</a>
 
 <br>
 
-[快速开始](#cn-quick-start) · [示例角色](#cn-example-roles) · [功能详览](#cn-features) · [讨论区](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions) · [协议](#cn-license-community) · [文档](#cn-user-docs)
+[快速开始](#cn-quick-start) · [示例角色](#cn-example-roles) · [系统架构](#cn-architecture) · [功能详览](#cn-features) · [讨论区](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions) · [协议](#cn-license-community) · [文档](#cn-user-docs)
 
 </div>
-
-> ⚠️ **源码版本** — [v0.13.0 Public Beta](https://github.com/Shikigami-Lab/Shikigami-Protocol/tree/v0.13.0)。欢迎在 [Discussions](https://github.com/Shikigami-Lab/Shikigami-Protocol/discussions) 中反馈问题。
 
 白天，和 Mira 一起整理博物馆的展签交接单。下班后，拿出昨天没看懂的收音机电路图，今晚只弄明白一个问题。
 
@@ -96,14 +93,12 @@ Shikigami 押的是**状态机、自省、主动性、记忆管线**的一体化
 - Node.js 18+（仅 Electron 桌面版需要）
 - 一个 LLM API：Gemini / OpenAI / Ollama / 任意 OpenAI 兼容接口
 
-**获取 v0.13.0 源码**
+**获取源码**
 
-下方命令会克隆 `v0.13.0` 标签。也可在 [Releases](https://github.com/Shikigami-Lab/Shikigami-Protocol/releases) 中查找该版本的 **`source.zip`**，解压后在项目根目录运行启动命令。**`manifest.json`** 列出了对应的提交和 SHA-256 校验值。
-
-**克隆版本标签**
+以下命令使用默认分支 `main`。也可以[直接下载源码 ZIP](https://github.com/Shikigami-Lab/Shikigami-Protocol/archive/refs/heads/main.zip)，解压后打开项目目录，跳过 `git clone` 和 `cd`。
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 ```
 
@@ -126,7 +121,7 @@ bash launch.sh
 ### 方式二：Docker（服务器 / NAS）
 
 ```bash
-git clone --branch v0.13.0 https://github.com/Shikigami-Lab/Shikigami-Protocol.git
+git clone https://github.com/Shikigami-Lab/Shikigami-Protocol.git
 cd Shikigami-Protocol
 cp -n .env.example .env
 cp -n config/app.yaml.example config/app.yaml
@@ -174,8 +169,8 @@ AI 工具、各项可选能力与自省发起任务均**默认关闭**。Harness
 
 - **启动后浏览器显示空白或无法连接**：后端可能尚未启动完成，查看终端输出，待服务就绪后刷新页面。若仍失败，查看具体报错信息。
 - **API Key 无效 / 无法对话**：`.env` 中的变量名须与 `config/app.yaml` 里 `llm_presets` 的预设名对应（如预设名为 `Gemini`，则变量名为 `GEMINI_API_KEY`）。
-- **记忆未提取** — 先到**设置 → 记忆 → 全局默认**启用记忆，再在顶部选择人格，核对事实提取模型与提取轮次，到**模型**测试该预设的连接。事实提取在达到配置轮次后执行，不需要 ChromaDB。如需改善语义检索，可在**设置 → 新手引导**安装 `chromadb`、配置嵌入，再到记忆页面启用向量。
-- **TTS 没声音**：默认使用 `edge_tts`，需要网络连接；本地 TTS 引擎（KokoroTTS / GPT-SoVITS）需在新手引导中单独安装配置。
+- **记忆未提取** — 先到**设置 → 记忆 → 全局默认**启用记忆，再在顶部选择人格，核对事实提取模型与提取轮次，到**模型**测试该预设的连接。事实提取在达到配置轮次后执行，不需要 ChromaDB。如需改善语义检索，可在桌面端启动时的「环境准备」窗口安装 `chromadb`、配置嵌入，再到记忆页面启用向量。
+- **TTS 没声音**：默认使用 `edge_tts`，需要网络连接；本地 TTS 引擎（KokoroTTS / GPT-SoVITS）需单独安装，并在**设置 → 语音配置**中检查服务。
 - **Windows Electron 闪退 / 启动失败**：先运行 `init.bat`；若提示 `.venv` 无效或过旧，退出应用后先备份或重命名旧环境（如 `.venv-old`），再运行 `init.bat` 新建环境，保留旧环境以便回退。
 - **服务器 / NAS 部署**：使用 Docker 方式运行 Web UI。升级需保留挂载的数据和配置；旧容器内尚未迁出的 `/app/data` 要先复制出来再重建。
 
@@ -183,7 +178,11 @@ AI 工具、各项可选能力与自省发起任务均**默认关闭**。Harness
 
 ## 功能详览
 
-![Shikigami Protocol 核心架构图 (手绘风格示意)](assets/readme/shikigami_architecture_excalidraw.png)
+<a id="cn-architecture"></a>
+
+### 系统架构
+
+![用户消息和后台自省都参考角色的人格、记忆和当前状态。聊天中的工具结果交回聊天模型。](assets/readme/architecture-zh.svg)
 
 ### 🧠 记忆系统 (Memory System)
 

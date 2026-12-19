@@ -4,6 +4,7 @@
 
 | File stem | View | 场景 |
 | --- | --- | --- |
+| `architecture` | System architecture (editable SVG) | 系统架构（可编辑 SVG） |
 | `ui-themes` | Chat and activity | 学习与互动记录 |
 | `workspace` | File card and Markdown preview | 工作交接单 |
 | `emotion-affinity` | Emotion layers, energy and affinity | 情绪、能量与好感度 |

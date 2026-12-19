@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1100" viewBox="0 0 1800 1100"><title>Shikigami Protocol | System architecture</title><defs>
+<pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#e2e9eb" stroke-width="1.2"/></pattern>
+<marker id="a" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path fill="#172c42" d="M0 0L6 3 0 6 1.5 3Z"/></marker>
+<marker id="b" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path fill="#19786c" d="M0 0L6 3 0 6 1.5 3Z"/></marker>
+</defs><rect width="100%" height="100%" fill="#fffef9"/><rect width="100%" height="100%" fill="url(#grid)"/>
+<metadata>ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot; AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the &quot;Software&quot;), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+</metadata>
+<text x="60" y="82" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="54" font-weight="700" fill="#172c42">Shikigami Protocol</text>
+<path d="M64 100Q290 89 535 99" stroke="#ecad54" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<text x="1740" y="78" text-anchor="end" font-family="Comic Sans MS, cursive" font-size="31" font-weight="700" fill="#42576b">System architecture</text>
+<rect x="60" y="155" width="55" height="43" rx="12" fill="#172c42" stroke="none" stroke-width="2"/>
+<text x="87" y="186" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#ffffff">01</text>
+<text x="132" y="188" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="33" font-weight="700" fill="#172c42">What starts a turn?</text>
+<rect x="1270" y="155" width="55" height="43" rx="12" fill="#172c42" stroke="none" stroke-width="2"/>
+<text x="1297" y="186" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#ffffff">03</text>
+<text x="1342" y="188" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="33" font-weight="700" fill="#172c42">What happens next?</text>
+<rect x="60" y="237" width="470" height="214" rx="22" fill="#eaf5ff" stroke="#4277a6" stroke-width="2"/>
+<g transform="translate(84.0 265.0) scale(2.0)" fill="none" stroke="#4277a6" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" /><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1" /></g>
+<text x="151" y="302" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="32" font-weight="700" fill="#172c42">User message</text>
+<text x="90" y="353" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Text or speech (STT)</text>
+<text x="90" y="389" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Images or screenshots (VLM)</text>
+<text x="90" y="425" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Recent chat and local time</text>
+<rect x="60" y="494" width="470" height="214" rx="22" fill="#f5f0fe" stroke="#7953ac" stroke-width="2"/>
+<g transform="translate(84.0 522.0) scale(2.0)" fill="none" stroke="#7953ac" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></g>
+<text x="151" y="559" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="32" font-weight="700" fill="#172c42">Self-reflection</text>
+<text x="90" y="610" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Scheduled background checks</text>
+<text x="90" y="646" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Time since the last exchange</text>
+<text x="90" y="682" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Prior thoughts and activity</text>
+<rect x="1270" y="237" width="470" height="214" rx="22" fill="#eaf5ff" stroke="#4277a6" stroke-width="2"/>
+<g transform="translate(1294.0 265.0) scale(2.0)" fill="none" stroke="#4277a6" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /></g>
+<text x="1361" y="302" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="32" font-weight="700" fill="#172c42">Conversation</text>
+<text x="1300" y="353" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Chat model streams the reply</text>
+<text x="1300" y="389" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Chat window or desktop pet</text>
+<text x="1300" y="425" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Optional voice playback (TTS)</text>
+<rect x="1270" y="494" width="470" height="214" rx="22" fill="#fff3de" stroke="#a76815" stroke-width="2"/>
+<g transform="translate(1294.0 522.0) scale(2.0)" fill="none" stroke="#a76815" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z" /></g>
+<text x="1361" y="559" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="32" font-weight="700" fill="#172c42">Tool task</text>
+<text x="1300" y="610" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">DeepSeek Harness + tool model</text>
+<text x="1300" y="646" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Search, files, to-dos and timers</text>
+<text x="1300" y="682" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#42576b">Sandboxed code execution</text>
+<rect x="621" y="146" width="580" height="595" rx="29" fill="#c3d2d6" stroke="none" stroke-width="2"/>
+<rect x="610" y="135" width="580" height="595" rx="29" fill="#18334b" stroke="none" stroke-width="2"/>
+<rect x="644" y="164" width="55" height="43" rx="12" fill="#ffcf7b" stroke="none" stroke-width="2"/>
+<text x="671" y="195" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#172c42">02</text>
+<text x="719" y="199" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="41" font-weight="700" fill="#ffffff">Persona in context</text>
+<g transform="translate(648.0 256.0) scale(1.8333333333333333)" fill="none" stroke="#a2ebd4" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M16 2v2" /><path d="M17.915 21a6 6 0 10-12 0" /><path d="M8 2v2" /><circle cx="12" cy="11" r="4" /><rect x="3" y="3" width="18" height="18" rx="2" /></g>
+<text x="718" y="274" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="29" font-weight="600" fill="#ffffff">Identity</text>
+<text x="718" y="309" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="23" font-weight="600" fill="#d3e4ef">Character card + evolving persona</text>
+<g transform="translate(648.0 361.0) scale(1.8333333333333333)" fill="none" stroke="#a2ebd4" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 5v16" /><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z" /></g>
+<text x="718" y="379" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="29" font-weight="600" fill="#ffffff">Relevant memories</text>
+<text x="718" y="414" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="23" font-weight="600" fill="#d3e4ef">User portrait, facts and experiences</text>
+<g transform="translate(648.0 466.0) scale(1.8333333333333333)" fill="none" stroke="#a2ebd4" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 21 3 12C-2 5 7 0 12 6 17 0 26 5 21 12Z"/></g>
+<text x="718" y="484" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="29" font-weight="600" fill="#ffffff">Current state</text>
+<text x="718" y="519" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="23" font-weight="600" fill="#d3e4ef">Emotion, energy and affinity</text>
+<path d="M646 554H1154" stroke="#638297" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<text x="900" y="603" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="600" fill="#ffcf7b">Prompt assembly + model routing</text>
+<text x="900" y="650" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#ffffff">Reflection can lead to silence,</text>
+<text x="900" y="686" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="600" fill="#ffffff">proactive chat (ASE) or a task.</text>
+<path d="M539 343h61" stroke="#172c42" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#a)"/>
+<path d="M1208 343h53" stroke="#172c42" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#a)"/>
+<path d="M539 593h61" stroke="#172c42" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#a)"/>
+<path d="M1208 593h53" stroke="#172c42" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#a)"/>
+<path d="M1260 659H1208" stroke="#19786c" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#b)" stroke-dasharray="9 9"/>
+<text x="1275" y="751" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="600" fill="#126857">Task results inform the chat reply.</text>
+<rect x="60" y="835" width="1680" height="215" rx="25" fill="#ebf8f2" stroke="#6aad98" stroke-width="2"/>
+<path d="M899 834V746" stroke="#19786c" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#b)" stroke-dasharray="9 9"/>
+<text x="72" y="809" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="32" font-weight="700" fill="#126857">What carries over to the next turn?</text>
+<g transform="translate(99.0 881.0) scale(1.6666666666666667)" fill="none" stroke="#126857" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" /></g>
+<text x="159" y="911" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="29" font-weight="700" fill="#126857">Record</text>
+<text x="99" y="963" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#172c42">Chat history, daily summaries</text>
+<text x="99" y="1001" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#172c42">and fact extraction</text>
+<g transform="translate(648.0 881.0) scale(1.6666666666666667)" fill="none" stroke="#126857" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect width="20" height="5" x="2" y="3" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></g>
+<text x="708" y="911" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="29" font-weight="700" fill="#126857">Maintain</text>
+<text x="648" y="963" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#172c42">Merge, revise or archive old facts.</text>
+<text x="648" y="1001" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#172c42">Update the user portrait and persona.</text>
+<g transform="translate(1210.0 881.0) scale(1.6666666666666667)" fill="none" stroke="#126857" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></g>
+<text x="1270" y="911" text-anchor="start" font-family="Comic Sans MS, cursive" font-size="29" font-weight="700" fill="#126857">Recall</text>
+<text x="1210" y="963" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#172c42">Keyword search with optional</text>
+<text x="1210" y="1001" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="600" fill="#172c42">vector retrieval for relevant context</text>
+<path d="M566 900h52" stroke="#19786c" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#b)" stroke-dasharray="9 9"/>
+<path d="M1120 900h52" stroke="#19786c" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#b)" stroke-dasharray="9 9"/>
+<text x="900" y="1086" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="600" fill="#42576b">Background activity, voice, memory and tools depend on settings and permissions.</text>
+</svg>
