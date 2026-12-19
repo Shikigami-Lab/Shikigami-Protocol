@@ -43,7 +43,7 @@ class TurnContextTests(unittest.TestCase):
         rows = [dict(role=role, content=text, timestamp=datetime(2026, 5, 10, 9, i).timestamp())
                 for i, (role, text) in enumerate([
                     ('user', 'earlier question'), ('assistant', 'earlier answer'),
-                    ('assistant', 'continued answer'), ('user', 'current')])]
+                    ('assistant', 'continued answer')])]  # Single chat persists the new input after building.
         before = copy.deepcopy(rows)
         store = SimpleNamespace(get_recent_with_ts=lambda n: rows)
         session = SimpleNamespace(profile_id='synthetic-history', display_name='Fixture',
@@ -56,11 +56,11 @@ class TurnContextTests(unittest.TestCase):
             raw = pipeline.build_messages(session, 'current', store, extra_system='Fixture persona')
         wire = self.build(raw)['messages']
         self.assertEqual([m['role'] for m in wire], ['system', 'user', 'assistant', 'user'])
-        self.assertEqual([m['content'] for m in wire[1:]], [
-            '<time>2026-05-10 09:00</time>\nearlier question',
-            '<time>2026-05-10 09:01</time>\nearlier answer\n\n<time>2026-05-10 09:02</time>\ncontinued answer',
-            'current',
-        ])
+        self.assertEqual(wire[1]['content'], '[2026-05-10 周日 09:00]\nearlier question')
+        self.assertEqual(wire[2]['content'], 'earlier answer\n\ncontinued answer')
+        self.assertTrue(wire[3]['content'].startswith('[现在 '))
+        self.assertTrue(wire[3]['content'].endswith(']\ncurrent'))
+        self.assertEqual(wire[3]['content'].count('current'), 1)
         self.assertNotIn('2026-05-10', wire[0]['content'])
         self.assertEqual(rows, before)
 

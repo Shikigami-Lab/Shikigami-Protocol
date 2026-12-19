@@ -125,6 +125,8 @@ class SegmentResult:
     fired: bool = True
     # Target message: "system" (default) or "user" — controls where content is placed
     target: str = "system"
+    # History can label the live input without changing the text used by other segments.
+    current_user_prefix: str = ""
 
 
 class PromptSegment(ABC):
@@ -240,6 +242,7 @@ class BuildContext:
     preset: Optional[Dict[str, Any]] = None
     # Extra runtime data injected by the pipeline (engines, etc.)
     extras: Dict[str, Any] = field(default_factory=dict)
+    request_time: Optional[datetime] = None
 
 
 @dataclass

@@ -129,7 +129,8 @@ def build_messages(
         extras["current_group_id"] = current_group_id
     if current_group_gname is not None:
         extras["current_group_gname"] = current_group_gname
-    extras["current_hour"] = datetime.fromtimestamp(time.time()).hour
+    request_time = datetime.fromtimestamp(time.time())
+    extras["current_hour"] = request_time.hour
     if extra_context:
         extras.update(extra_context)
 
@@ -138,6 +139,7 @@ def build_messages(
         profile=profile,
         store=store,
         user_msg=user_msg,
+        request_time=request_time,
         n_history_turns=n_history_turns,
         preset=preset or {},
         extras=extras,
@@ -147,6 +149,7 @@ def build_messages(
     sys_with_priority: List[tuple] = []  # (priority, message, built-in id or None)
     prefix_non_system: List[Dict[str, str]] = []
     suffix_non_system: List[Dict[str, str]] = []
+    current_user_prefix = ""
     history_msgs: List[Dict[str, str]] = []
     # Segments with target="user": (priority, content_str) — appended to final user message
     user_seg_parts: List[tuple] = []
@@ -205,6 +208,8 @@ def build_messages(
             logger.error(f"[Pipeline] segment '{seg_cls.segment_id}' error: {e}", exc_info=True)
             continue
 
+        if result.current_user_prefix:
+            current_user_prefix = result.current_user_prefix
         if not result.messages:
             continue
 
@@ -277,6 +282,9 @@ def build_messages(
     else:
         final_user = user_seg_text + ("\n\n" + user_msg if user_msg and user_msg.strip() else "")
         final_user = final_user.strip()
+        if (current_user_prefix and (user_msg or "").strip() and pipeline_mode == "chat"
+                and extras.get("agent_origin", "user") == "user"):
+            final_user = current_user_prefix + "\n" + final_user
         # 群聊等场景下 store 已先 append 了当前 user 消息，history 末尾已是 user_msg，避免重复
         last = messages[-1] if messages else None
         if not (last and last.get("role") == "user" and (last.get("content") or "").strip() == (final_user or "").strip()):

@@ -4,7 +4,7 @@ The existing chat, Settings and timer UI connect to the pinned full Harness SDK 
 
 ## Modules
 
-- `src/agent/context.py`: adapts the existing `PromptPipeline` messages into trusted profile/source/revision context, preserving normalized text roles and time indices.
+- `src/agent/context.py`: adapts the existing `PromptPipeline` messages into trusted profile/source/revision context, preserving normalized roles, user-side time cues and plain assistant replies.
 - `src/agent/runtime.py`: binds each run to its initiating profile, starts its Docker worker, and handles model/MCP/web IPC, streamed UI events, workspace snapshots and cancellation.
 - `src/agent/settings.py`: validates and atomically saves settings using the existing configuration. Defaults: disabled, 6 model requests per run, 120-second timeout; accepted ranges are 1–32 requests and 10–600 seconds.
 - `src/agent/capabilities.py`: resolves application defaults and per-character tri-state overrides, and selects the native and business-tool allowlists.

@@ -221,8 +221,8 @@ class TestGeminiNativeProvider(unittest.TestCase):
         self.assertIn("人格", system)
         self.assertNotIn("历史消息时间索引", system)
         self.assertEqual([c.parts[0][1] for c in contents], [
-            "<time>2026-11-20 23:40</time>\n我睡了", "<time>2026-11-20 23:41</time>\n晚安",
-            "<time>2026-11-21 08:05</time>\n起来了", "<time>2026-11-21 08:05</time>\n早", "我睡了多久",
+            "[2026-11-20 周五 23:40]\n我睡了", "晚安",
+            "[2026-11-21 周六 08:05]\n起来了", "早", "我睡了多久",
         ])
 
     def test_chat_preserves_sleep_history_times(self):

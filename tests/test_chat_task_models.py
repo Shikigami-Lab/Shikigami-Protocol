@@ -637,7 +637,7 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         for prompt in prompts[1:]:
             self.assertIn("Character Fixture", prompt)
             self.assertNotIn("历史消息时间索引", prompt)
-            self.assertIn("<time>", prompt)
+            self.assertIn("方括号", prompt)
             self.assertIn("[Task result.", prompt)
             self.assertNotIn("Use todo tools", prompt)
             self.assertNotIn("Catalog fixture", prompt)

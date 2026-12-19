@@ -226,7 +226,7 @@ class TimeContextSegment(PromptSegment):
 
     def build(self, ctx: BuildContext) -> SegmentResult:
         locale = get_locale()
-        now = datetime.now()
+        now = getattr(ctx, "request_time", None) or datetime.now()
         today = now.date()
         today_start = datetime(now.year, now.month, now.day).timestamp()
         hour = now.hour
