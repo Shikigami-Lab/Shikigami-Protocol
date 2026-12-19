@@ -1,6 +1,6 @@
 """会话内滚动摘要：存储、压缩门控、强制压缩（重置前）、段注入的离线验收。
 
-摘要与日期无关：只记录生成时间，不跨天重置、不交接日摘要。
+保留原对话日期，不跨天重置、不交接日摘要。
 """
 import json
 from datetime import datetime
@@ -141,12 +141,35 @@ class RollingSummaryManagerTests(IsolatedAsyncioTestCase):
         self.assertFalse(await self.compact())
         self.assertIsNone(self.manager.rolling.get())
 
-    async def test_output_hard_capped(self):
+    async def test_length_target_does_not_clip_or_resummarize_one_block(self):
         self.seed_turns(20)
-        self.reply("长" * 2000)
+        self.reply("长" * 2000 + "完整结尾。")
         self.assertTrue(await self.compact())
         data = self.manager.rolling.get()
-        self.assertLessEqual(len(data["summary"]), 800 + 1)
+        self.assertEqual(data["summary"], "长" * 2000 + "完整结尾。")
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("800", self.calls[0][0]["content"])
+        self.assertNotIn("$max_chars", self.calls[0][0]["content"])
+
+    async def test_dates_follow_originals_through_chunk_and_merge(self):
+        for stamp, word in [("2024-02-29T23:53", "今天"), ("2024-03-01T00:03", "昨天")]:
+            with patch("time.time", return_value=datetime.fromisoformat(stamp).timestamp()):
+                self.store.append("user", word)
+        self.reply("Z" * 500)
+        self.assertTrue(await self.compact(force_all=True))
+        text = self.calls[0][-1]["content"]
+        self.assertIn("2024-02-29T23:53", text)
+        self.assertIn("2024-03-01T00:03", text)
+        with patch("time.time", return_value=datetime(2024, 3, 4).timestamp()):
+            self.store.append("user", "Later discussion")
+        self.reply("Q" * 911 + " intact")
+        self.assertTrue(await self.compact(force_all=True))
+        merged = self.calls[-1][-1]["content"]
+        self.assertIn("2024-02-29 – 2024-03-01", merged)
+        self.assertIn("2024-03-04", merged)
+        self.assertIn("Q" * 911 + " intact", merged)
+        self.assertEqual(self.manager.rolling.get()["summary"], "Q" * 911 + " intact")
+        self.assertTrue(self.manager.rolling_covers(self.store, self.store.memory_tail_id()))
 
     async def test_force_all_compacts_everything_regardless_of_window(self):
         # 重置短期上下文前：全部对话都进压缩，不受窗口/间隔限制
@@ -205,6 +228,21 @@ class RollingSummarySegmentTests(TestCase):
         self.assertTrue(result.fired)
         self.assertIn("【早些时候的对话摘要】", result.messages[0]["content"])
         self.assertIn("早些时候的摘要", result.messages[0]["content"])
+        self.assertNotIn("压缩于", result.messages[0]["content"])
+        self.assertIn("日期范围未知", result.messages[0]["content"])
+
+    def test_old_checkpoint_uses_verified_last_source_not_today(self):
+        store = ConversationStore(self.root, max_turns=0)
+        self.addCleanup(store.close)
+        with patch("time.time", return_value=datetime(2021, 6, 2, 15).timestamp()):
+            tail = store.append("user", "Music lesson")
+        self.ctx.session.conversation_store = store
+        self.manager.rolling.update("Older text", tail)
+        content = self.segment.build(self.ctx).messages[0]["content"]
+        self.assertIn("截至 2021-06-02", content)
+        self.assertIn("起点未知", content)
+        self.assertNotIn("压缩于", content)
+        self.assertNotIn("blocks", self.manager.rolling.get())
 
     def test_silent_when_disabled_or_empty(self):
         self.assertFalse(self.segment.build(self.ctx).fired)

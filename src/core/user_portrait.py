@@ -719,11 +719,8 @@ async def trigger_portrait_refresh(
     day_summaries = _get_recent_day_summaries_text(storage_root, 7) if cfg.get("use_day_summary_as_input", True) else ""
     facts = _get_facts_text(storage_root, 30) if cfg.get("use_facts_as_input", True) else ""
     current_portrait = (portrait.get("content") or "").strip()
-    recent_block = portrait.get("recent_context") or {}
-    if isinstance(recent_block, dict):
-        current_recent_context = (recent_block.get("content") or "").strip()
-    else:
-        current_recent_context = str(recent_block).strip()
+    recent = recent_context_status(portrait, recent_context_ttl_hours(cfg), time.time())
+    current_recent_context = "" if recent["expired"] else recent["content"]
     current_contextual_details = json.dumps(
         portrait.get("contextual_details") or [],
         ensure_ascii=False,
@@ -874,9 +871,13 @@ async def trigger_portrait_refresh(
         "recent_context": latest_portrait.get("recent_context") or {},
         "contextual_details": latest_portrait.get("contextual_details") or [],
     }
+    # Repeating an unchanged status must not silently restart its lifetime.
+    recent_stamp = now_ts
+    if new_recent_context == current_recent_context and recent["updated_at"]:
+        recent_stamp = recent["updated_at"]
     new_recent_block = {
         "content": new_recent_context,
-        "updated_at": now_ts,
+        "updated_at": recent_stamp,
     } if new_recent_context else {}
 
     latest_portrait.update({

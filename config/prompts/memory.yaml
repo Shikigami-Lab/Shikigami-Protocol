@@ -91,13 +91,13 @@ memory:
 
   rolling_summary_task:
     zh: |
-      把给定的对话压缩成一段客观、中立的摘要，不超过 $max_chars 字。用第三人称陈述事实：谈了什么话题、达成了什么结论、约定了什么待办。保留具体的人名、数字、决定和未完结的约定；丢掉寒暄、重复和过程性闲聊。
-      若提供了上一版摘要，把它与新对话合并成一段连贯摘要，而不是简单拼接。不评价、不抒情、不用角色口吻，不编造对话中没有的内容。
-      直接输出摘要正文。
+      用第三人称概括话题、结论和未完事项，目标约 $max_chars 字。优先保留影响后续对话的转折、决定、日期、人名和数字。省去重复和寒暄，完整写完最后一句。
+      原话前的时间是发言时间，旧摘要前的日期范围仅表示对话覆盖期。结合发言时间和原意还原“今天、昨天、次日”等，能确定的事件写明 YYYY-MM-DD，区分计划、完成和取消。不确定的日期保留不确定性，不要按整理时间补日期。
+      合并时保留原有时间归属，以当事人的原话和更正为准。不同日期的事情分行写，不能因为后来被提到就移到那一天。直接输出摘要正文。
     en: |
-      Compress the given conversation into an objective, neutral summary of at most $max_chars characters. State facts in the third person: topics discussed, conclusions reached, follow-ups agreed. Keep concrete names, numbers, decisions and open commitments; drop greetings, repetition and procedural chatter.
-      If a previous summary is provided, merge it with the new conversation into one coherent summary instead of appending. No commentary, no sentiment, no character voice, nothing not present in the conversation.
-      Output the summary directly.
+      Summarize topics, decisions and open commitments in the third person. Aim for $max_chars characters. Preserve consequential changes, dates, names and numbers. Skip repetition and greetings. Finish the last sentence.
+      Timestamps mark speech. A date range on a digest marks conversation coverage only. Resolve relative dates using the original speech and meaning. Give YYYY-MM-DD for known events, distinguish planned, completed and cancelled actions, and keep unknown dates uncertain. Never use the processing time to infer an event date.
+      Preserve event dates across merges and defer to first-hand statements and corrections. Separate different dates with line breaks. A later mention does not move an event to that day. Return only the summary.
 
   rolling_summary_input:
     zh: |

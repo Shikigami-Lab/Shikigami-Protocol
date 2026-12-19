@@ -57,3 +57,14 @@ def read_time_notice(locale='zh') -> str:
     return ('记忆/画像更新时间仅表示维护时间，不代表事件发生或原话说出的时间。事件以正文明确日期为准；'
             '旧记录中未绑定原话日期的相对时间不能按今天重算，必要时查带日期的原始对话确认。计划日期已过也不代表事情已经发生。'
             '对于尚无完成证据的计划，只能询问后来是否成行；不要用“面试顺利吗”等预设已经参加或完成的问题。')
+
+
+def dialogue_time_rule(locale="zh"):
+    if locale == "en":
+        return ("Resolve today, yesterday and just now in earlier speech against the speaker's local date. "
+                "Mentioning an event later does not move it to that day. Your past replies are not independent "
+                "confirmation of user events. Prefer dated first-hand statements and corrections. "
+                "If timing is uncertain, omit the date or check the original when it matters.")
+    return ("旧对话里的“今天、昨天、刚才”以当时的发言时间为准。提到一件事的时间不等于事情发生的时间。"
+            "你以前的回复不能单独证明用户何时做了什么，优先依据用户原话、明确日期与后续更正。"
+            "时间不确定就省略日期，不要顺口说成今天；确有必要时查原话。")

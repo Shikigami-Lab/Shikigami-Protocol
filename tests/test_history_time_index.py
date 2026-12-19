@@ -63,6 +63,18 @@ class HistoryTimeIndexTests(unittest.TestCase):
                                  for i in range(len(roles))])
         return entries
 
+    def test_midnight_inside_merged_speech_keeps_two_dated_fragments(self):
+        rows = history("user", "assistant", "assistant")
+        rows[0]["timestamp"] = rows[1]["timestamp"] = datetime(2024, 2, 29, 23, 58).timestamp()
+        rows[2]["timestamp"] = datetime(2024, 3, 1, 0, 1).timestamp()
+        messages = self.build(rows)
+        self.assert_wire(messages, ["text-0", "text-1\n\ntext-2", "current"])
+        system = _normalize_messages(messages)[0]["content"]
+        self.assertIn("2024-02-29 周四", system)
+        self.assertIn("2024-03-01 周五", system)
+        self.assertIn("2条片段1", system)
+        self.assertIn("2条片段2", system)
+
     def test_consecutive_assistants_keep_both_times_and_later_indices(self):
         messages = self.build(history("user", "assistant", "assistant", "user", "assistant"))
         self.assertIn("2026-10-20 09:03", self.index(_normalize_messages(messages))[3],

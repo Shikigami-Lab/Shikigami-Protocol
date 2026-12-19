@@ -13,6 +13,21 @@ class MemoryTimeTests(unittest.TestCase):
         for text in ('2026-11-10（周二）面试', '2026年11月10日面试', '最近准备面试', '每周二跑步'):
             self.assertFalse(has_floating_date(text))
 
+    def test_reflection_separates_speech_time_from_reflection_time(self):
+        from src.prompt.base import ReflectionBuildContext
+        from src.prompt.segments.reflection.recent_dialogue import ReflectionRecentDialogueSegment
+        rows = [{"role": "user", "timestamp": datetime(2023, 12, 31, 23, 54).timestamp(), "content": "Tomorrow."},
+                {"role": "assistant", "timestamp": datetime(2024, 1, 1, 0, 5).timestamp(), "content": "Today?"}]
+        ctx = ReflectionBuildContext(
+            profile_id="fixture", profile={}, recent_turns=rows, emotion=None, affinity=None,
+            silent_seconds=0, persona_name="Actor", persona_brief="", ase_context=None, prev_reflection=None,
+            context_notes=[], ase_decision_context=None, last_user_message_time=None, locale="en")
+        text = ReflectionRecentDialogueSegment().build(ctx).messages[0]["content"]
+        self.assertIn("2023-12-31T23:54", text)
+        self.assertIn("2024-01-01T00:05", text)
+        self.assertIn("Reflection time", text)
+        self.assertIn("Today?", text)
+
     def test_source_date_is_fixed_and_invalid_time_is_not_replaced_by_today(self):
         stamp = datetime(2026, 11, 3, 12).timestamp()
         self.assertEqual(datetime.fromisoformat(source_time(stamp)).timestamp(), stamp)

@@ -3,6 +3,7 @@
 PromptMessage attributes are deliberately NOT dictionary keys: JSON previews/logs
 cannot serialize them. Only ordinary dictionaries leave normalize_messages.
 """
+from datetime import date, datetime
 from typing import Optional, Tuple
 
 
@@ -18,8 +19,44 @@ class PromptMessage(dict):
         self.time_index_span: Optional[Tuple[int, int]] = time_index_span
 
 
+def _day_ranges(messages, today):
+    """Group consecutive dated sources after role merging. Never parse dialogue."""
+    groups = []
+    current = None
+    for number, message in enumerate(messages, 1):
+        fragments = message.time_sources
+        for position, source in enumerate(fragments, 1):
+            if not source.startswith("历史 "):
+                current = None
+                continue
+            try:
+                stamp = datetime.strptime(source.removeprefix("历史 ").partition("；")[0], "%Y-%m-%d %H:%M")
+            except ValueError:
+                current = None
+                continue
+            day = stamp.date()
+            point = f"第{number}条"
+            if len(fragments) > 1:
+                point += f"片段{position}"
+            if current is None or current[0] != day:
+                current = [day, point, point]
+                groups.append(current)
+            else:
+                current[2] = point
+    if not groups:
+        return []
+    lines = ["【历史发言日期分组】编号对应下方时间索引，日期是发言日。"]
+    for day, first, last in groups:
+        weekday = "一二三四五六日"[day.weekday()]
+        relative = {0: "今天", 1: "昨天", 2: "前天"}.get((today - day).days, "")
+        span = first if first == last else f"{first}–{last}"
+        offset = f"（{relative}）" if relative else ""
+        lines.append(f"{day} 周{weekday}{offset}：{span}")
+    return lines
+
+
 def _history_time_index(messages):
-    lines = [
+    lines = _day_ranges(messages, date.today()) + [
         "【历史消息时间索引】",
         "编号对应发送前归一化后的全部非 system 消息（从 1 开始）；"
         "片段按合并前的消息顺序列出，不按正文段落拆分。",

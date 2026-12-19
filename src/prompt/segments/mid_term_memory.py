@@ -1,6 +1,6 @@
 """中期记忆 Segment（按天对话摘要）— priority=88
 
-注入最近 3 天的对话摘要，使用模糊相对日期描述。
+注入最近 3 天的对话摘要，同时展示对话日期和相对日期。
 day_summary_enabled=False 时静默跳过。
 """
 import logging
@@ -14,26 +14,20 @@ logger = logging.getLogger(__name__)
 
 
 def _relative_date(date_str: str) -> str:
-    """将 YYYY-MM-DD 转为模糊相对日期（昨天、X天前、上周等）。"""
+    """按日历日计算间隔，避免跨周和跨月的近似推断。"""
     try:
         target = datetime.strptime(date_str, "%Y-%m-%d").date()
     except Exception:
         return date_str
     today = date.today()
     diff = (today - target).days
+    if diff < 0:
+        return date_str
     if diff == 0:
         return "今天"
     if diff == 1:
         return "昨天"
-    if diff < 7:
-        return f"{diff}天前"
-    if diff < 14:
-        return "上周"
-    weeks = diff // 7
-    if weeks < 5:
-        return f"约{weeks}周前"
-    months = diff // 30
-    return f"约{months}个月前"
+    return f"{diff}天前"
 
 
 @register
@@ -70,7 +64,9 @@ class MidTermMemorySegment(PromptSegment):
             for fact in experiences:
                 if fact.id in linked and fact.content in text:
                     text = text.replace(fact.content, "（相关经历已在上文）")
-            lines.append(f"- {label}：{text}")
+            heading = day if label == day else f"{day}（{label}）"
+            body = "\n".join(f"  {part}" for part in text.splitlines() if part.strip())
+            lines.append(f"- {heading} 的对话：\n{body}")
 
         content = "【近期对话回顾】\n" + "\n".join(lines)
         return SegmentResult(messages=[{"role": "system", "content": content}])

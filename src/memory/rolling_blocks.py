@@ -1,5 +1,7 @@
 """Plan bounded, independently repairable rolling-summary inputs."""
 
+from src.utils.memory_time import source_time
+
 from .extraction_batches import is_memory_turn, message_hash
 
 
@@ -41,7 +43,9 @@ def next_input(store, blocks, covered, target, max_input, persona_name):
         if not is_memory_turn(row) or not content:
             block["cursor"] = row["id"]
             continue
-        label = ("用户" if row["role"] == "user" else row.get("sender") or persona_name)[:200] + ": "
+        stamp = source_time(row.get("timestamp"))
+        speaker = ("用户" if row["role"] == "user" else row.get("sender") or persona_name)[:200]
+        label = f"[{stamp}] {speaker}: "
         room = remaining - len(label) - bool(parts)
         if room <= 0:
             break
@@ -51,6 +55,10 @@ def next_input(store, blocks, covered, target, max_input, persona_name):
         remaining -= len(label) + end - start + bool(parts)
         parts.append(label + content[start:end])
         originals.append(row)
+        if stamp != "unknown" and not block.get("legacy"):
+            day = stamp[:10]
+            block["start_day"] = min(block.get("start_day", day), day)
+            block["end_day"] = max(block.get("end_day", day), day)
         if end < len(content):
             block["pending"] = dict(id=row["id"], offset=end, content_hash=digest)
             break
@@ -63,13 +71,46 @@ def next_input(store, blocks, covered, target, max_input, persona_name):
     return block, "\n".join(parts), originals
 
 
-def combine(data, blocks, max_chars, max_input):
+def day_span(blocks, store=None, *, describe=False):
+    """Recover missing endpoint dates for older blocks, never from the refresh time."""
+    if not blocks:
+        return ""
+
+    def endpoint(block, field, key):
+        if block.get(field):
+            return block[field]
+        if store is None or block.get("dirty") or (key == "first" and block.get("legacy")):
+            return None
+        row = store.get_memory_source_message(block[key])
+        stamp = source_time((row or {}).get("timestamp"))
+        return stamp[:10] if stamp != "unknown" else None
+
+    start = endpoint(blocks[0], "start_day", "first")
+    end = endpoint(blocks[-1], "end_day", "last")
+    if not end or (start and start > end):
+        return ""
+    if not start:
+        return f"截至 {end}，起点未知" if describe else f"≤ {end}"
+    span = start if start == end else f"{start} – {end}"
+    return f"日期 {span}" if describe else span
+
+
+def dated_digest(text, blocks, store=None):
+    span = day_span(blocks, store)
+    return f"[{span}]\n{text}" if span and text else text
+
+
+def combine(data, blocks, max_chars, max_input, store=None):
     """Use a single prompt segment. Only request synthesis when concatenation won't fit."""
     if any(b["dirty"] for b in blocks):
         return None
-    texts = [b["text"] for b in blocks if b["text"]]
+    sources = [b for b in blocks if b["text"]]
+    texts = [dated_digest(b["text"], [b]) for b in sources]
     joined = "\n".join(texts)
-    if len(joined) <= max_chars:
+    # A complete response is never sliced or sent back for a second pass by itself.
+    if len(sources) <= 1 or len(joined) <= max_chars:
+        if len(sources) == 1:
+            joined = sources[0]["text"]
         data.update(summary=joined, merge_pending=False)
         data.pop("fold", None)
         return None
@@ -80,8 +121,9 @@ def combine(data, blocks, max_chars, max_input):
     end = start
     size = 0
     # A digest may itself be longer than a small configured raw-text budget.
-    # Always consume at least one (bounded) digest, including after config changes.
+    # Always consume at least one whole digest, including after config changes.
     while end < len(texts) and (end == start or size + len(texts[end]) <= max_input):
         size += len(texts[end]) + 1
         end += 1
-    return fold.get("text", ""), "\n".join(texts[start:end]), end, len(texts)
+    previous = dated_digest(fold.get("text", ""), sources[:start], store)
+    return previous, "\n".join(texts[start:end]), end, len(texts)
