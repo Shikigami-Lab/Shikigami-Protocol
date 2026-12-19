@@ -107,12 +107,12 @@ These features go beyond plain chat: the persona has **mood, stamina, long-term 
 - **What it does**: Every N conversation turns (same counter as emotion and affinity engines), the AI quietly rewrites `base_prompt` and `style_constraint` — nudged by accumulated facts and affinity state. The persona grows through shared experience rather than being frozen at the first draft forever.
 - **Core anchor**: You (or the AI's "Re-extract" button) write a few semicolon-separated immutable traits, e.g. `hides warmth behind distance; never admits she cares first; can't be pushed around`. These are passed as a hard constraint on every rewrite, guarding against the RLHF drift that turns every character into a polite, soulless chatbot.
 - **Where**: **Settings → Profiles → Prompt Editing**, in the **Persona Evolution** collapsible below Style Constraint:
-  - **Enable toggle** (off by default) and **trigger interval** (every N conversation turns, default 200 — uses the same counter as the emotion/affinity engines).
+  - **Enable toggle** (on by default) and **trigger interval** (every N conversation turns, default 200 — uses the same counter as the emotion/affinity engines).
   - **Re-extract**: let the AI distill a core anchor from the current persona text — edit it afterwards as you like.
   - **Original persona (read-only)**: your hand-written original, never touched by evolution, always visible for comparison.
   - **Current evolved version**: the live persona; editable by hand and auto-saved on change.
   - **Evolution log**: per-run change summary and rationale; click **Roll back** to restore any prior version.
-- **Tips**: Let the persona accumulate a few dozen turns of memory before enabling. If you've crafted a very precise persona and don't want autonomous rewrites, leave it off — the anchor and changelog are still useful as read-only context.
+- **Tips**: Evolution needs memory extraction, because it works from new memories. If you've crafted a very precise persona and don't want autonomous rewrites, turn it off — the anchor and changelog are still useful as read-only context.
 
 ---
 
@@ -127,9 +127,7 @@ These features go beyond plain chat: the persona has **mood, stamina, long-term 
 
 ### Voice input (STT)
 
-In the First steps tab, select an STT engine and download the model:
-- **SenseVoice** (ONNX): multilingual, fast, good for most use cases.
-- **Whisper / faster-whisper**: heavier, more accurate; set `stt.model_path` in `app.yaml` to use a local file for fully offline operation.
+Local speech recognition uses **SenseVoice** (ONNX), which is fast and multilingual. Install it and download the model from the desktop setup window at startup. To use a model folder you already have, set `stt.model_path` in `app.yaml`.
 
 ### Voice output (TTS)
 
