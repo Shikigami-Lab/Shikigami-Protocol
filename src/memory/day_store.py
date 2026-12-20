@@ -52,12 +52,28 @@ class DaySummaryStore:
         self._summaries.sort(key=lambda s: s.get("date", ""))
         self._save()
 
-    def get_recent(self, n: int = 3) -> List[Dict]:
+    def invalidate(self, dates):
+        self._load()
+        if self._unreadable:
+            raise OSError("Cannot invalidate an unreadable diary")
+        changed = False
+        for row in self._summaries:
+            if row["date"] in dates and not row.get("source_changed"):
+                row["source_changed"] = True
+                changed = True
+        if changed:
+            self._save()
+            self._load()
+            if self._unreadable or any(row["date"] in dates and not row.get("source_changed")
+                                       for row in self._summaries):
+                raise OSError("Diary invalidation failed")
+
+    def get_recent(self, n: int = 3, *, include_stale=False) -> List[Dict]:
         """返回最近 n 天的摘要（日期升序）。"""
-        return self._summaries[-n:] if len(self._summaries) > n else list(self._summaries)
+        return self.get_all(include_stale=include_stale)[-n:]
 
     def has_summary_for(self, date_str: str) -> bool:
-        return any(s.get("date") == date_str for s in self._summaries)
+        return any(s.get("date") == date_str for s in self.get_all())
 
     def delete(self, date_str: str) -> bool:
         self._load()
@@ -79,14 +95,23 @@ class DaySummaryStore:
         return n
 
     def count(self) -> int:
-        return len(self._summaries)
+        return len(self.get_all(include_stale=True))
 
-    def get_all(self) -> List[Dict]:
-        return list(self._summaries)
+    def get_all(self, *, include_stale=False) -> List[Dict]:
+        # Another manager can invalidate a day while this session remains loaded.
+        try:
+            stat = os.stat(self._path)
+            stamp = stat.st_ino, stat.st_size, stat.st_mtime_ns
+        except FileNotFoundError:
+            stamp = None
+        if stamp != self._stamp or self._unreadable:
+            self._load()
+        return [row for row in self._summaries if include_stale or not row.get("source_changed")]
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
     def _load(self):
+        self._stamp = None
         self._unreadable = False
         if not os.path.exists(self._path):
             self._summaries = []
@@ -94,6 +119,8 @@ class DaySummaryStore:
         try:
             with open(self._path, "r", encoding="utf-8") as fp:
                 data = json.load(fp)
+                stat = os.fstat(fp.fileno())
+                self._stamp = stat.st_ino, stat.st_size, stat.st_mtime_ns
             rows = data["summaries"]
             if not isinstance(rows, list) or any(not isinstance(r, dict) or not isinstance(r.get("date"), str)
                                                 or not isinstance(r.get("summary"), str) for r in rows):
@@ -112,6 +139,7 @@ class DaySummaryStore:
                 json.dump({"summaries": self._summaries}, fp, ensure_ascii=False, indent=2)
             os.replace(tmp, self._path)
         except Exception as e:
+            self._load()
             logger.error("[DaySummaryStore] 保存失败: %s", e)
             if os.path.exists(tmp):
                 try:

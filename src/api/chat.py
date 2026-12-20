@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.agent.chat_routing import route_chat_reply
+from src.agent.chat_routing import NATIVE_FRAMES, route_chat_reply
 from src.agent.projection import safe_text
 from src.config.effective_config import get_effective_max_history_turns
 from src.config.prompt_loader import get_locale
@@ -57,7 +57,7 @@ async def _recover_character_reply(llm, messages, context_valid):
     if not context_valid() or not isinstance(reply, str):
         return ""
     reply = strip_time_labels(reply).replace("**", "").strip()
-    if any(marker in reply for marker in ("[LLM Error:", "<shikigami-", "<todo-review", "</todo-review>", "<todo-progress", "</todo-progress>")):
+    if any(marker in reply for marker in (*NATIVE_FRAMES, "[LLM Error:", "<shikigami-", "<todo-review", "</todo-review>", "<todo-progress", "</todo-progress>")):
         return ""
     return reply
 

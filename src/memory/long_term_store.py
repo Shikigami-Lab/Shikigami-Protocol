@@ -479,6 +479,29 @@ class LongTermStore:
         fact = next((item for item in facts if item.id == fact_id), None)
         return fact if fact is not None and fact_action_revision(fact) == expected_revision else None
 
+    def invalidate_single_sources(self, ids):
+        """Withdraw unsupported derived statements without discarding original versions."""
+        for _ in range(2):
+            revision, cursors, facts = self.extraction_snapshot()
+            changed = False
+            for fact in facts:
+                if (fact.is_manual or fact.source == "manual" or fact.pinned or fact.curation_protected
+                        or (fact.archived and fact.archive_reason not in ("cold_memory", "merged"))):
+                    continue
+                if not any(isinstance(ref, dict) and ref.get("source") == "single"
+                           and ref.get("id") in ids for ref in fact.evidence):
+                    continue
+                fact.archived = True
+                fact.archive_reason = "source_changed"
+                fact.archive_revision = uuid.uuid4().hex
+                fact.archive_note = ""
+                fact.merged_into = None
+                fact.merged_source_version = fact.merged_target_version = ""
+                changed = True
+            if not changed or self.apply_extraction(revision, facts, cursors):
+                return
+        raise OSError("Could not invalidate changed memory sources")
+
     def delete(self, fact_id: str) -> bool:
         """按 ID 删除事实（唯一删除入口）。"""
         self._refresh()

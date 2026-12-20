@@ -741,7 +741,8 @@ class MemoryManager:
                 # The legacy diary store logs write errors instead of raising.
                 # Verify its commit before daily scheduling can mark this job done.
                 persisted = DaySummaryStore(self._storage_root)
-                if persisted.get_all() != self.day_store.get_all():
+                if not any(row["date"] == date_str and row["summary"] == summary
+                           for row in persisted.get_all()):
                     self.day_store = persisted
                     raise OSError("Day summary was not persisted")
                 logger.info("[MemoryManager] 日摘要已生成 date=%s len=%d profile=%s",

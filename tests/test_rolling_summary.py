@@ -18,6 +18,71 @@ PROFILE = "fixture"
 DAY = "2026-11-07"
 
 
+class SourceInvalidationTests(TestCase):
+    def setUp(self):
+        from src.memory.day_store import DaySummaryStore
+        from src.memory.long_term_store import LongTermStore, LongTermFact
+        self.root = self.enterContext(TemporaryDirectory())
+        self.chat = ConversationStore(self.root, max_turns=0)
+        self.addCleanup(self.chat.close)
+        self.diary = DaySummaryStore(self.root)
+        self.facts = LongTermStore(self.root)
+        self.mid = self.chat.append("user", "original")
+        self.date = datetime.fromtimestamp(self.chat.get_all()[0].timestamp).date().isoformat()
+        self.diary.add_summary("2000-01-01", "unrelated")
+        self.diary.add_summary(self.date, "original")
+        revision, cursors, _ = self.facts.extraction_snapshot()
+        ref = dict(source="single", id=self.mid)
+        rows = [LongTermFact("original", id="old", source="auto", is_manual=False, evidence=[ref]),
+                LongTermFact("different channel", id="group", source="auto", is_manual=False,
+                             evidence=[dict(ref, source="group:elsewhere")]),
+                LongTermFact("manual", id="manual", evidence=[ref]),
+                LongTermFact("kept", id="pin", is_manual=False, pinned=True, source="auto", evidence=[ref]),
+                LongTermFact("edited", id="protected", is_manual=False, curation_protected=True,
+                             source="auto", evidence=[ref])]
+        self.assertTrue(self.facts.apply_extraction(revision, rows, cursors))
+
+    def check_withdrawal(self):
+        from src.memory.recall import RecallCandidates
+        pool = RecallCandidates(self.facts)
+        self.assertEqual(set(pool.active), {"manual", "group", "pin", "protected"})
+        self.assertIsNone(pool.resolve("old"))
+        archived = self.facts.get_by_id("old")
+        self.assertEqual(archived.archive_reason, "source_changed")
+        self.assertTrue(archived.archived and archived.archive_revision)
+        self.assertFalse(self.diary.has_summary_for(self.date))
+        self.assertEqual([row["summary"] for row in self.diary.get_recent()], ["unrelated"])
+        self.assertTrue(self.diary.get_recent(include_stale=True)[-1]["source_changed"])
+
+    def test_edit_refreshes_already_loaded_stores_and_rebuild_clears_marker(self):
+        self.chat.reset_context()
+        self.assertTrue(self.diary.has_summary_for(self.date))
+        self.chat.save_all(self.chat.get_all())
+        self.assertTrue(self.diary.has_summary_for(self.date))
+        messages = self.chat.get_all()
+        messages[0].content = "revised"
+        self.chat.save_all(messages)
+        self.check_withdrawal()
+        self.diary.add_summary(self.date, "updated")
+        self.assertEqual(self.diary.get_recent()[-1]["summary"], "updated")
+
+    def test_delete_one(self):
+        self.assertTrue(self.chat.delete_by_id(self.mid))
+        self.check_withdrawal()
+
+    def test_delete_from_index(self):
+        self.assertTrue(self.chat.delete_from_index(0))
+        self.check_withdrawal()
+
+    def test_delete_at_index(self):
+        self.assertTrue(self.chat.delete_at_index(0))
+        self.check_withdrawal()
+
+    def test_clear(self):
+        self.chat.clear()
+        self.check_withdrawal()
+
+
 class RollingSummaryStoreTests(TestCase):
     def setUp(self):
         self.root = self.enterContext(TemporaryDirectory())

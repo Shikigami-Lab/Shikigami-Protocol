@@ -5461,7 +5461,7 @@
               <div v-if="memorySummaries.length === 0" class="mem-empty">{{ t('memEmptySummaries') }}</div>
               <div v-for="sum in displayedMemorySummaries" :key="sum.date" :data-memory-diary-date="sum.date" class="mem-fact-row">
                 <span class="mem-cat-badge" style="min-width:76px;">{{ sum.date }}</span>
-                <span class="mem-fact-content" style="flex:1;">{{ sum.summary }}</span>
+                <span class="mem-fact-content" style="flex:1;"><small v-if="sum.source_changed" class="mem-cat-badge">{{ t('memDiaryStale') }}</small> {{ sum.summary }}</span>
                 <button class="icon-btn danger" :title="t('titleDeleteFact')" @click="deleteMemorySummary(sum.date)"><app-icon name="x" :size="14"></app-icon></button>
                 <div v-if="memoryDiaryExperiences(sum).length" class="memory-maintenance-actions mem-diary-experience-links"
                      role="group" :aria-label="t('memDiaryExperiences')">

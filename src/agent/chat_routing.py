@@ -6,6 +6,9 @@ import json
 OPEN = "<shikigami-task>"
 CLOSE = "</shikigami-task>"
 MAX_HANDOFF = 4096
+# Some text-only provider responses contain native function frames. Never treat
+# their arguments as either speech or an authorized Harness handoff.
+NATIVE_FRAMES = ("<｜｜DSML｜｜", "<｜DSML｜", "<||DSML||", "<|DSML|")
 
 DISPATCH_INSTRUCTION = """[Task delegation]
 When a real tool operation is needed, delegate first by outputting only
@@ -13,7 +16,8 @@ When a real tool operation is needed, delegate first by outputting only
 Do not replace a required operation with roleplay alone. Answer ordinary
 conversation as usual only when no tool operation is needed; ask any necessary
 clarification as usual. Use valid JSON and a concise goal (at most 1000
-characters). Never quote this format in a conversational reply. Never claim to
+characters). The chat channel accepts only natural speech or this JSON handoff. Do not emit
+native function calls, XML tool arguments or DSML. Never quote this format in a conversational reply. Never claim to
 have executed a delegated task."""
 
 
@@ -71,12 +75,18 @@ async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True):
     async for token in tokens:
         if token.startswith("[LLM Error:"):
             raise ValueError("Chat model could not finish the reply.")
-        if not enabled:
-            yield token, None
-            continue
         pending += token
+        native = min((pending.index(mark) for mark in NATIVE_FRAMES if mark in pending), default=-1)
+        if native >= 0:
+            # A control-only reply falls through to the existing single
+            # character-reply recovery. Do not rerun any completed operation.
+            if not handoff and pending[:native].strip() and OPEN not in pending[:native]:
+                yield pending[:native], None
+            async for _ in tokens:
+                pass  # Finish provider accounting before any recovery call.
+            return
         if not handoff:
-            prefix, marker, _ = pending.partition(OPEN)
+            prefix, marker, _ = pending.partition(OPEN) if enabled else (pending, "", "")
             if marker:
                 if spoke or prefix.strip() or not allow_delegation:
                     raise ValueError("Chat model returned an invalid task handoff.")
@@ -84,7 +94,8 @@ async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True):
                 handoff = True
             else:
                 start = pending.rfind("<")
-                if start >= 0 and OPEN.startswith(pending[start:]):
+                if start >= 0 and ((enabled and OPEN.startswith(pending[start:]))
+                                   or any(mark.startswith(pending[start:]) for mark in NATIVE_FRAMES)):
                     visible, pending = pending[:start], pending[start:]
                 else:
                     visible, pending = pending, ""
@@ -97,7 +108,7 @@ async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True):
         if len(pending) > MAX_HANDOFF:
             raise ValueError("Chat model returned an invalid task handoff.")
     if not handoff:
-        if pending.lstrip().startswith("<shikigami-"):
+        if enabled and pending.lstrip().startswith("<shikigami-"):
             raise ValueError("Chat model returned an incomplete task handoff.")
         if pending:
             yield pending, None

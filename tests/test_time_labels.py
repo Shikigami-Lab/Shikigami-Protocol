@@ -78,6 +78,15 @@ class TimeLabelTests(unittest.IsolatedAsyncioTestCase):
                 routed = [item async for item in route_chat_reply(without_time_labels(stream(parts)))]
                 self.assertEqual([("", "list the files")], routed)
 
+    async def test_native_control_frames_do_not_authorize_actions_or_become_speech(self):
+        native = '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="example">private</｜｜DSML｜｜ calls>'
+        for enabled in (False, True):
+            for size in (1, 4, len(native)):
+                parts = [native[i:i+size] for i in range(0, len(native), size)]
+                self.assertEqual([], [item async for item in route_chat_reply(stream(parts), enabled=enabled)])
+            result = [item async for item in route_chat_reply(stream(["Hello" + native]), enabled=enabled)]
+            self.assertEqual(result, [("Hello", None)])
+
     async def test_source_stream_is_closed(self):
         closed = []
 

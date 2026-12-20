@@ -5238,7 +5238,7 @@ const SettingsMixin = {
     },
 
     memoryArchiveReasonLabel(reason) {
-      const reasons = ['merged', 'cold_memory', 'low_value', 'unsupported', 'legacy_duplicate'];
+      const reasons = ['merged', 'cold_memory', 'low_value', 'unsupported', 'legacy_duplicate', 'source_changed'];
       return this.t(reasons.includes(reason) ? 'memArchiveReason_' + reason : 'memArchiveReasonUnknown');
     },
 

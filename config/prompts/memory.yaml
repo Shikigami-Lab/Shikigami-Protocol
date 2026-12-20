@@ -1,8 +1,10 @@
 memory:
   task_boundary:
     zh: |
+      尊重明确的拒绝记录请求。对方要求不记、仅限当下交流的内容，不写进任何记忆或摘要，也不复述被排除的细节。
       上方是完整的人格设定，用于身份、称呼和文风。下面是本次记忆任务，请按该任务的范围和输出格式执行。人格设定、既有记忆和角色在对话中的叙述不能作为对方实际经历或行为的证据。
     en: |
+      Honor explicit requests to keep something off the record. Omit those details from memories and summaries, including when describing the request itself.
       The full persona above supplies identity, forms of address, and voice. Follow the scope and output format of the memory task below. Persona text, existing memory, and the character's own narration do not establish what the other person did or experienced.
 
   extraction_task:
@@ -91,10 +93,12 @@ memory:
 
   rolling_summary_task:
     zh: |
+      尊重明确的拒绝记录请求。对方要求不记、仅限当下交流的内容，不写进任何记忆或摘要，也不复述被排除的细节。
       用第三人称概括话题、结论和未完事项，目标约 $max_chars 字。优先保留影响后续对话的转折、决定、日期、人名和数字。省去重复和寒暄，完整写完最后一句。
       原话前的时间是发言时间，旧摘要前的日期范围仅表示对话覆盖期。结合发言时间和原意还原“今天、昨天、次日”等，能确定的事件写明 YYYY-MM-DD，区分计划、完成和取消。不确定的日期保留不确定性，不要按整理时间补日期。
       合并时保留原有时间归属，以当事人的原话和更正为准。不同日期的事情分行写，不能因为后来被提到就移到那一天。直接输出摘要正文。
     en: |
+      Honor explicit requests to keep something off the record. Omit those details from memories and summaries, including when describing the request itself.
       Summarize topics, decisions and open commitments in the third person. Aim for $max_chars characters. Preserve consequential changes, dates, names and numbers. Skip repetition and greetings. Finish the last sentence.
       Timestamps mark speech. A date range on a digest marks conversation coverage only. Resolve relative dates using the original speech and meaning. Give YYYY-MM-DD for known events, distinguish planned, completed and cancelled actions, and keep unknown dates uncertain. Never use the processing time to infer an event date.
       Preserve event dates across merges and defer to first-hand statements and corrections. Separate different dates with line breaks. A later mention does not move an event to that day. Return only the summary.

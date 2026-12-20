@@ -525,7 +525,7 @@ async def get_summaries(profile_id: str, request: Request, days: int = 3):
     links = experience_links_by_day(mgr.facts.get_all())
     return {"total": mgr.day_store.count(), "summaries": [
         {**summary, "experience_ids": sorted(links.get(summary.get("date", ""), ()))}
-        for summary in mgr.day_store.get_recent(n=days)
+        for summary in mgr.day_store.get_recent(n=days, include_stale=True)
     ]}
 
 

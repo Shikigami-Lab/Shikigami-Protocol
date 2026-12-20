@@ -97,6 +97,14 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("".join(f.get("token", "") for f in frames), "The color swatches are ready.")
         self.assertEqual(self.history.get_recent()[-2]["content"], "Use the cooler colors.")
 
+    async def test_native_markup_uses_character_recovery_without_dispatch(self):
+        self.chat_replies = [["<｜｜DS", "ML｜｜ calls>internal"], ["Here is what I remember."]]
+        frames = await self.send()
+        self.assertEqual(self.recovery_calls, ["chat-model"])
+        self.assertEqual("".join(f.get("token", "") for f in frames), "Here is what I remember.")
+        self.assertEqual(self.history.get_recent()[-1]["content"], "Here is what I remember.")
+        self.assertFalse(self.runtime._runs)
+
     async def test_empty_initial_chat_reply_still_gets_a_character_reply(self):
         self.chat_replies = [[], ["继续说，我们聊聊。"]]
         frames = await self.send()
