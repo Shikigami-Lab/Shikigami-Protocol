@@ -299,6 +299,22 @@ class PortraitRefreshTests(_TempProfileTest):
         self.assertNotIn("Repairing a kite", calls[1])
         self.assertIn("Prefers short answers.", calls[1])
 
+    def test_manual_edit_during_refresh_wins(self):
+        self.write_card({"display_name": "Fixture", "user_portrait": {"content": "Original"}})
+
+        async def generate(messages, *args, **kwargs):
+            card = self.read_card()
+            card["user_portrait"]["content"] = "Hand edited"
+            self.write_card(card)
+            return json.dumps(dict(content="Obsolete", recent_context="", contextual_details=[]))
+
+        with (mock.patch.object(user_portrait, "_llm_call", side_effect=generate) as generate_mock,
+              mock.patch.object(user_portrait, "refresh_address_forms", new=mock.AsyncMock(return_value=None))):
+            self.assertIsNone(asyncio.run(user_portrait.trigger_portrait_refresh(
+                PROFILE_ID, self.storage_root, _app(), force=True)))
+            self.assertEqual(self.read_card()["user_portrait"]["content"], "Hand edited")
+            self.assertEqual(generate_mock.call_count, 1)
+
     def test_portrait_uses_source_dates_and_refuses_floating_dates_without_overwriting(self):
         self.write_card({'display_name': 'Fixture', 'base_prompt': 'Synthetic',
                          'user_portrait': {'content': '保留原画像', 'updated_at': 10}})

@@ -53,6 +53,46 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
     async def settle(self):
         await asyncio.gather(*list(self.runner.tasks))
 
+    async def test_autonomous_diary_to_fact_stays_bound_after_switch(self):
+        from src.core.session import Session
+        from src.memory.memory_manager import MemoryManager
+        from src.memory.long_term_store import LongTermStore
+        from test_agent_business_tools import business_client
+
+        self.config.agent.update(memory_enabled=True, workspace_enabled=False)
+        self.profiles['a']['tool_configs']['agent']['memory_write_enabled'] = True
+        self.app.state.memory_managers = {}
+        for key in ('a', 'b'):
+            role = Session(key, key, key, str(Path(self.tmp.name) / key))
+            self.sessions[key] = role
+            self.addCleanup(role.shutdown)
+            mgr = MemoryManager(key, role.storage_root, app_memory_cfg={"enabled": True})
+            self.app.state.memory_managers[key] = mgr
+            mgr.day_store.add_summary("2025-05-11", "Choir " + key)
+        self.current = self.sessions['a']
+        saved = []
+
+        async def drive(run):
+            async def invoke(name, args, rid):
+                return await self.runtime.execute_tool(run.id, name, args, rid)
+            try:
+                self.current = self.sessions['b']
+                async with business_client(invoke, tuple(self.runtime._business_tools(run))) as client:
+                    page = await client.call_tool("summary_read", {"entry_id": "2025-05-11"})
+                    self.assertEqual(page.structuredContent["text"], "Choir a")
+                    added = await client.call_tool("memory_add", dict(note="I enjoyed the choir", subject="self"))
+                    saved.append(added.structuredContent["id"])
+                await self.runtime._publish(run, {"type": "completed"})
+            finally:
+                await run.queue.put(None)
+
+        with patch.object(self.runtime, "_drive", side_effect=drive):
+            self.assertTrue(await self.runner.start(self.current, "Review the choir diary", "diary"))
+            await self.settle()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(LongTermStore(self.sessions['a'].storage_root).get_by_id(saved[0]).subject, "self")
+        self.assertEqual(self.app.state.memory_managers['b'].facts.count(), 0)
+
     async def test_selected_tool_model_is_used_for_autonomy_prompt_and_gateway(self):
         selected = {'base_url': 'http://localhost:9999/v1', 'model': 'tool-fixture'}
         self.config.llm_presets = {'tools': selected}

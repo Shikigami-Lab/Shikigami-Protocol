@@ -1633,3 +1633,17 @@ test('fact panel isolates category selection and handles new subjects and past e
   model.factFilterCategory = 'academic_research';
   assert.deepEqual(Array.from(model.sortedMemoryFacts, f => f.id), ['a']);
 });
+
+test('diary loads older saved entries beyond the first thirty, newest first', async () => {
+  const { model } = harness(async url => {
+    if (!url.startsWith('memorySummariesDays/a/')) return response({});
+    const days = Number(url.split('/').pop());
+    return response({ total: 35, summaries: Array.from({length:35}, (_,i) => ({date:i})).slice(-days) });
+  });
+  model.selectMemoryProfile('a');
+  await model.loadMemorySummaries('a');
+  assert.equal(model.memorySummaryTotal, 35);
+  assert.equal(model.displayedMemorySummaries[0].date, 34);
+  await model.summariesLoadMore();
+  assert.equal(model.displayedMemorySummaries.at(-1).date, 0);
+});

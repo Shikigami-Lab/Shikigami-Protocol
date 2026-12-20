@@ -684,6 +684,9 @@ class ReflectionEngine:
         exploration_allowed = False
         if autonomy is not None and autonomy.enabled(session):
             _add_autonomy_instructions(messages, get_locale())
+            if not pending_results and callable(getattr(runtime, "access_for", None)):
+                from src.agent.capabilities import memory_guidance
+                messages[0]["content"] += memory_guidance(runtime.access_for(session.profile_id))
             if not pending_results:
                 try:
                     exploration_allowed = _add_exploration_option(messages, autonomy, session, get_locale())

@@ -98,7 +98,6 @@ class MemoryManager:
             "extraction_weight_threshold": 0.5,
             "max_facts_in_prompt": 8,
             "day_summary_enabled": False,
-            "day_summary_keep_days": 14,
             # 会话内滚动摘要（保留原对话日期，独立于日摘要）
             "rolling_summary_enabled": False,
             "rolling_summary_interval_turns": 60,
@@ -675,30 +674,17 @@ class MemoryManager:
         if not day_msgs and not quiet:
             return None
 
-        total_day = len(day_msgs)
-        truncated_msg = False
-        truncated_text = False
-        conv_text = ""
-
-        if day_msgs:
-            max_messages = max(10, min(500, int(self._cfg.get("day_summary_max_messages", 100))))
-            day_msgs = day_msgs[:max_messages]
-            truncated_msg = total_day > max_messages
-            conv_text = "\n".join(
-                f"{_msg_sender(m) or ('用户' if _is_human(m) else 'AI')}: {_msg_content(m)}"
-                for m in day_msgs
-            )
-            max_conv_chars = max(2000, min(100000, int(self._cfg.get("day_summary_max_conv_chars", 12000))))
-            if len(conv_text) > max_conv_chars:
-                conv_text = conv_text[:max_conv_chars] + "\n...（内容过长，已截断）"
-                truncated_text = True
-
+        from src.memory.day_store import diary_batches
+        lines = (f"{_msg_sender(m) or ('用户' if _is_human(m) else 'AI')}: {_msg_content(m)}"
+                 for m in day_msgs)
+        batches = list(diary_batches(
+            lines, max(10, min(500, int(self._cfg.get("day_summary_max_messages", 100)))),
+            max(2000, min(100000, int(self._cfg.get("day_summary_max_conv_chars", 12000)))),
+        )) or [get_prompt("memory.day_summary_no_conversation")]
         ctx = self._build_day_summary_context(date_str, len(day_msgs), profile, app)
-
         task_prompt = self._memory_system_prompt("day_summary_prompt", profile, app)
-        diary_input = Template(get_prompt("memory.day_summary_input")).safe_substitute(
-            date_str=date_str, conv_text=conv_text or get_prompt("memory.day_summary_no_conversation"), **ctx,
-        )
+        template = Template(get_prompt("memory.day_summary_input"))
+        revision = getattr(store, "source_revision", None)
 
         try:
             from src.llm.registry import get_provider
@@ -713,41 +699,44 @@ class MemoryManager:
                 preset = app.state.config.get_active_llm_preset()
             llm = get_provider(preset)
             _summary_model = preset.get("model", "unknown") if preset else "unknown"
-            _summary_msgs = [
-                {"role": "system", "content": task_prompt},
-                {"role": "user", "content": diary_input},
-            ]
-            log_secondary_llm_call(
-                role="memory_summary",
-                messages=_summary_msgs,
-                model=_summary_model,
-                gen_kwargs={},
-                session_id=self._profile_id,
-            )
-            _t0 = time.time()
-            summary = ""
-            async for token in llm.stream_chat(_summary_msgs):
-                summary += token
-            log_secondary_llm_response(
-                role="memory_summary",
-                response=summary,
-                model=_summary_model,
-                session_id=self._profile_id,
-                duration_ms=int((time.time() - _t0) * 1000),
-            )
-            summary = summary.strip()
-            if summary and not summary.startswith("[LLM Error:"):
-                if truncated_msg or truncated_text:
-                    notes = []
-                    if truncated_msg:
-                        notes.append(f"（本日共{total_day}条对话，摘要基于前{max_messages}条）")
-                    if truncated_text:
-                        notes.append("（对话内容过长已截断）")
-                    summary = summary + " " + " ".join(notes)
-                keep_days = int(self._cfg.get("day_summary_keep_days", 14))
+            parts = []
+            for number, batch in enumerate(batches, 1):
+                diary_input = template.safe_substitute(date_str=date_str, conv_text=batch, **ctx)
+                if len(batches) > 1:
+                    diary_input = (f"[Part {number}/{len(batches)}. Write only this part of the same day's "
+                                   "entry in the requested language. Do not infer missing events.]\n" + diary_input)
+                _summary_msgs = [
+                    {"role": "system", "content": task_prompt},
+                    {"role": "user", "content": diary_input},
+                ]
+                log_secondary_llm_call(
+                    role="memory_summary",
+                    messages=_summary_msgs,
+                    model=_summary_model,
+                    gen_kwargs={},
+                    session_id=self._profile_id,
+                )
+                _t0 = time.time()
+                summary = ""
+                async for token in llm.stream_chat(_summary_msgs):
+                    summary += token
+                log_secondary_llm_response(
+                    role="memory_summary",
+                    response=summary,
+                    model=_summary_model,
+                    session_id=self._profile_id,
+                    duration_ms=int((time.time() - _t0) * 1000),
+                )
+                summary = summary.strip()
+                if not summary or "[LLM Error:" in summary:
+                    return None
+                parts.append(summary)
+            if revision != getattr(store, "source_revision", None):
+                return None
+            summary = "\n\n".join(parts)
+            if summary:
                 self.day_store.add_summary(date_str, summary,
                                            message_count=len(day_msgs),
-                                           keep_days=keep_days,
                                            experience_ids=sorted(experience_links_by_day(self.facts.get_all()).get(date_str, ())))
                 # The legacy diary store logs write errors instead of raising.
                 # Verify its commit before daily scheduling can mark this job done.
@@ -761,7 +750,7 @@ class MemoryManager:
                 return {
                     "summary": summary,
                     "message_count": len(day_msgs),
-                    "truncated": truncated_msg or truncated_text,
+                    "truncated": False, "parts": len(parts),
                 }
         except Exception as e:
             logger.error("[MemoryManager] 生成日摘要失败: %s", e)

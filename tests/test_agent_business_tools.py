@@ -206,6 +206,36 @@ class BusinessToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["messages"][1]["timestamp"], start.timestamp())
         self.assertEqual(result["source"], "conversation_store")
 
+    async def test_diary_mcp_reads_valid_rolling_blocks_and_binds_write_inputs(self):
+        from src.memory.memory_manager import MemoryManager
+        mgr = MemoryManager("alpha", self.session.storage_root, app_memory_cfg={"enabled": True})
+        self.app.state = SimpleNamespace(memory_managers={"alpha": mgr})
+        mid = self.add("rehearsal", datetime(2025, 4, 10, 11).timestamp())
+        block = dict(first=mid, last=mid, start_day="2025-04-10", end_day="2025-04-10", text="Violin")
+        mgr.rolling.update("digest", mid, blocks=[block, dict(block, dirty=True, text="obsolete")],
+                           source_revision=self.store.source_revision)
+        names = ("summary_search", "summary_read", "memory_add", "memory_update")
+
+        async def callback(name, args, call_id):
+            if name in names[2:]:
+                return {"ok": True, "args": args}
+            return await self.call(name, **args)
+
+        async with business_client(callback, names) as client:
+            hits = await client.call_tool("summary_search", {"source": "rolling", "start_date": "2025-04-10"})
+            self.assertFalse(hits.isError, hits.content)
+            entries = hits.structuredContent["entries"]
+            self.assertEqual(len(entries), 1)
+            read = await client.call_tool("summary_read", {"entry_id": entries[0]["entry_id"]})
+            self.assertEqual(read.structuredContent["text"], "Violin")
+            mgr.rolling.clear()
+            self.assertFalse((await self.call("summary_read", entry_id=entries[0]["entry_id"]))["ok"])
+            add = await client.call_tool("memory_add", {"note": "I like music", "subject": "self"})
+            self.assertEqual(add.structuredContent["args"]["subject"], "self")
+            update = dict(note="I like strings", fact_id="sample", revision="a"*64)
+            self.assertFalse((await client.call_tool("memory_update", update)).isError)
+            self.assertTrue((await client.call_tool("memory_update", dict(update, profile_id="beta"))).isError)
+
     async def test_native_mcp_to_original_history_end_to_end(self):
         mid = self.add("synthetic original quote", datetime(2025, 6, 1, 12).timestamp())
 

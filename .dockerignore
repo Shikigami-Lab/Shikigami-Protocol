@@ -90,6 +90,8 @@
 !src/agent/action_recall.py
 !src/agent/autonomy.py
 !src/agent/business_tools.py
+!src/agent/diary_tools.py
+!src/agent/memory_tools.py
 !src/agent/capabilities.py
 !src/agent/chat_routing.py
 !src/agent/context.py

@@ -1,8 +1,4 @@
-"""中期记忆存储 — profiles/{id}/day_summaries.json
-
-保存按天生成的对话摘要，最多保留 keep_days 天。
-事实库永久保存，但摘要可以被 _prune() 老化（只删最旧的摘要）。
-"""
+"""Permanent daily diary. Legacy keep_days values no longer delete entries."""
 import json
 import logging
 import os
@@ -10,6 +6,22 @@ import time
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+
+def diary_batches(lines, max_messages, max_chars):
+    """Bound each input, splitting long turns without discarding their suffix."""
+    batch = []
+    size = 0
+    for line in lines:
+        for offset in range(0, len(line), max_chars):
+            part = line[offset:offset + max_chars]
+            if batch and (len(batch) >= max_messages or size + 1 + len(part) > max_chars):
+                yield "\n".join(batch)
+                batch, size = [], 0
+            size += len(part) + bool(batch)
+            batch.append(part)
+    if batch:
+        yield "\n".join(batch)
 
 
 class DaySummaryStore:
@@ -23,7 +35,11 @@ class DaySummaryStore:
 
     def add_summary(self, date_str: str, summary: str, message_count: int = 0,
                     keep_days: int = 14, *, experience_ids: Optional[List[str]] = None):
-        """写入一天的摘要，然后裁剪旧记录。"""
+        """按日期更新，不自动淘汰。"""
+        # A second manager may have written another date while generation was running.
+        self._load()
+        if self._unreadable:
+            raise OSError("Cannot replace an unreadable diary")
         # 如果已有同一天的，覆盖
         self._summaries = [s for s in self._summaries if s.get("date") != date_str]
         self._summaries.append({
@@ -34,7 +50,6 @@ class DaySummaryStore:
             **({"experience_ids": list(dict.fromkeys(experience_ids))} if experience_ids else {}),
         })
         self._summaries.sort(key=lambda s: s.get("date", ""))
-        self._prune(keep_days)
         self._save()
 
     def get_recent(self, n: int = 3) -> List[Dict]:
@@ -45,6 +60,7 @@ class DaySummaryStore:
         return any(s.get("date") == date_str for s in self._summaries)
 
     def delete(self, date_str: str) -> bool:
+        self._load()
         before = len(self._summaries)
         self._summaries = [s for s in self._summaries if s.get("date") != date_str]
         if len(self._summaries) < before:
@@ -54,6 +70,7 @@ class DaySummaryStore:
 
     def clear_all(self) -> int:
         """清空全部摘要，返回删除条数。"""
+        self._load()
         n = len(self._summaries)
         if n == 0:
             return 0
@@ -69,20 +86,21 @@ class DaySummaryStore:
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
-    def _prune(self, keep_days: int = 14):
-        """删除超出天数的旧摘要（只削减摘要，不动事实库）。"""
-        if len(self._summaries) > keep_days:
-            self._summaries = self._summaries[-keep_days:]
-
     def _load(self):
+        self._unreadable = False
         if not os.path.exists(self._path):
             self._summaries = []
             return
         try:
             with open(self._path, "r", encoding="utf-8") as fp:
                 data = json.load(fp)
-            self._summaries = data.get("summaries", [])
+            rows = data["summaries"]
+            if not isinstance(rows, list) or any(not isinstance(r, dict) or not isinstance(r.get("date"), str)
+                                                or not isinstance(r.get("summary"), str) for r in rows):
+                raise ValueError("Invalid diary entries")
+            self._summaries = rows
         except Exception as e:
+            self._unreadable = True
             logger.error("[DaySummaryStore] 加载失败 %s: %s", self._path, e)
             self._summaries = []
 

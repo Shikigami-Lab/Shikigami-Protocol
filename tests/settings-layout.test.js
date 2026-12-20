@@ -259,7 +259,9 @@ test('memory comes first, with separate summary and vector switches and independ
   assert.ok(profile.indexOf('v-model="memoryTabProfileForm.enabled"') < profile.indexOf('id="memory-extraction-model"'));
   assert.match(global, /v-model\.number="memoryGlobalForm\.semantic_distance"[^>]*:disabled="!memoryGlobalForm\.enabled \|\| !memoryGlobalForm\.vector_enabled"/);
   assert.match(profile, /v-model="memoryTabProfileForm\.semantic_distance"[^>]*:disabled="!memoryProfileEffectiveVectorEnabled"/);
-  for (const key of ['keep_days', 'max_messages', 'max_conv_chars']) {
+  assert.doesNotMatch(global, /day_summary_keep_days/);
+  assert.match(global, /hintDaySummaryKeepDays/);
+  for (const key of ['max_messages', 'max_conv_chars']) {
     assert.match(global, new RegExp('v-model\\.number="memoryGlobalForm\\.day_summary_' + key + '"[^>]*:disabled="!memoryGlobalEffectiveDaySummaryEnabled"'));
   }
 });

@@ -5018,7 +5018,7 @@
                     <span v-if="memoryFactExpired(fact)" class="mem-cat-badge">{{ t('memFactExpired') }}</span>
                     <span v-if="fact.review_note" class="mem-cat-badge">{{ t('memFactFilterReview') }}</span>
                     <span v-if="fact.emotional_note" class="mem-emotional-badge">{{ fact.emotional_note }}</span>
-                    <span :class="['mem-source-badge', fact.source === 'manual' ? 'manual' : 'auto']">{{ fact.source === 'auto' ? t('memChangelogAuto') : fact.source === 'manual' ? t('memChangelogManual') : fact.source }}</span>
+                    <span :class="['mem-source-badge', fact.source === 'manual' ? 'manual' : 'auto']">{{ fact.source === 'auto' ? t('memChangelogAuto') : fact.source === 'manual' ? t('memChangelogManual') : fact.source === 'agent' ? t('memAgentSource') : fact.source }}</span>
                     <span class="mem-weight-badge" :title="t('lblImportance')">{{ t('lblWeightBadge') }} {{ fact.weight != null ? Math.round(Number(fact.weight) * 100) / 100 : 1 }}</span>
                     <span class="fact-updated" :title="new Date(fact.updated_at * 1000).toLocaleString()">{{ new Date(fact.updated_at * 1000).toLocaleDateString(locale) }}</span>
                   </div>
@@ -5473,8 +5473,8 @@
               </div>
             </div>
             <div class="mem-list-footer">
-              <span class="mem-list-total">{{ t('memListTotalFmt').replace('{n}', String(memorySummaries.length)) }}</span>
-              <button v-if="displayedMemorySummaries.length < memorySummaries.length" class="s-btn s-btn-secondary" style="font-size:12px;" @click="summariesLoadMore()">{{ t('btnLoadMore') }}</button>
+              <span class="mem-list-total">{{ t('memListTotalFmt').replace('{n}', String(memorySummaryTotal)) }}</span>
+              <button v-if="displayedMemorySummaries.length < memorySummaryTotal" class="s-btn s-btn-secondary" style="font-size:12px;" @click="summariesLoadMore()">{{ t('btnLoadMore') }}</button>
             </div>
           </template>
           <template v-if="memoryActiveSubTab === 'history'">
@@ -5631,11 +5631,6 @@
             <p class="form-hint">{{ t('hintDaySummarySchedule') }}</p>
 
             <div class="settings-param-block" :class="{ disabled: !memoryGlobalEffectiveDaySummaryEnabled }">
-              <div class="param-row" style="margin-top:8px;">
-                <span class="param-label">{{ t('lblDaySummaryKeepDays') }}</span>
-                <input type="number" class="seg-num-input" min="3" max="60"
-                       v-model.number="memoryGlobalForm.day_summary_keep_days" style="width:64px;" :disabled="!memoryGlobalEffectiveDaySummaryEnabled" />
-              </div>
               <div class="form-hint">{{ t('hintDaySummaryKeepDays') }}</div>
               <div class="param-row" style="margin-top:8px;">
                 <span class="param-label">{{ t('lblDaySummaryMaxMessages') }}</span>

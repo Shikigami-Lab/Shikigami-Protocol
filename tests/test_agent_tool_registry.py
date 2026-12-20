@@ -53,7 +53,8 @@ class BuiltinRegistrationTests(TestCase):
         ensure_builtin_tools()
         names = [spec.name for spec in all_business_tools()]
         self.assertEqual(names, ["history_search", "history_context", "memory_search",
-                                 "web_search", "weather_query", "skill_view"])
+                                 "web_search", "weather_query", "skill_view", "summary_search",
+                                 "summary_read", "memory_add", "memory_update"])
 
     def test_builtin_capabilities_and_annotations(self):
         expected = {"history_search": ("history_enabled", False),
@@ -61,12 +62,14 @@ class BuiltinRegistrationTests(TestCase):
                     "memory_search": ("memory_enabled", False),
                     "web_search": ("web_enabled", True),
                     "weather_query": ("weather_enabled", True),
-                    "skill_view": ("skills_enabled", False)}
+                    "skill_view": ("skills_enabled", False),
+                    "summary_search": ("memory_enabled", False), "summary_read": ("memory_enabled", False),
+                    "memory_add": ("memory_write_enabled", False), "memory_update": ("memory_write_enabled", False)}
         for spec in all_business_tools():
             capability, open_world = expected[spec.name]
             self.assertEqual(spec.capability, capability)
             self.assertEqual(spec.open_world, open_world)
-            self.assertTrue(spec.read_only)
+            self.assertEqual(spec.read_only, spec.name not in {"memory_add", "memory_update"})
             self.assertFalse(spec.destructive)
         weather = get_business_tool("weather_query")
         self.assertIsNotNone(weather.capability_resolver)

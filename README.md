@@ -158,7 +158,8 @@ What were the first words you heard when the radio came back to life? Open the o
 - **Recall** — Keyword search finds memories relevant to the conversation. Optional ChromaDB embeddings add semantic search.
 - **Sources and review** — Open **Memory content** in the sidebar to search, edit, pin or delete memories, see earlier revisions and check linked messages against the original chat.
 - **Forgetting** — Short-lived details leave recall when they expire. You can preview suggested clean-ups, then archive or restore records. Archived experiences can still surface when they become relevant. Scheduled clean-up is optional.
-- **Daily journal** — The character writes a short diary entry about the day in their own voice. Optional rolling summaries help long chats stay coherent.
+- **Daily journal** — With daily summaries enabled, the character writes in their own voice. Entries stay on file indefinitely. Regular chat automatically includes up to the three most recent entries. If the day's messages span multiple batches, each batch takes one model call. The parts are saved in order as one entry.
+- **Rolling summaries** — This option condenses earlier turns to keep long chats coherent. With [memory tools](integrations/deepseek-harness/README.md#memory-and-journals) enabled, the character can look up older journal entries and valid rolling summary segments.
 
 <a id="state"></a>
 

@@ -422,6 +422,8 @@ async def _memory_search(app, session, args: MemorySearchArgs) -> dict:
 def _memory_search_results(manager, session, pool, query, limit, vectors):
     from src.memory.extraction_batches import memory_source_excerpt
     from src.memory.recall import rank_query_facts
+    from src.memory.long_term_store import fact_action_revision
+    from src.agent.memory_tools import writable
 
     facts = rank_query_facts(manager, pool, pool.ranked_sources(), query, limit, vectors,
                             float(manager._cfg.get("semantic_distance", 0.45)), keyword_with_vectors=True)
@@ -442,6 +444,7 @@ def _memory_search_results(manager, session, pool, query, limit, vectors):
                     break
         rows.append({
             "id": fact.id, "content": content[:1200], "truncated": len(content) > 1200,
+            "subject": fact.subject, "revision": fact_action_revision(fact) if writable(fact) else None,
             "kind": fact.kind or None, "category": fact.category,
             "event_date": fact.event_date, "occurred_from": fact.occurred_from,
             "occurred_to": fact.occurred_to, "source_message_ids": message_ids,

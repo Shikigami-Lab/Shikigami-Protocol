@@ -73,7 +73,7 @@ const PRESET_TEMPLATES = {
 };
 
 const AGENT_SETTINGS_DEFAULTS = {
-  workspace_enabled: false, code_enabled: false, web_enabled: false, history_enabled: false, memory_enabled: false, todo_enabled: false, skills_enabled: false, projects_enabled: false,
+  workspace_enabled: false, code_enabled: false, web_enabled: false, history_enabled: false, memory_enabled: false, memory_write_enabled: false, todo_enabled: false, skills_enabled: false, projects_enabled: false,
   enabled: false, max_model_requests: null, timeout_seconds: null, autonomy_enabled: false,
   autonomy_interval_seconds: 900, autonomy_max_requests_per_hour: 12, model_preset: '',
 };
@@ -387,7 +387,6 @@ const SettingsMixin = {
         max_history_turns: 60,
         reflection_history_enabled: false,
         day_summary_enabled: false,
-        day_summary_keep_days: 14,
         day_summary_max_messages: 100,
         day_summary_max_conv_chars: 12000,
         rolling_summary_enabled: false,
@@ -462,6 +461,7 @@ const SettingsMixin = {
       memoryEditingFact: null,
       memoryVectors: [],
       memorySummaries: [],
+      memorySummaryTotal: 0,
       memorySummaryDays: 30,
       diaryStartDate: (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })(),
       diaryDays: 1,
@@ -3308,7 +3308,10 @@ const SettingsMixin = {
         );
         const data = await res.json();
         if (res.ok && data.ok) {
-          if (profileId === this.memoryProfileId) this.memorySummaries = [];
+          if (profileId === this.memoryProfileId) {
+            this.memorySummaries = [];
+            this.memorySummaryTotal = 0;
+          }
           await this.loadMemorySummaries(profileId);
           await this.loadMemoryStatus(profileId);
           this.showToastKey('noticeSummariesCleared', 'success', '', { count: data.deleted ?? 0 });
@@ -4335,7 +4338,6 @@ const SettingsMixin = {
           max_history_turns:     data.max_history_turns     ?? 60,
           reflection_history_enabled: data.reflection_history_enabled ?? false,
           day_summary_enabled:     data.day_summary_enabled     ?? false,
-          day_summary_keep_days:   data.day_summary_keep_days   ?? 14,
           day_summary_max_messages:   data.day_summary_max_messages   ?? 100,
           day_summary_max_conv_chars: data.day_summary_max_conv_chars ?? 12000,
           rolling_summary_enabled:         data.rolling_summary_enabled         ?? false,
@@ -4384,7 +4386,6 @@ const SettingsMixin = {
         max_history_turns:    Math.max(1, Math.min(200, parseInt(this.memoryGlobalForm.max_history_turns, 10) || 60)),
         reflection_history_enabled: !!this.memoryGlobalForm.reflection_history_enabled,
         day_summary_enabled:     this.memoryGlobalForm.day_summary_enabled,
-        day_summary_keep_days:   parseInt(this.memoryGlobalForm.day_summary_keep_days, 10) || 14,
         day_summary_max_messages:   Math.max(10, Math.min(500, parseInt(this.memoryGlobalForm.day_summary_max_messages, 10) || 100)),
         day_summary_max_conv_chars: Math.max(2000, Math.min(100000, parseInt(this.memoryGlobalForm.day_summary_max_conv_chars, 10) || 12000)),
         rolling_summary_enabled: !!this.memoryGlobalForm.rolling_summary_enabled,
@@ -4774,6 +4775,7 @@ const SettingsMixin = {
       this.memoryFactForm = { content: '', category: 'other', weight: 1.0 };
       this.memoryVectors = [];
       this.memorySummaries = [];
+      this.memorySummaryTotal = 0;
       this.memorySummaryDays = 30;
       this.factsDisplayLimit = this.vectorsDisplayLimit = this.summariesDisplayLimit = 30;
       this.chatHistory = [];
@@ -4923,7 +4925,8 @@ const SettingsMixin = {
         if (!res.ok) return;
         const data = await res.json();
         if (!current() || !Array.isArray(data.summaries)) return;
-        this.memorySummaries = data.summaries;
+        this.memorySummaries = data.summaries.slice().reverse();
+        this.memorySummaryTotal = data.total ?? data.summaries.length;
         this.memorySummaryDays = days;
       } catch (_) {}
     },
@@ -4936,6 +4939,10 @@ const SettingsMixin = {
     },
     summariesLoadMore() {
       this.summariesDisplayLimit += 30;
+      if (this.memorySummaries.length < this.memorySummaryTotal &&
+          this.summariesDisplayLimit > this.memorySummaries.length) {
+        return this.loadMemorySummaries(this.memoryProfileId, this.summariesDisplayLimit);
+      }
     },
 
     async loadDiaryPreview(profileId) {

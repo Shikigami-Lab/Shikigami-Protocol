@@ -137,7 +137,6 @@ memory:
   extraction_weight_threshold: 0.5
   max_facts_in_prompt: 20
   day_summary_enabled: true
-  day_summary_keep_days: 7
   day_summary_max_messages: 300
   day_summary_max_conv_chars: 12000
   recent_fact_quota: 5

@@ -3029,8 +3029,7 @@ class MemoryConfigBody(BaseModel):
     max_history_turns: int = 20
     reflection_history_enabled: bool = False
     day_summary_enabled: bool = False
-    day_summary_keep_days: int = 14
-    day_summary_max_messages: int = 100      # 写日记单日最多消息条数
+    day_summary_max_messages: int = 100      # 日摘要单批最多消息数
     day_summary_max_conv_chars: int = 12000  # 对话内容最大字符数
     rolling_summary_enabled: bool = False        # 会话内滚动摘要
     rolling_summary_interval_turns: int = 60     # 每积压多少用户轮次触发一次压缩

@@ -58,7 +58,8 @@ Enable only the capabilities needed for a task, through application defaults in 
 | `code_enabled` | Native `bash`, `job_output`, `job_kill`; requires `workspace_enabled` |
 | `web_enabled` | Native `web_fetch` through the controlled helper, plus free DDGS or optionally Serper-backed `web_search` |
 | `history_enabled` | `history_search` by keyword/local date range, with newest/oldest ordering and paged original messages; `history_context` around an original message ID; `task_search` by prior task topic or recorded artifact name |
-| `memory_enabled` | `memory_search` looks up recallable facts and experiences in the bound character's enabled memory. Uses the existing keyword and optional vector search; returns stored notes and available single-chat source IDs, read-only. |
+| `memory_enabled` | `memory_search` finds facts and experiences by keyword or optional vector search. `summary_search` and `summary_read` retrieve daily journals and valid rolling summary segments. The character's memory must be enabled. |
+| `memory_write_enabled` | Off by default. Requires `memory_enabled` for `memory_add` and `memory_update`. Writing user or shared memories also requires `history_enabled`. |
 | `todo_enabled` | `todo_list`, `todo_add`, `todo_update`, `todo_delete` for user todos and character plans; also requires the profile's existing todo permission |
 
 Application `enabled`, `autonomy_enabled` and capability booleans are defaults. Under a character's `tool_configs.agent`, `true` or `false` explicitly overrides the matching default; missing or `null` inherits it. A character can therefore opt in while the global default is off. Effective `enabled` must be on for tool use; autonomous tasks additionally require effective `autonomy_enabled`. Code still requires effective workspace access. `task_context` is available when any capability is enabled, and `workspace_describe` accompanies workspace access. Existing timer and todo permissions remain separate gates.
@@ -86,9 +87,21 @@ With chat tools and todo permission enabled, a lasting personal plan can proacti
 
 The existing Stop control targets the current character's active tasks, including detached work; it displays cancellation in progress until terminal status arrives. Partial replies retain their run ID and completion status in history. **Continue** selects a prior terminal task for the next chat request: a fresh task reads the prior records and existing files before proceeding. It never restarts a stopped OS process. Ordinary user chat can continue while a task runs; such chat is conversation-only while that character has an active task.
 
-With effective tools and autonomy enabled, the existing reflection cycle may propose a concrete action or choose no action. Only the selected single-chat character can start new autonomous work; admitted tasks keep their captured character and continue after switching views, subject to permissions and limits. They can use enabled research, history, workspace and character-plan tools, but cannot mutate user todos or use timers. Results appear in task records/workspace files and return to that character's own reflection; autonomous tasks do not post background chat messages.
+With effective tools and autonomy enabled, the existing reflection cycle may propose a concrete action or choose no action. Only the selected single-chat character can start new autonomous work; admitted tasks keep their captured character and continue after switching views, subject to permissions and limits. They can use enabled research, history, memory, workspace and character-plan tools, but cannot mutate user todos or use timers. Results appear in task records/workspace files and return to that character's own reflection; autonomous tasks do not post background chat messages.
 
 **Behavior → Proactive Topics → Web research** lets the proactive chat model choose whether to look up a public topic after its ordinary speaking checks. This requires effective tools, autonomy and web permission for the selected character. The Harness task receives the public query and can use only web search and fetch. Successful results go back to the same proactive turn, and the chat model writes a reply tied to the observed links. If it chooses to speak without research, it uses the ordinary chat call.
+
+### Memory and journals
+
+Daily entries do not expire with age. With daily summaries enabled, regular chat automatically includes up to the three latest entries. When a day's conversation exceeds the message or character limit, each batch takes one model call. The parts are saved in order as one entry only after all batches succeed.
+
+Use `summary_search` with keywords or an inclusive date range to find older entries. Pass a daily date (`YYYY-MM-DD`) or a rolling `entry_id` from the results to `summary_read`. Rolling segments must match the current conversation revision and have text. Pending segments and those awaiting regeneration are skipped.
+
+Before adding or updating a memory, check `memory_search`. For `user` and `shared` memories, retrieve the original user message with `history_search` or `history_context` in the same run and supply its `message_id`. A summary alone cannot verify the user's words. The character can record its own perspective under `self` without citing a message.
+
+For `memory_update`, supply the editable fact's ID and revision from this run's search. Updates preserve the previous version. Manual, pinned, archived, inactive, protected or review-flagged notes cannot be changed. If the record changes concurrently, search again before retrying. These tools cannot permanently delete memories.
+
+During reflection, the character can choose whether to use these tools. Using them requires AI tools and autonomous tasks (`autonomy_enabled`) in addition to the relevant memory and history permissions. Automatic memory extraction runs independently of tool write access.
 
 ### Source updates and rollback
 

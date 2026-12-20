@@ -523,7 +523,7 @@ async def sync_facts_to_vectors(profile_id: str, request: Request):
 async def get_summaries(profile_id: str, request: Request, days: int = 3):
     mgr = _require_manager(request, profile_id)
     links = experience_links_by_day(mgr.facts.get_all())
-    return {"summaries": [
+    return {"total": mgr.day_store.count(), "summaries": [
         {**summary, "experience_ids": sorted(links.get(summary.get("date", ""), ()))}
         for summary in mgr.day_store.get_recent(n=days)
     ]}

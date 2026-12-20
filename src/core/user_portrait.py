@@ -852,6 +852,10 @@ async def trigger_portrait_refresh(
         logger.info("[UserPortrait] Portrait was disabled during refresh, not saving profile=%s", profile_id)
         return None
     latest_portrait = latest.get("user_portrait") or {}
+    if any(latest_portrait.get(key) != portrait.get(key)
+           for key in ("content", "recent_context", "contextual_details")):
+        logger.info("[UserPortrait] Portrait changed during refresh, skipping stale result")
+        return None
 
     now_ts = int(time.time())
     new_refresh_count = int(latest_portrait.get("refresh_count") or 0) + 1

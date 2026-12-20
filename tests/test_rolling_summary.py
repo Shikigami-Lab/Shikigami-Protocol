@@ -194,6 +194,39 @@ class RollingSummaryManagerTests(IsolatedAsyncioTestCase):
         self.assertNotIn("很久以前的摘要", self.calls[0][-1]["content"])
         self.assertIn("很久以前的摘要", self.manager.rolling.get()["summary"])
 
+    async def test_long_diary_covers_tail_and_does_not_publish_partial_results(self):
+        from src.memory.day_store import DaySummaryStore
+        self.manager._cfg.update(day_summary_enabled=True, day_summary_max_messages=10,
+                                 day_summary_max_conv_chars=2000)
+        ts = datetime(2026, 11, 7, 10).timestamp()
+        rows = [dict(role="user", timestamp=ts+i, content=f"turn-{i:02d}!") for i in range(11)]
+        rows.append(dict(role="assistant", timestamp=ts+11, content="start" + "x"*4001 + "end-marker"))
+
+        async def stream(messages):
+            self.calls.append(messages)
+            yield f"section {len(self.calls)}"
+
+        self.provider.stream_chat = stream
+        result = await self.manager.generate_day_summary(DAY, self.store, {}, self.app, day_msgs_override=rows)
+        self.assertEqual(result["message_count"], 12)
+        self.assertGreaterEqual(result["parts"], 4)
+        text = "".join(call[-1]["content"] for call in self.calls)
+        for row in rows[:-1]:
+            self.assertEqual(text.count(row["content"]), 1)
+        self.assertIn("end-marker", text)
+        self.assertEqual(result["summary"], "\n\n".join(f"section {n+1}" for n in range(len(self.calls))))
+        self.calls.clear()
+
+        async def fail(messages):
+            self.calls.append(messages)
+            yield "partial" if len(self.calls) == 1 else "[LLM Error: unavailable]"
+
+        self.provider.stream_chat = fail
+        self.assertIsNone(await self.manager.generate_day_summary(
+            DAY, self.store, {}, self.app, day_msgs_override=rows, force=True))
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(DaySummaryStore(self.root).get_all()[0]["summary"], result["summary"])
+
     async def test_day_summary_does_not_touch_rolling(self):
         self.manager._cfg["day_summary_enabled"] = True
         self.manager.rolling.update("压缩内容", 999)

@@ -54,6 +54,9 @@ class _Run:
     access: dict = field(default_factory=dict)
     session: object = None
     artifacts: list = field(default_factory=list)
+    memory_sources: dict = field(default_factory=dict, repr=False)
+    memory_revisions: dict = field(default_factory=dict, repr=False)
+    diary_pages: list = field(default_factory=list, repr=False)
     memory_matches: dict = field(default_factory=dict, repr=False)
     history_matches: dict = field(default_factory=dict, repr=False)
     history_checked: bool = False
@@ -803,6 +806,15 @@ class AgentRuntime:
                     self.catalog.describe(run.profile_id, **value.model_dump())
                     return {'ok': True}
             result = await asyncio.to_thread(describe)
+        elif name in ("memory_add", "memory_update"):
+            from src.agent.memory_tools import write
+            result, manager = await asyncio.to_thread(write, self, run, name, args, request_id)
+            if manager:
+                run.memory_matches.pop(result["id"], None)
+                try:
+                    await manager.reembed_fact(result["id"])
+                except Exception as exc:
+                    logger.warning("Memory saved; index refresh deferred (%s)", type(exc).__name__)
         elif name.startswith('todo_'):
             def execute():
                 from src.agent.todo_tools import execute_todo
@@ -833,10 +845,17 @@ class AgentRuntime:
         if name == 'task_search' and run.envelope.get('origin') == 'user':
             run.task_matches.append(result)
             del run.task_matches[:-4]
+        if name == "memory_search":
+            run.memory_revisions.update({f["id"]: f["revision"] for f in result["facts"] if f.get("revision")})
+        if name in ("history_search", "history_context") and run.access.get("memory_write_enabled"):
+            run.memory_sources.update({m["id"]: m["timestamp"] for m in result["messages"] if m["role"] == "user"})
+        if name == "summary_read" and run.envelope.get("origin") == "user":
+            run.diary_pages.append(result)
+            del run.diary_pages[:-4]
         if name == 'memory_search' and run.envelope.get('origin') == 'user':
             for fact in result['facts']:
                 run.memory_matches.pop(fact['id'], None)
-                run.memory_matches[fact['id']] = fact
+                run.memory_matches[fact['id']] = {k: v for k, v in fact.items() if k != 'revision'}
             while len(run.memory_matches) > 10:
                 del run.memory_matches[next(iter(run.memory_matches))]
         if name in ('history_search', 'history_context') and run.envelope.get('origin') == 'user':

@@ -357,6 +357,8 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                              'has_more_matches': lookup['has_more_matches'] or len(lookup['matches']) > per_lookup}
                             for lookup in agent_run.task_matches
                         ]
+                    if getattr(agent_run, "diary_pages", None):
+                        evidence["summary_pages"] = agent_run.diary_pages
                     if agent_run.memory_matches:
                         evidence['fact_memory'] = list(agent_run.memory_matches.values())
                     if agent_run.history_checked:

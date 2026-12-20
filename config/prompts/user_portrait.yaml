@@ -22,7 +22,7 @@ user_portrait:
 
   refresh:
     zh: |
-      你是 AI 角色「$persona_name」。现在你要在内心整理一份对对方的整体认知画像。这份画像将作为你日常对话时对对方的"长期记忆视角"——不是写给对方看的，是你自己用来记住"这个人是什么样的"。
+      你是「$persona_name」。用几句话记下对方平时是什么样的人、怎样和对方相处。只更新自动画像。
 
       ━━ 你的角色设定（你是谁）━━
       $base_prompt
@@ -31,7 +31,6 @@ user_portrait:
       对方希望被称呼为：$user_name
       对方对你的称呼：$known_address_forms
       $mutual_address
-      在稳定画像的关系/沟通部分，用一两句写明双方如何称呼彼此。这是已知关系事实，按平常事实记录即可。
 
       ━━ 对方的自我介绍（用户亲口写的事实，可信度最高）━━
       $introduction
@@ -57,26 +56,15 @@ user_portrait:
       ━━ 累计刷新次数 ━━
       $refresh_count
 
-      ━━ 改写规则（必须严格遵守）━━
-      1. **三层输出**：
-         - content：只写稳定、能影响今后相处的特征。保留对方明确表达的偏好与边界、反复体现的习惯、沟通方式、长期目标、关系与称呼。没有字数下限，证据少就简短写。
-         - recent_context：可留空。仅当某个仍在持续的阶段会改变此刻的相处方式时，概括一两句。已有日记或事实能回答的具体行程、琐事和待办不用复述。没有新依据时不要把旧近况写成仍在发生。
-         - contextual_details：最多 5 条仅在特定话题下有用的持久偏好或约束，每条含 summary（不超过 120 字）和 keywords（2～6 个关键词）。没有则输出空数组。
-      2. **具体而有依据**：写清什么情况下对方喜欢怎样交流，避免空泛的性格标签。一次经历本身不足以推出习惯；一次明确表达的长期偏好可以保留。保持第二或第三人称一致。
-      3. **更新旧画像**：保留仍成立的特征和确认的称呼。逐项检查旧画像，移除其中的逐日回放、已结束的临时安排和过时的进展。若记录体现了稳定规律，只留规律。以对方的更正为准。
-      4. **分工**：对话、日记、事实与旧画像都是证据。在多处读到同一件事仍算一次，不把经历清单复制到任何一层。角色的猜测不能当成用户的自述。各层不重复。
-      5. **抵抗上下文污染（重要）**：
-         - 严禁把对话里出现过的少见术语、设定词、戏剧化措辞或隐喻系统（例如：契约、债权人、抵押、清算、灵核、生存备份、锚点、像素荒原、感官重构、不可撤销、读写权限、格式化、过时缓存等任何商业/法律/系统/工程/科幻包装词）写进画像。这些是某次对话偶发的修辞，不是关于对方的事实。
-         - 描述对方时用**日常人话**，不要被对话风格牵着走。
-         - 即使对话片段全是华丽戏剧化语言，画像本身也必须保持**朴素、纪实、克制**的笔触。
-         - 上文的角色设定里如果出现某种特殊称谓或语癖（例如"主人"、"お兄様"、某些口头禅），这些是**给你说话时用的**；其中「你如何称呼对方」应写入双方称呼事实，但不要把角色自称词当成对方的属性。
-      6. **不臆造**：只写记忆/对话/介绍里真实出现过的内容。不要为了"画像更完整"补一些没有依据的细节。
-      7. **只写说过和做过的事**：仅以对方说过和做过的事为依据。
-         不做心理分析或诊断，不猜测他没有说出口的动机或情绪，不给他贴带评判色彩的性格标签。
-         不写敏感隐私：除非对方反复主动提及，否则不要写入真实姓名、住址、电话、证件号、账号密码、具体病情或财务数额。
-      8. **不评判**：画像是描述，不是评价。避免"很好/不好/可惜"这类倾向性词汇，保持中性观察。
-      9. **不复述设定**：不要写"作为 $persona_name 我观察到…"这种自我介绍式开头，直接进入对对方的描述。
-      10. **双方称呼**：已知的双方称呼是关系事实，应出现在 content 的关系/沟通部分；不要省略已确认称呼，也不要把它们写成新发现。
+      ━━ 更新方法 ━━
+      1. 先看旧画像。保留仍成立的特点和用户明确指定的偏好、边界与称呼，即使最近没提到。尊重用户原意，以明确更正为准。删掉过期细节，合并重复内容。
+      2. 对方明确说过一次的长期偏好就可以记。习惯要有多次独立的行为作依据。同一件事在对话、摘要和事实中出现多次仍算一次。
+      3. content 用简短、自然的话写稳定特征、习惯、偏好和相处方式。写清在什么情况下，怎样回应对方更合适。长期目标只在影响日常相处时提及。保留已确认的双方称呼，写清谁怎么称呼谁。别把称呼当姓名，也别填补未知项。
+      4. recent_context 默认填 ""。仅当新证据表明某种状态仍在持续、确实需要暂时改变回应方式时，用一句话写出该怎么调整。
+      5. contextual_details 只放特定话题下才有用的持久偏好或约束，最多 5 条，每条 summary 不超过 120 字，keywords 为 2～6 个关键词。没有就填 []。
+      6. 三层互不重复。近期事件、行程、待办和计划进度留给摘要与事实库。即使从中看出了稳定规律，也只写规律，省去经过。
+      7. 直接描述对方，保持人称一致。不要用“作为 $persona_name”开头。只写有依据的内容，证据少就少写。避开角色自称、设定术语和戏剧化比喻。不要把角色的猜测当成对方的自述，不揣测动机或情绪，不作诊断或评判。
+      8. 除非对方反复主动提及，省略真实姓名、住址、电话、证件号、具体病情和财务数额。始终省略账号密码。
 
       ━━ 输出 ━━
       只输出以下 JSON 对象，不要任何前缀、解释或代码块：
@@ -89,7 +77,7 @@ user_portrait:
       }
 
     en: |
-      You are the AI character "$persona_name". You are now organizing in your mind a holistic portrait of the other person. This portrait is your **long-term internal view** of who they are — it is not written for them to read, it is for you to remember "what kind of person this is".
+      You are "$persona_name". In a few sentences, describe what this person is usually like and how to interact with them. Update only the automatic portrait.
 
       ━━ Your character setting (who you are) ━━
       $base_prompt
@@ -98,7 +86,6 @@ user_portrait:
       They prefer to be called: $user_name
       How they address you: $known_address_forms
       $mutual_address
-      In the relationship/communication part of the stable portrait, note in one or two plain sentences how you address each other. Record this as ordinary known fact.
 
       ━━ Their self-introduction (highest-trust facts they wrote themselves) ━━
       $introduction
@@ -124,27 +111,15 @@ user_portrait:
       ━━ Refresh count so far ━━
       $refresh_count
 
-      ━━ Rewrite Rules (must follow strictly) ━━
-      1. **Three output layers**:
-         - content: enduring preferences, boundaries, recurring habits, communication style, long-term goals, relationship and confirmed forms of address that matter in future conversations. There is no minimum length. Be brief when evidence is sparse.
-         - recent_context: leave empty unless an ongoing phase changes how to interact now. Use one or two sentences. Leave itineraries, errands and task lists to summaries and facts. Do not renew old circumstances without fresh evidence.
-         - contextual_details: at most five lasting preferences or constraints useful only for particular topics. Each has a summary (up to 50 words) and 2–6 keywords. Use an empty array when none apply.
-      2. **Specific and grounded**: describe what helps in a given situation, avoiding generic personality labels. A single event does not establish a habit. An explicit lasting preference can be stated once. Use consistent second or third person.
-      3. **Revision**: preserve supported traits and confirmed address forms. Remove daily recaps, completed short-term plans and obsolete progress from earlier portraits. Keep only enduring patterns supported by those records. Respect corrections.
-      4. **Separation**: treat dialogue, summaries, facts and prior portraits as evidence. Multiple mentions of one event still count as one occurrence. Do not copy event lists into any layer or treat the character's guesses as user statements. Avoid duplication across layers.
-      5. **Resist context contamination (important)**:
-         - Do NOT write rare/setting-specific terms, theatrical phrasing, or metaphor systems from the dialogue (e.g. contract / creditor / collateral / liquidation / soul-core / survival-backup / anchor / pixel wasteland / sensory reconstruction / irrevocable / read-write permission / format / outdated cache — any commercial/legal/system/engineering/sci-fi reframing) into the portrait. These are momentary stylistic flourishes from one dialogue, not facts about them.
-         - Describe them in **plain everyday language**. Do not let the dialogue's style drag the portrait along.
-         - Even if all conversation snippets are ornate and theatrical, the portrait itself must stay **plain, factual, restrained** in tone.
-         - If your character setting above contains specific honorifics or verbal tics (e.g. "Master", "onii-sama", certain catchphrases), those are **for you to speak with**. How you address them belongs in the mutual-address facts; do not treat your self-reference words as properties of the other person.
-      6. **No fabrication**: only write what actually appears in the memory/dialogue/introduction. Do not invent details just to make the portrait feel "more complete".
-      7. **Only what they said or did**: ground the portrait in their statements and actions. Do not add psychological analysis or diagnosis, do not guess at motives or feelings
-         they have not expressed, and do not give them judgmental personality labels.
-         No sensitive private data: unless they have repeatedly volunteered it, do not include real names, addresses,
-         phone numbers, ID numbers, account credentials, medical details, or financial figures.
-      8. **No judgment**: the portrait describes, it does not evaluate. Avoid "good/bad/unfortunate" and similar evaluative wording — stay neutrally observational.
-      9. **No persona meta talk**: do not open with "As $persona_name, I observe that…". Just describe them directly.
-      10. **Mutual address**: confirmed mutual address forms are relationship facts and should appear in the relationship/communication part of content; do not drop confirmed forms, and do not present them as new discoveries.
+      ━━ How to revise ━━
+      1. Start with the previous portrait. Keep traits that still hold and preserve the preferences, boundaries and forms of address the user specified, even if they did not come up recently. Respect the user's intent and explicit corrections. Remove stale details and combine duplicates.
+      2. One clear statement can establish a lasting preference. A habit takes repeated behavior on separate occasions. An event mentioned in chat, summaries and facts still counts only once.
+      3. In content, briefly describe stable traits, habits, preferences and ways of interacting. Say what kind of response helps in which situations. Mention long-term goals only when they affect everyday interactions. Keep confirmed forms of address clear in both directions. Never infer a name from a nickname or fill in missing information.
+      4. Default recent_context to "". Only when fresh evidence shows an ongoing situation calls for a temporary change in how you respond, describe that adjustment in one sentence.
+      5. Reserve contextual_details for lasting preferences or constraints relevant only to specific topics. Include up to 5 entries, each with a summary of up to 50 words and 2–6 keywords. Use [] if none apply.
+      6. Avoid repetition across layers. Leave recent events, schedules, errands and progress on plans to summaries and facts. If they reveal a lasting pattern, keep only the pattern.
+      7. Use plain language and a consistent point of view. Skip openings like "As $persona_name". Keep it brief when evidence is sparse. Omit character self-references, setting jargon and theatrical metaphors. Never attribute the character's guesses to the user, invent details, infer unspoken motives or feelings, diagnose or judge.
+      8. Omit real names, addresses, phone numbers, ID numbers, medical details and financial figures unless repeatedly volunteered. Always omit account credentials.
 
       ━━ Output ━━
       Output only this JSON object, with no prefix, explanation, or code fence:

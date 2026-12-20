@@ -181,6 +181,70 @@ class AgentAPITests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(RuntimeError, "no successful"):
                     await runtime.autonomy.scheduled(role, "Read files", lambda: True)
 
+    async def test_reflection_can_read_a_diary_then_revise_its_own_memory(self):
+        from src.core.session import Session
+        from src.memory.memory_manager import MemoryManager
+        from src.memory.long_term_store import fact_action_revision
+        from src.agent.capabilities import capabilities
+        from src.agent.tool_registry import get_business_tool
+
+        session = Session("alpha", "alpha", "Alpha", str(self.root / "alpha"))
+        self.addCleanup(session.shutdown)
+        self.sm.sessions["alpha"] = session
+        self.sm.get_current = lambda: session
+        manager = MemoryManager("alpha", session.storage_root, app_memory_cfg={"enabled": True})
+        self.app.state.memory_managers = {"alpha": manager}
+        self.config.agent.update(memory_enabled=True, autonomy_enabled=True, history_enabled=True)
+        self.runtime.profile_loader = lambda _: {"tool_configs": {"agent": {"memory_write_enabled": True}}}
+        self.assertFalse(capabilities(self.config.agent, {})["memory_write_enabled"])
+        self.assertFalse(get_business_tool("memory_update").read_only)
+        run = self.runtime.prepare(session, deepcopy(MESSAGES), dict(PRESET), origin="reflection")
+
+        async def call(name, rid, **args):
+            return await self.runtime.execute_tool(run.id, name, args, rid)
+
+        for day in range(1, 22):
+            manager.day_store.add_summary(f"2025-03-{day:02d}", "Orchestra" + "a" * 4050 + "finale", keep_days=2)
+        self.assertEqual(manager.day_store.count(), 21)
+        entries = await call("summary_search", "s", query="orchestra", end_date="2025-03-01")
+        key = entries["entries"][0]["entry_id"]
+        self.assertEqual(key, "2025-03-01")
+        start = await call("summary_read", "r", entry_id=key)
+        end = await call("summary_read", "rr", entry_id=key, offset=start["next_offset"])
+        self.assertTrue(end["text"].endswith("finale"))
+        note = "I enjoy the orchestra"
+        saved = await call("memory_add", "1", note=note, subject="self")
+        self.assertEqual(saved, await call("memory_add", "1", note=note, subject="self"))
+        self.assertFalse((await call("memory_add", "2", note=note, subject="self"))["changed"])
+        hit = (await call("memory_search", "3", query="orchestra"))["facts"][0]
+        args = dict(fact_id=hit["id"], revision=hit["revision"], note="I enjoy orchestra rehearsals")
+        await call("memory_update", "4", **args)
+        with self.assertRaises(ValueError):
+            await call("memory_update", "5", **args)
+        record = manager.facts.get_by_id(saved["id"])
+        self.assertEqual(record.versions[0]["content"], note)
+        self.assertEqual((record.source, record.subject), ("agent", "self"))
+        manager.facts.update(record.id, content="Edited by hand")
+        manual = manager.facts.add("Manual")
+        pinned = manager.facts.add("Pinned", source="auto")
+        manager.facts.update(pinned.id, pinned=True)
+        for protected in (manual, pinned, record):
+            current = manager.facts.get_by_id(protected.id)
+            rev = fact_action_revision(current)
+            run.memory_revisions[current.id] = rev
+            with self.assertRaisesRegex(ValueError, "Protected"):
+                await call("memory_update", current.id, fact_id=current.id, revision=rev, note="Overwrite")
+        self.assertEqual(manager.facts.get_by_id(record.id).content, "Edited by hand")
+        with self.assertRaises(ValueError):
+            await call("memory_add", "6", subject="user", note="Prefers strings")
+        mid = session.conversation_store.append("user", "I prefer strings")
+        await call("history_search", "7", query="strings")
+        new = await call("memory_add", "8", subject="user", note="Prefers strings", message_id=mid)
+        self.assertEqual(manager.facts.get_by_id(new["id"]).evidence[0]["id"], mid)
+        self.runtime.profile_loader = lambda _: {}
+        with self.assertRaises(ValueError):
+            await call("memory_add", "9", subject="self", note="No permission")
+
     async def test_settings_get_returns_only_public_global_fields(self):
         response = await self.request("GET", "/settings")
         self.assertEqual(response.status_code, 200)

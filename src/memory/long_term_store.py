@@ -45,7 +45,7 @@ def valid_category(value):
             and all(c.isalnum() or c in "_- " for c in value) and bool(value.strip()))
 
 
-_VALID_SOURCES = frozenset({"manual", "auto", "reflection"})
+_VALID_SOURCES = frozenset({"manual", "auto", "reflection", "agent"})
 EXPERIENCE_CONTENT_LIMIT = 1200
 _REVIEW_ARCHIVE_REASONS = ("cold_memory", "low_value", "unsupported")
 _DAILY_COUNTERS = (
@@ -72,7 +72,7 @@ class LongTermFact:
     content: str
     id: str = field(default_factory=lambda: "f_" + uuid.uuid4().hex[:8])
     weight: float = 1.0
-    source: str = "manual"        # manual | auto | reflection
+    source: str = "manual"        # manual | auto | reflection | agent
     is_manual: bool = True
     category: str = "other"       # habit|preference|taboo|relationship|location|milestone|ai_insight|other
     updated_at: float = field(default_factory=time.time)

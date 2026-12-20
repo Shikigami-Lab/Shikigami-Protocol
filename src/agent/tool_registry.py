@@ -84,3 +84,5 @@ def ensure_builtin_tools() -> None:
     _builtins_loaded = True
     import src.agent.business_tools  # noqa: F401  (registers the built-in specs)
     import src.agent.skills.tools  # noqa: F401
+    import src.agent.diary_tools  # noqa: F401
+    import src.agent.memory_tools  # noqa: F401
