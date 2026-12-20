@@ -114,7 +114,7 @@ def capability_context(access, *, origin='user'):
             'Prefer the original user account. Stop searching when it answers the question. '
             'Use mcp__shikigami__history_context for missing surrounding turns. If needed try a different '
             'clue. If still unclear, admit uncertainty or ask. Avoid lookups for routine greetings alone.')
-        text += ('\nTo find work done before, use mcp__shikigami__task_search with topic words or a filename. '
+        text += ('\nTo find work done before, use mcp__shikigami__task_search with an exact run ID, short topic words or a filename. Read the live file before editing; recorded artifacts can be older versions. '
                  'For questions about our first/earliest chat day, use '
                  'mcp__shikigami__history_search with query="", order="oldest", limit=1 to find '
                  'the earliest saved local_date. Then search that date with start_date and end_date '

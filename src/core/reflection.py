@@ -223,7 +223,7 @@ async def _parse_reflection_response(text: str) -> Dict[str, Any]:
 
 def _action_evidence(runtime, profile_id, last_user_time=None):
     """Keep task evidence available after one-shot outbox acknowledgement."""
-    from src.prompt.segments.proactive_activity import activity_context
+    from src.agent.action_evidence import recent as activity_context
     try:
         activity = activity_context(runtime, profile_id, reflection=True, last_user_time=last_user_time)
     except Exception as exc:
@@ -246,6 +246,15 @@ def _attach_action_evidence(messages, runtime, profile_id, last_user_time, local
             "\nThe latest character reply has no linked tool execution. Its narration is not a receipt."
             if locale == "en" else
             "\n最近一条角色回复没有关联工具执行，台词里的操作不能算作执行回执。")
+    elif (latest.get("role") == "assistant" and latest.get("source", "single") == "single"
+          and latest.get("id") and latest.get("agent_run_id")):
+        from src.agent.action_evidence import for_reply
+        try:
+            bound = for_reply(runtime, profile_id, latest["id"])
+            if bound and bound["run_id"] == latest["agent_run_id"]:
+                messages[0]["content"] += "\nLatest reply linked run state: " + bound["state"]
+        except Exception as exc:
+            logger.warning("[reflection] reply evidence unavailable: %s", type(exc).__name__)
     if isinstance(last_user_time, (int, float)) and last_user_time > 0 and recent:
         # This is a reflection instruction, never a user's conversational message.
         messages[-1]["content"] += (

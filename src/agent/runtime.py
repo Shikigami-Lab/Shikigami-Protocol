@@ -746,9 +746,10 @@ class AgentRuntime:
         if name == 'task_context':
             result = self.task_context(run.session, args.get('run_id', ''), access=run.access)
         elif name == 'task_search':
-            from src.agent.task_search import TaskSearchArgs, search_tasks
+            from src.agent.task_search import TaskSearchArgs
             value = TaskSearchArgs.model_validate(args)
-            result = await asyncio.to_thread(search_tasks, self.store, run.session, value,
+            from src.agent.action_recall import recall
+            result = await asyncio.to_thread(recall, self, run.session, value,
                                              include_artifacts=run.access['workspace_enabled'])
         elif name == 'workspace_describe':
             from src.agent.workspace_catalog import FileDescription

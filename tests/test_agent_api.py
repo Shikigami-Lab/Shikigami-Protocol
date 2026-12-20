@@ -459,6 +459,7 @@ class AgentAPITests(unittest.IsolatedAsyncioTestCase):
         run = self.prepare()
         matches = await self.runtime.execute_tool(run.id, "task_search", {"query": "weekend"}, "1")
         self.assertEqual([row["run_id"] for row in matches["matches"]], ["past-alpha"])
+        self.assertEqual(matches["matches"][0]["file_states"], {"notes/weekend.md": "missing"})
         self.assertEqual(run.task_matches[0]["matches"][0]["artifacts"], [{"path": "notes/weekend.md"}])
         await self.runtime._publish(run, {"type": "tool_call", "tool_name": "mcp__shikigami__task_search",
             "call_id": "search-1", "arguments": '{"query":"weekend"}'})

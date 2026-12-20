@@ -45,6 +45,10 @@ window.SK_COMPONENTS = {
                     @click="$emit('toggle', todo.id)"><app-icon :name="todo.done ? 'circle-check' : 'circle'" :size="16"></app-icon></button>
             <div class="tp-todo-body">
               <span class="tp-text" :title="todo.content">{{ todo.content }}</span>
+              <small v-if="todo.owner === 'ai' ? (todo.due_date || todo.file_state) : false" class="tp-todo-links">
+                <span v-if="todo.due_date">{{ t('planDue') }} {{ new Date(todo.due_date * 1000).toLocaleString() }}</span>
+                <span v-if="todo.file_state">{{ t('planFile_' + todo.file_state) }}</span>
+              </small>
               <template v-if="!todo.done">
                 <small v-if="todo.progress || todo.planned_for" class="tp-todo-links">
                   {{ [todo.progress, todo.planned_for].filter(Boolean).join(' · ') }}
@@ -121,6 +125,7 @@ window.SK_COMPONENTS = {
           <p v-if="run.parent_run_id" class="form-hint">{{ t('agentParentTask') }}</p>
           <div v-if="run.artifacts?.length" class="agent-artifacts">
             <span>{{ t('agentArtifacts') }}:</span>
+            <small v-if="run.state === 'failed' || run.state === 'cancelled'" class="form-hint">{{ t('partialArtifactHint') }}</small>
             <button v-for="(artifact, index) in run.artifacts" :key="index" type="button"
                     class="agent-artifact-link" :disabled="!artifactPath(artifact)" @click="$emit('artifact', artifact)">{{ artifactPath(artifact) || t('agentWorkspace') }}</button>
           </div>

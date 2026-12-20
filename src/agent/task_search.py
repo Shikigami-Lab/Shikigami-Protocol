@@ -70,10 +70,15 @@ def search_tasks(store, session, args, *, include_artifacts):
     query_terms = set(_terms(args.query))
     if not query_terms:
         return {"ok": True, "matches": [], "has_more_matches": False, "scan_limited": False}
-    records = store.task_search_records(session.profile_id, SCAN_LIMIT + 1)
+    # An explicit ID may be older than the keyword window. No fuzzy ID lookup.
+    exact = store.task_search_records(session.profile_id, 1, exact_id=args.query)
+    records = exact or store.task_search_records(session.profile_id, SCAN_LIMIT + 1)
     scanned = records[:SCAN_LIMIT]
     requests = _original_requests(session, scanned, query_terms)
     matches = []
+    from src.agent.action_recall import lineage
+    roots = lineage(scanned) if not exact else {}
+    seen = set()
     for row in scanned:
         original = requests.get(row["user_message_id"])
         if row["user_message_id"] is not None and (original is None or original[0] != row["run_id"]):
@@ -90,10 +95,14 @@ def search_tasks(store, session, args, *, include_artifacts):
             event = json.loads(saved_event or "{}")
             artifacts = (event.get("result") or {}).get("artifacts", [])
         text = " ".join(_terms(" ".join([summary, *(file["path"] for file in artifacts)])))
-        if not all(term in found or term in text for term in query_terms):
+        if not exact and not all(term in found or term in text for term in query_terms):
             continue
+        root = roots.get(row["run_id"], row["run_id"])
+        if root in seen:
+            continue
+        seen.add(root)
         matches.append({
-            **row, "request_excerpt": excerpt, "summary": summary[:320], "artifacts": artifacts,
+            **row, "first_known_run_id": root, "request_excerpt": excerpt, "summary": summary[:320], "artifacts": artifacts,
         })
         if len(matches) > args.limit:
             break

@@ -485,25 +485,48 @@ class LinkStore:
             return [row['run_id'] for row in db.execute(
                 'SELECT run_id FROM runs WHERE profile_id=? ORDER BY ordinal', (profile_id,))]
 
-    def task_search_records(self, profile_id, limit):
+    def evidence_records(self, profile_id, *, runs=(), replies=()):
+        """Resolve explicit links without the keyword scan limit. No transcript access."""
+        _id(profile_id, "profile_id")
+        if not runs and not replies:
+            return []
+        if len(runs) + len(replies) > 200:
+            raise ValueError("Too many evidence references")
+        fields, args = [], [profile_id]
+        for column, ids in (("run_id", runs), ("assistant_message_id", replies)):
+            if ids:
+                fields.append(f"r.{column} IN ({','.join('?' for _ in ids)})")
+                args.extend(ids)
+        with self._transaction() as db:
+            rows = db.execute("""
+                SELECT r.run_id, r.state, r.origin, r.updated_at, r.assistant_message_id,
+                       r.parent_run_id, e.payload AS terminal_event
+                FROM runs r JOIN profiles p USING(profile_id)
+                LEFT JOIN events e ON e.run_id=r.run_id AND e.seq=r.last_seq
+                WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision AND ("""
+                + " OR ".join(fields) + ")", args).fetchall()
+        return [dict(r) for r in rows]
+
+    def task_search_records(self, profile_id, limit, *, exact_id=None):
         """Read task provenance and the terminal projection for keyword lookup."""
         _id(profile_id, "profile_id")
         with self._transaction() as db:
             rows = db.execute("""
-                SELECT r.run_id, r.origin, r.state, r.created_at, r.updated_at, r.user_message_id,
+                SELECT r.run_id, r.origin, r.state, r.created_at, r.updated_at, r.user_message_id, r.parent_run_id,
                        e.payload AS terminal_event, o.payload AS outcome
                 FROM runs r JOIN profiles p USING (profile_id)
                 LEFT JOIN events e ON e.run_id=r.run_id AND e.seq=r.last_seq
                 LEFT JOIN outbox o ON o.run_id=r.run_id AND o.event_key='task-finished'
                 WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision
                     AND r.state IN ('completed','cancelled','failed')
+                    AND (? IS NULL OR r.run_id=?)
                     AND (r.origin IN ('reflection','proactive') OR r.state IN ('cancelled','failed')
                         OR r.parent_run_id IS NOT NULL
                         OR EXISTS (SELECT 1 FROM actions a WHERE a.run_id=r.run_id)
                         OR EXISTS (SELECT 1 FROM events t WHERE t.run_id=r.run_id
                             AND link_is_tool_call(t.payload, 'task_search')))
                 ORDER BY r.ordinal DESC LIMIT ?
-            """, (profile_id, limit)).fetchall()
+            """, (profile_id, exact_id, exact_id, limit)).fetchall()
         return [dict(row) for row in rows]
 
     def list_runs(self, profile_id, limit=30):

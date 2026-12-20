@@ -133,7 +133,7 @@ def create_timer_mcp_app(
         return await call_tool("timer_cancel", {"timer_id": timer_id}, ctx.request_id)
 
     async def task_search(query: SearchQuery, ctx: Context, limit: TaskSearchLimit = 5) -> dict[str, Any]:
-        """Find past tasks by topic or artifact name in this character's history.
+        """Find past tasks by exact run ID, topic or artifact name in this character's history.
 
         Use short topic words. Results link task IDs, original user message IDs
         where available, and recorded artifact paths if workspace access is on.

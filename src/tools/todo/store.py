@@ -62,11 +62,14 @@ class TodoItem:
     review_prompt_count: int = 0
     progress: str = ""
     planned_for: str = ""
+    evidence_run_id: str = ""  # run that attached the path, not necessarily its author
 
     def __post_init__(self):
         _validate_owner(self.owner)
         self.source_path = _relative_path(self.source_path)
         self.evidence_path = _relative_path(self.evidence_path)
+        if not isinstance(self.evidence_run_id, str):
+            raise ValueError("evidence_run_id must be a string")
         if not isinstance(self.last_run_id, str):
             raise ValueError("last_run_id must be a string")
         if (self.last_prompted_at is not None
@@ -94,6 +97,7 @@ class TodoItem:
             owner=d.get("owner", "user"),
             source_path=d.get("source_path", ""),
             evidence_path=d.get("evidence_path", ""),
+            evidence_run_id=d.get("evidence_run_id") or "",
             last_run_id=d.get("last_run_id", ""),
             last_prompted_at=d.get("last_prompted_at"),
             review_prompt_count=d.get("review_prompt_count", 0),
@@ -255,6 +259,7 @@ class TodoStore:
                 item.due_date = due_date
             if evidence_path is not None:
                 item.evidence_path = evidence_path
+                item.evidence_run_id = (last_run_id or "") if evidence_path else ""
             if last_run_id is not None:
                 item.last_run_id = last_run_id
             self._save()

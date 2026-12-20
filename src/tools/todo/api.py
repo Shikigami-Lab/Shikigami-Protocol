@@ -42,7 +42,16 @@ def _get_session(request: Request, session_id: str):
 async def list_todos(session_id: str, request: Request):
     session = _get_session(request, session_id)
     store = TodoStore(session.storage_root)
-    return {"todos": [t.to_dict() for t in store.get_all()]}
+    items = store.get_all()
+    evidence = {}
+    runtime = getattr(request.app.state, "agent_runtime", None)
+    if runtime and any(t.owner == "ai" and t.evidence_path for t in items):
+        from src.agent.action_evidence import for_plan
+        import asyncio
+        evidence = await asyncio.to_thread(for_plan, runtime, session.profile_id,
+                                           [t for t in items if t.owner == "ai" and t.evidence_path][:80])
+    return {"todos": [{**t.to_dict(), **({"file_state": evidence[t.id]["file_state"]}
+                       if "file_state" in evidence.get(t.id, {}) else {})} for t in items]}
 
 
 class TodoCreate(BaseModel):
