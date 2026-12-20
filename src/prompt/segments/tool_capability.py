@@ -90,7 +90,8 @@ class ToolCapabilitySegment(PromptSegment):
         if origin == "user" and not ctx.extras.get("continue_run_id"):
             from src.agent.chat_routing import dispatch_instruction
 
-            text += "\n\n" + dispatch_instruction(access.get("history_enabled"))
+            text += "\n\n" + dispatch_instruction(
+                access.get("history_enabled"), web_enabled=access.get("web_enabled"))
             ctx.extras["workspace_handoff"] = bool(access.get("workspace_enabled"))
 
         return SegmentResult(messages=[{"role": "system", "content": text}])

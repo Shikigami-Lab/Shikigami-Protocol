@@ -222,6 +222,28 @@ class BusinessToolsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(context.structuredContent["messages"], result.structuredContent["messages"])
         self.assertEqual(self.store.count_all(), 1)
 
+    async def test_same_mcp_session_supports_public_lookup_after_empty_history(self):
+        self.add("Private rehearsal notes", datetime(2025, 5, 3).timestamp())
+        queries = []
+
+        async def search(query, *, max_results, raise_on_error):
+            self.assertTrue(raise_on_error)
+            queries.append(query)
+            return [{"title": "Planetarium calendar", "snippet": "Show starts at noon.",
+                     "url": "https://example.test/calendar"}]
+
+        async def callback(name, args, call_id):
+            return await self.call_business_tool(self.app, self.session, name, args)
+
+        with patch("src.tools.websearch.searcher.search", new=search):
+            async with business_client(callback, ("history_search", "web_search")) as client:
+                prior = await client.call_tool("history_search", {"query": "planetarium"})
+                self.assertEqual(prior.structuredContent["messages"], [])
+                result = await client.call_tool("web_search", {"query": "planetarium show times"})
+                self.assertIn("noon", result.structuredContent["results"][0]["snippet"])
+        self.assertEqual(queries, ["planetarium show times"])
+        self.assertEqual(self.store.count_all(), 1)
+
     async def test_literal_query_and_one_sided_dates(self):
         self.add("100%_literal", datetime(2025, 1, 1).timestamp())
         self.add("100-other", datetime(2025, 1, 2).timestamp())

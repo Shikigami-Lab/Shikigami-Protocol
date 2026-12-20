@@ -76,11 +76,14 @@ def capability_context(access, *, origin='user'):
         'remains, use no tools. Do not claim delivery or user acknowledgement.'
         if origin == 'reflection' else 'This turn is user-initiated, not autonomous work.'))
     if access.get('web_enabled') and origin == 'user':
-        text += ('\nWhen the user asks about recent or changing facts, an unfamiliar name, meme, product, '
-                 'release or event, proactively consider mcp__shikigami__web_search without waiting for '
-                 'an explicit "search" command. Stable definitions and purely personal conversation need '
-                 'no web search. If results are irrelevant, retry with a more specific query; report failure '
-                 'honestly rather than inventing an answer from unrelated results.')
+        text += ('\nUse mcp__shikigami__web_search to verify unfamiliar public facts, identify unknown '
+                 'entities and check recent or changing information. No explicit search command is required. '
+                 'Use only public clues, never private identifiers, addresses or conversation excerpts. '
+                 'If results are irrelevant, refine the query. Distinguish candidates from confirmed facts.')
+        if access.get('history_enabled') or access.get('memory_enabled') or access.get('workspace_enabled'):
+            text += (' When investigating a public question, an inconclusive local lookup is not the end: '
+                     'switch to web_search if allowed by the request. Never use public sources to infer '
+                     'private experiences. Respect explicit source limits and stop once answered.')
     elif access.get('web_enabled') and origin == 'reflection':
         text += ('\nWhen reflection actions involving recent, changing or unfamiliar public facts need '
                  'evidence, use mcp__shikigami__web_search rather than guessing. If results are irrelevant, '

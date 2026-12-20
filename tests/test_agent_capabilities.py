@@ -49,6 +49,21 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(dispatch_instruction(False), DISPATCH_INSTRUCTION)
         self.assertIn("history_search", dispatch_instruction(True))
 
+    def test_source_choice_is_permission_scoped_and_not_a_fixed_handoff(self):
+        from src.agent.chat_routing import dispatch_instruction
+        for history in (True, False):
+            for web in (True, False):
+                access = capabilities({"web_enabled": web, "history_enabled": history}, {})
+                routing = dispatch_instruction(history, web_enabled=web)
+                for prompt in (routing, capability_context(access)):
+                    self.assertEqual("history_search" in prompt, history)
+                    self.assertEqual("web_search" in prompt, web)
+                self.assertEqual(routing.count("<shikigami-task>"), 1)
+                self.assertEqual("switch to web_search" in capability_context(access), history and web)
+                if web:
+                    self.assertIn("private context", routing)
+                    self.assertIn("Respect refusals", routing)
+
     def test_history_routing_distinguishes_format_from_missing_facts(self):
         from src.agent.chat_routing import dispatch_instruction
         rules = dispatch_instruction(True)

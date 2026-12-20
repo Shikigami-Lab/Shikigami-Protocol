@@ -38,22 +38,29 @@ For chat-only writing, fiction, discussion or no-save requests, reply normally w
 Clarify briefly only if the intended target or permission is genuinely unclear."""
 
 
-def dispatch_instruction(history_enabled):
-    if not history_enabled:
-        return DISPATCH_INSTRUCTION
-    return DISPATCH_INSTRUCTION + """
-[Before speaking in character]
-Route the latest turn, not the topic of the transcript. Resolve references to a visible offer locally.
-Choose exactly one of these in order:
-1. The user declines, pauses, changes direction or merely chooses a response medium. Do not search.
-Answer in chat or ask what they want to hear. A format preference alone does not request reconstruction
-of an earlier exchange. Do not invent past details.
-2. The user actually asks for a specific shared fact, quote or agreement, or challenges your memory.
-If the evidence is missing, use history_search even if the requested answer is conversational.
-Use distinctive clues from recent turns. If no clue exists, ask briefly. Never search if explicitly declined.
-3. Otherwise respond normally or use the tool appropriate to the current request.
-Only for case 2 with missing evidence, output just:
-<shikigami-task>{"goal":"Use history_search to verify the requested exchange about [clues]. Read only."}</shikigami-task>"""
+def dispatch_instruction(history_enabled, *, web_enabled=False):
+    rules = [DISPATCH_INSTRUCTION]
+    if not (history_enabled or web_enabled):
+        return rules[0]
+    rules.append("""[Before speaking in character]
+Resolve the user's actual question even when embedded in banter or continued indirectly.
+If evidence is missing and there are useful clues, delegate a read-only investigation now,
+without waiting for a search command. State the question, clues and appropriate sources
+in the goal. Do not turn an unanswered question into teasing, guessing or a demand for the answer.
+Use what is already clear. A reaction, a wish, a change of topic or a choice of response medium
+alone needs no lookup. Respect refusals. If essential clues are missing, ask briefly.""")
+    if web_enabled:
+        rules.append("""For an unknown public fact or identifying a real-world entity from clues,
+use web_search. Personal phrasing or uncertainty about a name does not imply a past conversation.
+Keep private context out of public queries.""")
+    if history_enabled:
+        rules.append("""For a specific shared fact, quote, agreement or memory challenge, use history_search
+when the conversation itself is the evidence. For prior actions check task_search.""")
+    if history_enabled and web_enabled:
+        rules.append("""For mixed questions, separate private recall from public verification.
+If one source leaves a public question open, use web_search with nonpersonal clues.
+Web results cannot prove what the user did or said.""")
+    return "\n".join(rules)
 
 
 async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True):
