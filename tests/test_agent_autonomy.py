@@ -93,6 +93,41 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(LongTermStore(self.sessions['a'].storage_root).get_by_id(saved[0]).subject, "self")
         self.assertEqual(self.app.state.memory_managers['b'].facts.count(), 0)
 
+    def test_reflection_memory_decisions_follow_effective_permissions(self):
+        from src.core.reflection import _add_memory_decision
+        for locale in ("zh", "en"):
+            for enabled in (False, True):
+                for writing in (False, True):
+                    messages = [{"role": "system", "content": "role"}, {"role": "user", "content": "reflect"}]
+                    access = dict(memory_enabled=enabled, memory_write_enabled=writing)
+                    _add_memory_decision(messages, access, locale)
+                    self.assertEqual(messages[0]["content"], "role")
+                    text = messages[-1]["content"]
+                    self.assertEqual("summary_read" in text, enabled)
+                    self.assertEqual("memory_add" in text, enabled and writing)
+                    self.assertEqual("memory_update" in text, enabled and writing)
+                    if not enabled:
+                        self.assertEqual(text, "reflect")
+
+    async def test_reflection_identity_marks_only_the_internal_trigger(self):
+        self.messages[1:1] = [dict(role="user", content="I like sailing."),
+                              dict(role="assistant", content="I prefer hiking.")]
+        original = [dict(m) for m in self.messages]
+        run = await self.runner._admit(self.current, "Save my view", "own", "reflection")
+        turns = run.envelope["messages"]
+        await self.runtime.cancel(run.id, run.profile_id)
+        self.assertIn("[Execution identity]", turns[0]["content"])
+        self.assertIn("character (self)", turns[0]["content"])
+        self.assertEqual(turns[1:3], original[1:3])
+        self.assertIn("[Internal goal", turns[-1]["content"])
+        self.assertEqual(self.messages, original)
+
+    async def test_scheduled_goal_does_not_inherit_self_authorship(self):
+        self.app.state.session_manager.list_sessions = lambda: [self.current]
+        run = await self.runner._admit(self.current, "My request", "planned", "reflection", scheduled=True)
+        self.assertEqual(run.envelope["messages"], self.messages)
+        await self.runtime.cancel(run.id, run.profile_id)
+
     async def test_selected_tool_model_is_used_for_autonomy_prompt_and_gateway(self):
         selected = {'base_url': 'http://localhost:9999/v1', 'model': 'tool-fixture'}
         self.config.llm_presets = {'tools': selected}

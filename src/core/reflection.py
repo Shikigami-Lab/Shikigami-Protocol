@@ -244,6 +244,39 @@ def _add_autonomy_instructions(messages, locale):
         "两者都有时，action 只写尚未做完的工具步骤，不要附带发送、展示或转述。")
 
 
+def _add_memory_decision(messages, access, locale):
+    """Reflection chooses a purpose. Only the worker needs the tool protocol."""
+    if not access.get("memory_enabled"):
+        return
+    english = locale == "en"
+    choices = [
+        "What, if anything, has changed in how you see yourself or the other person? "
+        "When a recollection matters, check facts with memory_search. For a past occasion, "
+        "find the day with summary_search and open it with summary_read. A missing note is not proof nothing happened."
+        if english else
+        "这段经历有没有改变你对自己、对方或彼此的认识？想核对记得的事，可以查事实库（memory_search）。"
+        "想重温某段经历，可以用 summary_search 找到那天，再用 summary_read 翻阅日记。随笔里没有，未必没发生过。"]
+    if access.get("memory_write_enabled"):
+        choices.append(
+            "If something should come to mind naturally in future conversations, use action to preserve it "
+            "in long-term memory (memory_add) or correct an outdated belief (memory_update). "
+            "Check for existing entries first. Your own perspective belongs to you (subject=self)."
+            if english else
+            "如果有件事你希望未来聊天时自然想起，可以在 action 中提出存入长期记忆（memory_add），"
+            "或修正已经过时的认识（memory_update）。先查重。自己的感受可以作为自己的记忆（subject=self）。")
+    if access.get("workspace_enabled"):
+        choices.append(
+            "Personal notes are for expression. A file is not automatically recalled in conversation."
+            if english else "想留住文字本身时，可以写私人随笔。写进文件的正文不会自动在聊天时想起。")
+    choices.append(
+        "Respect requests not to record. Keep guesses, imagined scenes and wishes distinct from events. "
+        "If nothing needs doing, omit action. Never add a record just to fill a turn."
+        if english else
+        "尊重对方不想被记录的意愿。分清真实经历和猜想、愿望、想象，别把后者写成发生过的事。"
+        "没有值得做的事就省略 action，不必每次都记。")
+    messages[-1]["content"] += "\n" + " ".join(choices)
+
+
 def _add_exploration_option(messages, autonomy, session, locale):
     """An optional independent decision, even when the character wants silence."""
     if not callable(getattr(autonomy, "research_enabled", None)) or not autonomy.research_enabled(session):
@@ -685,8 +718,7 @@ class ReflectionEngine:
         if autonomy is not None and autonomy.enabled(session):
             _add_autonomy_instructions(messages, get_locale())
             if not pending_results and callable(getattr(runtime, "access_for", None)):
-                from src.agent.capabilities import memory_guidance
-                messages[0]["content"] += memory_guidance(runtime.access_for(session.profile_id))
+                _add_memory_decision(messages, runtime.access_for(session.profile_id), get_locale())
             if not pending_results:
                 try:
                     exploration_allowed = _add_exploration_option(messages, autonomy, session, get_locale())

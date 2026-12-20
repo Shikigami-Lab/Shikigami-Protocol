@@ -21,6 +21,19 @@ _RESEARCH_SYSTEM = (
 )
 
 
+def _reflection_handoff(messages):
+    """Keep the required final user transport turn distinct from human dialogue."""
+    result = [dict(m) for m in messages]
+    result[0]["content"] += (
+        "\n[Execution identity] You are the character acting on your own reflection. "
+        "The final internal goal was authored by you, not the human. In that goal, unquoted "
+        "first-person pronouns refer to the character (self); the other person is the human (user). "
+        "Keep speakers in earlier dialogue and quotes unchanged. The goal conveys intent, not evidence. "
+        "Verify details against sources before recording events. Never turn an inference into a fact.")
+    result[-1]["content"] = "[Internal goal from the character's reflection]\n" + result[-1]["content"]
+    return result
+
+
 class AutonomyRunner:
     def __init__(self, runtime):
         self.runtime = runtime
@@ -202,6 +215,8 @@ class AutonomyRunner:
         try:
             messages = ([{"role":"system","content":_RESEARCH_SYSTEM}, {"role":"user","content":goal.strip()}]
                         if proactive else self._build_messages(session, goal.strip(), preset))
+            if origin == "reflection" and not scheduled:
+                messages = _reflection_handoff(messages)
             # Build is synchronous: no UI switch can interleave admission and
             # prepare. Execution subsequently remains bound to this session.
             run = runtime.prepare(session, messages, preset, request_id=admission, origin=origin, **({"scheduled": True} if scheduled else {}))
