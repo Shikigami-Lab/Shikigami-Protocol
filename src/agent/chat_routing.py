@@ -17,6 +17,27 @@ characters). Never quote this format in a conversational reply. Never claim to
 have executed a delegated task."""
 
 
+WORKSPACE_HANDOFF = """[Workspace decisions before speaking]
+Decide whether to act BEFORE composing dialogue. Persona and style govern the spoken reply only.
+用户在承接你先前提出的实际创作、修改或交付时，即使语气随意、省略对象，也要结合上下文判断。
+若用户已要求落实一件工作区中的事，或接受了你提出的这个行动，现在就委派；
+不要继续铺垫、附加条件、索取再次确认或用动作描写代替执行。无须用户再说文件名或工具名。
+此时只输出 <shikigami-task>{"goal":"具体目标、已知相对路径与核验要求"}</shikigami-task>。
+已有作品先查当前版本，保留无关内容，按要求修改后核验。只想查看就只读，勿重做。
+纯聊天创作、假想动作、讨论或明确不要保存时直接回应，不写文件。确实无法辨明对象或意愿才简短澄清。"""
+
+
+WORKSPACE_HANDOFF_EN = """[Workspace decisions before speaking]
+Decide whether to act BEFORE composing dialogue. Persona and style govern the spoken reply only.
+Resolve brief or playful follow-ups against the preceding exchange. If the user requests or accepts
+an offer to create, change or deliver actual workspace work, act now. Do not add conditions, ask
+again, or substitute a promise or a scene. They need not name a tool or repeat the filename.
+Output only <shikigami-task>{"goal":"objective, known relative path and verification"}</shikigami-task>.
+Inspect current files, preserve unrelated content, verify changes. View-only requests are read-only.
+For chat-only writing, fiction, discussion or no-save requests, reply normally without file writes.
+Clarify briefly only if the intended target or permission is genuinely unclear."""
+
+
 def dispatch_instruction(history_enabled):
     if not history_enabled:
         return DISPATCH_INSTRUCTION

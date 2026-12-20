@@ -88,6 +88,7 @@ class ToolCapabilitySegment(PromptSegment):
             from src.agent.chat_routing import dispatch_instruction
 
             text += "\n\n" + dispatch_instruction(access.get("history_enabled"))
+            ctx.extras["workspace_handoff"] = bool(access.get("workspace_enabled"))
 
         return SegmentResult(messages=[{"role": "system", "content": text}])
 

@@ -83,6 +83,20 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("".join(frame.get("token", "") for frame in frames), "A normal chat reply")
         self.assertEqual(self.history.get_recent()[-1]["content"], "A normal chat reply")
 
+    async def test_workspace_routing_is_private_to_first_chat_request(self):
+        def build(session, text, *args, out_extras, **kwargs):
+            out_extras.update(workspace_handoff=True, reply_system="role")
+            return [{"role": "system", "content": "role"}, {"role": "user", "content": text}]
+        self.chat_replies = [[HANDOFF], ["The color swatches are ready."]]
+        with patch.object(chat, "build_messages", side_effect=build):
+            frames = await self.send(message="Use the cooler colors.")
+        start, finish = [json.loads(value) for model, value in self.calls if model == "chat-model"]
+        self.assertTrue(start[0]["content"].startswith("[Workspace decisions"))
+        self.assertNotIn("[Workspace decisions", finish[0]["content"])
+        self.assertEqual(start[-1], finish[-1])
+        self.assertEqual("".join(f.get("token", "") for f in frames), "The color swatches are ready.")
+        self.assertEqual(self.history.get_recent()[-2]["content"], "Use the cooler colors.")
+
     async def test_empty_initial_chat_reply_still_gets_a_character_reply(self):
         self.chat_replies = [[], ["继续说，我们聊聊。"]]
         frames = await self.send()

@@ -243,6 +243,11 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 llm = get_provider(preset)
                 if not body.continue_run_id:
                     chat_messages = [dict(message) for message in messages]
+                    if use_agent and prompt_extras.get("workspace_handoff"):
+                        # This decision applies only to routing, not the worker or the final speaker.
+                        from src.agent.chat_routing import WORKSPACE_HANDOFF, WORKSPACE_HANDOFF_EN
+                        rule = WORKSPACE_HANDOFF_EN if get_locale() == "en" else WORKSPACE_HANDOFF
+                        chat_messages[0]["content"] = rule + "\n\n" + chat_messages[0]["content"]
                     if review:
                         _inject_context(chat_messages, review.instruction())
                     progress = prepare_progress(agent_runtime, session, review) if use_agent else None
@@ -319,6 +324,8 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 if task_messages is not None:
                     _inject_context(task_messages, 'You are now executing the task. Do not emit another handoff. '
                                     'Execute the delegated task using available tools. '
+                                    'If working on a file, inspect the existing version before changing it, preserve '
+                                    'unrelated content and verify the requested change. Do not repeat a finished change. '
                                     'Return a factual execution summary for the chat model.\n'
                                     + json.dumps({'goal': goal} if goal else {'continue_prior_task': True},
                                                  ensure_ascii=False))
@@ -380,7 +387,9 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                                       'the source messages. When answering an exact date or duration, briefly quote the '
                                       'relevant user wording with its message date. If a date is unsupported, say so. '
                                       'If the task failed, explain what could not be completed and mention any confirmed partial work. '
-                                      'Completion alone does not confirm any action. No tools are available in this reply. '
+                                      'Completion alone does not confirm any action. For file changes rely on verified '
+                                      'artifacts and tool results; name the actual relative path when handing over a file. '
+                                      'No tools are available in this reply. '
                                       'Do not delegate again or quote the task protocol.')
                     log_debug("chat_task_reply", session_id=session.id, model=preset.get("model", ""),
                               run_id=agent_run.id, task_state=run_state)

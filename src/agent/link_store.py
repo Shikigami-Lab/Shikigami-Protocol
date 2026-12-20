@@ -281,32 +281,50 @@ class LinkStore:
                 db.execute('INSERT INTO autonomy_admissions VALUES (?,?,?,?,?)', (admission_id, profile_id, digest, now, allowance))
             return allowance
 
-    def recent_autonomous_activity(self, profile_id, limit=5):
-        """Bounded projection of recent autonomous runs for prompt context.
+    def recent_autonomous_activity(self, profile_id, limit=5, *, include_outcomes=False, include_user=False):
+        """Current revision only. Never expose goals, arguments or raw tool output.
 
-        Autonomous goals are never stored (claim_autonomy keeps only intent
-        hashes), so the projection carries origin/state/timestamps and tool
-        usage counts — enough for the character to know what it did on its
-        own initiative, without keeping a second copy of private goals.
+        Autonomous summaries are model reports, separate from host file changes.
+        Acknowledging a result consumes the notification, not the recorded evidence.
         """
         _id(profile_id, "profile_id")
         limit = max(1, min(20, int(limit)))
         with self._transaction() as db:
-            rows = db.execute("""SELECT run_id, origin, state, created_at, updated_at
-                FROM runs WHERE profile_id=? AND origin IN ('reflection','proactive')
-                AND state IN ('completed','cancelled','failed')
-                ORDER BY ordinal DESC LIMIT ?""", (profile_id, limit)).fetchall()
+            rows = db.execute("""SELECT r.run_id, r.origin, r.state, r.created_at, r.updated_at,
+                    CASE WHEN ? THEN e.payload END AS terminal,
+                    CASE WHEN ? THEN o.payload END AS outcome
+                FROM runs r JOIN profiles p USING (profile_id)
+                LEFT JOIN events e ON e.run_id=r.run_id AND e.seq=r.last_seq
+                LEFT JOIN outbox o ON o.run_id=r.run_id AND o.event_key='task-finished'
+                WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision
+                  AND (r.origin IN ('reflection','proactive') OR (? AND r.origin='user'))
+                  AND r.state IN ('completed','cancelled','failed')
+                ORDER BY r.ordinal DESC LIMIT ?""",
+                (include_outcomes, include_outcomes, profile_id, include_user, limit)).fetchall()
             result = []
             for row in rows:
-                tools = db.execute(
-                    "SELECT tool_name, COUNT(*) AS c FROM actions WHERE run_id=? "
-                    "GROUP BY tool_name", (row["run_id"],)).fetchall()
-                result.append({
-                    "run_id": row["run_id"], "origin": row["origin"],
-                    "state": row["state"], "created_at": row["created_at"],
-                    "updated_at": row["updated_at"],
-                    "tools": {t["tool_name"]: t["c"] for t in tools},
-                })
+                item = dict(row)
+                terminal = json.loads(item.pop("terminal") or "{}").get("result") or {}
+                outcome = json.loads(item.pop("outcome") or "{}").get("result") or {}
+                # Count attempts from tool events, including native file tools.
+                # Action receipts overlap those calls and are not a second attempt.
+                calls = db.execute("SELECT payload FROM events WHERE run_id=? AND link_is_tool_call(payload)",
+                                   (row["run_id"],))
+                counts = {}
+                for call in calls:
+                    name = json.loads(call[0]).get("tool_name")
+                    if isinstance(name, str) and name and not _SECRET.search(name):
+                        counts[name] = counts.get(name, 0) + 1
+                item["tools"] = counts
+                if include_outcomes and terminal.get("terminal_type") == row["state"]:
+                    paths = [a["path"] for a in terminal.get("artifacts") or []
+                             if isinstance(a, dict) and isinstance(a.get("path"), str)]
+                    item["files"] = [p for p in paths if len(p) <= 180 and not _SECRET.search(p)][:3]
+                    if row["origin"] == "reflection" and row["state"] == "completed":
+                        summary = (outcome.get("outcome") or {}).get("summary")
+                        if isinstance(summary, str):
+                            item["report"] = _SECRET.sub("[redacted]", summary)[:320]
+                result.append(item)
             return result
 
     def begin_run(self, run_id, profile_id, session_id, origin="user"):
