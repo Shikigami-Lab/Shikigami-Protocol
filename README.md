@@ -8,6 +8,8 @@
 
 *Remembers where you left off, keeps you company while you finish, and might ask how the tomato on the windowsill is doing.*
 
+If Shikigami has become part of your daily routine, a ⭐ would mean a lot to me.
+
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
