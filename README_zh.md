@@ -8,6 +8,8 @@
 
 *记得上次聊到哪儿，陪你把手头的事做完，也会主动问起窗台上那颗小番茄。*
 
+如果 Shikigami 已经成了你日常生活的一部分，欢迎点一颗 ⭐，这对我很有意义。
+
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
