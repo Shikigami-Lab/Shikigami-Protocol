@@ -128,6 +128,59 @@ class AgentAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(paused["enabled"])
         self.assertIsNone(paused["next_run_at"])
 
+    async def test_schedule_ui_and_tool_share_ids_and_isolation(self):
+        url = "/daily-report?profile_id=alpha"
+        args = dict(action="create", name="Monday", days=[1], time="08:15", instructions="List plans")
+        job = (await self.request("POST", url, json=args)).json()
+        run = self.prepare()
+        async def tool(action, key, **fields):
+            return await self.runtime.execute_tool(run.id, "timer_daily_report", dict(action=action, **fields), key)
+        other = await tool("create", "second", name="Later", kind="agent", time="19:00", instructions="Write a file")
+        self.assertEqual(len((await tool("list", "all"))["tasks"]), 2)
+        await tool("update", "pause", task_id=job["id"], enabled=False)
+        tasks = (await self.request("GET", url)).json()["tasks"]
+        self.assertEqual([t["enabled"] for t in tasks], [False, True])
+        delete = dict(action="delete", task_id=other["id"])
+        self.assertEqual((await self.request("POST", url.replace("alpha", "beta"), json=delete)).status_code, 422)
+        self.assertEqual((await self.request("POST", url, json=delete)).status_code, 200)
+        self.assertEqual(len((await tool("list", "after"))["tasks"]), 1)
+        for n in range(2):
+            await tool("create", f"long{n}", name="Review", time="06:00", instructions="例" * 1000)
+        page = await tool("list", "long-list")
+        self.assertEqual(page["next_offset"], 2)
+        final = await tool("list", "final", offset=page["next_offset"])
+        self.assertEqual(final["tasks"][0]["id"], job["id"])
+        self.assertIsNone(final["next_offset"])
+
+    async def test_scheduled_worker_noncurrent_role_requires_successful_tool(self):
+        runtime = self.runtime
+        role = self.sm.sessions["beta"]
+        self.assertIsNone(await runtime.autonomy.scheduled(role, "Check files", lambda: True))
+        self.config.agent.update(autonomy_enabled=True, workspace_enabled=False)
+        self.sm.get_current = lambda: self.sm.sessions["alpha"]
+
+        async def worker(run):
+            self.assertEqual(run.profile_id, "beta")
+            self.assertFalse(run.timer_enabled)
+            await runtime._publish(run, {"type": "tool_call", "tool_name": "read", "call_id": "read1"})
+            await runtime._publish(run, {"type": "tool_result", "call_id": "read1", "is_error": failed,
+                                         "content": [{"type": "text", "text": "Fixture"}]})
+            await runtime._publish(run, {"type": "reply_delta", "text": "Checked"})
+            await runtime._publish(run, {"type": "completed"})
+            yield {}
+
+        with patch.object(runtime.autonomy, "_build_messages", return_value=deepcopy(MESSAGES)), \
+             patch.object(runtime, "stream", worker):
+            failed = False
+            result = await runtime.autonomy.scheduled(role, "Check files", lambda: True)
+            self.assertEqual(result["summary"], "Checked")
+            self.assertEqual(self.sm.get_current().profile_id, "alpha")
+            self.assertIsNone(await runtime.autonomy.scheduled(role, "Check files", lambda: True))
+            failed = True
+            with patch.object(runtime.store, "claim_autonomy", return_value=2):
+                with self.assertRaisesRegex(RuntimeError, "no successful"):
+                    await runtime.autonomy.scheduled(role, "Read files", lambda: True)
+
     async def test_settings_get_returns_only_public_global_fields(self):
         response = await self.request("GET", "/settings")
         self.assertEqual(response.status_code, 200)

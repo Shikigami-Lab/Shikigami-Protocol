@@ -53,6 +53,20 @@
 .agent-task-count { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .agent-workspace-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3) var(--space-4) max(var(--space-4), env(safe-area-inset-bottom)); }
 .agent-daily-report { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.schedule-heading { display:flex; align-items:center; justify-content:space-between; }
+.schedule-editor fieldset { min-width:0; display:grid; gap:var(--space-2); border:0; padding:0; margin:0 0 var(--space-2); }
+.schedule-editor .form-input { width:100%; box-sizing:border-box; }
+.schedule-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; }
+.schedule-days label { position:relative; }
+.schedule-days input { position:absolute; opacity:0; }
+.schedule-days span { display:block; text-align:center; padding:6px 0; cursor:pointer; border:1px solid var(--border); border-radius:7px; }
+.schedule-days input:checked + span { color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,transparent); }
+.schedule-days input:focus-visible + span { outline:2px solid var(--accent); }
+.schedule-item { border-top:1px solid var(--border); padding:var(--space-3) 0; font-size:var(--fs-sm); }
+.schedule-item summary { cursor:pointer; font-variant-numeric:tabular-nums; }
+.schedule-item summary span { display:block; margin:4px 0 0; color:var(--text-secondary); }
+.schedule-item p { white-space:pre-wrap; }
+.schedule-item .agent-actions { flex-wrap:wrap; margin-top:var(--space-2); }
 .agent-daily-report h3 { margin: 0; font-size: var(--fs-sm); }
 .agent-daily-report-hint, .agent-daily-report-state { color: var(--text-secondary); }
 .agent-daily-report-hint { margin: var(--space-1) 0; font-size: var(--fs-xs); }

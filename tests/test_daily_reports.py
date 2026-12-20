@@ -42,6 +42,53 @@ class DailyReportTests(IsolatedAsyncioTestCase):
         path = self.root / case / "data" / "daily_reports.db"
         return DailyReportStore(path, clock=clock), path, clock
 
+    async def test_migrate_and_run_same_minute_without_crossing_claims(self):
+        import sqlite3
+        from contextlib import closing
+        path = self.root / "legacy.db"
+        clock = Clock()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE daily_reports(profile_id TEXT PRIMARY KEY, time TEXT,
+                instructions TEXT, enabled INTEGER, next_day TEXT, last_day TEXT, last_run_at REAL,
+                last_status TEXT, claim_id TEXT, claim_deadline REAL)""")
+            db.execute("""INSERT INTO daily_reports VALUES('r','09:00','old',1,'2026-11-08',
+                '2026-11-07',123,'completed',NULL,NULL)""")
+        old = DailyReportStore(path, clock=clock)
+        self.assertEqual(old.get("r")["last_run_at"], 123)
+        job = old.manage("r", "create", name="Weekly", kind="agent", time="09:00", instructions="work", days=[7])
+        store = DailyReportStore(path, clock=clock)
+        calls = []
+        async def deliver(role, payload, current):
+            self.assertTrue(current())
+            calls.append(payload)
+            if isinstance(payload, dict):
+                store.manage(role, "update", task_id=job["id"], enabled=False)
+                self.assertFalse(current())
+                return "skipped"
+            return "completed"
+        async with store.running(deliver):
+            clock.advance(minutes=1)
+            await until(lambda: len(calls) == 2 and store.get("r")["last_status"] == "completed")
+        self.assertIn("old", calls)
+        self.assertEqual(store.get("r")["last_run_at"], clock())
+        updated = old.manage("r", "update", task_id=job["id"], enabled=True)
+        self.assertEqual(updated["next_run_at"], (clock.now + timedelta(days=7)).timestamp())
+        self.assertEqual(updated["last_status"], "skipped")
+        self.assertEqual(store._claim_due(clock()), [])
+
+    def test_weekdays_and_missed_slot(self):
+        store, _, clock = self.schedule()
+        for days in ([], [True], [0], [8], ["2"]):
+            with self.assertRaises(ValueError):
+                store.manage("r", "create", name="Task", days=days, instructions="Review", time="09:00")
+        job = store.manage("r", "create", name="Task", days=[1, 5], instructions="Review", time="09:00")
+        self.assertEqual(datetime.fromtimestamp(job["next_run_at"]).isoweekday(), 1)
+        clock.advance(days=4)
+        self.assertEqual(store._claim_due(clock()), [])
+        row = store.tasks("r")[0]
+        self.assertEqual(row["last_status"], "missed")
+        self.assertEqual(datetime.fromtimestamp(row["next_run_at"]).isoweekday(), 5)
+
     def test_round_trip_validation_and_removal(self):
         store, path, clock = self.schedule()
         assert store.get("role") is None

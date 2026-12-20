@@ -751,7 +751,7 @@
         if (!this.agentRemindersVisible) return;
         const profile = this.currentSessionId;
         if (this.dailyReport?.profile !== profile) {
-          this.dailyReport = { profile, draft: dailyReportFields(null), saved: null, loaded: false,
+          this.dailyReport = { profile, tasks: [], editor: null, draft: dailyReportFields(null), saved: null, loaded: false,
             loading: false, saving: false, loadFailed: false, error: '' };
         }
         const view = this.dailyReport;
@@ -764,9 +764,10 @@
           const pending = this.dailyReportWrites.get(profile);
           if (pending) await pending.catch(() => {});
           if (!this.agentRemindersVisible || !this.dailyReportIsCurrent(view)) return;
-          const { report } = await this.agentFetch(API_PATHS.agentDailyReport(profile));
+          const { report, tasks = [] } = await this.agentFetch(API_PATHS.agentDailyReport(profile));
           if (!this.dailyReportIsCurrent(view)) return;
           if (report !== null && typeof report?.time !== 'string') throw new Error();
+          view.tasks = tasks;
           if (sameDailyReportFields(view.draft, dailyReportFields(view.saved))) {
             view.draft = dailyReportFields(report);
           }
@@ -779,6 +780,48 @@
           }
         } finally {
           view.loading = false;
+        }
+      },
+      scheduleDays(days) {
+        return days.length === 7 ? this.t('scheduleDaily') :
+          days.map(d => this.t('scheduleWeek').split(' ')[d - 1]).join(' · ');
+      },
+      editSchedule(task) {
+        this.dailyReport.editor = task ? { ...task, days: [...task.days] } :
+          { name: '', instructions: '', kind: 'report', days: [1,2,3,4,5,6,7], time: '09:00' };
+      },
+      async changeSchedule(action, item) {
+        const view = this.dailyReport;
+        if (!this.agentRemindersVisible || !view?.loaded || !this.dailyReportIsCurrent(view) ||
+            view.loading || view.saving || this.dailyReportWrites.has(view.profile)) return;
+        if (action === 'delete' && !window.confirm(this.t('scheduleConfirm'))) return;
+        const { id, name, instructions, time, kind, days } = item;
+        const payload = action === 'toggle' ? { action: 'update', task_id: id, enabled: !item.enabled } :
+          action === 'delete' ? { action, task_id: id } :
+          { action: id ? 'update' : 'create', task_id: id, name, instructions, time, kind, days };
+        view.saving = true;
+        view.error = '';
+        try {
+          const request = this.agentFetch(API_PATHS.agentDailyReport(view.profile), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+          });
+          this.dailyReportWrites.set(view.profile, request);
+          const result = await request;
+          if (!this.dailyReportIsCurrent(view)) return;
+          if (id === 'daily') {
+            view.saved = null;
+            view.draft = dailyReportFields(null);
+          } else {
+            view.tasks = view.tasks.filter(t => t.id !== id);
+            if (action !== 'delete') view.tasks.push(result);
+            view.tasks.sort((a,b) => a.time.localeCompare(b.time));
+          }
+          if (action === 'save' || (action === 'delete' && view.editor?.id === id)) view.editor = null;
+        } catch (error) {
+          if (this.dailyReportIsCurrent(view)) view.error = [this.t('scheduleError'), error.message].filter(Boolean).join(' ');
+        } finally {
+          this.dailyReportWrites.delete(view.profile);
+          view.saving = false;
         }
       },
       saveDailyReport() {

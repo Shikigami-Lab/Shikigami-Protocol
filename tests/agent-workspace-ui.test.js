@@ -142,9 +142,9 @@ test('daily report loads defaults and saves the active character without sending
     },
   }]);
   assert.equal(model.dailyReport.saved.next_run_at, 1794111000);
-  assert.equal(model.agentToolLabel('mcp__shikigami__timer_daily_report'), 'Configure daily report');
+  assert.equal(model.agentToolLabel('mcp__shikigami__timer_daily_report'), 'Manage scheduled tasks');
   model.locale = 'zh';
-  assert.equal(model.agentToolLabel('timer_daily_report'), '设置每日汇报');
+  assert.equal(model.agentToolLabel('timer_daily_report'), '管理定时任务');
 });
 
 test('daily report ignores a late load after a same-tick character round trip', async () => {
@@ -1160,4 +1160,24 @@ test('refresh after replacing an oversized file updates its selected preview and
   assert.equal(model.agentWorkspaceSelected.oversized, false);
   assert.equal(model.agentWorkspacePreviewHint, '');
   assert.equal(model.agentWorkspaceText, 'fixed');
+});
+
+test('named schedules use independent drafts and partial pause updates', async () => {
+  const calls = [];
+  const { model } = harness(async (url, options) => {
+    const body = options && JSON.parse(options.body);
+    if (body) calls.push(body);
+    return {ok:true, json:async () => body ? {id:'job', enabled:true, ...body} : {report:null}};
+  }, {reactive:true});
+  await model.openAgentWorkspace('reminders');
+  model.editSchedule();
+  Object.assign(model.dailyReport.editor, {name:'Weekly', instructions:'Review', days:[1,3], kind:'agent'});
+  await model.changeSchedule('save', model.dailyReport.editor);
+  const item = model.dailyReport.tasks[0];
+  model.editSchedule(item);
+  model.dailyReport.editor.days.push(5);
+  assert.deepEqual([...item.days], [1,3]);
+  await model.changeSchedule('toggle', item);
+  assert.deepEqual(calls[1], {action:'update', task_id:'job', enabled:false});
+  assert.equal(model.dailyReport.saved, null);
 });

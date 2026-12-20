@@ -104,6 +104,28 @@ class DailyReportDeliveryTests(unittest.IsolatedAsyncioTestCase):
             model.assert_called_once()
         self.assertEqual(self.session.conversation_store.get_recent()[-1]["content"], "Today's scheduled report.")
 
+    async def test_scheduled_result_is_delivered_only_to_owner(self):
+        from src.agent.daily_report_delivery import run_daily_report
+        job = {"instructions": "Assemble notes", "kind": "agent"}
+        worker = AsyncMock(return_value={"summary": "Index ready", "artifacts": [{"path": "index.md"}]})
+        self.runtime.autonomy = SimpleNamespace(scheduled=worker)
+        self.runtime.autonomy_allowed = lambda _: True
+
+        async def stream(messages):
+            self.assertIn("index.md", messages[-1]["content"])
+            yield "The index is ready."
+
+        with (patch("src.agent.daily_report_delivery.get_provider", return_value=SimpleNamespace(stream_chat=stream)),
+              patch("src.agent.daily_report_delivery.broadcast.push", new_callable=AsyncMock) as chat,
+              patch("src.agent.daily_report_delivery.broadcast.push_all", new_callable=AsyncMock)):
+            self.assertEqual(await run_daily_report(self.runtime, "reporter", job, lambda: True), "completed")
+            self.assertEqual(worker.await_args.args[:2], (self.session, "Assemble notes"))
+            self.assertEqual(chat.await_args.args[0], "reporter")
+            worker.return_value = None
+            self.assertEqual(await run_daily_report(self.runtime, "reporter", job, lambda: True), "skipped")
+            chat.assert_awaited_once()
+        self.assertEqual(self.session.conversation_store.get_recent()[-1]["content"], "The index is ready.")
+
     async def test_report_omits_data_sources_when_role_permission_is_off(self):
         from src.agent.daily_report_delivery import run_daily_report
 

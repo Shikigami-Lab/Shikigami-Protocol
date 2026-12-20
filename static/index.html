@@ -1077,18 +1077,64 @@
                   @click="cancelTimer(timer.id)"><app-icon name="x" :size="14"></app-icon></button>
         </div>
         <section v-if="dailyReport" class="agent-daily-report" aria-labelledby="agent-daily-report-title">
-          <h3 id="agent-daily-report-title">{{ t('dailyReportTitle') }}</h3>
+          <div class="schedule-heading">
+            <h3 id="agent-daily-report-title">{{ t('scheduleTitle') }}</h3>
+            <button v-if="!dailyReport.editor" class="s-btn s-btn-small" :disabled="!dailyReport.loaded || dailyReport.saving"
+                    @click="editSchedule()">＋ {{ t('scheduleNew') }}</button>
+          </div>
           <p id="agent-daily-report-hint" class="agent-daily-report-hint">{{ t('dailyReportHint') }}</p>
-          <p class="agent-daily-report-state" role="status">
+          <p v-if="dailyReport.error" class="agent-error" role="alert">{{ dailyReport.error }}</p>
+          <button v-if="dailyReport.loadFailed" class="s-btn s-btn-small s-btn-secondary"
+                  @click="refreshDailyReport()">{{ t('dailyReportRetry') }}</button>
+          <form v-if="dailyReport.editor" class="agent-daily-report-form schedule-editor"
+                @submit.prevent="changeSchedule('save', dailyReport.editor)">
+            <fieldset :disabled="dailyReport.saving">
+              <label>{{ t('scheduleName') }}<input class="form-input" v-model.trim="dailyReport.editor.name" required maxlength="80"></label>
+              <label>{{ t('scheduleType') }}
+                <select class="form-input" v-model="dailyReport.editor.kind">
+                  <option value="report">{{ t('scheduleReport') }}</option>
+                  <option value="agent">{{ t('scheduleAgent') }}</option>
+                </select>
+              </label>
+              <small class="agent-daily-report-hint">{{ t(dailyReport.editor.kind === 'agent' ? 'scheduleToolHint' : 'scheduleLocalHint') }}</small>
+              <label>{{ t('scheduleTime') }} <input class="form-input" type="time" required v-model="dailyReport.editor.time"></label>
+              <div class="schedule-days">
+                <label v-for="d in 7" :key="d">
+                  <input type="checkbox" :value="d" v-model="dailyReport.editor.days">
+                  <span>{{ t('scheduleWeek').split(' ')[d-1] }}</span>
+                </label>
+              </div>
+              <label>{{ t('scheduleGoal') }}
+                <textarea class="form-input" v-model.trim="dailyReport.editor.instructions" maxlength="1000" rows="3" required></textarea>
+              </label>
+              <div class="agent-actions">
+                <button type="submit" class="s-btn s-btn-small" :disabled="dailyReport.loading || !dailyReport.editor.days.length || !dailyReport.editor.name || !dailyReport.editor.instructions">{{ t(dailyReport.editor.id ? 'dailyReportSave' : 'dailyReportSaveAndEnable') }}</button>
+                <button type="button" class="s-btn s-btn-small s-btn-secondary" @click="dailyReport.editor = null">{{ t('scheduleCancel') }}</button>
+              </div>
+            </fieldset>
+          </form>
+          <details class="schedule-item" v-for="job in dailyReport.tasks" :key="job.id">
+            <summary><strong>{{ job.time }} · {{ job.name }}</strong>
+              <span>{{ scheduleDays(job.days) }} · {{ t(job.kind === 'agent' ? 'scheduleAgent' : 'scheduleReport') }} · {{ t(job.enabled ? 'dailyReportEnabled' : 'dailyReportPaused') }}</span>
+            </summary>
+            <p>{{ job.instructions }}</p>
+            <div v-if="job.next_run_at">{{ t('dailyReportNext') }} · {{ fmtReminderTime(job.next_run_at) }}</div>
+            <div v-if="job.last_run_at">{{ t('dailyReportLast') }} · {{ fmtReminderTime(job.last_run_at) }} · {{ t('dailyReportStatus_' + job.last_status) }}</div>
+            <div class="agent-actions">
+              <button class="s-btn s-btn-small s-btn-secondary" :disabled="dailyReport.saving || !!dailyReport.editor" @click="editSchedule(job)">{{ t('scheduleEdit') }}</button>
+              <button class="s-btn s-btn-small s-btn-secondary" :disabled="dailyReport.loading || dailyReport.saving" @click="changeSchedule('toggle', job)">{{ t(job.enabled ? 'dailyReportPause' : 'dailyReportEnable') }}</button>
+              <button class="s-btn s-btn-small s-btn-secondary" :disabled="dailyReport.loading || dailyReport.saving" @click="changeSchedule('delete', job)">{{ t('scheduleDelete') }}</button>
+            </div>
+          </details>
+          <details class="schedule-item">
+            <summary><strong>{{ t('dailyReportTitle') }}</strong> {{ dailyReport.saved?.time }}
+          <span class="agent-daily-report-state" role="status">
             <template v-if="dailyReport.saving">{{ t('dailyReportSaving') }}</template>
             <template v-else-if="dailyReport.loading">{{ t('loading') }}</template>
             <template v-else-if="dailyReport.loaded">
               {{ t(dailyReport.saved ? (dailyReport.saved.enabled ? 'dailyReportEnabled' : 'dailyReportPaused') : 'dailyReportUnconfigured') }}
             </template>
-          </p>
-          <p v-if="dailyReport.error" class="agent-error" role="alert">{{ dailyReport.error }}</p>
-          <button v-if="dailyReport.loadFailed" type="button" class="s-btn s-btn-small s-btn-secondary"
-                  :disabled="dailyReport.saving" @click="refreshDailyReport()">{{ t('dailyReportRetry') }}</button>
+          </span></summary>
           <form class="agent-daily-report-form" @submit.prevent="saveDailyReport()">
             <label for="agent-daily-report-time">{{ t('dailyReportTime') }}</label>
             <input id="agent-daily-report-time" v-model="dailyReport.draft.time" class="form-input" type="time" required
@@ -1117,8 +1163,10 @@
                 <span v-if="dailyReport.saved?.last_status">{{ t('dailyReportStatus_' + dailyReport.saved.last_status) }}</span>
               </dd>
             </dl>
+            <button v-if="dailyReport.saved" class="s-btn s-btn-small s-btn-secondary" :disabled="dailyReport.loading || dailyReport.saving" @click="changeSchedule('delete', {id:'daily'})">{{ t('scheduleDelete') }}</button>
             <p id="agent-daily-report-run-times" class="agent-daily-report-hint">{{ t('dailyReportRunTimes') }}</p>
           </template>
+          </details>
         </section>
       </div>
       <div v-show="agentWorkspaceTab === 'tasks'" id="agent-tasks-panel" role="tabpanel" aria-labelledby="agent-tasks-tab" tabindex="0" class="agent-workspace-tasks">

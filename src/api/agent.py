@@ -46,7 +46,34 @@ def _require_loaded_report_profile(request, profile_id):
 async def get_daily_report(request: Request, profile_id: str = Query(min_length=1, max_length=256)):
     runtime = _runtime(request)
     _require_loaded_report_profile(request, profile_id)
-    return {"report": await asyncio.to_thread(runtime.daily_reports.get, profile_id)}
+    tasks = await asyncio.to_thread(runtime.daily_reports.tasks, profile_id)
+    daily = next((t for t in tasks if t["id"] == "daily"), None)
+    others = [t for t in tasks if t["id"] != "daily"]
+    return {"report": daily, **({"tasks": others} if others else {})}
+
+
+class ScheduleChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["create", "update", "delete"]
+    task_id: Optional[str] = None
+    name: Optional[str] = None
+    time: Optional[str] = None
+    instructions: Optional[str] = None
+    days: Optional[list[int]] = None
+    enabled: Optional[bool] = None
+    kind: Optional[Literal["agent", "report"]] = None
+
+
+@router.post("/daily-report")
+async def manage_schedule(request: Request, body: ScheduleChange,
+                          profile_id: str = Query(min_length=1, max_length=256)):
+    runtime = _runtime(request)
+    _require_loaded_report_profile(request, profile_id)
+    try:
+        with runtime._state_lock:
+            return runtime.daily_reports.manage(profile_id, **body.model_dump(exclude_none=True))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
 
 
 @router.put("/daily-report")

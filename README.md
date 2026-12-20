@@ -220,7 +220,9 @@ The character that comes back a month later is not quite the one you met on day 
 - **To-dos** — Use the panel or `/todo add`. With AI tools on, just say what you need to do and when, or that it’s done. When a deadline arrives, you get a notification and a message from the character.
 - **Reminders** — With AI tools on, ask the character to time something or remind you at a specific date and time. Dated reminders survive a restart; countdowns do not.
 - **Following up on goals** — With reflection, proactive messages and to-do access on, your companion may ask about one older to-do at a time. They won’t mark it done or delete it unless you say so.
-- **Daily report** — Set a time and instructions for each character under **Workspace → Reminders → Daily report**.
+- **Scheduled tasks** — Set up multiple tasks per character under **Workspace → Reminders → Scheduled tasks**. For each task, pick any combination of days from Monday through Sunday and one time. You can also ask the character to manage tasks in chat. Schedules use the backend’s local time. Missed runs are skipped.
+  - `report` keeps the original daily report based on local task data.
+  - `agent` runs the task through the existing autonomous tool Harness, then the character shares the result in chat. Proactive tool permissions, cooldowns and budgets apply. If the character is busy, the run is skipped.
 
 ### Time, surroundings and vision
 

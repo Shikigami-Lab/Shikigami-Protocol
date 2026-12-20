@@ -24,8 +24,17 @@ def _slot(day, hhmm):
     return datetime.combine(day, time.fromisoformat(hhmm)).timestamp()
 
 
+def _next_day(day, days):
+    while str(day.isoweekday()) not in days:
+        day += _DAY
+    return day
+
+
 def _latest_due(row, today, now):
-    for day in (today, today - _DAY):
+    for offset in range(8):
+        day = today - offset * _DAY
+        if str(day.isoweekday()) not in row["days"]:
+            continue
         if day.isoformat() >= row["next_day"]:
             slot = _slot(day, row["time"])
             if slot <= now:
@@ -36,6 +45,8 @@ def _latest_due(row, today, now):
 def _configuration(row):
     next_run_at = _slot(date.fromisoformat(row["next_day"]), row["time"]) if row["next_day"] else None
     return {
+        "id": row["task_id"], "name": row["name"], "kind": row["kind"],
+        "days": [int(day) for day in row["days"]],
         "time": row["time"],
         "instructions": row["instructions"],
         "enabled": bool(row["enabled"]),
@@ -43,6 +54,10 @@ def _configuration(row):
         "last_run_at": row["last_run_at"],
         "last_status": row["last_status"],
     }
+
+
+def _legacy(config):
+    return {k: v for k, v in config.items() if k not in ("id", "name", "kind", "days")}
 
 
 class DailyReportStore:
@@ -55,8 +70,17 @@ class DailyReportStore:
         self._scheduler = None
         self._callbacks = set()
         with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            columns = [r["name"] for r in db.execute("PRAGMA table_info(daily_reports)")]
+            migrate = columns and "task_id" not in columns
+            if migrate:
+                db.execute("ALTER TABLE daily_reports RENAME TO previous_reports")
             db.execute("""CREATE TABLE IF NOT EXISTS daily_reports (
-                profile_id TEXT PRIMARY KEY NOT NULL,
+                profile_id TEXT NOT NULL,
+                task_id TEXT NOT NULL DEFAULT 'daily',
+                name TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'report',
+                days TEXT NOT NULL DEFAULT '1234567',
                 time TEXT NOT NULL,
                 instructions TEXT NOT NULL,
                 enabled INTEGER NOT NULL,
@@ -65,8 +89,13 @@ class DailyReportStore:
                 last_run_at REAL,
                 last_status TEXT,
                 claim_id TEXT,
-                claim_deadline REAL
+                claim_deadline REAL,
+                PRIMARY KEY(profile_id, task_id)
             )""")
+            if migrate:
+                fields = "profile_id,time,instructions,enabled,next_day,last_day,last_run_at,last_status,claim_id,claim_deadline"
+                db.execute(f"INSERT INTO daily_reports({fields}) SELECT {fields} FROM previous_reports")
+                db.execute("DROP TABLE previous_reports")
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=0.2)
@@ -74,27 +103,68 @@ class DailyReportStore:
         return db
 
     @staticmethod
-    def _get(db, profile_id):
-        return db.execute("SELECT * FROM daily_reports WHERE profile_id=?", (profile_id,)).fetchone()
+    def _get(db, profile_id, task_id="daily"):
+        return db.execute("SELECT * FROM daily_reports WHERE profile_id=? AND task_id=?", (profile_id, task_id)).fetchone()
 
     def get(self, profile_id):
         with closing(self._connect()) as db:
             row = self._get(db, profile_id)
-        return _configuration(row) if row is not None else None
+        return _legacy(_configuration(row)) if row is not None else None
+
+    def tasks(self, profile_id):
+        with closing(self._connect()) as db:
+            return [_configuration(row) for row in db.execute(
+                "SELECT * FROM daily_reports WHERE profile_id=? ORDER BY time, task_id", (profile_id,))]
+
+    def manage(self, profile_id, action, *, task_id=None, **fields):
+        if action == "create":
+            if task_id is not None:
+                raise ValueError("New tasks cannot specify an ID")
+            task_id = uuid4().hex
+        elif action not in ("update", "delete") or not isinstance(task_id, str) or not task_id:
+            raise ValueError("List tasks first and specify a valid task ID")
+        return self._write(profile_id, action, task_id, **fields)
 
     def configure(self, profile_id, time, instructions, enabled):
+        return _legacy(self._write(profile_id, "legacy", "daily", time=time, instructions=instructions, enabled=enabled))
+
+    def _write(self, profile_id, action, task_id, *, time=None, instructions=None, enabled=None,
+               name=None, days=None, kind=None):
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = self._get(db, profile_id)
+            row = self._get(db, profile_id, task_id)
+            if row is None and action in ("update", "delete"):
+                raise ValueError("Unknown scheduled task")
+            if action == "delete":
+                db.execute("DELETE FROM daily_reports WHERE profile_id=? AND task_id=?", (profile_id, task_id))
+                return {"deleted": task_id}
             if row is not None:
+                name = row["name"] if name is None else name
+                days = [int(d) for d in row["days"]] if days is None else days
+                kind = row["kind"] if kind is None else kind
                 time = row["time"] if time is None else time
                 instructions = row["instructions"] if instructions is None else instructions
                 enabled = bool(row["enabled"]) if enabled is None else enabled
             elif enabled is None:
                 enabled = True
-            return self._configure(db, profile_id, time, instructions, enabled, row)
+            if days is None:
+                days = list(range(1, 8))
+            if (not isinstance(days, list) or not days or len(days) > 7
+                    or any(type(d) is not int or not 1 <= d <= 7 for d in days)):
+                raise ValueError("Select weekdays from 1 (Monday) to 7 (Sunday)")
+            days = "".join(map(str, sorted(set(days))))
+            kind = "report" if kind is None else kind
+            if kind not in ("agent", "report"):
+                raise ValueError("Invalid task kind")
+            if task_id == "daily":
+                if name or days != "1234567" or kind != "report":
+                    raise ValueError("Create a separate named schedule for other frequencies or tools")
+                name = ""
+            elif not isinstance(name, str) or not name.strip() or len(name) > 80:
+                raise ValueError("Enter a task name (1-80 characters)")
+            return self._configure(db, profile_id, time, instructions, enabled, row, task_id, name, days, kind)
 
-    def _configure(self, db, profile_id, time, instructions, enabled, row):
+    def _configure(self, db, profile_id, time, instructions, enabled, row, task_id, name, days, kind):
         if not isinstance(time, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", time):
             raise ValueError("Report time must be host-local HH:MM")
         if not isinstance(instructions, str) or not instructions.strip() or len(instructions) > 1000:
@@ -102,8 +172,8 @@ class DailyReportStore:
         if not isinstance(enabled, bool):
             raise ValueError("Report enabled must be a boolean")
 
-        if row is not None and row["time"] == time and row["enabled"] == enabled:
-            if row["instructions"] == instructions:
+        if row is not None and row["time"] == time and row["enabled"] == enabled and row["days"] == days:
+            if row["instructions"] == instructions and row["kind"] == kind and row["name"] == name:
                 return _configuration(row)
             next_day = row["next_day"]
         elif enabled:
@@ -113,18 +183,19 @@ class DailyReportStore:
                 day += _DAY
             if row is not None and row["last_day"] is not None:
                 day = max(day, date.fromisoformat(row["last_day"]) + _DAY)
-            next_day = day.isoformat()
+            next_day = _next_day(day, days).isoformat()
         else:
             next_day = None
 
-        db.execute("""INSERT INTO daily_reports(profile_id, time, instructions, enabled, next_day)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(profile_id) DO UPDATE SET
+        db.execute("""INSERT INTO daily_reports(profile_id, time, instructions, enabled, next_day, task_id, name, days, kind)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(profile_id, task_id) DO UPDATE SET
+                name=excluded.name, days=excluded.days, kind=excluded.kind,
                 time=excluded.time, instructions=excluded.instructions, enabled=excluded.enabled,
                 next_day=excluded.next_day, claim_id=NULL, claim_deadline=NULL,
                 last_status=CASE WHEN last_status='running' THEN 'skipped' ELSE last_status END
-            """, (profile_id, time, instructions, enabled, next_day))
-        return _configuration(self._get(db, profile_id))
+            """, (profile_id, time, instructions, enabled, next_day, task_id, name.strip(), days, kind))
+        return _configuration(self._get(db, profile_id, task_id))
 
     def remove_profile(self, profile_id):
         with closing(self._connect()) as db, db:
@@ -149,19 +220,21 @@ class DailyReportStore:
                     continue
                 day, slot = due
                 profile_id = row["profile_id"]
-                next_day = (day + _DAY).isoformat()
+                next_day = _next_day(day + _DAY, row["days"]).isoformat()
                 if slot < started_at or day != today or now - slot > _GRACE_SECONDS or datetime.fromtimestamp(slot).date() != day:
                     db.execute("""UPDATE daily_reports
-                        SET next_day=?, last_day=?, last_run_at=?, last_status='missed' WHERE profile_id=?""",
-                        (next_day, day.isoformat(), slot, profile_id))
+                        SET next_day=?, last_day=?, last_run_at=?, last_status='missed' WHERE profile_id=? AND task_id=?""",
+                        (next_day, day.isoformat(), slot, profile_id, row["task_id"]))
                     continue
 
                 claim_id = uuid4().hex
+                timeout = _CALLBACK_TIMEOUT + (600 if row["kind"] == "agent" else 0)
                 db.execute("""UPDATE daily_reports
                     SET next_day=?, last_day=?, last_run_at=?, last_status='running',
-                        claim_id=?, claim_deadline=? WHERE profile_id=?""",
-                    (next_day, day.isoformat(), now, claim_id, now + _CALLBACK_TIMEOUT, profile_id))
-                claims.append((profile_id, claim_id, row["instructions"]))
+                        claim_id=?, claim_deadline=? WHERE profile_id=? AND task_id=?""",
+                    (next_day, day.isoformat(), now, claim_id, now + timeout, profile_id, row["task_id"]))
+                payload = _configuration(row) if row["kind"] == "agent" else row["instructions"]
+                claims.append((profile_id, claim_id, payload))
         return claims
 
     def _finish(self, profile_id, claim_id, status):
@@ -171,7 +244,9 @@ class DailyReportStore:
 
     async def _deliver(self, profile_id, claim_id, instructions, callback, shutdown):
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + _CALLBACK_TIMEOUT
+        # Harness enforces its own configured limit (up to ten minutes).
+        timeout = _CALLBACK_TIMEOUT + (600 if isinstance(instructions, dict) else 0)
+        deadline = loop.time() + timeout
         active = True
         status = "failed"
         work = None
@@ -181,7 +256,8 @@ class DailyReportStore:
                 return False
             try:
                 with closing(self._connect()) as db:
-                    row = self._get(db, profile_id)
+                    row = db.execute("SELECT * FROM daily_reports WHERE profile_id=? AND claim_id=?",
+                                     (profile_id, claim_id)).fetchone()
                 now = self._clock()
                 return (row is not None and row["claim_id"] == claim_id
                         and datetime.fromtimestamp(now).date().isoformat() == row["last_day"]
@@ -205,7 +281,7 @@ class DailyReportStore:
             work = asyncio.create_task(invoke())
             self._callbacks.add(work)
             work.add_done_callback(self._callbacks.discard)
-            done, _ = await asyncio.wait((work, shutdown), timeout=_CALLBACK_TIMEOUT,
+            done, _ = await asyncio.wait((work, shutdown), timeout=timeout,
                                          return_when=asyncio.FIRST_COMPLETED)
             if work in done and not work.cancelled():
                 result = work.result()

@@ -82,7 +82,10 @@ class ToolCapabilitySegment(PromptSegment):
                      'using the local time above. Ask if the intended duration, date, time or zone '
                      'needed for the request is unclear. Use timer_list and timer_cancel for both types. '
                      'For a user-requested daily report or its pause, delegate to timer_daily_report. '
-                     'Give the local time as HH:MM and the report instructions on creation.')
+                     'Delegate recurring tasks, including weekly schedules, to timer_daily_report. '
+                     'Use action=create for each new named task, local HH:MM, ISO weekdays 1-7, instructions, '
+                     'kind=agent for actual tool work or report for local summaries. List first for changes, '
+                     'pause/resume or deletion by ID. Do not execute scheduled work now.')
 
         if origin == "user" and not ctx.extras.get("continue_run_id"):
             from src.agent.chat_routing import dispatch_instruction

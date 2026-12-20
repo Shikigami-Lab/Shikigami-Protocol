@@ -89,7 +89,7 @@ assert adapter.mcp.settings.lifespan is None
             self.assertFalse(schedule.annotations.readOnlyHint)
             self.assertFalse(schedule.annotations.idempotentHint)
             daily = tools["timer_daily_report"]
-            self.assertEqual(set(daily.inputSchema["properties"]), {"time", "instructions", "enabled"})
+            self.assertEqual(set(daily.inputSchema["properties"]), {"time", "instructions", "enabled", "action", "task_id", "offset", "name", "days", "kind"})
             self.assertFalse(daily.annotations.readOnlyHint)
             timer_list = tools["timer_list"].inputSchema
             self.assertEqual(set(timer_list["properties"]), {"label"})
@@ -107,6 +107,11 @@ assert adapter.mcp.settings.lifespan is None
             cases = [("timer_create", {"seconds": 1, "label": ""}),
                      ("timer_create", {"seconds": 86400, "label": "茶" * 128}),
                      ("timer_schedule", {"due_at": "2028-01-01T19:00:00+08:00", "label": "materials"}),
+                     ("timer_daily_report", {"action": "create", "days": [1, 3], "time": "19:30",
+                                             "kind": "agent", "name": "Notes", "instructions": "Write notes"}),
+                     ("timer_daily_report", {"action": "list", "offset": 2}),
+                     ("timer_daily_report", {"action": "update", "task_id": "sample", "enabled": False}),
+                     ("timer_daily_report", {"action": "delete", "task_id": "sample"}),
                      ("timer_list", {}), ("timer_list", {"label": "materials"}), ("timer_cancel", {"timer_id": "x" * 128})]
             for name, args in cases:
                 result = await client.call_tool(name, args)

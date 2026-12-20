@@ -48,6 +48,33 @@ class AutonomyRunner:
         current = manager.get_current() if manager else None
         return current is not None and current.id == session.id and current.profile_id == session.profile_id
 
+    def schedule_enabled(self, session):
+        from src.agent.daily_report_delivery import loaded_report_session
+        return (not self.runtime._closed and self.runtime.autonomy_allowed(session.profile_id)
+                and loaded_report_session(self.runtime.app.state.session_manager, session.profile_id) is session)
+
+    async def scheduled(self, session, goal, still_current):
+        """Run a user-scheduled job without switching the foreground character."""
+        run = await self._admit(session, goal, uuid.uuid4().hex, "reflection", scheduled=True)
+        if run is None:
+            return None
+        try:
+            async with aclosing(self.runtime.stream(run)) as stream:
+                async for _ in stream:
+                    if not still_current():
+                        return None
+        finally:
+            if not run.terminal:
+                await self.runtime.cancel(run.id, run.profile_id)
+        record = self.runtime.store.get_run(run.id, run.profile_id)
+        if not still_current() or not self.runtime.permissions_valid(run) or not self.runtime.context_valid(run):
+            return None
+        if (not record or record["state"] != "completed" or record["stale"]
+                or not any(e.get("type") == "tool_result" and e.get("result", {}).get("is_error") is False
+                           for e in record["events"])):
+            raise RuntimeError("Scheduled task has no successful tool result")
+        return {"summary": run.autonomy_summary, "artifacts": run.artifacts}
+
     def research_enabled(self, session):
         if not self.enabled(session) or not self.runtime.access_for(session.profile_id).get('web_enabled'):
             return False
@@ -142,10 +169,12 @@ class AutonomyRunner:
         return {"run_id":run.id, "summary":"" if partial else run.autonomy_summary,
                 "sources":list(run.research_sources.values())}
 
-    async def _admit(self, session, goal, cycle_id, origin, *, discovery=False):
+    async def _admit(self, session, goal, cycle_id, origin, *, discovery=False, scheduled=False):
         runtime = self.runtime
         proactive = origin == 'proactive'
         allowed = self.research_enabled if proactive else self.enabled
+        if scheduled:
+            allowed = self.schedule_enabled
         max_length = 300 if proactive else 1000
         if not isinstance(goal, str) or not 0 < len(goal.strip()) <= max_length or not allowed(session):
             return None
@@ -175,7 +204,7 @@ class AutonomyRunner:
                         if proactive else self._build_messages(session, goal.strip(), preset))
             # Build is synchronous: no UI switch can interleave admission and
             # prepare. Execution subsequently remains bound to this session.
-            run = runtime.prepare(session, messages, preset, request_id=admission, origin=origin)
+            run = runtime.prepare(session, messages, preset, request_id=admission, origin=origin, **({"scheduled": True} if scheduled else {}))
             run.gateway.max_requests = allowance
             return run
         except Exception:

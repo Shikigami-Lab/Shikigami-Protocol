@@ -195,7 +195,7 @@ class AgentRuntime:
     def user_task_exists(self, profile_id, request_id):
         return bool(request_id and self.store.get_run(self._run_id_for_request(profile_id, request_id), profile_id))
 
-    def prepare(self, session, messages, preset, *, client_id="", request_id="", continue_run_id="", origin="user"):
+    def prepare(self, session, messages, preset, *, client_id="", request_id="", continue_run_id="", origin="user", scheduled=False):
         """Reserve authority before task execution; never infer identity from model text."""
         limits = self.settings
         if session.id != session.profile_id:
@@ -204,7 +204,7 @@ class AgentRuntime:
             raise ValueError('AI tools are disabled for this character')
         if origin not in ('user', 'reflection', 'proactive'):
             raise ValueError('Invalid task origin')
-        if origin == 'reflection' and not self.autonomy.enabled(session):
+        if origin == 'reflection' and not (self.autonomy.schedule_enabled(session) if scheduled else self.autonomy.enabled(session)):
             raise ValueError('Autonomous activity is not enabled for this character')
         if origin == 'proactive' and not self.autonomy.research_enabled(session):
             raise ValueError('Proactive research is not enabled for this character')
@@ -896,7 +896,24 @@ class AgentRuntime:
                     reminder = self.reminders.schedule(run.profile_id, args.get('due_at'), args.get('label'))
                     result = {'ok': True, 'timer_id': reminder['id'], 'label': reminder['label'],
                               'due_at': reminder['due_at']}
+                elif name == 'timer_daily_report' and 'action' in args:
+                    # Keep the serialized tool receipt inside LinkStore's byte budget,
+                    # even for long instructions with multi-byte characters.
+                    if args["action"] == "list":
+                        start = args.get("offset", 0)
+                        if type(start) is not int or start < 0:
+                            raise ValueError("Invalid schedule offset")
+                        rows = self.daily_reports.tasks(run.profile_id)
+                        end = start + 2
+                        result = {"ok": True, "tasks": rows[start:end], "total": len(rows),
+                                  "next_offset": end if end < len(rows) else None}
+                    else:
+                        if "offset" in args:
+                            raise ValueError("Only list accepts offset")
+                        result = {"ok": True, **self.daily_reports.manage(run.profile_id, **args)}
                 elif name == 'timer_daily_report':
+                    if set(args) - {'time', 'enabled', 'instructions'}:
+                        raise ValueError("Specify a schedule action")
                     if args:
                         prior = self.daily_reports.configure(run.profile_id, args.get('time'),
                                                             args.get('instructions'), args.get('enabled'))
@@ -927,7 +944,8 @@ class AgentRuntime:
                         if removed is None:
                             raise ValueError("Timer already expired or cancelled")
                     result = {'ok': True, 'timer_id': timer_id, 'label': removed['label']}
-                self.store.complete_action(run.id, call_id, result, publish_result=True)
+                listing = name == "timer_daily_report" and args.get("action") == "list"
+                self.store.complete_action(run.id, call_id, result, publish_result=not listing)
                 return result
             except Exception:
                 self.store.fail_action(run.id, call_id, 'Tool failed; effects may be unknown')
