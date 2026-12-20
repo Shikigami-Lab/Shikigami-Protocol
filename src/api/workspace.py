@@ -225,3 +225,50 @@ async def restore(request: Request, body: Restore):
             data = runtime.workspaces.read_version(body.profile_id, body.path, body.version_id)
             return _versioned_write(runtime.workspaces, body.profile_id, body.path, data,
                                     'restore', snapshot_before=True)
+
+
+class GrowthControl(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    profile_id: str = Field(min_length=1, max_length=256)
+    kind: str = Field(pattern="^(skill|project)$")
+    item: str = Field(pattern="^[0-9a-f]{32}$")
+    version: int = Field(ge=1)
+    op: str = Field(max_length=20)
+    values: dict = Field(default_factory=dict)
+
+
+@router.get("/growth")
+async def growth(request: Request, profile_id: str):
+    with _errors():
+        rt = _profile(request, profile_id)
+        session = request.app.state.session_manager.get_by_id(profile_id)
+        from src.tools.todo.store import TodoStore
+        projects = rt.projects.list(profile_id)
+        if projects:
+            todos = {t.id: t for t in TodoStore(session.storage_root).get_all() if t.owner == "ai"}
+            for project in projects:
+                step = todos.get(project["todo_id"])
+                project["step"] = step.content if step else ""
+                project["stale"] = project["revision"] != rt.store.revision(profile_id)
+        return {"skills": rt.skills.list(profile_id), "projects": projects,
+                "skills_enabled": bool(rt.skills.enabled(profile_id)),
+                "projects_enabled": bool(rt.projects.enabled(profile_id))}
+
+
+@router.post("/growth")
+async def update_growth(request: Request, body: GrowthControl):
+    pid = body.profile_id
+    with _errors():
+        rt = _profile(request, pid)
+        if body.kind == "skill":
+            if body.op == "restore" and (type(body.values.get("version")) is not int
+                                         or not 1 <= body.values["version"] < body.version):
+                raise ValueError("Invalid prior version")
+            return rt.skills.control(pid, body.item, body.version, body.op, body.values)
+        session = request.app.state.session_manager.get_by_id(pid)
+        result = rt.projects.control(session, body.item, body.version, body.op)
+        if body.op in ("pause", "abandon", "finish"):
+            for run in list(rt._runs.values()):
+                if run.profile_id == pid and run.project and run.project[0] == body.item and not run.terminal:
+                    await rt.cancel(run.id, pid)
+        return result

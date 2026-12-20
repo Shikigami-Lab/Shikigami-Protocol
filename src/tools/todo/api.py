@@ -50,8 +50,11 @@ async def list_todos(session_id: str, request: Request):
         import asyncio
         evidence = await asyncio.to_thread(for_plan, runtime, session.profile_id,
                                            [t for t in items if t.owner == "ai" and t.evidence_path][:80])
+    managed = set()
+    if runtime and hasattr(runtime, "projects") and any(t.owner == "ai" for t in items):
+        managed = {p["todo_id"] for p in runtime.projects.list(session.profile_id)}
     return {"todos": [{**t.to_dict(), **({"file_state": evidence[t.id]["file_state"]}
-                       if "file_state" in evidence.get(t.id, {}) else {})} for t in items]}
+                       if "file_state" in evidence.get(t.id, {}) else {})} for t in items if t.id not in managed]}
 
 
 class TodoCreate(BaseModel):

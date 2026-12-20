@@ -14,6 +14,7 @@ SOURCE_TO_SPEAK_REASON = {
     "conversation_recall": "memory_recall",
     "ai_self":             "emotional_overflow",
     "user_life":           "silence_concern",
+    "project":             "emotional_overflow",
     "web_research":         "web_research",
     "random_api":          "none",
     "user_todo_review":    "todo_review",

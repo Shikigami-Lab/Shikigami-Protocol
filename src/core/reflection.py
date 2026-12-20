@@ -168,7 +168,7 @@ def build_reflection_messages(profile_id: str, ctx: ReflectionBuildContext) -> l
 # 合法 reflection JSON 的键（多余的键视为错误格式）
 # topic_pick / topic_angle 为主动话题发现新增；topic_anchor / speak_reason 现由 topic_pick 派生（保留于集合内以兼容旧响应）
 _REFLECTION_KEYS = frozenset({"thought", "style_hint", "urgency", "topic_anchor", "next_reflection_in",
-                              "speak_reason", "topic_pick", "topic_angle", "action"})
+                              "speak_reason", "topic_pick", "topic_angle", "action", "learn", "project"})
 _VALID_SPEAK_REASONS = frozenset({"memory_recall", "trend_share", "emotional_overflow", "silence_concern", "none"})
 
 
@@ -214,6 +214,7 @@ async def _parse_reflection_response(text: str) -> Dict[str, Any]:
             "speak_reason": speak_reason,
             "topic_pick": topic_pick,
             "topic_angle": str(data.get("topic_angle", "")).strip(),
+            **{k: data[k] for k in ("learn", "project") if isinstance(data.get(k), dict)},
             "action": data['action'].strip() if isinstance(data.get('action'), str) and len(data['action']) <= 1000 else '',
         }
     except Exception:
@@ -704,6 +705,13 @@ class ReflectionEngine:
             _attach_action_evidence(messages, runtime, session.profile_id, last_user_message_time,
                                     get_locale(), recent)
 
+        from src.agent import growth
+        growth_offer = {}
+        try:
+            growth_offer = growth.offer(runtime, session, messages, pending_results)
+        except Exception as exc:
+            logger.warning("Growth context unavailable: %s", type(exc).__name__)
+
         preset, used_fallback, model_name = self._get_preset()
         if preset is None:
             log_reflection_skip(session.id, "model_disabled")
@@ -904,7 +912,14 @@ class ReflectionEngine:
                                         session.reflection_state["updated_at"])
             except Exception as exc:
                 logger.warning("[reflection] failed to record thought (%s)", type(exc).__name__)
+        if saved is True and growth_offer:
+            try:
+                await growth.apply(runtime, session, growth_offer, result,
+                                   str(session.reflection_state['updated_at']))
+            except Exception as exc:
+                logger.warning("Skipped optional growth proposal: %s", type(exc).__name__)
         if (autonomy is not None and saved is True and result.get('action')
+                and not (result.get("project") and "project" in growth_offer)
                 and (not result['action'].casefold().startswith("explore:") or exploration_allowed)):
             try:
                 await autonomy.start(session, result['action'], str(session.reflection_state['updated_at']),

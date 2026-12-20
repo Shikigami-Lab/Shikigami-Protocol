@@ -75,7 +75,7 @@ class AutonomyRunner:
                            "agent_origin": "reflection",
                            "include_workspace_catalog": True})
 
-    async def start(self, session, goal, cycle_id, *, from_tool_results=False):
+    async def start(self, session, goal, cycle_id, *, from_tool_results=False, project=None):
         if from_tool_results:
             return False
         # Explicit model protocol only; never infer intent from user keywords.
@@ -94,6 +94,12 @@ class AutonomyRunner:
         run = await self._admit(session, goal, cycle_id, 'reflection')
         if run is None:
             return False
+        if project:
+            try:
+                run.project = self.runtime.projects.reserve(run, project)
+            except Exception:
+                await self.runtime.cancel(run.id, run.profile_id)
+                return False
         task = asyncio.create_task(self._consume(run), name='reflection-action-' + run.id)
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)

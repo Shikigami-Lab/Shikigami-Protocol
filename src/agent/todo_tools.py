@@ -59,12 +59,19 @@ def execute_todo(runtime, run, name, arguments, request_id):
     store = TodoStore(run.session.storage_root)
     if name == 'todo_list':
         items = store.get_all()
+        if hasattr(runtime, "projects"):
+            managed = {p["todo_id"] for p in runtime.projects.list(run.profile_id)}
+            items = [t for t in items if t.id not in managed]
         owner = 'ai' if autonomous and args.owner == 'all' else args.owner
         items = [item for item in items if (owner == 'all' or item.owner == owner)
                  and (args.include_done or not item.done)]
         items.sort(key=lambda item: (-item.priority, item.created_at))
         return {'ok': True, 'todos': [item.to_dict() for item in items[:args.limit]],
                 'has_more': len(items) > args.limit}
+
+    if name in ("todo_update", "todo_delete") and hasattr(runtime, "projects"):
+        if any(p["todo_id"] == args.todo_id for p in runtime.projects.list(run.profile_id)):
+            raise ValueError("Use project controls for a project step")
 
     def verify_note(value):
         if value:
@@ -133,6 +140,9 @@ def reflection_plan_context(runtime, session):
         return ''
     from src.tools.todo.store import TodoStore
     pending = TodoStore(session.storage_root).get_pending(owner='ai')
+    if pending and hasattr(runtime, "projects"):
+        linked = {r["todo_id"] for r in runtime.projects.list(session.profile_id)}
+        pending = [item for item in pending if item.id not in linked]
     if not pending:
         return ''
     from datetime import datetime

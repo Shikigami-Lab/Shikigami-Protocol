@@ -6,6 +6,22 @@ The existing chat, Settings and timer UI connect to the pinned full Harness SDK 
 
 With autonomous tools, web access, topic discovery and web research enabled, a character can explore a public question during reflection without first deciding to speak. The isolated research worker receives a short query and web tools only. A discovery reserves at most four model requests within the existing limits and allows up to two distinct search attempts. The host retains one pending source bundle per profile for up to 24 hours of eligibility. A later reflection can select it or leave it alone. The proactive speaker uses the recorded sources and existing silence rules. A source link is required for delivery. Link validation cannot guarantee that every claim in a reply is accurate.
 
+## Optional personal skills and projects
+
+Both capabilities default off and inherit the same per-character tool overrides. Enable tools, workspace
+and history access to use skills. Learning and personal projects also require reflection and autonomous
+tools. Projects additionally require tasks and plans. Open **Workspace → Plans → Character plans**
+to inspect recorded methods and project steps. No separate background scheduler is installed.
+
+- A completed task with a recorded file change may lead to a proposed text method during review.
+  Workers receive a short directory and can consult a method with skill_view. The applied badge means
+  that a later successful run consulted the method before changing its declared target. It does not
+  certify semantic correctness. Inspect the artifact and disable, edit or restore a method if needed.
+- Projects reference character-owned tasks and workspace files. Pausing or ending a project stops
+  future steps and requests cancellation of active work. Already written files remain. Sharing uses
+  the ordinary optional topic and silence checks. The host keeps revisioned metadata in
+  data/agent/growth.sqlite3, outside worker mounts. Old task references stop participating when invalidated.
+
 ## Modules
 
 - `src/agent/context.py`: adapts the existing `PromptPipeline` messages into trusted profile/source/revision context, preserving normalized roles, user-side time cues and plain assistant replies.

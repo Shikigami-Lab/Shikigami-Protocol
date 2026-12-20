@@ -359,7 +359,8 @@ test('profile permission truth table preserves overrides independently of global
   const { model } = harness();
   model.selectedProfileId = 'p1';
   const keys = ['enabled', 'autonomy_enabled', ...model.agentCapabilities];
-  assert.equal(keys.length, 8);
+  assert.equal(keys.length, 10);
+  assert.ok(keys.includes('skills_enabled') && keys.includes('projects_enabled'));
   assert.ok(keys.includes('memory_enabled'));
   for (const globalDefault of [false, true]) {
     Object.assign(model.agentSettingsForm, Object.fromEntries(keys.map(key => [key, globalDefault])));

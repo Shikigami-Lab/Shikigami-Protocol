@@ -285,3 +285,17 @@
 .activity-week li time { font-size:12px;letter-spacing:-.2px }
 .activity-view p { margin-top:16px;line-height:1.7 }
 .activity-view p[role=status] { color:var(--red) }
+
+/* Text methods and long-running work share the existing Plans drawer. */
+.growth-panel {margin-bottom:12px; font-size:14px; line-height:1.65; color:var(--text-primary)}
+.growth-panel .growth-refresh {float:right;margin-top:7px}
+.growth-panel details {border-bottom:1px solid var(--border);padding:9px 2px}
+.growth-panel summary {cursor:pointer;font-weight:600}
+.growth-panel article {padding:12px 0;overflow-wrap:anywhere}
+.growth-panel article + article {border-top:1px solid var(--border)}
+.growth-panel p {margin:6px 0}
+.growth-panel small {display:block;color:var(--text-secondary);font-size:13px}
+.growth-panel label,.growth-panel textarea {display:block;width:100%;margin:6px 0}
+.growth-panel .growth-steps {white-space:pre-wrap}
+.growth-panel .growth-actions {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.growth-panel .form-select {width:auto;max-width:100%}

@@ -1,5 +1,5 @@
 """Product access choices; tool execution remains owned by Harness."""
-KEYS = ('workspace_enabled', 'code_enabled', 'web_enabled', 'history_enabled', 'memory_enabled', 'todo_enabled')
+KEYS = ('workspace_enabled', 'code_enabled', 'web_enabled', 'history_enabled', 'memory_enabled', 'todo_enabled', 'skills_enabled', 'projects_enabled')
 
 
 def resolve_setting(settings, profile, key):
@@ -16,6 +16,8 @@ def capabilities(settings, profile):
     result = {key: restrictions.get('enabled') is not False and resolve_setting(settings, profile, key) for key in KEYS}
     result['code_enabled'] &= result['workspace_enabled']
     result['todo_enabled'] &= (((profile or {}).get('tool_configs') or {}).get('todo') or {}).get('enabled', True) is True
+    result["skills_enabled"] &= result["workspace_enabled"] and result["history_enabled"]
+    result["projects_enabled"] &= result["workspace_enabled"] and result["todo_enabled"] and result["history_enabled"]
     # Non-standard switches come from the tool's own registered resolver.
     from src.agent.tool_registry import all_business_tools
     for spec in all_business_tools():

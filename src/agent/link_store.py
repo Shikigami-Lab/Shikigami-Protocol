@@ -784,6 +784,14 @@ class LinkStore:
                             (profile_id, run_id, event_key, encoded))
         return cursor.lastrowid
 
+    def pending_task_runs(self, profile_id):
+        with self._transaction() as db:
+            return db.execute("""SELECT o.run_id FROM outbox o JOIN runs r USING(run_id)
+                JOIN profiles p ON p.profile_id=r.profile_id
+                WHERE o.profile_id=? AND o.acknowledged=0 AND o.event_key='task-finished'
+                AND r.state='completed' AND r.revision=p.revision AND r.stale=0
+                ORDER BY o.id LIMIT 20""", (profile_id,)).fetchall()
+
     def peek_results(self, profile_id, limit=30):
         """Pure read; the caller acknowledges only after reflection commits."""
         _id(profile_id, "profile_id")

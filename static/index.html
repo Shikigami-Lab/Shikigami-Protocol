@@ -1047,6 +1047,9 @@
                      :artifact-path="todoArtifactPath" @update:owner="selectTodoOwner" @add="addTodo"
                      @toggle="toggleTodo" @delete="deleteTodo" @clear="clearDoneTodos"
                      @artifact="openTodoArtifact"></todo-list>
+        <growth-panel v-if="todoOwner === 'ai' && agentWorkspaceOpen && agentWorkspaceTab === 'plans' && currentSessionId && !currentGroupId"
+          :key="currentSessionId" :profile="currentSessionId" :locale="locale"
+          @changed="refreshTodos()" @artifact="openAgentArtifact"></growth-panel>
       </div>
       <div v-show="agentWorkspaceTab === 'reminders'" id="agent-reminders-panel" role="tabpanel" aria-labelledby="agent-reminders-tab" tabindex="0">
         <form class="tp-add-row" @submit.prevent="createTimer">
@@ -4074,6 +4077,7 @@
                     <tri-toggle :model-value="getProfileAgentPermission(capability)" :default-value="agentSavedSettings?.[capability]"
                       @update:model-value="saveToolConfig('agent', {[capability]: $event}, selectedProfileId)"></tri-toggle>
                   </fieldset>
+                  <p class="form-hint">{{ t('growthPermissions') }}</p>
                   <p v-if="!prefOnlyOverrides" class="form-hint">{{ t('agentProfileNativeHint') }}</p>
                   <fieldset class="param-row" v-for="tool in agentCapableTimerTools" :key="tool.tool_id"
                     v-show="!prefOnlyOverrides || getProfileToolEnabledOverride(tool.tool_id)!==null" :data-permission="tool.tool_id"
@@ -4208,6 +4212,7 @@
             :disabled="agentSettingsBusy || !agentSettingsLoaded || (capability === 'code_enabled' && !agentSettingsForm.workspace_enabled)"
             @update:model-value="saveAgentSettings({[capability]: $event})"></toggle-row>
           <p class="form-hint">{{ t('agentCapabilityHint') }}</p>
+          <p class="form-hint">{{ t('growthPermissions') }}</p>
           <p class="form-hint">{{ t('agentCodeWorkspaceHint') }}</p>
           <p class="form-hint">{{ t('agentWebDnsHint') }}</p>
           <div class="form-field">
@@ -6255,6 +6260,7 @@
 <script src="js/icons.js?v=layout1"></script>
 <script src="js/components.js?v=layout1"></script>
 <script src="js/usage.js"></script>
+<script src="js/growth.js"></script>
 <script src="js/settings.js?v=voiceguide2"></script>
 <script src="js/agent-ui.js?v=20261218status"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>

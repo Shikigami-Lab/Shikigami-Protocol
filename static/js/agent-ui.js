@@ -7,7 +7,7 @@
     const nativeName = String(name || '').replace(/^mcp__shikigami__/, '');
     return Object.prototype.hasOwnProperty.call(actions, nativeName) ? actions[nativeName] : '';
   };
-  const capabilityKeys = ['workspace_enabled', 'code_enabled', 'web_enabled', 'history_enabled', 'memory_enabled', 'todo_enabled'];
+  const capabilityKeys = ['workspace_enabled', 'code_enabled', 'web_enabled', 'history_enabled', 'memory_enabled', 'todo_enabled', 'skills_enabled', 'projects_enabled'];
   const workspaceTabs = ['files', 'plans', 'reminders', 'tasks'];
   const dailyReportFields = report => ({ time: report?.time ?? '09:00', instructions: report?.instructions ?? '' });
   const sameDailyReportFields = (draft, { time, instructions }) =>

@@ -53,14 +53,15 @@ class BuiltinRegistrationTests(TestCase):
         ensure_builtin_tools()
         names = [spec.name for spec in all_business_tools()]
         self.assertEqual(names, ["history_search", "history_context", "memory_search",
-                                 "web_search", "weather_query"])
+                                 "web_search", "weather_query", "skill_view"])
 
     def test_builtin_capabilities_and_annotations(self):
         expected = {"history_search": ("history_enabled", False),
                     "history_context": ("history_enabled", False),
                     "memory_search": ("memory_enabled", False),
                     "web_search": ("web_enabled", True),
-                    "weather_query": ("weather_enabled", True)}
+                    "weather_query": ("weather_enabled", True),
+                    "skill_view": ("skills_enabled", False)}
         for spec in all_business_tools():
             capability, open_world = expected[spec.name]
             self.assertEqual(spec.capability, capability)

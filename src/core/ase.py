@@ -981,7 +981,7 @@ class AseEngine:
             if not speech.used or research_topic:
                 chosen_topic = None
             invalid_source = False
-            if chosen_topic and chosen_topic["source_id"] in ("conversation_recall", "user_todo_review"):
+            if chosen_topic and chosen_topic["source_id"] in ("conversation_recall", "user_todo_review", "project"):
                 current = self._resolve_chosen_topic(session)
                 invalid_source = not current or any(
                     current[key] != chosen_topic[key] for key in ("source_id", "item_id", "material")
