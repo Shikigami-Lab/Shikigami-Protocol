@@ -302,7 +302,10 @@ def _get_recent_conversation_text(storage_root: str, max_turns: int = 40) -> str
     try:
         from src.memory.conversation_store import ConversationStore
         store = ConversationStore(storage_root, max_turns=0)
-        turns = store.get_recent(max_turns)
+        try:
+            turns = store.get_recent(max_turns)
+        finally:
+            store.close()
         if not turns:
             return ""
         lines = []
@@ -350,7 +353,9 @@ async def trigger_evolution(
         logger.info("[PersonaEvolution] base_prompt 为空，跳过演化 profile=%s", profile_id)
         return None
 
-    evolved = card.get("persona_evolved") or {}
+    from src.memory.source_guard import current_evolution, epoch
+    generation = epoch(storage_root)
+    evolved = current_evolution(card, storage_root)
 
     # ── 检查演化开关 ──────────────────────────────────────────────────────────
     if not evolved.get("enabled", True):
@@ -575,7 +580,10 @@ async def trigger_evolution(
     now_ts = int(time.time())
     new_evolution_count = evolution_count + 1
 
+    if generation is None or generation != epoch(storage_root):
+        return None
     saved = _update_persona_evolved(profile_id, {
+        "memory_generation": generation,
         "base_prompt": new_base,
         "style_constraint": new_style,
         "core_anchor": core_anchor,
@@ -590,6 +598,7 @@ async def trigger_evolution(
     # ── 写入 changelog ────────────────────────────────────────────────────────
     entry = {
         "version": new_evolution_count,
+        "memory_generation": generation,
         "evolved_at": now_ts,
         "change_summary": change_summary,
         "reason": reason,
@@ -621,6 +630,11 @@ def rollback(profile_id: str, storage_root: str, version: int) -> bool:
         return False
 
     evolved = card.get("persona_evolved") or {}
+    from src.memory.source_guard import epoch
+    generation = epoch(storage_root)
+    if generation is None or generation != entry.get("memory_generation", ""):
+        return False
+    evolved["memory_generation"] = generation
     evolved["base_prompt"] = entry["base_prompt_before"]
     evolved["style_constraint"] = entry["style_constraint_before"]
     # core_anchor 和 evolution_count 保持不变

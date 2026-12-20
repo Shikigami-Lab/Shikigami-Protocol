@@ -38,6 +38,7 @@ class ReviewBatch:
     active: int
     limit: int
     representatives: frozenset[str]
+    groups: tuple = ()
 
     @property
     def excess(self):
@@ -49,6 +50,8 @@ def batch_review_key(fact: LongTermFact) -> str:
               fact.expires_at, fact.occurred_from, fact.occurred_to)
     if fact.kind in ("event", "experience") and fact.status_on():
         fields += (fact.status_on(),)
+    if fact.timeline:
+        fields += (fact.record_version, fact.timeline, fact.evidence)
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -74,7 +77,22 @@ def select_review_subjects(facts, reviewed, limit, batch_size=DEFAULT_CURATION_B
 
     eligible = sorted((fact for fact in facts if not _curation_keep_reason(fact) and pending(fact)),
                       key=lambda fact: (fact.updated_at, fact.id))
-    return eligible[:batch_size], active
+    from src.memory.consolidation import eligible_groups
+    groups = eligible_groups(facts)
+    if not groups:
+        return eligible[:batch_size], active
+    # Place complete event groups together. Oversize groups still get individual review.
+    by_id = {f.id: f for f in eligible}
+    selected = {}
+    for fact in eligible:
+        ids = groups.get(fact.timeline.get("id"), ())
+        if not ids or len(ids) > batch_size or not all(i in by_id for i in ids):
+            ids = (fact.id,)
+        if len(selected.keys() | set(ids)) <= batch_size:
+            selected.update((i, by_id[i]) for i in ids)
+        if len(selected) == batch_size:
+            break
+    return list(selected.values()), active
 
 
 def merge_representatives(facts):
@@ -86,7 +104,10 @@ def merge_representatives(facts):
 
 def make_review_batch(subjects, facts, active, limit, comparison=None):
     pairs = tuple((fact, comparison(fact, facts) if comparison else None) for fact in subjects)
-    return ReviewBatch(pairs, active, limit, merge_representatives(facts))
+    from src.memory.consolidation import eligible_groups
+    included = {s.id for s in subjects}
+    groups = tuple(ids for ids in eligible_groups(facts).values() if included.issuperset(ids))
+    return ReviewBatch(pairs, active, limit, merge_representatives(facts), groups)
 
 
 def review_batch_messages(batch, *, review_prompt):
@@ -97,8 +118,18 @@ def review_batch_messages(batch, *, review_prompt):
          "comparison":_payload(comparison) if comparison else None}
         for i, (subject, comparison) in enumerate(batch.pairs, 1)
     ]
+    protocol = _BATCH_PROTOCOL
+    if batch.groups:
+        protocol = protocol.replace("keep, archive, or merge", "keep, archive, merge, or consolidate")
+        protocol += (" For records with the same event_group, choose consolidate for ALL members "
+                     "to present them as one completed event with its original details, or keep all. "
+                     "Do not combine unrelated events.")
+        for record, (fact, _) in zip(records, batch.pairs):
+            for index, ids in enumerate(batch.groups, 1):
+                if fact.id in ids:
+                    record["event_group"] = index
     return [
-        {"role":"system", "content":review_prompt + "\n\n" + _BATCH_PROTOCOL},
+        {"role":"system", "content":review_prompt + "\n\n" + protocol},
         {"role":"user", "content":json.dumps(
             {"today":date.today().isoformat(), "capacity":{"active":batch.active,"limit":batch.limit,"excess":batch.excess},"records":records},
             ensure_ascii=False,
@@ -116,11 +147,14 @@ def validate_batch_review(batch, response):
     items = response.get("items") if isinstance(response, dict) else None
     if not isinstance(items, list) or len(items) != len(batch.pairs):
         raise ValueError("Expected one decision per memory")
+    actions = {"keep", "archive", "merge"}
+    if batch.groups:
+        actions.add("consolidate")
     by_id = {}
     for item in items:
         if (not isinstance(item, dict) or set(item) != {"id", "action", "reason"}
                 or type(item["id"]) is not int or not 1 <= item["id"] <= len(batch.pairs)
-                or item["id"] in by_id or item["action"] not in ("keep", "archive", "merge")
+                or item["id"] in by_id or item["action"] not in actions
                 or not isinstance(item["reason"], str) or not item["reason"].strip()):
             raise ValueError("Invalid or repeated memory decision")
         by_id[item["id"]] = item
@@ -134,6 +168,8 @@ def validate_batch_review(batch, response):
             action, reason = "keep", "程序保护：合并条件不足 / Merge conditions not met"
         decisions.append(_item(subject, action, reason, archive_reason="low_value",
                                target=target if action == "merge" else None))
+    from src.memory.consolidation import propose
+    propose(batch, decisions)
     archived = {item["fact_id"] for item in decisions if item["action"] == "archive"}
     targets = {
         item["target_id"] for item in decisions if item["action"] == "merge"

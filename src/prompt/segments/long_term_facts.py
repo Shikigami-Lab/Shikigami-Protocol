@@ -113,7 +113,7 @@ class LongTermFactsSegment(PromptSegment):
             for fact in sequence:
                 if len(result) >= limit:
                     break
-                key = (fact.subject, normalize(fact.content), fact.event_date,
+                key = (fact.timeline.get("id"), fact.subject, normalize(fact.content), fact.event_date,
                        fact.occurred_from, fact.occurred_to, fact.status_on())
                 if key not in seen:
                     result.append(fact)
@@ -156,7 +156,8 @@ class LongTermFactsSegment(PromptSegment):
             return (0 if match else 1, 0 if has_note else 1)
         recent.sort(key=_emotion_sort_key)
         semantic.sort(key=_emotion_sort_key)
-        top_facts = pinned + recent + semantic
+        from src.memory.consolidation import render
+        top_facts = render(pool.facts, pinned + recent + semantic)
         if not top_facts:
             return SegmentResult(fired=False)
 

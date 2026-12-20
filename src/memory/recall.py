@@ -169,4 +169,7 @@ def rank_query_facts(manager, pool, sources, query, limit, vector_rows, max_dist
     if keyword_with_vectors and not bm25_ranked:
         bm25_ranked = lexical_ranked
     ranked = _rrf_merge(bm25_ranked, vec_ranked) or lexical_ranked
+    from src.memory.timeline_query import enabled, expand
+    if enabled():
+        ranked = expand(query, ranked, sources)
     return [pool.resolve(fid) for fid in ranked[:limit]]

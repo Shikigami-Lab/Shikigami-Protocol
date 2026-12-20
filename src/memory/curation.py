@@ -643,6 +643,8 @@ class MemoryCuration:
             for fact_id, version in versions.items()
         ):
             raise CurationConflict("Memories changed after the preview")
+        from src.memory.consolidation import register
+        register(facts, items, state, preview_id, CurationConflict)
         receipt = {"ok": True, **dict.fromkeys(_CURATION_COUNTS, 0)}
         for item in items:
             fact = by_id[item["fact_id"]]
@@ -885,18 +887,24 @@ class MemoryCuration:
             state["daily"]["status"] = status
             self.store.apply_curation(revision, facts, cursors, state)
 
-    def restore(self, fact_id: str, archive_revision: str) -> None:
+    def restore(self, fact_id: str, archive_revision: str) -> list[str]:
         revision, cursors, facts, state = self.store.curation_snapshot()
         fact = next((fact for fact in facts if fact.id == fact_id), None)
         if fact is None or not fact.archived or fact.archive_revision != archive_revision:
             raise CurationConflict("This archive has changed")
-        fact.archived = False
-        fact.archive_reason = fact.archive_revision = fact.archive_note = ""
-        fact.merged_into = None
-        fact.merged_source_version = fact.merged_target_version = ""
-        fact.curation_protected = True
+        if fact.archive_reason == "source_changed":
+            raise CurationConflict("The original source changed")
+        from src.memory.consolidation import undo
+        restored = undo(fact, facts, state, CurationConflict)
+        for row in restored:
+            row.archived = False
+            row.archive_reason = row.archive_revision = row.archive_note = ""
+            row.merged_into = None
+            row.merged_source_version = row.merged_target_version = ""
+            row.curation_protected = True
         if not self.store.apply_curation(revision, facts, cursors, state):
             raise CurationConflict("Memories changed while restoring the archive")
+        return [row.id for row in restored]
 
 
 def curation_for(manager) -> MemoryCuration:

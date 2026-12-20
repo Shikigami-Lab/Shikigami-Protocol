@@ -129,7 +129,8 @@ _ADDRESS_RULE_SYNTAXES = (
 def _effective_style_constraint(card: Dict[str, Any]) -> str:
     """Style rules as the chat prompt uses them: the evolved copy only while evolution is on."""
     root = (card.get("style_constraint") or "").strip()
-    evolved = card.get("persona_evolved") or {}
+    from src.memory.source_guard import current_evolution
+    evolved = current_evolution(card)
     if evolved.get("enabled", True):
         return (evolved.get("style_constraint") or "").strip() or root
     return root
@@ -562,7 +563,10 @@ def _get_recent_turns(storage_root: str, max_turns: int) -> List[Dict[str, Any]]
     try:
         from src.memory.conversation_store import ConversationStore
         store = ConversationStore(storage_root, max_turns=0)
-        return store.get_recent_with_ts(max_turns) or []
+        try:
+            return store.get_recent_with_ts(max_turns) or []
+        finally:
+            store.close()
     except Exception as e:
         logger.warning("[UserPortrait] 读取对话失败: %s", e)
         return []
@@ -757,7 +761,8 @@ async def trigger_portrait_refresh(
     user_name = (name or "").strip()  # 留空交给 prompt 占位处理
 
     # 角色 base_prompt（演化版优先），完整注入不截断
-    evolved = card.get("persona_evolved") or {}
+    from src.memory.source_guard import current_evolution
+    evolved = current_evolution(card)
     if evolved.get("enabled", True):
         base_prompt_text = (evolved.get("base_prompt") or "").strip() or (card.get("base_prompt") or "").strip()
     else:

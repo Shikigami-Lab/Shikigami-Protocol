@@ -53,6 +53,7 @@ def _commit(store, run, args):
         if fact.content == args.note:
             return {"ok": True, "id": fact.id, "changed": False}
         fact.versions.append(fact.snapshot())
+        fact.timeline = {}
         fact.content = args.note
         fact.updated_at = time.time()
     else:

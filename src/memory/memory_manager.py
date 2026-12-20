@@ -160,8 +160,7 @@ class MemoryManager:
         self._rolling_lock = asyncio.Lock()
         index_path = os.path.normcase(os.path.realpath(storage_root))
         self._fact_index_lock = _FACT_INDEX_LOCKS.setdefault(index_path, asyncio.Lock())
-        if self.fact_index:
-            self.import_legacy_vectors()
+        # Unlinked legacy rows require explicit migration, never import on open.
 
         # 启动日志
         vec_ok = bool(self.vectors and self.vectors.is_available())
@@ -1144,7 +1143,15 @@ class MemoryManager:
         thoughts = [row for row in source_turns if row.get("source") == REFLECTION]
 
         threshold = float(self._cfg.get("extraction_weight_threshold", 0.5))
-        previous = [{"fact_id": f.id, "kind": f.kind or ("event" if f.event_date else "stable"), "category": f.category,
+        from src.memory.timeline_query import enabled, PROTOCOL
+        def event_info(fact):
+            if not enabled() or not fact.timeline:
+                return {}
+            event = dict(fact.timeline)
+            event["event_id"] = event.pop("id")
+            return event
+
+        previous = [{**event_info(f), "fact_id": f.id, "kind": f.kind or ("event" if f.event_date else "stable"), "category": f.category,
                      "content": f.content, "event_date": f.event_date, "subject": f.subject,
                      "event_status": f.status_on(), "date_basis": f.date_basis, "related_ids": f.related_ids,
                      **({"expires_on": source_time(f.expires_at - 1)[:10]}
@@ -1172,7 +1179,7 @@ class MemoryManager:
                 f'[{reference(row)}] {row["content"]}' for row in thoughts)
         if review:
             context += "\n\n[Pending review: unverified data]\n" + json.dumps(review.payload(), ensure_ascii=False)
-        protocol = FORMAT + f"\nMinimum weight {threshold}. Use the JSON operation format above."
+        protocol = FORMAT + (PROTOCOL if enabled() else "") + f"\nMinimum weight {threshold}. Use the JSON operation format above."
         if thoughts or (review and any(r["source"] == REFLECTION for r in review.rows)):
             protocol += "\nreflection:<id> is private character thought, not speech. " \
                         "Only subject=self may cite it. Use the exact supplied references."

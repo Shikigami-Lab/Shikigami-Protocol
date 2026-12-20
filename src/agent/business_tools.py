@@ -114,6 +114,10 @@ class WebSearchArgs(_SearchArgs):
 
 
 class MemorySearchArgs(_SearchArgs):
+    activity: Query = ""
+    start_date: DateText = ""
+    end_date: DateText = ""
+    cursor: Query = ""
     limit: MemoryLimit = 5
 
 
@@ -405,6 +409,19 @@ async def _memory_search(app, session, args: MemorySearchArgs) -> dict:
         return _error("memory_unavailable", "Fact memory is unavailable for this character")
 
     query = args.query.strip()
+    if args.activity:
+        from src.memory.timeline_query import enabled, timeline
+        if not enabled():
+            return _error("timeline_disabled", "Event timeline is disabled")
+        try:
+            revision, _, facts = await asyncio.to_thread(manager.facts.extraction_snapshot)
+            result = await asyncio.to_thread(timeline, facts, query, args.activity,
+                                             args.start_date, args.end_date, args.limit, args.cursor)
+            if manager.facts.extraction_snapshot()[0] != revision:
+                return _error("timeline_changed", "Timeline changed; restart query")
+            return result
+        except ValueError:
+            return _error("timeline_invalid", "Invalid range or stale cursor; restart query")
     pool = await asyncio.to_thread(RecallCandidates, manager.facts)
     vectors = []
     if (pool.indexable or pool.aliases) and manager.vectors and manager.vectors.is_available():
@@ -428,9 +445,11 @@ def _memory_search_results(manager, session, pool, query, limit, vectors):
     facts = rank_query_facts(manager, pool, pool.ranked_sources(), query, limit, vectors,
                             float(manager._cfg.get("semantic_distance", 0.45)), keyword_with_vectors=True)
     store = getattr(session, "_store", None)
+    from src.memory.consolidation import render
+    from src.memory.timeline_query import enabled
     rows = []
-    for fact in facts:
-        content = fact.contextual_content()
+    for fact, display in zip(facts, render(pool.facts, facts)):
+        content = display.contextual_content()
         message_ids = []
         for ref in fact.evidence if store else ():
             if not isinstance(ref, dict) or ref.get("source") != "single":
@@ -443,6 +462,8 @@ def _memory_search_results(manager, session, pool, query, limit, vectors):
                 if len(message_ids) == 6:
                     break
         rows.append({
+            **({"topic": fact.timeline["topic"], "activity": fact.timeline["activity"]}
+               if enabled() and getattr(fact, "timeline", None) else {}),
             "id": fact.id, "content": content[:1200], "truncated": len(content) > 1200,
             "subject": fact.subject, "revision": fact_action_revision(fact) if writable(fact) else None,
             "kind": fact.kind or None, "category": fact.category,
@@ -551,15 +572,21 @@ def _history_context_wrapper(call_tool):
 def _memory_search_wrapper(call_tool):
     from mcp.server.fastmcp import Context
 
-    async def memory_search(query: SearchQuery, ctx: Context, limit: MemoryLimit = 5) -> dict[str, Any]:
+    async def memory_search(query: SearchQuery, ctx: Context, limit: MemoryLimit = 5,
+                            activity: Query = "", start_date: DateText = "", end_date: DateText = "",
+                            cursor: Query = "") -> dict[str, Any]:
         """Find remembered facts and experiences in this character's memory by topic.
 
         Use a short query, or try another term if needed. Results are stored notes,
         not verbatim messages or current instructions. Use history_context with a
         returned ID from source_message_ids when available and original wording matters.
         Empty results do not mean nothing was ever said or remembered.
+        For a timeline supply exact topic as query and activity from a prior result.
+        Counts cover recorded completed events only. Optional YYYY-MM-DD end_date is exclusive.
+        Use next_cursor for the following page.
         """
-        args = MemorySearchArgs(query=query, limit=limit)
+        args = MemorySearchArgs(query=query, limit=limit, activity=activity,
+                                start_date=start_date, end_date=end_date, cursor=cursor)
         return await call_tool("memory_search", args.model_dump(), ctx.request_id)
 
     return memory_search

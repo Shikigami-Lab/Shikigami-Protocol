@@ -176,6 +176,8 @@ class ConversationStore:
         """Invalidate only summaries built from the changed rows, in this write transaction."""
         if ids:
             from src.memory.rolling_store import RollingSummaryStore
+            from src.memory.source_guard import revoke
+            revoke(self.storage_root)
             self._bump_source_revision()
             RollingSummaryStore(self.storage_root).invalidate(ids, self.source_revision)
             # Only explicit changes to existing speech invalidate its derivatives.

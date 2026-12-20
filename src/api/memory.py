@@ -482,11 +482,12 @@ async def apply_curation(profile_id: str, body: CurationApply, request: Request)
 async def restore_archived_fact(profile_id: str, fact_id: str, body: ArchiveRestore, request: Request):
     manager, curation = _require_curation(request, profile_id)
     try:
-        curation.restore(fact_id, body.archive_revision)
+        restored = curation.restore(fact_id, body.archive_revision)
     except CurationConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     if manager.vectors and manager.vectors.is_available():
-        await manager.reembed_fact(fact_id)
+        for restored_id in restored or [fact_id]:
+            await manager.reembed_fact(restored_id)
     return {"ok": True}
 
 

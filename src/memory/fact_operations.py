@@ -492,6 +492,8 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
     fields = _fields(op, target, allowed, by_id)
     if fields["subject"] != "self" and any(r["source"] == "reflection" for r in evidence):
         raise ValueError("Cannot merge reflection evidence into another subject")
+    from src.memory.timeline_query import fields as event_fields
+    fields.update(event_fields(op, target, facts, allowed, evidence, rows, fields["kind"], fields["subject"]))
     if fields["weight"] < threshold:
         return "skipped", None
     fields["weight"] = round(fields["weight"], 2)
@@ -502,6 +504,7 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
         _merge_evidence(target, evidence)
         return "confirmed", target
     duplicate = next((f for f in facts if f is not target and (not f.archived or _is_cold_experience(f))
+                      and f.timeline.get("id") == fields.get("timeline", {}).get("id")
                       and f.subject == subject and (f.kind or "stable") == kind
                       and f.event_date == event and (kind == "event" or f.expires_at == expiry)
                       and (f.occurred_from, f.occurred_to) == (fields["occurred_from"], fields["occurred_to"])
@@ -526,7 +529,7 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
         for field, value in fields.items():
             setattr(target, field, value)
         target.updated_at = clock.time()
-        if kind != "experience" or target.versions[-1]["subject"] != subject:
+        if fields.get("change_type") == "correction" or kind != "experience" or target.versions[-1]["subject"] != subject:
             target.evidence = []
         result = "updated"
     _merge_evidence(target, evidence)

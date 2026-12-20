@@ -102,6 +102,8 @@ class LongTermFact:
     event_status: str = ""
     related_ids: List[str] = field(default_factory=list)
     recorded_at: Optional[float] = None
+    timeline: dict = field(default_factory=dict)
+    change_type: str = ""
 
     def status_on(self, today=None):
         if self.kind != "event" and not (self.kind == "experience" and self.event_status):
@@ -165,6 +167,9 @@ class LongTermFact:
 
     def to_dict(self) -> dict:
         data = asdict(self)
+        for name in ("timeline", "change_type"):
+            if not data[name]:
+                data.pop(name)
         if self.kind == "experience":
             data["record_version"] = self.record_version
         else:
@@ -211,12 +216,16 @@ class LongTermFact:
             subject=d.get("subject") or "user", date_basis=d.get("date_basis") or "unknown",
             related_ids=list(d.get("related_ids") or []), event_status=d.get("event_status") or "",
             recorded_at=d.get("recorded_at"),
+            timeline=d.get("timeline") or {}, change_type=d.get("change_type", ""),
         )
 
 
 def fact_action_revision(fact: LongTermFact) -> str:
     """Fingerprint the entire current fact and its history for explicit user actions."""
     data = asdict(fact)
+    for name in ("timeline", "change_type"):
+        if not data[name]:
+            data.pop(name)
     data["weight"], data["updated_at"] = float(fact.weight), float(fact.updated_at)
     payload = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -283,7 +292,7 @@ def can_cold_archive_experience(fact: LongTermFact) -> bool:
 
 
 def _restore_fields(version, fact):
-    if not isinstance(version, dict) or version.get("id", fact.id) != fact.id:
+    if not isinstance(version, dict) or version.get("source_changed") or version.get("id", fact.id) != fact.id:
         return None
     old_kind = version.get("kind", "")
     # The first correction could classify an untyped legacy record as stable.
@@ -334,6 +343,7 @@ def _restore_fields(version, fact):
         "expires_at": expires_at, "occurred_from": start, "occurred_to": end,
         "date_basis": version.get("date_basis", "unknown"), "related_ids": list(version.get("related_ids") or []),
         "event_status": version.get("event_status", ""),
+        "timeline": deepcopy(version.get("timeline", {})), "change_type":version.get("change_type", ""),
     }
 
 
@@ -414,6 +424,8 @@ class LongTermStore:
                 fact.pinned = bool(v)
         if semantic_changed:
             fact.versions.append(previous.snapshot())
+            if fact.content != previous.content:
+                fact.timeline = {}  # unstructured manual text cannot validate earlier measurements
             fact.updated_at = time.time()
             fact.curation_protected = True
             fact.review_note = ""
@@ -462,6 +474,8 @@ class LongTermStore:
         if restored is None:
             return False
         previous = fact.snapshot()
+        if fact.archive_reason in ("source_changed", "consolidated"):
+            return False
         for key, value in restored.items():
             setattr(fact, key, value)
         if fact.archived and fact.archive_reason == "cold_memory" and not can_cold_archive_experience(fact):
@@ -481,15 +495,23 @@ class LongTermStore:
 
     def invalidate_single_sources(self, ids):
         """Withdraw unsupported derived statements without discarding original versions."""
+        changed_ids = set(ids)
+
+        def affected(refs):
+            return any(isinstance(ref, dict) and ref.get("source") == "single"
+                       and ref.get("id") in changed_ids for ref in refs)
+
         for _ in range(2):
             revision, cursors, facts = self.extraction_snapshot()
             changed = False
             for fact in facts:
-                if (fact.is_manual or fact.source == "manual" or fact.pinned or fact.curation_protected
-                        or (fact.archived and fact.archive_reason not in ("cold_memory", "merged"))):
+                for version in fact.versions:
+                    if isinstance(version, dict) and affected(version.get("evidence") or []):
+                        version["source_changed"] = True
+                        changed = True
+                if not fact.archived and not fact.timeline and (fact.pinned or fact.is_manual or fact.curation_protected):
                     continue
-                if not any(isinstance(ref, dict) and ref.get("source") == "single"
-                           and ref.get("id") in ids for ref in fact.evidence):
+                if not affected(fact.evidence):
                     continue
                 fact.archived = True
                 fact.archive_reason = "source_changed"
@@ -507,6 +529,9 @@ class LongTermStore:
         self._refresh()
         before = len(self._facts)
         remaining = [f for f in self._facts if f.id != fact_id]
+        if len(remaining) < before:
+            from src.memory.source_guard import revoke
+            revoke(os.path.dirname(self._path))
         if len(remaining) < before and self._commit(remaining, self._cursors):
             logger.info("[LongTermStore] 删除事实 id=%s", fact_id)
             return True
@@ -609,6 +634,9 @@ class LongTermStore:
         """清空所有事实，返回删除数量。"""
         revision, cursors, facts, state = self.curation_snapshot()
         state.pop("extraction", None)
+        state.pop("event_groups", None)
+        from src.memory.source_guard import revoke
+        revoke(os.path.dirname(self._path))
         state["legacy_vectors_cleared"] = True
         state["index_cleanup_pending"] = uuid.uuid4().hex
         if not self.apply_curation(revision, [], cursors, state):
@@ -666,10 +694,13 @@ class LongTermStore:
             with open(self._path, "r", encoding="utf-8") as fp:
                 data = json.load(fp)
                 stamp = _disk_stamp(os.fstat(fp.fileno()))
-            facts = [LongTermFact.from_dict(d) for d in data.get("facts", [])]
             offsets = _valid_source_offsets(data.get("source_offsets"))
             curation = data.get("curation")
             curation = curation if isinstance(curation, dict) else {}
+            from src.memory.event_storage import decode
+            rows = data.get("facts", [])
+            decode(rows, curation)
+            facts = [LongTermFact.from_dict(d) for d in rows]
             cursors = {key: value for key, value in (data.get("source_cursors") or {}).items()
                        if type(value) is int and value >= 0}
         except FileNotFoundError:
@@ -694,6 +725,11 @@ class LongTermStore:
     def _replace_file(self, facts: List[LongTermFact], cursors: dict[str, int],
                       curation: Optional[dict] = None, offsets: Optional[dict] = None) -> bool:
         curation = self._curation if curation is None else curation
+        if curation.get("event_groups"):
+            from src.memory.consolidation import reconcile_groups
+            curation = deepcopy(curation)
+            facts = deepcopy(facts)
+            reconcile_groups(facts, curation)
         offsets = self._offsets if offsets is None else offsets
         tmp = f"{self._path}.{uuid.uuid4().hex}.tmp"
         try:
@@ -730,8 +766,10 @@ class LongTermStore:
             payload = {"facts": [f.to_dict() for f in facts], "source_cursors": cursors}
             if offsets:
                 payload["source_offsets"] = offsets
-            if curation:
-                payload["curation"] = curation
+            from src.memory.event_storage import encode
+            stored = encode(payload["facts"], curation)
+            if stored:
+                payload["curation"] = stored
             json.dump(payload, fp, ensure_ascii=False, indent=2)
             fp.flush()
             stamp = _disk_stamp(os.fstat(fp.fileno()))

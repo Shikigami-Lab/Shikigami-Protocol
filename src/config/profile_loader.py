@@ -88,7 +88,8 @@ def load_profile_card(profile_id: str) -> Dict[str, Any]:
         return {}
     _migrate_user_persona(card)
     _ensure_user_portrait_defaults(card)
-    return card
+    from src.memory.source_guard import bind_card
+    return bind_card(card, os.path.join(PROFILES_DIR, profile_id))
 
 
 def save_profile_card(profile_id: str, card: Dict[str, Any]) -> None:
@@ -136,4 +137,5 @@ class ProfileLoader:
             card = _clean_card(json.load(f))
         _migrate_user_persona(card)
         _ensure_user_portrait_defaults(card)
-        return card
+        from src.memory.source_guard import bind_card
+        return bind_card(card, os.path.join(PROFILES_DIR, profile_id))

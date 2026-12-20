@@ -10,7 +10,8 @@ from typing import Any, Dict
 
 def persona_prompt_parts(profile: Dict[str, Any]) -> list[str]:
     """Return the complete authored persona used in chat, without chat-only instructions."""
-    evolved = profile.get("persona_evolved") or {}
+    from src.memory.source_guard import current_evolution
+    evolved = current_evolution(profile)
     current = evolved if evolved.get("enabled", True) else {}
     base = current.get("base_prompt") or profile.get("base_prompt") or ""
     style = current.get("style_constraint") or profile.get("style_constraint") or ""
