@@ -134,7 +134,7 @@ class AppConfig:
             "rolling_summary_enabled": False,       # 会话内滚动摘要（窗口外旧对话压缩，与日期无关）
             "rolling_summary_interval_turns": 60,   # 每积压多少用户轮次触发一次压缩
             "rolling_summary_keep_turns": 60,       # 最近多少轮保持原文不进摘要
-            "rolling_summary_max_chars": 800,       # 滚动摘要最大字符数（硬约束）
+            "rolling_summary_max_chars": 800,       # 滚动摘要目标字符数
             "daily_forgetting_enabled": False,
             "daily_curation_enabled": False,
             "curation_interval_days": 1,

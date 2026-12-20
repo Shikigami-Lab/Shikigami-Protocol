@@ -12,8 +12,8 @@ def build_turn_context(
     IDs are opaque, preserved strings of 1..256 characters (not whitespace-only);
     they are never paths. Require exactly one system and a final non-system,
     nonblank user message carrying this turn's trigger, including reflections.
-    Only role/content dictionary keys are accepted; PromptMessage attributes
-    remain local until normalization renders the reserved history time index.
+    Only role/content dictionary keys are accepted. Dates on historical
+    fragments have already been attached by the prompt pipeline.
     Native attachments and tool protocol messages are deliberately unsupported.
 
     Origin is explicit metadata, never inferred from text or folded into model
@@ -44,16 +44,6 @@ def build_turn_context(
         if not isinstance(content, str):
             raise ValueError(f"messages[{index}].content must be a string")
 
-        # Validate private provenance without discarding it before normalization.
-        sources = getattr(message, "time_sources", ())
-        if not isinstance(sources, (tuple, list)) or any(not isinstance(s, str) for s in sources):
-            raise ValueError(f"messages[{index}] has invalid time_sources")
-        span = getattr(message, "time_index_span", None)
-        if span is not None:
-            if (role != "system" or not isinstance(span, (tuple, list)) or len(span) != 2
-                    or any(isinstance(n, bool) or not isinstance(n, int) for n in span)
-                    or not 0 <= span[0] <= span[1] <= len(content)):
-                raise ValueError(f"messages[{index}] has an invalid time_index_span")
         if role == "system":
             systems += 1
         else:
@@ -64,7 +54,6 @@ def build_turn_context(
     if last_turn is None or last_turn["role"] != "user" or not last_turn["content"].strip():
         raise ValueError("the final non-system message must be a nonblank user trigger")
 
-    # Keep PromptMessage provenance alive until merging and time rendering finish.
     normalized = normalize_messages(messages)
     return {
         "schema_version": 1,

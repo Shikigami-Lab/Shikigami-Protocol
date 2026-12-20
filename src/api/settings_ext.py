@@ -3035,7 +3035,7 @@ class MemoryConfigBody(BaseModel):
     rolling_summary_enabled: bool = False        # 会话内滚动摘要
     rolling_summary_interval_turns: int = 60     # 每积压多少用户轮次触发一次压缩
     rolling_summary_keep_turns: int = 60         # 最近多少轮保持原文
-    rolling_summary_max_chars: int = 800         # 摘要最大字符数
+    rolling_summary_max_chars: int = 800         # 摘要目标字符数
     # 检索槽位配额
     recent_fact_quota: int = 3
     semantic_fact_quota: int = 2

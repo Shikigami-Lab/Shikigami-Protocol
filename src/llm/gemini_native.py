@@ -158,8 +158,6 @@ class GeminiNativeProvider(LLMProvider):
         return types.GenerateContentConfig(**cfg)
 
     def _build_contents(self, types, messages: List[Dict[str, str]]):
-        # Provider boundary owns final wire normalization: history timestamps are
-        # PromptMessage metadata until this renders the system time index.
         system_instruction, convo = _split_system(normalize_messages(messages))
         contents = [
             types.Content(role=role, parts=[types.Part.from_text(text=text)])

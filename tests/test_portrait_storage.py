@@ -273,6 +273,32 @@ class AddressFormRefreshTests(_TempProfileTest):
 
 
 class PortraitRefreshTests(_TempProfileTest):
+    def test_refresh_does_not_renew_or_reinject_stale_context(self):
+        self.write_card({"display_name": "Fixture", "base_prompt": "Synthetic",
+                         "user_portrait_config": {"recent_context_ttl_hours": 1},
+                         "user_portrait": {"content": "Prefers short answers.",
+                                           "recent_context": {"content": "Repairing a kite", "updated_at": 100}}})
+        calls = []
+        async def generate(messages, *args, **kwargs):
+            calls.append(messages[0]["content"])
+            return json.dumps({"content": "Prefers short answers.", "contextual_details": [],
+                               "recent_context": "Repairing a kite" if len(calls) == 1 else ""})
+
+        with mock.patch.object(user_portrait, "_get_recent_turns", return_value=[]), \
+                mock.patch.object(user_portrait, "_get_recent_day_summaries_text", return_value=""), \
+                mock.patch.object(user_portrait, "_get_facts_text", return_value=""), \
+                mock.patch.object(user_portrait, "refresh_address_forms", new=mock.AsyncMock(return_value=None)), \
+                mock.patch.object(user_portrait, "_llm_call", side_effect=generate):
+            for now in (500, 3800):
+                with mock.patch("time.time", return_value=now):
+                    asyncio.run(user_portrait.trigger_portrait_refresh(
+                        PROFILE_ID, self.storage_root, _app(), force=True))
+                if now == 500:
+                    self.assertEqual(self.read_card()["user_portrait"]["recent_context"]["updated_at"], 100)
+        self.assertIn("Repairing a kite", calls[0])
+        self.assertNotIn("Repairing a kite", calls[1])
+        self.assertIn("Prefers short answers.", calls[1])
+
     def test_portrait_uses_source_dates_and_refuses_floating_dates_without_overwriting(self):
         self.write_card({'display_name': 'Fixture', 'base_prompt': 'Synthetic',
                          'user_portrait': {'content': '保留原画像', 'updated_at': 10}})

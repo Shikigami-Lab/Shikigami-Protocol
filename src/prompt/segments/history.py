@@ -18,7 +18,8 @@ from collections import defaultdict, deque
 from datetime import datetime
 from typing import Any, Dict, List
 
-from src.llm.message_normalization import PromptMessage
+from src.config.prompt_loader import get_locale
+from src.llm.time_labels import strip_time_labels
 from src.memory.merged_history import get_merged_recent_messages
 from src.prompt.base import HISTORY_PRIORITY, BuildContext, PromptSegment, SegmentResult
 from src.prompt.registry import register
@@ -26,11 +27,52 @@ from src.prompt.registry import register
 logger = logging.getLogger(__name__)
 
 
-def _format_timestamp(timestamp: Any) -> str:
+def _local_time(timestamp: Any):
     try:
-        return datetime.fromtimestamp(float(timestamp)).strftime("%Y-%m-%d %H:%M")
+        value = float(timestamp)
+        return datetime.fromtimestamp(value) if value > 0 else None
     except (TypeError, ValueError, OSError, OverflowError):
-        return ""
+        return None
+
+
+def _stamp(moment, english):
+    if moment is None:
+        return "time unknown" if english else "时间未知"
+    weekdays = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun") if english else (
+        "周一", "周二", "周三", "周四", "周五", "周六", "周日")
+    return f"{moment:%Y-%m-%d} {weekdays[moment.weekday()]} {moment:%H:%M}"
+
+
+def _current_label(now, previous, english):
+    label = ("Now " if english else "现在 ") + _stamp(now, english)
+    if previous is not None and previous.timestamp() <= now.timestamp():
+        # Calendar boundaries and elapsed time differ at midnight and DST changes.
+        minutes = int((now.timestamp() - previous.timestamp()) // 60)
+        hours, mins = divmod(minutes, 60)
+        days = (now.date() - previous.date()).days
+        if english:
+            gap = f"{hours}h {mins}m" if hours else (f"{mins}m" if mins else "<1m")
+            day = "today" if days == 0 else "yesterday" if days == 1 else f"{days} calendar days ago"
+            label += f", previous message: {day} {previous:%H:%M}, {gap} ago"
+        else:
+            gap = f"{hours}小时{mins}分钟" if hours else (f"{mins}分钟" if mins else "不足1分钟")
+            day = "今天" if days == 0 else "昨天" if days == 1 else f"{days}天前"
+            label += f"，上一条消息在{day} {previous:%H:%M}，相隔{gap}"
+    return f"[{label}]"
+
+
+def _proactive_ids(session):
+    """Only known proactive turns get a cue. Adjacent replies can also be continuations."""
+    root = getattr(session, "storage_root", None)
+    state = {}
+    if root:
+        from src.core.ase import load_ase_state
+        state = load_ase_state(root)
+    log = state.get("proactive_log") if isinstance(state, dict) else None
+    entries = list(log) if isinstance(log, list) else []
+    entries.append(getattr(session, "last_proactive_message", None))
+    return {e["message_id"] for e in entries
+            if isinstance(e, dict) and type(e.get("message_id")) is int and e["message_id"] > 0}
 
 
 def _single_provenance(merged, store, n_turns):
@@ -85,22 +127,65 @@ def _result_with_time_sources(
     formatted: List[Dict[str, str]],
     source: List[Dict[str, Any]],
     current_user_message: str,
+    *,
+    now=None,
+    proactive_ids=(),
+    already_stored=False,
 ) -> SegmentResult:
-    formatted, source = _exclude_current_user_message(formatted, source, current_user_message)
-    # Reserve the index's system priority, but defer numbering until the final
-    # wire structure is known. Attributes never enter the store or JSON payload.
-    messages = ([PromptMessage({"role": "system", "content": ""},
-                               time_index_span=(0, 0))] if source else [])
-    for message, original in zip(formatted, source):
-        metadata = "历史 " + (_format_timestamp(original.get("timestamp")) or "时间未知")
-        status = original.get("generation_status", "completed")
-        if original.get("role") == "assistant" and status in ("cancelled", "failed"):
-            # Fixed, trusted metadata attached to this fragment survives role
-            # conversion/merging and is rendered only in the system time index.
-            metadata += (f"；AI 回复未完成（generation_status={status}），仅为部分输出，"
-                         "不代表任务或工具执行成功；不可据此重复有副作用的操作")
-        messages.append(PromptMessage(message, time_sources=(metadata,)))
-    return SegmentResult(messages=messages)
+    # Group chat saves before building. Single chat saves afterwards, so
+    # identical consecutive user messages there are two independent turns.
+    if already_stored:
+        formatted, source = _exclude_current_user_message(formatted, source, current_user_message)
+    english = get_locale() == "en"
+    previous = _local_time(source[-1].get("timestamp")) if source else None
+    prefix = _current_label(now or datetime.now(), previous, english) if current_user_message else ""
+    if not source and not prefix:
+        return SegmentResult(messages=[])
+    rule = (
+        "Bracketed send times are local metadata, not speech. Never echo them. Resolve relative "
+        "dates against the original turn. An unmarked reply has no exact timestamp. Use the current "
+        "clock for now without routinely announcing it. Missing evidence does not establish an outcome."
+        if english else
+        "方括号中的发送时间由程序提供，不是台词，不要照抄。旧消息里的“今天”“刚才”以当时为准。"
+        "未标时的回复没有精确时间。以本轮时钟为准，自然接话，无需刻意报时。"
+        "缺少记录时，不能断定事情发生过，也不能断定没发生过。"
+    )
+    messages = [{"role": "system", "content": rule}]
+    incomplete = []
+    for index, (message, original) in enumerate(zip(formatted, source), 1):
+        stamp = _stamp(_local_time(original.get("timestamp")), english)
+        status = original.get("generation_status")
+        partial = original.get("role") == "assistant" and status in ("cancelled", "failed")
+        if partial:
+            incomplete.append(f"history #{index} ({stamp}): generation_status={status}")
+        # Group participants mapped to user retain their existing sender labels.
+        if message["role"] == "user":
+            note = f", generation_status={status}" if partial else ""
+            messages.append({**message, "content": f"[{stamp}{note}]\n{message['content']}"})
+            continue
+        cue = ""
+        if partial:
+            cue = f", generation_status={status}"
+        elif (message["role"] == "assistant" and original.get("source", "single") == "single"
+              and original.get("id") in proactive_ids):
+            cue = ", you spoke proactively without user input" if english else "，用户没有发言，你主动开口"
+        if cue:
+            messages.append({"role": "user", "content": f"[{stamp}{cue}]"})
+        # Replies stored before output filtering may start with a copied label. Clean this copy
+        # only, so the model does not learn to repeat it. Stored history stays unchanged.
+        spoken = message["content"] or ""
+        if message["role"] == "assistant":
+            quoted = source[index - 2].get("content") if index > 1 else ""
+            spoken = strip_time_labels(spoken, quoted) or spoken
+        messages.append({**message, "content": spoken})
+    if incomplete:
+        warning = (
+            "These replies are incomplete. They do not prove success. Do not repeat side effects based on them."
+            if english else
+            "以上 AI 回复未完成，仅为部分输出，不代表任务或工具执行成功；不可据此重复有副作用的操作。"
+        )
+        messages[0]["content"] = "\n".join([rule, *incomplete, warning])
+    return SegmentResult(messages=messages, current_user_prefix=prefix)
 
 
 def _transform_for_group_chat(
@@ -190,6 +275,7 @@ class HistorySegment(PromptSegment):
         merge_enabled = (ctx.profile or {}).get("memory_config", {}).get("group_chat_merge_into_history") is not False
         has_group_manager = bool(getattr(getattr(app, "state", None), "group_manager", None) if app else None)
 
+        now = getattr(ctx, "request_time", None)
         if reply_as is not None and reply_as != "":
             if current_group_gname is not None and merge_enabled and has_group_manager:
                 merged = get_merged_recent_messages(
@@ -201,10 +287,11 @@ class HistorySegment(PromptSegment):
                 )
                 merged = _single_provenance(merged, ctx.session.conversation_store, ctx.n_history_turns)
                 msgs = _format_merged_for_group_chat(merged, reply_as, user_name, current_group_gname)
-                return _result_with_time_sources(msgs, merged, ctx.user_msg)
+                return _result_with_time_sources(msgs, merged, ctx.user_msg, now=now, already_stored=True,
+                                                 proactive_ids=_proactive_ids(ctx.session))
             msgs = ctx.store.get_recent_with_ts(ctx.n_history_turns)
             formatted = _transform_for_group_chat(msgs, reply_as, user_name)
-            return _result_with_time_sources(formatted, msgs, ctx.user_msg)
+            return _result_with_time_sources(formatted, msgs, ctx.user_msg, now=now, already_stored=True)
         merged = get_merged_recent_messages(
             ctx.session,
             app,
@@ -214,4 +301,5 @@ class HistorySegment(PromptSegment):
         )
         merged = _single_provenance(merged, ctx.session.conversation_store, ctx.n_history_turns)
         formatted = _format_merged_for_llm(merged)
-        return _result_with_time_sources(formatted, merged, ctx.user_msg)
+        return _result_with_time_sources(formatted, merged, ctx.user_msg, now=now,
+                                         proactive_ids=_proactive_ids(ctx.session))

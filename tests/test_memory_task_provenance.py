@@ -108,9 +108,10 @@ class MemoryTaskProvenanceTests(unittest.IsolatedAsyncioTestCase):
                               store=self.store, n_history_turns=20, user_msg="current")
         wire = normalize_messages(HistorySegment().build(ctx).messages)
         self.assertIn("generation_status=failed", wire[0]["content"])
-        group_entry = wire[0]["content"].splitlines()[-2]
-        self.assertIn("generation_status=failed", group_entry)
-        self.assertTrue(any("GROUP_FAILED_DROP" in m["content"] for m in wire[1:]))
+        self.assertRegex(wire[0]["content"], r"history #7 .*generation_status=failed")
+        index = next(i for i, m in enumerate(wire) if "GROUP_FAILED_DROP" in m["content"])
+        self.assertNotIn("generation_status=", wire[index]["content"])
+        self.assertIn("generation_status=failed", wire[index - 1]["content"])
 
     async def test_extraction_filters_partials_and_preserves_normal_fact_writes(self):
         sources = {"single": self.store, "group:g": self.group}

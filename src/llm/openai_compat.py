@@ -1,9 +1,12 @@
+import asyncio
+from functools import lru_cache
 import logging
 import traceback
 from typing import AsyncGenerator, Dict, List, Any
 from urllib.parse import urlsplit, urlunsplit
 
-from openai import AsyncOpenAI
+import httpx
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
 from src.llm.base import LLMProvider
 from src.llm.message_normalization import normalize_messages as _normalize_messages
@@ -11,6 +14,24 @@ from src.llm.think_filter import ThinkTagFilter, strip_think_tags
 from src.utils.debug_logger import log_error, log_debug
 
 logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def _ssl_context():
+    """Loading the certificate bundle takes far longer than building the rest of a client."""
+    return httpx.create_ssl_context()
+
+
+class _HttpClient(DefaultAsyncHttpxClient):
+    """One client per provider, so proxy and key changes still apply to the next message."""
+
+    def __del__(self):
+        # Match the SDK's own client, which releases its connections when dropped.
+        try:
+            if not self.is_closed:
+                asyncio.get_running_loop().create_task(self.aclose())
+        except Exception:
+            pass
 
 
 def _normalize_base_url(base_url: str) -> str:
@@ -44,6 +65,7 @@ class OpenAICompatProvider(LLMProvider):
             api_key=api_key or "sk-placeholder",
             base_url=_normalize_base_url(base_url) or None,
             timeout=timeout,
+            http_client=_HttpClient(verify=_ssl_context()),
         )
         unsupported = set(kwargs.get("unsupported_params", []))
         all_gen_kwargs: Dict[str, Any] = {

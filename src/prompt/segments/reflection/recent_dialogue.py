@@ -3,6 +3,9 @@
 Formats the last 10 turns of conversation for injection into the
 reflection system prompt.
 """
+from datetime import datetime
+
+from src.utils.memory_time import dialogue_time_rule, source_time
 from src.prompt.base import PromptSegment, ReflectionBuildContext, SegmentResult
 from src.prompt.registry import register
 from src.config.prompt_loader import get_locale, get_prompt
@@ -52,11 +55,12 @@ class ReflectionRecentDialogueSegment(PromptSegment):
             for i, m in enumerate(turns):
                 content = m.get("content") or ""
                 content = (content if i >= start else content[:300]).strip()
-                if human(m):
-                    lines.append(f"{user_label}：{content}")
-                else:
-                    lines.append(f"{persona_name}：{content}")
-            dialogue_text = "\n".join(lines)
+                stamp = source_time(m.get("timestamp"))
+                speaker = user_label if human(m) else persona_name
+                lines.append(f"[{stamp}] {speaker}：{content}")
+            now = datetime.now().astimezone().isoformat(timespec="minutes")
+            header = "Reflection time" if locale == "en" else "自省时间"
+            dialogue_text = "\n".join([f"{header} {now}", dialogue_time_rule(locale), *lines])
         else:
             dialogue_text = get_prompt("reflection.no_recent_dialogue", locale=locale,
                                        default=("No recent conversation." if locale == "en"

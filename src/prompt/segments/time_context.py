@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from src.config.prompt_loader import get_locale, get_prompt, get_raw, render
 from src.prompt.base import BuildContext, PromptSegment, SegmentResult
 from src.prompt.registry import register
+from src.utils.memory_time import dialogue_time_rule
 
 logger = logging.getLogger(__name__)
 
@@ -225,7 +226,7 @@ class TimeContextSegment(PromptSegment):
 
     def build(self, ctx: BuildContext) -> SegmentResult:
         locale = get_locale()
-        now = datetime.now()
+        now = getattr(ctx, "request_time", None) or datetime.now()
         today = now.date()
         today_start = datetime(now.year, now.month, now.day).timestamp()
         hour = now.hour
@@ -317,6 +318,7 @@ class TimeContextSegment(PromptSegment):
                         time=now.strftime("%H:%M"),
                         icon=period_icon,
                         period=period_label))
+        lines.append(dialogue_time_rule(locale))
 
         if special_notices:
             for notice in special_notices:

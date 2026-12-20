@@ -17,6 +17,7 @@ from src.config.prompt_loader import get_locale
 from src.core.broadcast import broadcast
 from src.prompt.pipeline import build_messages
 from src.llm.registry import get_provider, preset_config_missing
+from src.llm.time_labels import strip_time_labels, without_time_labels
 from src.tools.todo.chat_progress import prepare_progress
 from src.tools.todo.review_reply import (
     complete_review_reply, find_review_reply, read_review_reply, replay_review_reply,
@@ -54,7 +55,7 @@ async def _recover_character_reply(llm, messages, context_valid):
         return ""
     if not context_valid() or not isinstance(reply, str):
         return ""
-    reply = reply.replace("**", "").strip()
+    reply = strip_time_labels(reply).replace("**", "").strip()
     if any(marker in reply for marker in ("[LLM Error:", "<shikigami-", "<todo-review", "</todo-review>", "<todo-progress", "</todo-progress>")):
         return ""
     return reply
@@ -250,13 +251,17 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     log_llm_call(messages=chat_messages, model=preset.get("model", ""),
                                  gen_kwargs=gen_kwargs, session_id=session.id)
                     review_decision = None
-                    async with aclosing(llm.stream_chat(chat_messages)) as tokens:
+                    async with aclosing(without_time_labels(
+                            llm.stream_chat(chat_messages), body.message)) as tokens:
                         reply_tokens = tokens
                         if review:
                             review_decision, review_text = await read_review_reply(tokens, plain_context_valid)
                             reply_tokens = replay_review_reply(review_text)
                         if progress:
                             reply_tokens = progress.visible(reply_tokens)
+                        if review or progress:
+                            # A label can also follow the private header.
+                            reply_tokens = without_time_labels(reply_tokens, body.message)
                         async for token, goal in route_chat_reply(reply_tokens, enabled=use_agent):
                             if not plain_context_valid():
                                 break
@@ -384,7 +389,8 @@ async def chat_endpoint(request: Request, body: ChatRequest):
 
                     reply = ""
                     try:
-                        async with aclosing(llm.stream_chat(messages)) as tokens:
+                        async with aclosing(without_time_labels(
+                                llm.stream_chat(messages), body.message)) as tokens:
                             async for token, _ in route_chat_reply(tokens, allow_delegation=False):
                                 if not task_reply_valid():
                                     break
@@ -669,13 +675,18 @@ async def system_trigger_endpoint(session_id: str, body: SystemTriggerRequest,
                      gen_kwargs=gen_kwargs, session_id=session.id)
 
         full_response = ""
+        stream_failed = False
         try:
-            async for token in llm.stream_chat(messages):
+            async for token in without_time_labels(llm.stream_chat(messages)):
+                if token.startswith("[LLM Error:"):
+                    # Never show or store a provider error as the end of a reply.
+                    full_response, stream_failed = token, True
+                    break
                 full_response += token
                 yield f"data: {json.dumps({'token': token, 'done': False})}\n\n"
 
             full_response = full_response.replace("**", "").strip()
-            is_error_or_empty = not full_response or full_response.startswith("[LLM Error:")
+            is_error_or_empty = stream_failed or not full_response
             if is_error_or_empty:
                 reason = "llm_error" if full_response and full_response.startswith("[LLM Error:") else "empty"
                 actual_error = (full_response or "(empty)").strip() or "empty response"

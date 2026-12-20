@@ -1,14 +1,12 @@
 """Synthetic, offline tests for the text-only Harness context envelope."""
 import copy
 import json
-import re
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.agent.context import build_turn_context
-from src.llm.message_normalization import PromptMessage
 
 
 def message(role, content):
@@ -45,7 +43,7 @@ class TurnContextTests(unittest.TestCase):
         rows = [dict(role=role, content=text, timestamp=datetime(2026, 5, 10, 9, i).timestamp())
                 for i, (role, text) in enumerate([
                     ('user', 'earlier question'), ('assistant', 'earlier answer'),
-                    ('assistant', 'continued answer'), ('user', 'current')])]
+                    ('assistant', 'continued answer')])]  # Single chat persists the new input after building.
         before = copy.deepcopy(rows)
         store = SimpleNamespace(get_recent_with_ts=lambda n: rows)
         session = SimpleNamespace(profile_id='synthetic-history', display_name='Fixture',
@@ -58,57 +56,39 @@ class TurnContextTests(unittest.TestCase):
             raw = pipeline.build_messages(session, 'current', store, extra_system='Fixture persona')
         wire = self.build(raw)['messages']
         self.assertEqual([m['role'] for m in wire], ['system', 'user', 'assistant', 'user'])
-        self.assertEqual([m['content'] for m in wire[1:]],
-                         ['earlier question', 'earlier answer\n\ncontinued answer', 'current'])
-        self.assertIn('2026-05-10 09:01', wire[0]['content'])
-        self.assertIn('2026-05-10 09:02', wire[0]['content'])
-        self.assertIn('3. user', wire[0]['content'])
+        self.assertEqual(wire[1]['content'], '[2026-05-10 周日 09:00]\nearlier question')
+        self.assertEqual(wire[2]['content'], 'earlier answer\n\ncontinued answer')
+        self.assertTrue(wire[3]['content'].startswith('[现在 '))
+        self.assertTrue(wire[3]['content'].endswith(']\ncurrent'))
+        self.assertEqual(wire[3]['content'].count('current'), 1)
+        self.assertNotIn('2026-05-10', wire[0]['content'])
         self.assertEqual(rows, before)
 
     def timed_messages(self, roles):
-        prefix, placeholder, suffix = "persona {name}\n", "TIME SLOT", "\n{tool_context}"
-        system = PromptMessage(message("system", prefix + placeholder + suffix),
-                               time_index_span=(len(prefix), len(prefix + placeholder)))
-        history = [PromptMessage(message(role, f"history-{i}"),
-                                 time_sources=(f"2026-10-20 09:{i:02d}",))
+        system = message("system", "persona {name}\n{tool_context}")
+        history = [message(role, f"<time>2026-10-20 09:{i:02d}</time>\nhistory-{i}")
                    for i, role in enumerate(roles)]
         return [system, *history, message("user", "current {literal}")]
 
-    def test_consecutive_roles_materialize_correct_time_indices(self):
-        for roles, contents, entries in [
-            (("user", "assistant", "assistant", "user", "assistant"),
-             ["history-0", "history-1\n\nhistory-2", "history-3", "history-4", "current {literal}"],
-             ["1. user：片段1：2026-10-20 09:00",
-              "2. assistant：片段1：2026-10-20 09:01；片段2：2026-10-20 09:02",
-              "3. user：片段1：2026-10-20 09:03",
-              "4. assistant：片段1：2026-10-20 09:04",
-              "5. user：片段1：非历史消息/当前触发（时间未知）"]),
-            (("user", "user"), ["history-0\n\nhistory-1\n\ncurrent {literal}"],
-             ["1. user：片段1：2026-10-20 09:00；片段2：2026-10-20 09:01；"
-              "片段3：非历史消息/当前触发（时间未知）"]),
-        ]:
+    def test_consecutive_roles_preserve_inline_stamps_and_plain_current_text(self):
+        for roles in [("user", "assistant", "assistant", "user", "assistant"), ("user", "user")]:
             with self.subTest(roles=roles):
-                wire = self.build(self.timed_messages(roles))["messages"]
-                self.assertEqual([m["content"] for m in wire[1:]], contents)
-                self.assertEqual(re.findall(r"^\d+\. .*$", wire[0]["content"], re.M), entries)
-                self.assertTrue(wire[0]["content"].startswith("persona {name}\n"))
-                self.assertTrue(wire[0]["content"].endswith("\n{tool_context}"))
+                source = self.timed_messages(roles)
+                wire = self.build(source)["messages"]
+                self.assertEqual(wire[0], source[0])
+                self.assertEqual("\n\n".join(m["content"] for m in wire[1:]),
+                                 "\n\n".join(m["content"] for m in source[1:]))
+                self.assertTrue(wire[-1]["content"].endswith("current {literal}"))
 
-    def test_leading_assistant_gets_normalizer_placeholder_and_shifted_index(self):
-        wire = self.build(self.timed_messages(("assistant",)))["messages"]
-        self.assertEqual(wire[1], message("user", "（对话开始）"))
-        self.assertIn("1. user：片段1：对话开始占位（非历史消息，无时间）", wire[0]["content"])
-        self.assertIn("2. assistant：片段1：2026-10-20 09:00", wire[0]["content"])
-        self.assertIn("3. user：片段1：非历史消息/当前触发（时间未知）", wire[0]["content"])
+    def test_leading_assistant_gets_untimed_placeholder(self):
+        source = self.timed_messages(("assistant",))
+        wire = self.build(source)["messages"]
+        self.assertEqual(wire, [source[0], message("user", "（对话开始）"), *source[1:]])
 
     def test_json_has_no_internal_attributes(self):
         source = self.timed_messages(("user", "assistant"))
-        source[0].private_marker = object()
         result = self.build(source)
-        serialized = json.dumps(result, ensure_ascii=False)
-        self.assertEqual(json.loads(serialized), result)
-        for key in ("time_sources", "time_index_span", "private_marker"):
-            self.assertNotIn(key, serialized)
+        self.assertEqual(json.loads(json.dumps(result)), result)
         for item in result["messages"]:
             self.assertIs(type(item), dict)
             self.assertEqual(set(item), {"role", "content"})
@@ -124,13 +104,11 @@ class TurnContextTests(unittest.TestCase):
     def test_inputs_and_attributes_unchanged_and_output_detached(self):
         source = self.timed_messages(("user", "assistant", "assistant"))
         before = copy.deepcopy(source)
-        attrs = [copy.deepcopy(vars(m)) if isinstance(m, PromptMessage) else {} for m in source]
         first = self.build(source)
         self.assertEqual(self.build(source), first)
         first["messages"][0]["content"] = "changed"
         first["messages"].append(message("user", "new"))
         self.assertEqual(source, before)
-        self.assertEqual([vars(m) if isinstance(m, PromptMessage) else {} for m in source], attrs)
 
     def test_profile_revision_and_request_are_explicit_envelope_fields(self):
         baseline = self.build()
@@ -185,16 +163,11 @@ class TurnContextTests(unittest.TestCase):
             with self.subTest(message=item), self.assertRaises(ValueError):
                 self.build(source)
 
-    def test_rejects_malformed_provenance(self):
-        for sources in ("timestamp", (None,), (5,), {"x": "y"}):
-            item = PromptMessage(message("user", "history"))
-            item.time_sources = sources
-            with self.subTest(sources=sources), self.assertRaises(ValueError):
+    def test_rejects_extra_time_fields(self):
+        for field in ("timestamp", "time_sources", "time_index_span"):
+            item = dict(message("user", "history"), **{field: "injected"})
+            with self.subTest(field=field), self.assertRaises(ValueError):
                 self.build([message("system", "persona"), item, message("user", "current")])
-        for span in ((-1, 1), (1, 0), (0, 100), (False, 1), (0.0, 1), (0,), "01"):
-            item = PromptMessage(message("system", "persona"), time_index_span=span)
-            with self.subTest(span=span), self.assertRaises(ValueError):
-                self.build([item, message("user", "current")])
 
 
 if __name__ == "__main__":

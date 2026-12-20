@@ -1,4 +1,4 @@
-"""Persist independent source blocks and one bounded prompt summary per profile."""
+"""Persist independent source blocks and one complete prompt summary per profile."""
 import json
 import logging
 import os
@@ -53,6 +53,8 @@ class RollingSummaryStore:
         else:
             for block in blocks:
                 if any(block["first"] <= key <= block["last"] for key in changed):
+                    block.pop("start_day", None)
+                    block.pop("end_day", None)
                     block.update(text="", cursor=block["first"] - 1, pending=None, dirty=True)
                     data["summary"] = ""
                     data.pop("fold", None)

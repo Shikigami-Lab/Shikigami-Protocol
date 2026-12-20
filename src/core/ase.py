@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 
 from src.config.prompt_loader import get_prompt, get_locale, get_raw, render
 
+from src.llm.time_labels import without_time_labels
 from src.prompt.registry import discover_segments
 
 # ASE hint segments register via discovery; keep registration independent of
@@ -930,7 +931,7 @@ class AseEngine:
                 tokens = stream_reply(llm, messages, lambda query: autonomy.research(session, query, now),
                                       research_valid, recent, research_topic)
             else:
-                tokens = llm.stream_chat(messages)
+                tokens = without_time_labels(llm.stream_chat(messages))
             speech = TopicSpeech()
             visible_tokens = speech.visible(tokens) if chosen_topic else tokens
             async for token in visible_tokens:

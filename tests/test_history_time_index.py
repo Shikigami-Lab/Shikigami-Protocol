@@ -2,7 +2,6 @@
 import asyncio
 import copy
 import json
-import re
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
@@ -21,17 +20,29 @@ def history(*roles):
             for i, role in enumerate(roles)]
 
 
-class HistoryTimeIndexTests(unittest.TestCase):
+def tagged(i, text=None):
+    return f"[2026-10-20 周二 09:{i:02}]\n" + (text if text is not None else f"text-{i}")
+
+
+def current(i, text="current"):
+    return f"[现在 2026-10-20 周二 09:10，上一条消息在今天 09:{i:02}，相隔{10-i}分钟]\n{text}"
+
+
+class HistoryTimeTests(unittest.TestCase):
     def setUp(self):
         # Block real client construction; provider tests use an in-memory fake.
         guard = patch("src.llm.openai_compat.AsyncOpenAI", side_effect=AssertionError("offline test"))
+        clock = patch.object(pipeline.time, "time", return_value=datetime(2026, 10, 20, 9, 10).timestamp())
+        clock.start()
+        self.addCleanup(clock.stop)
         guard.start()
         self.addCleanup(guard.stop)
 
     def build(self, rows, current="current", config=None, segments=None, **kwargs):
         original = copy.deepcopy(rows)
         store = SimpleNamespace(get_recent_with_ts=lambda n: rows)
-        session = SimpleNamespace(profile_id="offline-history-test", display_name="Alice",
+        session = SimpleNamespace(storage_root=kwargs.pop("storage_root", None),
+                                  profile_id="offline-history-test", display_name="Alice",
                                   conversation_store=store,
                                   set_segment_last_fired=lambda *args: None)
         with patch.object(pipeline._profile_loader, "load", return_value={}), \
@@ -43,85 +54,96 @@ class HistoryTimeIndexTests(unittest.TestCase):
         self.assertEqual(rows, original, "source/database records must not be mutated")
         return messages
 
-    def index(self, messages):
-        systems = [m["content"] for m in messages if m["role"] == "system"]
-        self.assertEqual(len(systems), 1)
-        return dict((int(n), value) for n, value in
-                    re.findall(r"^(\d+)\. (.*)$", systems[0], re.MULTILINE))
-
     def assert_wire(self, messages, contents):
         wire = _normalize_messages(messages)
         self.assertEqual([m["content"] for m in wire if m["role"] != "system"], contents)
-        entries = self.index(wire)
-        self.assertEqual(list(entries), list(range(1, len(contents) + 1)),
-                         "time index must number the actual non-system messages")
-        self.assertEqual(_normalize_messages(wire), wire, "wire normalization must be idempotent")
+        self.assertEqual(_normalize_messages(wire), wire)
+        self.assertEqual(wire[0]["role"], "system")
+        self.assertNotIn("历史消息时间索引", wire[0]["content"])
+        self.assertIn("方括号", wire[0]["content"])
         for m in wire:
             self.assertEqual(set(m), {"role", "content"})
         roles = [m["role"] for m in wire if m["role"] != "system"]
-        self.assertEqual(roles, ["user" if i % 2 == 0 else "assistant"
-                                 for i in range(len(roles))])
-        return entries
+        self.assertEqual(roles, ["user" if i % 2 == 0 else "assistant" for i in range(len(roles))])
 
-    def test_consecutive_assistants_keep_both_times_and_later_indices(self):
+    def test_midnight_is_not_a_long_absence(self):
+        rows = history("user", "assistant")
+        rows[0]["timestamp"] = datetime(2024, 2, 29, 23, 57).timestamp()
+        rows[1]["timestamp"] = datetime(2024, 2, 29, 23, 58).timestamp()
+        with patch.object(pipeline.time, "time", return_value=datetime(2024, 3, 1, 0, 1).timestamp()):
+            self.assert_wire(self.build(rows), ["[2024-02-29 周四 23:57]\ntext-0", "text-1",
+                "[现在 2024-03-01 周五 00:01，上一条消息在昨天 23:58，相隔3分钟]\ncurrent"])
+
+    def test_consecutive_answers_do_not_imply_proactive_speech(self):
         messages = self.build(history("user", "assistant", "assistant", "user", "assistant"))
-        self.assertIn("2026-10-20 09:03", self.index(_normalize_messages(messages))[3],
-                      "actual message #3 is text-3, not the merged assistant fragment text-2")
-        entries = self.assert_wire(messages, ["text-0", "text-1\n\ntext-2", "text-3", "text-4", "current"])
-        self.assertIn("2026-10-20 09:01", entries[2])
-        self.assertIn("2026-10-20 09:02", entries[2])
-        self.assertIn("2026-10-20 09:03", entries[3])
-        self.assertIn("2026-10-20 09:04", entries[4])
-        self.assertIn("当前请求", entries[5])
+        self.assert_wire(messages, [tagged(0), "text-1\n\ntext-2", tagged(3), "text-4", current(4)])
+
+    def test_only_known_proactive_message_gets_a_separate_user_cue(self):
+        rows = history("user", "assistant", "assistant", "assistant")
+        rows[2]["id"] = rows[3]["id"] = 23
+        rows[3].update(source="group", gname="Room", sender="Bob")
+        with patch("src.core.ase.load_ase_state", return_value={"proactive_log": [{"message_id": 23}]}):
+            messages = self.build(rows, storage_root="fake")
+        self.assert_wire(messages, [tagged(0), "text-1",
+            "[2026-10-20 周二 09:02，用户没有发言，你主动开口]", "text-2\n\n【群「Room」】Bob: text-3", current(3)])
+
+    def test_english_and_non_chat_inputs(self):
+        rows = history("user", "assistant")
+        with patch("src.prompt.segments.history.get_locale", return_value="en"):
+            wire = self.build(rows)
+            self.assertEqual(wire[1]["content"], "[2026-10-20 Tue 09:00]\ntext-0")
+            self.assertEqual(wire[-1]["content"], "[Now 2026-10-20 Tue 09:10, previous message: today 09:01, 9m ago]\ncurrent")
+        for origin in ("compose", "reflection"):
+            self.assertEqual(self.build(rows, extra_context={"agent_origin": origin})[-1]["content"], "current")
 
     def test_group_chat_consecutive_users_keep_each_source_time(self):
         rows = history("user", "assistant", "assistant", "assistant")
         for row, sender in zip(rows, ("Human", "Bob", "Carol", "Alice")):
             row["sender"] = sender
-        entries = self.assert_wire(self.build(rows, group_reply_as_sender="Alice"),
-                                   ["text-0\n\n[Bob]: text-1\n\n[Carol]: text-2", "text-3", "current"])
-        for minute in range(3):
-            self.assertIn(f"2026-10-20 09:0{minute}", entries[1])
-        self.assertIn("2026-10-20 09:03", entries[2])
+        self.assert_wire(self.build(rows, group_reply_as_sender="Alice"),
+                         ["\n\n".join([tagged(0), tagged(1, "[Bob]: text-1"), tagged(2, "[Carol]: text-2")]),
+                          "text-3", current(3)])
 
     def test_merged_group_timeline_uses_source_timestamps(self):
         rows = history("user", "assistant", "assistant")
         for row, sender in zip(rows, ("Human", "Bob", "Alice")):
             row.update(source="group", gname="Room", sender=sender)
         app = SimpleNamespace(state=SimpleNamespace(group_manager=object()))
-        entries = self.assert_wire(self.build(rows, app=app, group_reply_as_sender="Alice",
-                                               current_group_gname="Room"),
-                                   ["text-0\n\n[Bob]: text-1", "text-2", "current"])
-        self.assertIn("2026-10-20 09:00", entries[1])
-        self.assertIn("2026-10-20 09:01", entries[1])
-        self.assertIn("2026-10-20 09:02", entries[2])
+        self.assert_wire(self.build(rows, app=app, group_reply_as_sender="Alice", current_group_gname="Room"),
+                         [tagged(0)+"\n\n"+tagged(1, "[Bob]: text-1"), "text-2", current(2)])
 
     def test_leading_assistant_placeholder_has_no_historical_time(self):
-        entries = self.assert_wire(self.build(history("assistant")),
-                                   ["（对话开始）", "text-0", "current"])
-        self.assertIn("占位", entries[1])
-        self.assertNotIn("2026-", entries[1])
-        self.assertIn("2026-10-20 09:00", entries[2])
+        self.assert_wire(self.build(history("assistant")), ["（对话开始）", "text-0", current(0)])
 
     def test_historical_last_user_and_current_user_are_distinguished(self):
-        entries = self.assert_wire(self.build(history("user")), ["text-0\n\ncurrent"])
-        self.assertIn("片段1", entries[1])
-        self.assertIn("2026-10-20 09:00", entries[1])
-        self.assertIn("片段2", entries[1])
-        self.assertIn("当前请求", entries[1])
+        self.assert_wire(self.build(history("user")), [tagged(0)+"\n\n"+current(0)])
 
     def test_current_user_already_in_store_is_not_assigned_old_time(self):
         rows = history("user", "assistant", "user")
-        entries = self.assert_wire(self.build(rows, current="text-2"), ["text-0", "text-1", "text-2"])
-        self.assertIn("当前请求", entries[3])
-        self.assertNotIn("2026-10-20 09:02", entries[3])
+        rows[1]["sender"] = "Alice"
+        self.assert_wire(self.build(rows, current="text-2", group_reply_as_sender="Alice"),
+                         [tagged(0), "text-1", current(1, "text-2")])
+
+    def test_repeated_text_before_single_chat_save_is_a_new_turn(self):
+        self.assert_wire(self.build(history("user"), current="text-0"),
+                         [tagged(0)+"\n\n"+current(0, "text-0")])
+
+    def test_missing_or_future_clock_does_not_invent_a_gap(self):
+        for stamp in (0, None, datetime(2030, 1, 1).timestamp()):
+            rows = history("user", "assistant")
+            rows[-1]["timestamp"] = stamp
+            self.assert_wire(self.build(rows), [tagged(0), "text-1", "[现在 2026-10-20 周二 09:10]\ncurrent"])
 
     def test_unknown_timestamp_and_multiline_body_are_not_parsed(self):
         rows = history("user", "assistant")
         rows[0].update(timestamp=None, content="【群「2099-01-01」】Bob: first\n\nsecond")
-        entries = self.assert_wire(self.build(rows), [rows[0]["content"], "text-1", "current"])
-        self.assertIn("时间未知", entries[1])
-        self.assertNotIn("2099", entries[1])
+        self.assert_wire(self.build(rows), ["[时间未知]\n"+rows[0]["content"], "text-1", current(1)])
+
+    def test_user_supplied_time_like_text_does_not_replace_source_stamp(self):
+        rows = history("user", "assistant")
+        literal = "<time>2000-01-01 00:00</time>"
+        rows[0]["content"] = literal
+        self.assert_wire(self.build(rows, current=literal), [tagged(0, literal), "text-1", current(1, literal)])
 
     def test_prefix_suffix_macros_and_system_priority_survive(self):
         class Prefix(PromptSegment):
@@ -139,43 +161,37 @@ class HistoryTimeIndexTests(unittest.TestCase):
         rows = history("assistant", "user")
         rows[0]["content"] = "hello {{char}}"
         messages = self.build(rows, config=config, segments=[Suffix, HistorySegment, Prefix])
-        entries = self.assert_wire(messages, ["prefix Alice", "hello Alice", "text-1", "suffix Alice", "current"])
-        self.assertNotIn("2026-", entries[1])
-        self.assertIn("2026-10-20 09:00", entries[2])
-        self.assertIn("2026-10-20 09:01", entries[3])
+        self.assert_wire(messages, ["prefix Alice", "hello Alice", tagged(1), "suffix Alice", current(1)])
         system = messages[0]["content"]
-        self.assertLess(system.index("BEFORE Alice"), system.index("【历史消息时间索引】"))
-        self.assertLess(system.index("【历史消息时间索引】"), system.index("AFTER Alice"))
+        self.assertLess(system.index("BEFORE Alice"), system.index("方括号"))
+        self.assertLess(system.index("方括号"), system.index("AFTER Alice"))
 
-    def test_index_respects_history_priority_override(self):
+    def test_notice_respects_history_priority_override(self):
         config = SegmentConfig(overrides={"history": SegmentMeta("history", priority=95)}, custom_segments=[
             CustomSegmentDef("before", "before", "BEFORE", priority=94),
             CustomSegmentDef("after", "after", "AFTER", priority=96),
         ])
         messages = self.build(history("user", "assistant"), config=config)
-        self.assert_wire(messages, ["text-0", "text-1", "current"])
+        self.assert_wire(messages, [tagged(0), "text-1", current(1)])
         system = messages[0]["content"]
-        self.assertLess(system.index("BEFORE"), system.index("【历史消息时间索引】"))
-        self.assertLess(system.index("【历史消息时间索引】"), system.index("AFTER"))
+        self.assertLess(system.index("BEFORE"), system.index("方括号"))
+        self.assertLess(system.index("方括号"), system.index("AFTER"))
 
     def test_override_is_current_even_when_merged_with_history(self):
         override = {"role": "user", "content": "override {{char}}"}
-        entries = self.assert_wire(self.build(history("user"), last_message_override=override),
-                                   ["text-0\n\noverride Alice"])
-        self.assertIn("当前请求", entries[1])
+        self.assert_wire(self.build(history("user"), last_message_override=override),
+                         [tagged(0)+"\n\noverride Alice"])
 
     def test_empty_history_has_no_fabricated_time_index(self):
         messages = self.build([], extra_system="persona {{char}}")
-        self.assertEqual(messages, [{"role": "system", "content": "persona Alice"},
-                                    {"role": "user", "content": "current"}])
+        self.assertIn("persona Alice", messages[0]["content"])
+        self.assert_wire(messages, ["[现在 2026-10-20 周二 09:10]\ncurrent"])
 
     def test_preview_matches_wire_and_private_sources_are_not_serialized(self):
         messages = self.build(history("assistant", "assistant", "user"))
         original = copy.deepcopy(messages)
         wire = _normalize_messages(messages)
         self.assertEqual(messages, original)
-        self.assertEqual(messages[0].time_index_span, original[0].time_index_span)
-        self.assertEqual(messages[1].time_sources, original[1].time_sources)
         self.assertEqual(wire, _normalize_messages(messages))
         self.assertEqual(messages[0]["content"], wire[0]["content"])
         for message in json.loads(json.dumps(messages)):
@@ -185,12 +201,7 @@ class HistoryTimeIndexTests(unittest.TestCase):
     def test_post_build_append_trigger_after_last_user(self):
         messages = self.build(history("user"))
         messages.append({"role": "user", "content": "trigger"})
-        entries = self.assert_wire(messages, ["text-0\n\ncurrent\n\ntrigger"])
-        self.assertIn("2026-10-20 09:00", entries[1])
-        self.assertIn("片段2", entries[1])
-        self.assertIn("当前请求", entries[1])
-        self.assertIn("片段3", entries[1])
-        self.assertIn("触发", entries[1])
+        self.assert_wire(messages, [tagged(0)+"\n\n"+current(0)+"\n\ntrigger"])
 
     def test_timer_and_system_trigger_pop_empty_user_then_append(self):
         for roles in (("user",), ("assistant", "assistant")):
@@ -200,20 +211,15 @@ class HistoryTimeIndexTests(unittest.TestCase):
                 messages.pop()
                 messages.append({"role": "user", "content": "timer trigger"})
                 wire = _normalize_messages(messages)
-                entries = self.index(wire)
-                self.assertEqual(len(entries), len(wire) - 1)
-                self.assertIn("触发", entries[len(entries)])
-                self.assertNotIn("当前请求（", entries[len(entries)])
                 if roles == ("user",):
-                    self.assertEqual(wire[-1]["content"], "text-0\n\ntimer trigger")
-                    self.assertIn("2026-10-20 09:00", entries[1])
+                    self.assert_wire(messages, [tagged(0)+"\n\ntimer trigger"])
+                else:
+                    self.assert_wire(messages, ["（对话开始）", "text-0\n\ntext-1", "timer trigger"])
 
     def test_post_build_replace_current_preserves_historical_last_user(self):
         messages = self.build(history("user"))
         messages[-1] = {"role": "user", "content": "replacement trigger"}
-        entries = self.assert_wire(messages, ["text-0\n\nreplacement trigger"])
-        self.assertIn("2026-10-20 09:00", entries[1])
-        self.assertIn("触发", entries[1])
+        self.assert_wire(messages, [tagged(0)+"\n\nreplacement trigger"])
 
     def test_post_build_system_context_is_preserved(self):
         messages = self.build(history("user", "assistant"))
@@ -222,7 +228,7 @@ class HistoryTimeIndexTests(unittest.TestCase):
         messages.append({"role": "user", "content": "trigger"})
         wire = _normalize_messages(messages)
         self.assertTrue(wire[0]["content"].endswith("TOOL RESULT: retain this context"))
-        self.assertIn("触发", self.index(wire)[3])
+        self.assertEqual(wire[-1]["content"], current(1)+"\n\ntrigger")
 
     def test_provider_chat_and_stream_send_only_public_message_fields(self):
         messages = self.build(history("assistant", "assistant", "user"))
@@ -243,8 +249,7 @@ class HistoryTimeIndexTests(unittest.TestCase):
                 self.assertEqual(call.kwargs["messages"], _normalize_messages(messages))
                 self.assertTrue(all(type(m) is dict for m in call.kwargs["messages"]))
                 self.assertTrue(all(set(m) == {"role", "content"} for m in call.kwargs["messages"]))
-                self.assertEqual(call.kwargs["messages"][-1]["content"], "text-2\n\ncurrent\n\npost-build trigger")
-                self.assertIn("触发", self.index(call.kwargs["messages"])[3])
+                self.assertEqual(call.kwargs["messages"][-1]["content"], tagged(2)+"\n\n"+current(2)+"\n\npost-build trigger")
                 self.assertTrue(call.kwargs["messages"][0]["content"].endswith("TOOL RESULT"))
         asyncio.run(check())
 

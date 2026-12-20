@@ -21,7 +21,7 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.session = Session("session-a", "profile-a", "Fixture", str(self.root))
         self.session._store = mock.Mock()
-        self.session._store.get_recent.return_value = [{"role": "user", "content": "hello"}]
+        self.session._store.get_recent_with_ts.return_value = [{"role": "user", "content": "hello"}]
         self.session._store.last_user_message_time.return_value = None
         self.rows = [{"id": "result-1", "payload": {"type": "timer_expired", "label": "tea"}}]
         self.saved_at_ack = []
@@ -151,7 +151,7 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_plan_can_be_considered_without_recent_chat(self):
         from src.tools.todo.store import TodoStore
-        self.session._store.get_recent.return_value = []
+        self.session._store.get_recent_with_ts.return_value = []
         self.rows[:] = []
         TodoStore(self.session.storage_root).add('Synthetic ongoing project', owner='ai')
         self.runtime.access_for = mock.Mock(return_value={'todo_enabled': True})
@@ -306,7 +306,7 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["result-1"], self.saved_at_ack[0]["reflection_state"]["consumed_result_ids"])
 
     async def test_no_recent_turns_retains_existing_gate(self):
-        self.session._store.get_recent.return_value = []
+        self.session._store.get_recent_with_ts.return_value = []
         await self.reflect()
         self.provider.chat.assert_not_called()
         self.runtime.acknowledge_reflection_results.assert_not_called()

@@ -98,7 +98,7 @@ class MemoryManager:
             "max_facts_in_prompt": 8,
             "day_summary_enabled": False,
             "day_summary_keep_days": 14,
-            # 会话内滚动摘要（窗口外旧对话的压缩，与日期无关，独立于日摘要）
+            # 会话内滚动摘要（保留原对话日期，独立于日摘要）
             "rolling_summary_enabled": False,
             "rolling_summary_interval_turns": 60,
             "rolling_summary_keep_turns": 60,
@@ -808,14 +808,15 @@ class MemoryManager:
         model = preset.get("model", "unknown")
         prompt = Template(get_prompt("memory.rolling_summary_input")).safe_substitute(
             prev_summary=previous or "（无）", conv_text=text, max_chars=max_chars)
-        messages = [{"role": "system", "content": get_prompt("memory.rolling_summary_task")},
+        task = Template(get_prompt("memory.rolling_summary_task")).safe_substitute(max_chars=max_chars)
+        messages = [{"role": "system", "content": task},
                     {"role": "user", "content": prompt}]
         log_secondary_llm_call(role="memory_rolling", messages=messages, model=model,
                                gen_kwargs={}, session_id=self._profile_id)
         started = time.time()
         result = ""
         async for token in llm.stream_chat(messages):
-            if token.startswith("[LLM Error:") or len(result) > max_chars * 2:
+            if token.startswith("[LLM Error:"):
                 raise ValueError("Invalid rolling summary model response")
             result += token
         log_secondary_llm_response(role="memory_rolling", response=result, model=model,
@@ -823,7 +824,7 @@ class MemoryManager:
         result = result.strip()
         if not result or "[LLM Error:" in result:
             raise ValueError("Missing rolling summary")
-        return result if len(result) <= max_chars else result[:max_chars - 1] + "…"
+        return result
 
     def _rolling_target(self, store, covered, backlog, app, profile):
         keep = max(10, min(200, int(self._cfg.get("rolling_summary_keep_turns", 60))))
@@ -872,7 +873,7 @@ class MemoryManager:
             budget = 1 if single_step else (_ROLLING_MAX_BATCHES if force_all else 2)
             for step in range(budget):
                 try:
-                    merge = combine(data, blocks, max_chars, max_input) if data.get("merge_pending") else None
+                    merge = combine(data, blocks, max_chars, max_input, store) if data.get("merge_pending") else None
                     if step and not force_all and not merge:
                         return updated
                     originals = []
@@ -905,7 +906,7 @@ class MemoryManager:
                                     merge_pending=True)
                         if not block["dirty"] and not block["text"]:
                             blocks.remove(block)
-                        combine(data, blocks, max_chars, max_input)
+                        combine(data, blocks, max_chars, max_input, store)
 
                     if store.source_revision != revision or not all(store.has_memory_evidence(r) for r in originals):
                         return False

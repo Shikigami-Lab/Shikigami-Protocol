@@ -242,7 +242,7 @@ class FullRegistryHostileEnvironmentTests(unittest.TestCase):
         systems = [m["content"] for m in messages if m["role"] == "system"]
         self.assertEqual(len(systems), 1, "exactly one merged system message")
         self.assertEqual(messages[-1]["role"], "user")
-        self.assertEqual(messages[-1]["content"], "hello")
+        self.assertRegex(messages[-1]["content"], r"^\[(?:现在|Now) [^\n]+\]\nhello$")
         body = systems[0]
         # Engine/tool-gated content must be absent…
         self.assertNotIn("【待办事项】", body)

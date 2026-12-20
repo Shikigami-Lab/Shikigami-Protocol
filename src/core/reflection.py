@@ -413,7 +413,7 @@ class ReflectionEngine:
             merged = get_merged_recent_messages(
                 session, self._app, profile_data, recent_turns_n, cap=None
             )
-            # Convert to {role, content, sender}; group messages get prefix in content
+            # Retain source time when projecting the merged conversation.
             recent = []
             for m in merged:
                 role = m.get("role") or "user"
@@ -421,9 +421,10 @@ class ReflectionEngine:
                 sender = (m.get("sender") or "").strip()
                 if m.get("source") == "group":
                     content = f"【群「{m.get('gname', '')}」】{sender}: {content}"
-                recent.append({"role": role, "content": content, "sender": sender})
+                recent.append({"role": role, "content": content, "sender": sender,
+                               "timestamp": m.get("timestamp")})
         else:
-            recent = store.get_recent(n_turns=recent_turns_n)
+            recent = store.get_recent_with_ts(n_turns=recent_turns_n)
 
         plan_context = ''
         if runtime is not None and callable(getattr(runtime, 'access_for', None)):

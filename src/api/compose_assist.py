@@ -154,6 +154,7 @@ async def compose_assist(request: Request, body: ComposeAssistRequest):
         n_history_turns=get_effective_max_history_turns(request.app, session.profile_id),
         preset=preset,
         app=request.app,
+        extra_context={"agent_origin": "compose"},
         **group_options,
     )
 

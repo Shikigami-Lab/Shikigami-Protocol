@@ -136,7 +136,10 @@ class TaskHistoryTests(unittest.TestCase):
         self.assertIn("cancelled", wire[0]["content"])
         self.assertIn("failed", wire[0]["content"])
         self.assertIn("未完成", wire[0]["content"])
-        self.assertEqual(wire[-1]["content"], "partial\n\nfailed part")
+        self.assertEqual([m["role"] for m in wire], ["system", "user", "assistant", "user", "assistant"])
+        self.assertIn("generation_status=cancelled", wire[1]["content"])
+        self.assertIn("generation_status=failed", wire[3]["content"])
+        self.assertEqual([wire[2]["content"], wire[4]["content"]], ["partial", "failed part"])
         self.assertEqual(normalize_messages(wire), wire)
 
     def test_real_single_history_does_not_lose_status_in_merge_projection(self):
@@ -147,6 +150,7 @@ class TaskHistoryTests(unittest.TestCase):
                               session=SimpleNamespace(conversation_store=store))
         wire = normalize_messages(HistorySegment().build(ctx).messages)
         self.assertIn("failed", wire[0]["content"])
+        self.assertIn("generation_status=failed", wire[1]["content"])
         self.assertEqual(wire[-1]["content"], "partial")
 
     def test_single_provenance_survives_enabled_group_manager_and_configured_cap(self):
@@ -162,10 +166,12 @@ class TaskHistoryTests(unittest.TestCase):
                               session=SimpleNamespace(conversation_store=store, profile_id="synthetic"))
         wire = normalize_messages(HistorySegment().build(ctx).messages)
         self.assertIn("cancelled", wire[0]["content"])
-        self.assertEqual([m["content"] for m in wire[1:]], ["request", "partial"])
+        self.assertRegex(wire[1]["content"], r"^\[[^\n]+\]\nrequest\n\n\[.*generation_status=cancelled\]$")
+        self.assertEqual(wire[2]["content"], "partial")
         ctx.extras = {}
         wire = normalize_messages(HistorySegment().build(ctx).messages)
-        self.assertEqual([m["content"] for m in wire[1:]], ["request", "partial"])
+        self.assertRegex(wire[1]["content"], r"^\[[^\n]+\]\nrequest\n\n\[.*generation_status=cancelled\]$")
+        self.assertEqual(wire[2]["content"], "partial")
 
     def test_old_link_schema_additive_migration(self):
         with closing(sqlite3.connect(self.root / "links.db")) as db, db:

@@ -23,7 +23,6 @@ _last_build_timings: Dict[str, Any] = {}
 from src.config.profile_loader import ProfileLoader
 from src.core.session import Session
 from src.memory.conversation_store import ConversationStore
-from src.llm.message_normalization import PromptMessage, normalize_messages
 from src.prompt.base import (HISTORY_PRIORITY, BuildContext, PromptSegment, SegmentResult,
                              evaluate_trigger_mode, targets_chat, targets_ase)
 from src.prompt.dependencies import unavailable_reason
@@ -130,7 +129,8 @@ def build_messages(
         extras["current_group_id"] = current_group_id
     if current_group_gname is not None:
         extras["current_group_gname"] = current_group_gname
-    extras["current_hour"] = datetime.fromtimestamp(time.time()).hour
+    request_time = datetime.fromtimestamp(time.time())
+    extras["current_hour"] = request_time.hour
     if extra_context:
         extras.update(extra_context)
 
@@ -139,6 +139,7 @@ def build_messages(
         profile=profile,
         store=store,
         user_msg=user_msg,
+        request_time=request_time,
         n_history_turns=n_history_turns,
         preset=preset or {},
         extras=extras,
@@ -148,6 +149,7 @@ def build_messages(
     sys_with_priority: List[tuple] = []  # (priority, message, built-in id or None)
     prefix_non_system: List[Dict[str, str]] = []
     suffix_non_system: List[Dict[str, str]] = []
+    current_user_prefix = ""
     history_msgs: List[Dict[str, str]] = []
     # Segments with target="user": (priority, content_str) — appended to final user message
     user_seg_parts: List[tuple] = []
@@ -206,6 +208,8 @@ def build_messages(
             logger.error(f"[Pipeline] segment '{seg_cls.segment_id}' error: {e}", exc_info=True)
             continue
 
+        if result.current_user_prefix:
+            current_user_prefix = result.current_user_prefix
         if not result.messages:
             continue
 
@@ -255,17 +259,8 @@ def build_messages(
     if extra_system:
         sys_parts.append(extra_system.strip())
 
-    time_index_parts = None
     if sys_parts:
-        system_message = PromptMessage({"role": "system", "content": "\n\n".join(sys_parts)})
-        for index, (_, part, _) in enumerate(sys_with_priority):
-            if getattr(part, "time_index_span", None) is not None:
-                time_index_parts = (
-                    "\n\n".join(sys_parts[:index]) + ("\n\n" if index else ""),
-                    ("\n\n" if index + 1 < len(sys_parts) else "") + "\n\n".join(sys_parts[index + 1:]),
-                )
-                break
-        messages.append(system_message)
+        messages.append({"role": "system", "content": "\n\n".join(sys_parts)})
 
     messages.extend(prefix_non_system)
     messages.extend(history_msgs)
@@ -283,16 +278,17 @@ def build_messages(
             last_message_override = dict(last_message_override)
             orig = last_message_override.get("content", "")
             last_message_override["content"] = user_seg_text + ("\n\n" + orig if orig.strip() else "")
-        messages.append(PromptMessage(last_message_override,
-                                      time_sources=("当前请求（非历史时间）",)))
+        messages.append(dict(last_message_override))
     else:
         final_user = user_seg_text + ("\n\n" + user_msg if user_msg and user_msg.strip() else "")
         final_user = final_user.strip()
+        if (current_user_prefix and (user_msg or "").strip() and pipeline_mode == "chat"
+                and extras.get("agent_origin", "user") == "user"):
+            final_user = current_user_prefix + "\n" + final_user
         # 群聊等场景下 store 已先 append 了当前 user 消息，history 末尾已是 user_msg，避免重复
         last = messages[-1] if messages else None
         if not (last and last.get("role") == "user" and (last.get("content") or "").strip() == (final_user or "").strip()):
-            messages.append(PromptMessage({"role": "user", "content": final_user},
-                                          time_sources=("当前请求（非历史时间）",)))
+            messages.append({"role": "user", "content": final_user})
 
     # SillyTavern macro expansion: text imported from character cards usually says {{char}}/{{user}}
     # instead of names. Expanding at the exit covers every source at once (persona, style constraints,
@@ -311,24 +307,6 @@ def build_messages(
                  or _up_global.get("introduction") or ""),
     )
     messages = expand_messages(messages, macro_table)
-    if time_index_parts is not None:
-        expanded = expand_messages([{"role": "system", "content": part} for part in time_index_parts], macro_table)
-        before, after = (part["content"] for part in expanded)
-        system_message["content"] = before + after
-        system_message.time_index_span = (len(before), len(before))
-
-    # Preview the same index the provider would send now, but keep raw turns and
-    # provenance: timer/system_trigger callers still remove or replace the last
-    # user turn. The provider rebuilds the index after those edits. Existing call
-    # logs describe this pre-normalization list, not a capture of the wire payload.
-    wire_systems = [m for m in normalize_messages(messages) if m["role"] == "system"]
-    for message, wire in zip((m for m in messages if m["role"] == "system"), wire_systems):
-        span = getattr(message, "time_index_span", None)
-        if span is not None:
-            start, end = span
-            message.time_index_span = (start, end + len(wire["content"]) - len(message["content"]))
-        message["content"] = wire["content"]
-
     _last_build_timings["assemble_ms"] = round((time.perf_counter() - assemble_start) * 1000, 2)
     _last_build_timings["total_build_ms"] = round((time.perf_counter() - build_start) * 1000, 2)
     if out_extras is not None:
@@ -341,11 +319,7 @@ def build_messages(
             for _, part, sid in sys_with_priority:
                 if sid in routing:
                     continue
-                if getattr(part, "time_index_span", None) is not None:
-                    start, end = system_message.time_index_span
-                    parts.append(system_message["content"][start:end])
-                else:
-                    parts.append(expand_macros(part["content"], macro_table))
+                parts.append(expand_macros(part["content"], macro_table))
             if extra_system:
                 parts.append(expand_macros(extra_system.strip(), macro_table))
             out_extras["reply_system"] = "\n\n".join(parts)
