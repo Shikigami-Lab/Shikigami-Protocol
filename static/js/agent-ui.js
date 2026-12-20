@@ -1065,14 +1065,18 @@
         }
         return this.mutateAgentWorkspace('metadata', value);
       },
-      async mutateAgentWorkspace(kind, value) {
+      toggleWorkspacePin(file) {
+        if (this.agentWorkspaceLocked || !this.agentArtifactPath(file?.path)) return;
+        return this.mutateAgentWorkspace('metadata', { pinned: !file.pinned }, file.path);
+      },
+      async mutateAgentWorkspace(kind, value, pinPath = null) {
         const context = this.agentWorkspaceContext();
         if (this.agentWorkspaceMutationBusy || !this.agentWorkspaceIsCurrent(context)) return;
-        const path = this.agentWorkspaceSelected?.path;
+        const path = pinPath ?? this.agentWorkspaceSelected?.path;
         const fileSequence = this.agentWorkspaceFileSequence;
         const roleContext = kind === 'metadata' ? this.workspaceProfileContext() : null;
         const selectionIsCurrent = () => this.agentWorkspaceSelected?.path === path && this.agentWorkspaceFileSequence === fileSequence;
-        const current = () => this.agentWorkspaceIsCurrent(context) && (kind === 'upload' || selectionIsCurrent()) &&
+        const current = () => this.agentWorkspaceIsCurrent(context) && (kind === 'upload' || pinPath !== null || selectionIsCurrent()) &&
           (kind !== 'metadata' || this.workspaceProfileIsCurrent(roleContext));
         this.agentWorkspaceMutationBusy = true;
         this.agentWorkspaceError = '';
@@ -1093,9 +1097,14 @@
               throw new Error(this.t('agentWorkspaceInvalid'));
             }
             const metadata = this.agentWorkspaceFileMetadata(file);
+            ++this.agentWorkspaceListSequence;
+            this.agentWorkspaceLoading = false;
             this.agentWorkspaceFiles = this.agentWorkspaceFiles.map(row => row.path === path ? { ...row, ...metadata } : row);
-            this.agentWorkspaceSelected = { ...this.agentWorkspaceSelected, ...metadata };
-            this.agentWorkspaceMetadata = metadata;
+            if (this.agentWorkspaceSelected?.path === path) {
+              this.agentWorkspaceSelected = { ...this.agentWorkspaceSelected, ...metadata };
+              this.agentWorkspaceMetadata = pinPath === null ? metadata :
+                { ...this.agentWorkspaceMetadata, pinned: metadata.pinned };
+            }
             return;
           } else if (kind === 'upload') {
             const body = new FormData(); body.append('profile_id', context.profile); body.append('file', value);

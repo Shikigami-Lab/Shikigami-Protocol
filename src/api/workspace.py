@@ -80,7 +80,7 @@ async def metadata(request: Request, body: Metadata):
     with _errors():
         runtime = _profile(request, body.profile_id)
         with _mutation(runtime, body.profile_id):
-            file = runtime.catalog.describe(body.profile_id, **body.model_dump(exclude={'profile_id'}))
+            file = runtime.catalog.describe(body.profile_id, **body.model_dump(exclude={'profile_id'}, exclude_unset=True))
         return {'ok': True, 'file': file}
 
 

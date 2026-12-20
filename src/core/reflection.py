@@ -710,7 +710,16 @@ class ReflectionEngine:
         messages[0]['content'] += plan_context
         if runtime is not None and callable(getattr(runtime, 'workspace_context', None)):
             try:
-                messages[0]['content'] += runtime.workspace_context(session.profile_id)
+                from src.prompt.segments.workspace_catalog import WorkspaceCatalogSegment
+                meta = load_segment_config(session.profile_id).get_meta("workspace_catalog")
+                if session.id == session.profile_id and effective_segment_enabled(meta, WorkspaceCatalogSegment):
+                    directory = runtime.workspace_context(session.profile_id)
+                    messages[0]["content"] += directory
+                    if directory:
+                        from src.agent.pinned_recall import recall
+                        topic = next((m["content"] for m in reversed(recent) if m.get("role") == "user"
+                                      and m.get("source") != "group" and m.get("content")), "")
+                        messages[0]["content"] += await recall(runtime, session.profile_id, topic)
             except (ValueError, OSError):
                 logger.warning('[reflection] workspace directory unavailable; keeping normal reflection')
         autonomy = getattr(runtime, 'autonomy', None) if runtime is not None else None

@@ -803,7 +803,7 @@ class AgentRuntime:
             def describe():
                 with self._state_lock:
                     self._authorize(run)
-                    self.catalog.describe(run.profile_id, **value.model_dump())
+                    self.catalog.describe(run.profile_id, **value.model_dump(exclude_unset=True))
                     return {'ok': True}
             result = await asyncio.to_thread(describe)
         elif name in ("memory_add", "memory_update"):

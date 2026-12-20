@@ -160,6 +160,14 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     "include_workspace_catalog": use_agent,
                 },
             )
+            pinned_text = ""
+            if (use_agent and prompt_extras.get("allow_pin_recall") and not body.continue_run_id
+                    and session.id == session.profile_id):
+                from src.agent.pinned_recall import recall
+                pinned_text = await recall(agent_runtime, session.profile_id, user_msg)
+                if not plain_context_valid():
+                    yield f"data: {json.dumps({'done': True, 'cancelled': True})}\n\n"
+                    return
             if body.continue_run_id and not use_agent:
                 raise ValueError('Enable AI tools to continue a task')
 
@@ -244,6 +252,9 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 llm = get_provider(preset)
                 if not body.continue_run_id:
                     chat_messages = [dict(message) for message in messages]
+                    if pinned_text:
+                        # Attach after macro expansion. File text must not become a worker goal.
+                        _inject_context(chat_messages, pinned_text)
                     if use_agent and prompt_extras.get("workspace_handoff"):
                         # This decision applies only to routing, not the worker or the final speaker.
                         from src.agent.chat_routing import WORKSPACE_HANDOFF, WORKSPACE_HANDOFF_EN
@@ -321,6 +332,8 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 task_messages = [dict(m) for m in messages] if goal or body.continue_run_id else None
                 if "reply_system" in prompt_extras and not user_msg.startswith("/"):
                     messages[0] = {"role": "system", "content": prompt_extras["reply_system"]}
+                if pinned_text:
+                    _inject_context(messages, pinned_text)
 
                 if task_messages is not None:
                     _inject_context(task_messages, 'You are now executing the task. Do not emit another handoff. '

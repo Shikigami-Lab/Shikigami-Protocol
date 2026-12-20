@@ -985,10 +985,17 @@
           <p v-if="agentWorkspaceLoading" role="status">{{ t('loading') }}</p>
           <p v-else-if="!agentWorkspaceFiles.length && !agentWorkspaceError && !agentWorkspaceInventoryHint">{{ t('agentWorkspaceEmpty') }}</p>
           <p v-if="agentWorkspaceFiles.length && !visibleWorkspaceFiles.length">{{ t('statusNoMatch') }}</p>
+          <p v-if="agentWorkspaceFiles.length" class="form-hint">{{ t('agentWorkspacePinHint') }}</p>
           <ul v-if="agentWorkspaceFiles.length" class="agent-file-list">
-            <li v-for="file in visibleWorkspaceFiles" :key="file.path">
+            <li v-for="file in visibleWorkspaceFiles" :key="file.path" class="workspace-file-row">
+              <button type="button" class="workspace-pin icon-btn" :aria-pressed="!!file.pinned"
+                      :title="t(file.pinned ? 'agentWorkspaceUnpin' : 'agentWorkspacePin')"
+                      :aria-label="t(file.pinned ? 'agentWorkspaceUnpin' : 'agentWorkspacePin') + ' ' + file.path"
+                      :disabled="agentWorkspaceLocked" @click.stop="toggleWorkspacePin(file)">
+                <app-icon name="pin" :size="16"></app-icon>
+              </button>
               <button type="button" class="agent-file-button" :class="{ featured: file.pinned }" @click="selectAgentWorkspaceFile(file, { focus: true })">
-                <span class="work-icon"><app-icon :name="file.pinned ? 'pin' : 'file-text'"></app-icon></span>
+                <span class="work-icon"><app-icon name="file-text"></app-icon></span>
                 <strong>{{ file.path }}</strong>
                 <small>{{ t('agentWorkspaceCategory_' + agentWorkspaceFileMetadata(file).category) }}<span v-if="file.pinned === true"> · {{ t('agentWorkspacePinned') }}</span></small>
                 <small v-if="file.description">{{ file.description }}</small><small>{{ file.size }} B · {{ agentRunTime(file.modified) }}</small>
@@ -1002,6 +1009,12 @@
             <app-icon name="chevron-left" :size="14"></app-icon> {{ t('agentWorkspaceBackToFiles') }}
           </button>
           <div class="agent-actions agent-file-title"><h3>{{ agentWorkspaceSelected.path }}</h3>
+            <button type="button" class="workspace-pin icon-btn" :aria-pressed="!!agentWorkspaceSelected.pinned"
+                    :title="t(agentWorkspaceSelected.pinned ? 'agentWorkspaceUnpin' : 'agentWorkspacePin')"
+                    :aria-label="t(agentWorkspaceSelected.pinned ? 'agentWorkspaceUnpin' : 'agentWorkspacePin')"
+                    :disabled="agentWorkspaceLocked" @click="toggleWorkspacePin(agentWorkspaceSelected)">
+              <app-icon name="pin" :size="16"></app-icon>
+            </button>
             <button type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="agentWorkspaceSelected.oversized === true" @click="downloadAgentWorkspaceFile">{{ t('agentWorkspaceDownload') }}</button>
           </div>
           <p v-if="agentWorkspaceError" class="agent-error" role="alert">{{ agentWorkspaceError }}</p>
@@ -1024,7 +1037,7 @@
                 <select id="agent-file-category" class="form-select" v-model="agentWorkspaceMetadata.category">
                   <option v-for="category in agentWorkspaceCategories" :key="category" :value="category">{{ t('agentWorkspaceCategory_' + category) }}</option>
                 </select>
-                <label><input type="checkbox" v-model="agentWorkspaceMetadata.pinned" /> {{ t('agentWorkspacePinned') }}</label>
+                <p class="form-hint">{{ t('agentWorkspacePinHint') }}</p>
                 <button type="submit" class="s-btn s-btn-small s-btn-secondary">{{ t('agentWorkspaceMetadataSave') }}</button>
               </fieldset>
             </form>

@@ -74,6 +74,31 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
     async def reflect(self):
         await self.engine._reflect(self.session, {})
 
+    async def test_reflection_uses_only_current_personal_pins(self):
+        from src.agent.workspace_catalog import WorkspaceCatalog
+        from src.agent.workspace import WorkspaceStore
+        from src.prompt.segment_config import SegmentConfig
+        self.rows.clear()
+        self.session.id = self.session.profile_id
+        pid = self.session.id
+        self.session._store.get_recent_with_ts.return_value = [
+            {"role": "user", "content": "ceramic workshop"},
+            {"role": "assistant", "content": "okay"}]
+        ws = WorkspaceStore(self.root / "test-files")
+        (ws.directory(pid) / "clay.md").write_text("Ceramic workshop starts at sunset", encoding="utf8")
+        catalog = WorkspaceCatalog(self.root / "profiles", ws)
+        self.runtime.catalog = catalog
+        self.runtime.workspace_context = catalog.context
+        self.runtime.access_for = lambda _: {"workspace_enabled": True}
+        self.runtime.tools_allowed = lambda _: True
+        self.patch("src.agent.pinned_recall._semantic", return_value={})
+        self.patch("src.core.reflection.load_segment_config", return_value=SegmentConfig())
+        for pinned in (True, False):
+            catalog.describe(pid, "clay.md", pinned=pinned)
+            await self.reflect()
+            sent = self.provider.chat.await_args.args[0]
+            self.assertEqual("starts at sunset" in sent[0]["content"], pinned)
+
     async def test_reflection_history_uses_only_saved_thoughts_and_never_writes_a_fact(self):
         from src.memory.memory_manager import MemoryManager
         manager = MemoryManager(self.session.profile_id, str(self.root), profile_memory_cfg={

@@ -141,6 +141,71 @@ class RuntimeCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.config.agent['workspace_enabled'] = False
         self.assertEqual(self.rt.workspace_context('a'), '')
 
+    async def test_pinned_passages_track_live_text_and_scope(self):
+        from src.agent.pinned_recall import recall
+        files = self.rt.workspaces
+        note = files.directory('a') / 'chapter.md'
+        note.write_text('## field trip\nQuartz compass reading.\n\n## shopping\nSpare batteries.', encoding='utf8')
+        self.rt.catalog.describe('a', note.name, 'travel notes', 'note', True)
+        self.rt.catalog.describe('a', note.name, description='revised notes')
+        row = self.rt.catalog.inventory('a')['files'][0]
+        self.assertTrue(row['pinned'])
+        self.assertEqual(row['category'], 'note')
+        with patch("src.agent.pinned_recall._semantic", return_value={}):
+            prompt = await recall(self.rt, 'a', 'quartz compass')
+            self.assertIn('Quartz compass', prompt)
+            self.assertNotIn('batteries', prompt)
+            self.assertNotIn('Quartz compass', self.rt.workspace_context('a'))
+            self.assertFalse(await recall(self.rt, 'b', 'quartz compass'))
+            self.assertFalse(await recall(self.rt, 'a', 'new recipe'))
+            note.write_text('Emerald sextant', encoding='utf8')
+            self.assertFalse(await recall(self.rt, 'a', 'quartz compass'))
+            self.assertIn('Emerald', await recall(self.rt, 'a', 'emerald sextant'))
+            self.rt.catalog.describe('a', note.name, pinned=False)
+            self.assertFalse(await recall(self.rt, 'a', 'emerald sextant'))
+            self.rt.catalog.describe('a', note.name, pinned=True)
+            self.config.agent['workspace_enabled'] = False
+            self.assertFalse(await recall(self.rt, 'a', 'emerald sextant'))
+            self.config.agent['workspace_enabled'] = True
+            note.unlink()
+            self.assertFalse(await recall(self.rt, 'a', 'emerald sextant'))
+
+    async def test_local_semantics_without_literal_overlap_and_skip_binary(self):
+        from src.agent import pinned_recall
+        from unittest.mock import Mock
+        folder = self.rt.workspaces.directory('a')
+        for path, data in (('file.md', b'Flute practice'), ('private.bin', b'Flute secret'),
+                           ('binary.txt', b'Flute\x00data'), ('other.txt', b'Flute lesson')):
+            (folder / path).write_bytes(data)
+            if path != "other.txt":
+                self.rt.catalog.describe("a", path, pinned=True)
+        encoder = Mock()
+        encoder.embed.side_effect = lambda texts: [[1., 0.] for _ in texts]
+        with (patch.object(pinned_recall, "_encoder", return_value=encoder),
+              patch("src.utils.paths.get_models_root", return_value=str(self.root))):
+            (self.root / "all-MiniLM-L6-v2").mkdir()
+            result = await pinned_recall.recall(self.rt, "a", "wind instrument")
+            self.assertIn("Flute practice", result)
+            self.assertNotIn("Flute secret", result)
+            self.assertNotIn("Flute lesson", result)
+            self.assertNotIn("binary.txt", result)
+            self.assertEqual(encoder.embed.call_args.args[0], ["wind instrument", "Flute practice"])
+            self.addCleanup(pinned_recall._vectors.clear)
+            self.assertFalse(await pinned_recall.recall(self.rt, "b", "wind instrument"))
+
+    async def test_recheck_after_semantic_match(self):
+        from src.agent.pinned_recall import recall
+        path = self.rt.workspaces.directory('a') / 'chapter.txt'
+        path.write_text('Unique source', encoding='utf8')
+        self.rt.catalog.describe('a', path.name, pinned=True)
+
+        def changing(*_):
+            self.rt.catalog.describe('a', path.name, pinned=False)
+            return {0: .9}
+
+        with patch("src.agent.pinned_recall._semantic", side_effect=changing):
+            self.assertFalse(await recall(self.rt, 'a', 'unrelated words'))
+
     async def test_group_rejected_before_file_catalog_or_migration(self):
         group = SimpleNamespace(id='group', profile_id='a')
         with self.assertRaises(ValueError):

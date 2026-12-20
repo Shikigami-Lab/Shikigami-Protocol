@@ -236,6 +236,16 @@ class BusinessToolsTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await client.call_tool("memory_update", update)).isError)
             self.assertTrue((await client.call_tool("memory_update", dict(update, profile_id="beta"))).isError)
 
+    async def test_description_does_not_clear_pin_or_classification(self):
+        calls = []
+        async def callback(name, args, call_id):
+            calls.append(args)
+            return {"ok": True}
+        async with business_client(callback, ("workspace_describe",)) as client:
+            response = await client.call_tool("workspace_describe", {"path": "paper.md", "description": "Revision"})
+            self.assertFalse(response.isError, response.content)
+            self.assertEqual(calls, [{"path": "paper.md", "description": "Revision"}])
+
     async def test_native_mcp_to_original_history_end_to_end(self):
         mid = self.add("synthetic original quote", datetime(2025, 6, 1, 12).timestamp())
 

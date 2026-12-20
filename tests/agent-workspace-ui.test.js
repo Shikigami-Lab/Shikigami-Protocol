@@ -25,6 +25,28 @@ function metadataHarness() {
   return { model, sandbox, file };
 }
 
+test('pin in the list toggles without opening the file or submitting a draft', async () => {
+  const { model, file } = metadataHarness();
+  model.agentWorkspaceSelected = null;
+  const calls = [];
+  model.agentFetch = async (url, options) => {
+    if (!options) return {runs:[]};
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    return { ok:true, file:{ ...file, pinned:body.pinned } };
+  };
+  await model.toggleWorkspacePin(file);
+  assert.equal(model.agentWorkspaceFiles[0].pinned, true);
+  assert.equal(model.agentWorkspaceSelected, null);
+  await model.toggleWorkspacePin(model.agentWorkspaceFiles[0]);
+  assert.equal(model.agentWorkspaceFiles[0].pinned, false);
+  assert.deepEqual(calls, [true,false].map(pinned => ({profile_id:'p1',path:file.path,pinned})));
+  model.agentWorkspaceSelected = file;
+  await model.toggleWorkspacePin(file);
+  assert.equal(model.agentWorkspaceMetadata.description, 'New purpose');
+  assert.equal(model.agentWorkspaceSelected.pinned, true);
+});
+
 test('metadata PATCH uses same-origin fetch and updates selected file and inventory', async () => {
   const { model, sandbox } = metadataHarness();
   const calls = [];

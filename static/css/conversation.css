@@ -163,8 +163,13 @@
 #app .agent-file-button :is(small,strong) { grid-column:2; text-align:left; overflow-wrap:anywhere }
 #app .agent-file-button small,#app .agent-workspace-drawer :is(.form-hint,.s-btn-small,.tp-time) { font-size:13px; line-height:1.55 }
 #app .work-icon { grid-column:1; grid-row:1/span 3; height:38px; background:var(--accent-dim); color:var(--layout-tone); display:grid; place-items:center;border-radius:9px }
-#app .agent-file-button.featured { position:relative; display:flex; flex-direction:column; align-items:flex-start; gap:5px; border-radius:13px; padding:0 14px 14px; background:var(--layout-card); margin-bottom:10px }
-#app .featured .work-icon { height:108px; background:var(--layout-card) url('../coast.svg') center/cover; width:calc(100% + 28px); margin:0 -14px 8px; border-radius:13px 13px 0 0; display:flex; justify-content:flex-end; align-items:start; padding:10px; color:#fff }
+#app .workspace-file-row { display:flex; align-items:center; gap:4px; border-radius:10px; padding-inline-end:4px }
+#app .workspace-file-row:has(.featured) { background:var(--layout-card) }
+#app .workspace-file-row .agent-file-button { flex:1; min-width:0; order:-1; border-radius:10px }
+#app .workspace-pin { width:34px; height:34px; flex:none; color:var(--text-secondary) }
+#app .workspace-pin[aria-pressed="true"] { background:var(--accent-dim); color:var(--accent) }
+#app .workspace-pin:focus-visible { outline:2px solid var(--accent) }
+#app .workspace-pin:disabled { opacity:.45; cursor:not-allowed }
 @media(max-width:1000px) {
  #app .detail-panel { position:fixed; inset:0 0 0 auto; z-index:220; width:min(370px,100%) }
 }

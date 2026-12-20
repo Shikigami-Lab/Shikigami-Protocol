@@ -105,6 +105,29 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.history.get_recent()[-1]["content"], "Here is what I remember.")
         self.assertFalse(self.runtime._runs)
 
+    async def test_pinned_reference_in_chat_and_reply_not_user_or_worker(self):
+        from src.prompt import pipeline
+        from src.prompt.segment_config import SegmentConfig
+        from src.prompt.segments.workspace_catalog import WorkspaceCatalogSegment
+        self.session.get_segment_last_fired = lambda _: 0
+        self.session.set_segment_last_fired = Mock()
+        self.app.state.config.agent.update(workspace_enabled=True)
+        path = self.runtime.workspaces.directory("fixture") / "guide.md"
+        path.write_text("Diagram caption {{char}}", encoding="utf8")
+        self.runtime.catalog.describe("fixture", path.name, pinned=True)
+        self.chat_replies = [[HANDOFF], ["The caption is ready."]]
+        with (patch.object(pipeline, "get_registered", return_value=[WorkspaceCatalogSegment]),
+              patch.object(pipeline, "_segment_instances", {}),
+              patch.object(pipeline._profile_loader, "load", return_value={}),
+              patch.object(pipeline, "load_segment_config", return_value=SegmentConfig()),
+              patch("src.agent.pinned_recall._semantic", return_value={})):
+            chat.build_messages.side_effect = lambda *a, **k: pipeline.build_messages(*a, **k, extra_system="Role")
+            await self.send(message="Diagram caption")
+        start, finish = [json.loads(value) for model, value in self.calls if model == "chat-model"]
+        for messages in (start, finish):
+            self.assertIn("Diagram caption {{char}}", messages[0]["content"])
+            self.assertNotIn("{{char}}", messages[-1]["content"])
+
     async def test_empty_initial_chat_reply_still_gets_a_character_reply(self):
         self.chat_replies = [[], ["继续说，我们聊聊。"]]
         frames = await self.send()

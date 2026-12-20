@@ -111,6 +111,7 @@
 !src/agent/web_gateway.py
 !src/agent/workspace.py
 !src/agent/workspace_catalog.py
+!src/agent/pinned_recall.py
 !src/api/__init__.py
 !src/api/usage.py
 !src/usage/__init__.py

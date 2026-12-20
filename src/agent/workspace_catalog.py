@@ -80,8 +80,9 @@ class WorkspaceCatalog:
         return {**inventory, 'metadata_available': available, 'files': [
             {**row, **defaults, **entries.get(os.path.normcase(row['path']), {})} for row in inventory['files']]}
 
-    def describe(self, profile_id, path, description='', category='other', pinned=False):
-        parsed = FileDescription(path=path, description=description, category=category, pinned=pinned)
+    def describe(self, profile_id, path, description=None, category=None, pinned=None):
+        updates = {k: v for k, v in dict(description=description, category=category, pinned=pinned).items()
+                   if v is not None}
         _parts(path)
         target = self.workspaces.read_file(profile_id, path)  # Existing own-workspace file only.
         if os.name == 'nt':
@@ -93,12 +94,16 @@ class WorkspaceCatalog:
         index = self._path(profile_id)
         with _LOCK, _directory(index.parent, create=True) as parent_fd:
             entries = self._read(profile_id)  # Fail closed, never overwrite a bad index.
+            previous = max((v for k, v in entries.items() if os.path.normcase(k) == os.path.normcase(path)),
+                           key=lambda v: v.get('updated_at', 0), default={})
+            parsed = FileDescription(path=path, **{k: v for k, v in {**previous, **updates}.items()
+                                                    if k != "updated_at"})
             for old_path in list(entries):
                 if old_path != path and os.path.normcase(old_path) == os.path.normcase(path):
                     del entries[old_path]
             if path not in entries and len(entries) >= 1000:
                 raise ValueError('File description index is full')
-            item = {**parsed.model_dump(exclude={'path'}), 'description': description.strip(), 'updated_at': time.time()}
+            item = {**parsed.model_dump(exclude={'path'}), 'description': parsed.description.strip(), 'updated_at': time.time()}
             entries[path] = item
             payload = json.dumps({'version': 1, 'entries': entries}, ensure_ascii=False, allow_nan=False).encode()
             if len(payload) > MAX_INDEX_BYTES:

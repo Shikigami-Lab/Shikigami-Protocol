@@ -26,7 +26,7 @@ class WorkspaceCatalogSegment(PromptSegment):
     segment_id = "workspace_catalog"
     label = "工作区目录"
     description = ("注入角色工作区的文件目录（上限 12 条 / 6000 字符），"
-                   "让模型知道自己有哪些文件")
+                   "聊天和自省可按话题引用置顶文本片段")
     priority = 86
     is_readonly = True
     requires = ("capability:workspace",)
@@ -45,4 +45,5 @@ class WorkspaceCatalogSegment(PromptSegment):
             return SegmentResult(messages=[], fired=False)
         if not text:
             return SegmentResult(messages=[], fired=False)
+        ctx.extras["allow_pin_recall"] = True
         return SegmentResult(messages=[{"role": "system", "content": text}])

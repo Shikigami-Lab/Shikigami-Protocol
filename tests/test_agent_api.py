@@ -267,6 +267,11 @@ class AgentAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.root/'profiles/alpha/workspace_index.json').exists())
         self.assertFalse((self.root/'profiles/alpha/workspace/workspace_index.json').exists())
         self.assertEqual((self.runtime.workspaces.directory('alpha')/'notes.md').read_text(), 'Synthetic body')
+        patch_result = await self.request("PATCH", "/workspace/metadata", json={
+            "profile_id": "alpha", "path": "notes.md", "pinned": False})
+        self.assertFalse(patch_result.json()["file"]["pinned"])
+        self.assertEqual(patch_result.json()["file"]["description"], "Personal lab notebook")
+        self.assertEqual(patch_result.json()["file"]["category"], "note")
         for path in ('../notes.md', 'missing.txt'):
             response = await self.request('PATCH', '/workspace/metadata', json={
                 'profile_id': 'alpha', 'path': path, 'description': 'bad'})
