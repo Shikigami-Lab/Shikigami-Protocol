@@ -197,6 +197,33 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await actual.close()
 
+    async def test_share_ready_result_keeps_speech_signal_without_starting_a_worker(self):
+        self.rows.clear()
+        autonomy = SimpleNamespace(enabled=lambda session: True, start=mock.AsyncMock())
+        self.runtime.autonomy = autonomy
+        self.provider.chat.return_value = json.dumps({
+            "thought": "I want to share the finished mosaic.", "urgency": 0.8,
+            "style_hint": "curious", "action": None})
+        await self.reflect()
+        self.assertEqual(self.session.reflection_state["urgency"], 0.8)
+        self.assertIn("mosaic", self.session.reflection_state["thought"])
+        autonomy.start.assert_not_awaited()
+        request = self.provider.chat.call_args.args[0]
+        self.assertIn("action to null", request[-1]["content"])
+        self.assertIn("enabled tools only", request[0]["content"])
+
+    async def test_mixed_request_starts_only_proposed_tool_work(self):
+        self.rows.clear()
+        autonomy = SimpleNamespace(enabled=lambda session: True, start=mock.AsyncMock())
+        self.runtime.autonomy = autonomy
+        self.provider.chat.return_value = json.dumps({
+            "thought": "Share the arrangement later.", "urgency": 0.2,
+            "action": "Check the dimensions in design.csv"})
+        await self.reflect()
+        autonomy.start.assert_awaited_once()
+        self.assertEqual(autonomy.start.await_args.args[1], "Check the dimensions in design.csv")
+        self.assertFalse(autonomy.start.await_args.kwargs["from_tool_results"])
+
     async def test_failed_reflection_save_cannot_launch_action(self):
         autonomy = SimpleNamespace(enabled=lambda session: True, start=mock.AsyncMock())
         self.runtime.autonomy = autonomy

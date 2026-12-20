@@ -43,13 +43,17 @@ def dispatch_instruction(history_enabled):
         return DISPATCH_INSTRUCTION
     return DISPATCH_INSTRUCTION + """
 [Before speaking in character]
-Does the user refer back to a specific past conversation or challenge your memory of it, even playfully?
-If yes and the original exchange is missing, your first response MUST be a lookup handoff, even if you
-know a plausible answer. Do not bluff or explain from general knowledge. Use this form, replacing the
-placeholder with distinctive wording from the last few user turns, including the turn before a correction:
-<shikigami-task>{"goal":"Use history_search to find the original exchange about [clues] and verify what the user said and why it mattered. Read only."}</shikigami-task>
-Skip this lookup for ordinary greetings, self-contained corrections, when the exchange is already in view,
-or if the user declines a lookup. If no clue is available, ask briefly instead."""
+Route the latest turn, not the topic of the transcript. Resolve references to a visible offer locally.
+Choose exactly one of these in order:
+1. The user declines, pauses, changes direction or merely chooses a response medium. Do not search.
+Answer in chat or ask what they want to hear. A format preference alone does not request reconstruction
+of an earlier exchange. Do not invent past details.
+2. The user actually asks for a specific shared fact, quote or agreement, or challenges your memory.
+If the evidence is missing, use history_search even if the requested answer is conversational.
+Use distinctive clues from recent turns. If no clue exists, ask briefly. Never search if explicitly declined.
+3. Otherwise respond normally or use the tool appropriate to the current request.
+Only for case 2 with missing evidence, output just:
+<shikigami-task>{"goal":"Use history_search to verify the requested exchange about [clues]. Read only."}</shikigami-task>"""
 
 
 async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True):

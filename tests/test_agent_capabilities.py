@@ -49,6 +49,19 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(dispatch_instruction(False), DISPATCH_INSTRUCTION)
         self.assertIn("history_search", dispatch_instruction(True))
 
+    def test_history_routing_distinguishes_format_from_missing_facts(self):
+        from src.agent.chat_routing import dispatch_instruction
+        rules = dispatch_instruction(True)
+        self.assertIn("response medium", rules)
+        self.assertIn("specific shared fact", rules)
+        self.assertNotIn("history_search", dispatch_instruction(False))
+
+    def test_reflection_worker_keeps_delivery_in_the_conversation_layer(self):
+        access = capabilities({"workspace_enabled": True}, {})
+        self.assertIn("If only communication remains, use no tools",
+                      capability_context(access, origin="reflection"))
+        self.assertNotIn("If only communication remains", capability_context(access))
+
     def test_new_access_is_opt_in_and_code_requires_workspace(self):
         settings = normalize_settings({'enabled': True})
         self.assertFalse(settings['workspace_enabled'])

@@ -57,6 +57,10 @@ class ReflectionRecentDialogueSegment(PromptSegment):
                 content = (content if i >= start else content[:300]).strip()
                 stamp = source_time(m.get("timestamp"))
                 speaker = user_label if human(m) else persona_name
+                if (i >= start and m.get("role") == "assistant" and m.get("source", "single") == "single"
+                        and "agent_run_id" in m and not m["agent_run_id"]):
+                    speaker += (" [speech only; no linked tool receipt]" if locale == "en"
+                                else "【仅为台词，无关联工具回执】")
                 lines.append(f"[{stamp}] {speaker}：{content}")
             now = datetime.now().astimezone().isoformat(timespec="minutes")
             header = "Reflection time" if locale == "en" else "自省时间"

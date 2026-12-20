@@ -23,6 +23,21 @@ class ReflectionTimingTests(unittest.TestCase):
             self.assertIn(turn["content"], text)
         self.assertNotIn("old ending", text)
 
+    def test_unlinked_speech_marker_is_scoped_to_the_last_direct_exchange(self):
+        from src.prompt.segments.reflection.recent_dialogue import ReflectionRecentDialogueSegment
+        turns = [
+            {"role": "user", "content": "How far along are we?"},
+            {"role": "assistant", "content": "Almost there.", "agent_run_id": None},
+            {"role": "assistant", "content": "Checked.", "agent_run_id": "bound"},
+            {"role": "assistant", "content": "Hello.", "source": "group", "agent_run_id": None},
+        ]
+        ctx = ReflectionBuildContext("fixture", {}, turns, None, None, 180, "A", "",
+                                     None, None, [], None, None, locale="en")
+        text = ReflectionRecentDialogueSegment().build(ctx).messages[0]["content"]
+        self.assertEqual(text.count("no linked tool receipt"), 1)
+        self.assertIn("no linked tool receipt]：Almost there.", text)
+        self.assertEqual(turns[1]["content"], "Almost there.")
+
     def test_review_proposal_does_not_become_a_recent_conversation(self):
         import time
         from types import SimpleNamespace
