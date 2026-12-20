@@ -115,6 +115,7 @@ from fastapi.staticfiles import StaticFiles
 
 from src.config.app_config import AppConfig
 from src.core.session_manager import SessionManager
+from src.api.usage import router as usage_router
 from src.api.chat import router as chat_router
 from src.api.compose_assist import router as compose_assist_router
 from src.api.sessions import router as sessions_router
@@ -198,6 +199,13 @@ async def lifespan(app: FastAPI):
 
     from src.agent.runtime import AgentRuntime
     app.state.agent_runtime = AgentRuntime(app)
+    from src.usage import recorder
+    from src.usage.store import UsageStore
+    try:
+        app.state.usage = UsageStore(app.state.agent_runtime.data_root.parent / "usage.sqlite3")
+        recorder.sink = app.state.usage
+    except Exception:
+        app.state.usage = None
 
     # ── P6 记忆管理器注册表（懒创建，key=profile_id）──────────────────────────
     app.state.memory_managers = {}
@@ -359,6 +367,9 @@ async def lifespan(app: FastAPI):
     await ase_engine.stop()
     await app.state.agent_runtime.close()
     await sm.cleanup()
+    recorder.sink = None
+    if app.state.usage is not None:
+        await asyncio.to_thread(app.state.usage.close)
 
 
 app = FastAPI(title="Shikigami Protocol", lifespan=lifespan)
@@ -427,6 +438,7 @@ app.middleware("http")(guard_settings_access)
 app.include_router(chat_router)
 app.include_router(compose_assist_router)
 from src.api.agent import router as agent_router
+app.include_router(usage_router)
 app.include_router(agent_router)
 from src.api.workspace import router as workspace_router
 app.include_router(workspace_router)

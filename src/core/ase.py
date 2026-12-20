@@ -17,6 +17,7 @@ Cooldown formula:
 
 All operations are best-effort: exceptions never crash the loop.
 """
+from src.usage.context import attributed
 import asyncio
 import json
 import logging
@@ -724,6 +725,7 @@ class AseEngine:
             "_tctx": tctx,
         }
 
+    @attributed("proactive", lambda self, session, *a, **kw: session.profile_id)
     async def _speak(
         self,
         session,

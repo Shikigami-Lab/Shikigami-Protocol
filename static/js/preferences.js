@@ -10,9 +10,9 @@ const PreferencesMixin = (() => {
     ['tools','wrench','layoutTools','tools'],
     ['tts','audio-lines','profileSubTabTts','tts'],
     ['pet','monitor','Desktop pet'],
-    ['llm','cpu',''], ['system','settings',''], ['onboarding','lightbulb',''],
+    ['llm','cpu',''], ['usage','chart-no-axes-column',''], ['system','settings',''], ['onboarding','lightbulb',''],
   ];
-  const appPages = new Set(['llm','system','onboarding']);
+  const appPages = new Set(['llm','usage','system','onboarding']);
   const fields = [];
   const source = typeof document === 'undefined' ? null : document.querySelector?.('[ref="settingsBodyScroll"]');
   function index(root, context = {}) {

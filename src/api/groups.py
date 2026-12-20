@@ -388,7 +388,9 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                 # 先发 sender，前端在收到第一个 token 前就能显示「正在说话的 AI」头像
                 yield f"data: {json.dumps({'sender': display_name})}\n\n"
                 try:
-                    async for token in without_time_labels(llm.stream_chat(messages), body.message):
+                    from src.usage.context import attributed_stream
+                    stream = attributed_stream(llm.stream_chat(messages), profile_id, "group")
+                    async for token in without_time_labels(stream, body.message):
                         if token.startswith("[LLM Error:"):
                             # Never show or store a provider error as the end of a reply.
                             full_response = token

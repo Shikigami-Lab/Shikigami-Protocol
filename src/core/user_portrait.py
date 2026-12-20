@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+from src.usage.context import attributed
 import asyncio
 import hashlib
 import json
@@ -466,6 +467,7 @@ def _strip_fence(raw: str) -> str:
     return s
 
 
+@attributed("portrait", lambda messages, app, role, profile_id, *a, **kw: profile_id)
 async def _llm_call(messages: List[Dict], app, role: str, profile_id: str) -> str:
     """画像调用使用与记忆提取相同的 preset（profile.memory_config.extraction_llm_preset）。
 

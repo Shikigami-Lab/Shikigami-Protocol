@@ -3,6 +3,7 @@
 纯 LLM 驱动，无本地规则层。
 每 N 条消息触发一次 LLM 调用（N = engines.affinity.llm_adjust_frequency）。
 """
+from src.usage.context import attributed
 import json
 import logging
 import os
@@ -123,6 +124,7 @@ class AffinityEngine:
 
         await self._do_llm_adjust(session, state, recent_turns, delta_clamp, app)
 
+    @attributed("affinity", lambda self, session, *a, **kw: session.profile_id)
     async def _do_llm_adjust(
         self,
         session,

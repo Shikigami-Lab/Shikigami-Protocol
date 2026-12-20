@@ -4,6 +4,7 @@
 window.API_PATHS = {
   version: () => '/version',
   debugUiLog: () => '/debug/ui_log',
+  usage: days => '/api/settings/usage?days=' + days,
   apiEngineWarnings: () => '/api/engine_warnings',
 
   sessions: () => '/sessions',

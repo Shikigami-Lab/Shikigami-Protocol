@@ -103,6 +103,12 @@
 !src/agent/workspace.py
 !src/agent/workspace_catalog.py
 !src/api/__init__.py
+!src/api/usage.py
+!src/usage/__init__.py
+!src/usage/context.py
+!src/usage/recorder.py
+!src/usage/store.py
+!static/js/usage.js
 !src/api/agent.py
 !src/api/chat.py
 !src/api/compose_assist.py

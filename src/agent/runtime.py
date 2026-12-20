@@ -1,4 +1,5 @@
 """Host-owned Harness runs, bounded egress and existing timer service binding."""
+from src.usage.context import scope, current
 import asyncio
 from copy import copy
 import base64
@@ -451,7 +452,8 @@ class AgentRuntime:
                     rid = message["id"]
                     try:
                         if message["kind"] == "model_request":
-                            await run.gateway.relay(message, lambda stage, **kw: respond(rid, stage, **kw))
+                            with scope(run.profile_id, "tools_" + run.envelope["origin"], current.get()[2] or run.id):
+                                await run.gateway.relay(message, lambda stage, **kw: respond(rid, stage, **kw))
                         elif message['kind'] == 'web_request':
                             self._authorize(run)
                             if not run.access.get('web_enabled') or message.get('path') != '/fetch' or message.get('method') != 'POST':

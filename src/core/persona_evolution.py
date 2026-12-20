@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+from src.usage.context import attributed
 import json
 import logging
 import os
@@ -155,6 +156,7 @@ def _parse_json_object(raw: str) -> Dict[str, Any]:
     raise ValueError("reply contains no JSON object")
 
 
+@attributed("evolution", lambda messages, app, role, profile_id, *a, **kw: profile_id)
 async def _llm_call(messages: List[Dict], app, role: str, profile_id: str) -> str:
     """通用 LLM 调用（secondary，复用激活 preset）。"""
     config = app.state.config

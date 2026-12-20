@@ -159,7 +159,9 @@ async def compose_assist(request: Request, body: ComposeAssistRequest):
     )
 
     try:
-        result = (await get_provider(preset).chat(messages)).strip()
+        from src.usage.context import scope
+        with scope(session.profile_id, "compose"):
+            result = (await get_provider(preset).chat(messages)).strip()
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Writing assistance could not reach the configured model") from exc
     if not result or result.startswith("[LLM Error:"):

@@ -19,6 +19,7 @@ preset 示例（config/app.yaml 的 llm_presets 下）：
         - category: HARM_CATEGORY_HARASSMENT
           threshold: BLOCK_ONLY_HIGH
 """
+from src.usage.recorder import attempt
 import json
 import logging
 import traceback
@@ -175,15 +176,17 @@ class GeminiNativeProvider(LLMProvider):
         config = self._build_config(types, "", {"max_tokens": max_tokens})
         client = self._get_client()
         try:
-            response = await client.aio.models.generate_content(
-                model=self.model,
-                contents=[types.Content(role="user", parts=parts)],
-                config=config,
-            )
-            text = (response.text or "").strip()
-            if not text:
-                raise RuntimeError("Gemini returned no image description")
-            return text
+            with attempt(self.model, "vision") as meter:
+                response = await client.aio.models.generate_content(
+                    model=self.model,
+                    contents=[types.Content(role="user", parts=parts)],
+                    config=config,
+                )
+                meter.observe(response)
+                text = (response.text or "").strip()
+                if not text:
+                    raise RuntimeError("Gemini returned no image description")
+                return text
         finally:
             self._client = None
             try:
@@ -209,28 +212,30 @@ class GeminiNativeProvider(LLMProvider):
             merged = {**self._gen_kwargs, **kwargs}
             system_instruction, contents = self._build_contents(types, messages)
             config = self._build_config(types, system_instruction, merged)
-            stream = await client.aio.models.generate_content_stream(
-                model=self.model,
-                contents=contents,
-                config=config,
-            )
-            flt = ThinkTagFilter()
-            reported_call = False
-            async for chunk in stream:
-                if not reported_call and getattr(chunk, "function_calls", None):
-                    log_debug("llm_unexpected_function_call", model=self.model, streaming=True)
-                    reported_call = True
-                try:
-                    text = chunk.text
-                except (ValueError, AttributeError):
-                    text = None  # 无文本 part（如安全拦截的候选）
-                if text:
-                    visible = flt.feed(text)
-                    if visible:
-                        yield visible
-            tail = flt.flush()
-            if tail:
-                yield tail
+            with attempt(self.model) as meter:
+                stream = await client.aio.models.generate_content_stream(
+                    model=self.model,
+                    contents=contents,
+                    config=config,
+                )
+                flt = ThinkTagFilter()
+                reported_call = False
+                async for chunk in stream:
+                    meter.observe(chunk)
+                    if not reported_call and getattr(chunk, "function_calls", None):
+                        log_debug("llm_unexpected_function_call", model=self.model, streaming=True)
+                        reported_call = True
+                    try:
+                        text = chunk.text
+                    except (ValueError, AttributeError):
+                        text = None  # 无文本 part（如安全拦截的候选）
+                    if text:
+                        visible = flt.feed(text)
+                        if visible:
+                            yield visible
+                tail = flt.flush()
+                if tail:
+                    yield tail
         except Exception as e:
             err_msg = str(e)
             logger.error(f"[LLM] gemini_native stream_chat error: {e}")
@@ -249,36 +254,39 @@ class GeminiNativeProvider(LLMProvider):
             merged = {**self._gen_kwargs, **kwargs}
             system_instruction, contents = self._build_contents(types, messages)
             config = self._build_config(types, system_instruction, merged)
-            result = await client.aio.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=config,
-            )
-            if getattr(result, "function_calls", None):
-                log_debug("llm_unexpected_function_call", model=self.model, streaming=False)
-                if merged.get("reply_only"):
-                    return ""
-            try:
-                content = result.text
-            except (ValueError, AttributeError):
-                content = None
-            if not content:
-                feedback = getattr(result, "prompt_feedback", None)
-                block = getattr(feedback, "block_reason", None) if feedback else None
-                err = f"empty response (block_reason={block})" if block else "empty response"
-                log_error("llm", err, {"model": self.model})
-                log_debug("llm_chat_error", model=self.model, error=err)
-                return f"[LLM Error: {err}]"
-            if merged.get("reply_only"):
+            with attempt(self.model) as meter:
+                result = await client.aio.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=config,
+                )
+                meter.observe(result)
+                if getattr(result, "function_calls", None):
+                    log_debug("llm_unexpected_function_call", model=self.model, streaming=False)
+                    if merged.get("reply_only"):
+                        return ""
                 try:
-                    payload = json.loads(content)
-                except (TypeError, ValueError):
-                    payload = None
-                if not isinstance(payload, dict) or set(payload) != {"reply"} or not isinstance(payload["reply"], str):
-                    log_debug("llm_invalid_reply_shape", model=self.model)
-                    return ""
-                content = payload["reply"]
-            return strip_think_tags(content)
+                    content = result.text
+                except (ValueError, AttributeError):
+                    content = None
+                if not content:
+                    meter.failed = True
+                    feedback = getattr(result, "prompt_feedback", None)
+                    block = getattr(feedback, "block_reason", None) if feedback else None
+                    err = f"empty response (block_reason={block})" if block else "empty response"
+                    log_error("llm", err, {"model": self.model})
+                    log_debug("llm_chat_error", model=self.model, error=err)
+                    return f"[LLM Error: {err}]"
+                if merged.get("reply_only"):
+                    try:
+                        payload = json.loads(content)
+                    except (TypeError, ValueError):
+                        payload = None
+                    if not isinstance(payload, dict) or set(payload) != {"reply"} or not isinstance(payload["reply"], str):
+                        log_debug("llm_invalid_reply_shape", model=self.model)
+                        return ""
+                    content = payload["reply"]
+                return strip_think_tags(content)
         except Exception as e:
             err_msg = str(e)
             logger.error(f"[LLM] gemini_native chat error: {e}")

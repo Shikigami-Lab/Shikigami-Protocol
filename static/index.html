@@ -1517,6 +1517,7 @@
       </div>
 
       <!-- ── Tab: LLM ── -->
+      <usage-panel v-if="activeTab === 'usage'" :locale="locale" :profiles="profiles"></usage-panel>
       <div v-if="activeTab === 'llm'" class="settings-tab-content">
         <div class="llm-split">
 
@@ -6253,6 +6254,7 @@
 <script src="js/api-paths.js?v=20261214memory"></script>
 <script src="js/icons.js?v=layout1"></script>
 <script src="js/components.js?v=layout1"></script>
+<script src="js/usage.js"></script>
 <script src="js/settings.js?v=voiceguide2"></script>
 <script src="js/agent-ui.js?v=20261218status"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>

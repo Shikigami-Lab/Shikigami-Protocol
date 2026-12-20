@@ -1,0 +1,74 @@
+// Standalone settings view. Aggregates only, never prompts or keys.
+window.SK_COMPONENTS['usage-panel'] = {
+  props: ['locale','profiles'],
+  data: () => ({days:7, expanded:false, rows:[], profile:'', feature:'', model:'', dropped:0, busy:false, error:false, seq:0}),
+  computed: {
+    filtered() { return this.rows.filter(row => ['profile','feature','model'].every(k => !this[k] || row[k] === this[k])); },
+    totals() {
+      const t = {requests:0, unknown:0, total:0, background:0};
+      for (const r of this.filtered) {
+        t.requests += r.requests; t.unknown += r.unknown; t.total += r.total || 0;
+        if (['daily_report','reflection','proactive','tools_reflection','tools_proactive','emotion','affinity','extraction','evolution','portrait','daily_summary','rolling_summary'].includes(r.feature)) t.background += r.requests;
+      }
+      return t;
+    },
+  },
+  methods: {
+    l(zh,en) { return this.locale === 'en' ? en : zh; },
+    number(n) { return n == null ? '—' : n.toLocaleString(); },
+    options(k) { return [...new Set(this.rows.map(r=>r[k]))].sort(); },
+    name(id) { return this.profiles?.find(p=>p.profile_id === id)?.display_name || (id==='unknown'?this.l('未归属','Unassigned'):id); },
+    label(id) {
+      const names = {group:'群聊',compose:'写作辅助',daily_report:'日报',chat:'聊天',trigger:'系统触发',other:'未分类',reflection:'自省',proactive:'主动发言',tools_user:'用户工具',tools_reflection:'自主工具',tools_proactive:'主动检索',embedding:'向量',vision:'识图',emotion:'情绪',affinity:'好感度',extraction:'提取记忆',evolution:'人格演化',portrait:'用户画像',daily_summary:'每日摘要',rolling_summary:'滚动摘要'};
+      return this.l(names[id] || id,id.replaceAll('_',' '));
+    },
+    async load() {
+      const seq=++this.seq;
+      this.busy=true; this.error=false;
+      try {
+        const res=await fetch(getBaseUrl()+API_PATHS.usage(this.days),{cache:'no-store'});
+        if (!res.ok) throw new Error();
+        const body=await res.json();
+        if (this.seq!==seq) return;
+        this.rows=body.rows; this.dropped=body.dropped;
+        for (const key of ['profile','feature','model']) if (!this.options(key).includes(this[key])) this[key]='';
+      } catch { if (seq===this.seq) this.error=true; }
+      finally { if (seq===this.seq) this.busy=false; }
+    },
+  },
+  mounted() { this.load(); },
+  template: `
+  <div class="settings-tab-content usage-view">
+    <div class="usage-controls">
+      <select class="form-select" :aria-label="l('日期','Period')" v-model.number="days" @change="load">
+        <option :value="1">{{l('今天','Today')}}</option><option v-for="n in [7,30,90]" :key="n" :value="n">{{l('近 '+n+' 天','Last '+n+' days')}}</option>
+      </select>
+      <select class="form-select" :aria-label="l('人格','Profile')" v-model="profile"><option value="">{{l('全部人格','All profiles')}}</option><option v-for="x in options('profile')" :value="x">{{name(x)}}</option></select>
+      <select class="form-select" :aria-label="l('功能','Feature')" v-model="feature"><option value="">{{l('全部功能','All features')}}</option><option v-for="x in options('feature')" :value="x">{{label(x)}}</option></select>
+      <select class="form-select" :aria-label="l('模型','Model')" v-model="model"><option value="">{{l('全部模型','All models')}}</option><option v-for="x in options('model')" :value="x">{{x}}</option></select>
+      <button class="s-btn s-btn-secondary" :disabled="busy" @click="load">{{l('刷新','Refresh')}}</button>
+    </div>
+    <p role="status" v-if="busy || error">{{busy?l('加载中…','Loading…'):l('用量暂不可用','Usage unavailable')}}</p>
+    <template v-else>
+      <p v-if="dropped">{{l('本次运行未能记录的请求','Requests not recorded this session')}} · {{dropped}}</p>
+      <p v-if="!filtered.length" class="form-hint">{{l('此范围内暂无记录。仅统计启用后的调用。','No records in this range. Earlier calls are not imported.')}}</p>
+      <template v-else>
+        <div class="usage-summary">
+          <span>{{l('已知 Token','Known tokens')}}<strong>{{number(totals.requests === totals.unknown ? null : totals.total)}}</strong></span>
+          <span>{{l('请求次数','Requests')}}<strong>{{number(totals.requests)}}</strong></span>
+          <span>{{l('其中后台请求','Background calls')}}<strong>{{number(totals.background)}}</strong></span>
+          <span>{{l('总量未知','Missing total')}}<strong>{{number(totals.unknown)}}</strong></span>
+        </div>
+        <div class="usage-details"><span class="form-hint">{{l('按服务器本地日期统计。横线表示缺少数据。','Server local dates. Dashes indicate missing data.')}}</span>
+          <button type="button" class="s-btn s-btn-small s-btn-secondary" :aria-expanded="expanded" @click="expanded=!expanded">{{expanded?l('收起明细','Less detail'):l('缓存、推理与异常','More detail')}}</button></div>
+        <p class="form-hint" v-if="expanded">{{l('缓存和推理可能已计入总量，勿重复相加。','Cache and reasoning may already be included in totals.')}}</p>
+        <div class="usage-scroll"><table><thead><tr><th>{{l('日期与人格','Date / profile')}}</th><th>{{l('功能与模型','Feature / model')}}</th>
+          <th v-for="title in [l('请求','Calls'),l('输入','Input'),l('输出','Output'),l('总量','Total'),l('均耗时','Avg time')]">{{title}}</th></tr></thead>
+          <tbody><template v-for="r in filtered"><tr><td>{{name(r.profile)}}<small>{{r.day}}</small></td><td>{{label(r.feature)}}<small>{{r.model}}</small></td>
+          <td v-for="(title,k) in {requests:l('请求','Calls'),input:l('输入','Input'),output:l('输出','Output'),total:l('总量','Total')}" :data-label="title">{{number(r[k])}}</td><td :data-label="l('均耗时','Avg time')">{{(r.ms/r.requests/1000).toFixed(1)}}s</td></tr>
+          <tr v-if="expanded"><td colspan="7" class="usage-extra"><span v-for="(title,k) in {cached:l('缓存','Cache'),reasoning:l('推理','Reasoning'),incomplete:l('异常','Errors'),retries:l('重试','Retries'),unknown:l('总量未知','Missing total')}">{{title}} {{number(r[k])}}</span></td></tr></template></tbody>
+        </table></div>
+      </template>
+    </template>
+  </div>`
+};

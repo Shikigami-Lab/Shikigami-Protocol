@@ -1,4 +1,5 @@
 """Bound model egress. Credentials stay in the host process, never the worker."""
+from src.usage.recorder import attempt
 import json
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -86,6 +87,8 @@ class ModelGateway:
                 thinking.pop("thinkingBudget", None)
                 thinking["includeThoughts"] = False
         else:
+            if urlsplit(self.route["target"]).hostname in ("api.deepseek.com", "api.openai.com") and payload.get("stream"):
+                payload.setdefault("stream_options", {"include_usage": True})
             payload.update(self._params)
             for key, value in self._extra.items():
                 if key not in ('messages', 'tools', 'model', 'stream', 'tool_choice', 'max_tokens', 'max_completion_tokens'):
@@ -99,29 +102,32 @@ class ModelGateway:
         client = self.client or httpx.AsyncClient(timeout=httpx.Timeout(90, connect=15), follow_redirects=False)
         started = False
         try:
-            async with client.stream("POST", self.route["target"], headers=headers, json=payload) as response:
-                await respond("start", status=response.status_code, content_type=response.headers.get("content-type", "application/json"))
-                started = True
-                if not 200 <= response.status_code < 300:
-                    # Error bodies may echo Authorization or query credentials.
-                    await respond("chunk", data=json.dumps({"error": {"message": f"Model provider returned HTTP {response.status_code}"}}).encode())
+            with attempt(self.route["model"]) as meter:
+                async with client.stream("POST", self.route["target"], headers=headers, json=payload) as response:
+                    await respond("start", status=response.status_code, content_type=response.headers.get("content-type", "application/json"))
+                    started = True
+                    if not 200 <= response.status_code < 300:
+                        meter.failed = True
+                        # Error bodies may echo Authorization or query credentials.
+                        await respond("chunk", data=json.dumps({"error": {"message": f"Model provider returned HTTP {response.status_code}"}}).encode())
+                        await respond("end")
+                        return
+                    pending = b''
+                    secret = self._key.encode() if self._key else b''
+                    async for chunk in response.aiter_bytes():
+                        self.authorize()
+                        meter.feed(chunk)
+                        pending += chunk
+                        if secret:
+                            pending = pending.replace(secret, b'[redacted]')
+                        keep = len(secret) - 1 if secret else 0
+                        if len(pending) > keep:
+                            count = len(pending) - keep
+                            await respond("chunk", data=pending[:count])
+                            pending = pending[count:]
+                    if pending:
+                        await respond("chunk", data=pending)
                     await respond("end")
-                    return
-                pending = b''
-                secret = self._key.encode() if self._key else b''
-                async for chunk in response.aiter_bytes():
-                    self.authorize()
-                    pending += chunk
-                    if secret:
-                        pending = pending.replace(secret, b'[redacted]')
-                    keep = len(secret) - 1 if secret else 0
-                    if len(pending) > keep:
-                        count = len(pending) - keep
-                        await respond("chunk", data=pending[:count])
-                        pending = pending[count:]
-                if pending:
-                    await respond("chunk", data=pending)
-                await respond("end")
         except Exception:
             # Never propagate SDK/httpx exceptions with credential-bearing URLs or headers.
             if not started:

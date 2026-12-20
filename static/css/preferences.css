@@ -234,3 +234,30 @@
   .fact-actions { margin-left:0 }
   #app .theme-picker { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
+
+.usage-controls,.usage-summary { display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:14px 0 22px }
+.usage-controls .form-select { flex:1 1 128px;min-width:0;max-width:100% }
+.usage-summary {border-block:1px solid var(--line);padding:18px 0;color:var(--text-secondary);font-size:14px}
+.usage-summary span {flex:1 1 120px}
+.usage-summary strong {display:block;font-size:22px;color:var(--text-primary);font-variant-numeric:tabular-nums}
+.usage-scroll {overflow:auto;max-width:100%}
+.usage-scroll table {width:100%;border-collapse:collapse;text-align:right;white-space:nowrap;font-size:14px;font-variant-numeric:tabular-nums}
+.usage-scroll :is(td,th) {border-bottom:1px solid var(--line);padding:13px 10px}
+.usage-scroll :is(td,th):nth-child(-n+2) {text-align:left}
+.usage-scroll small {display:block;color:var(--text-secondary);font-size:13px;margin-top:4px}
+
+.usage-details { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 8px }
+.usage-scroll .usage-extra {white-space:normal;padding-top:6px;color:var(--text-secondary)}
+.usage-extra span {display:inline-block;margin-right:18px}
+.usage-scroll td:nth-child(2) small {max-width:180px;overflow-wrap:anywhere;white-space:normal}
+
+.usage-view {container-type:inline-size}
+@container (max-width: 670px) {
+  .usage-scroll :is(table,tbody) {display:block}
+  .usage-scroll thead {display:none}
+  .usage-scroll tr {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));padding:12px 0;border-bottom:1px solid var(--line)}
+  .usage-scroll td {grid-column:span 2;padding:5px 0;text-align:left;border:none;white-space:normal;overflow-wrap:anywhere}
+  .usage-scroll td:nth-child(-n+2) {grid-column:span 3}
+  .usage-scroll td[data-label]::before {content:attr(data-label);display:block;color:var(--text-secondary);font-size:13px}
+  .usage-scroll td.usage-extra {grid-column:1/-1}
+}

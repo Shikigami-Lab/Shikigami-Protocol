@@ -1,3 +1,4 @@
+from src.usage.recorder import attempt, observe_retry, send
 import asyncio
 from functools import lru_cache
 import logging
@@ -65,9 +66,12 @@ class OpenAICompatProvider(LLMProvider):
             api_key=api_key or "sk-placeholder",
             base_url=_normalize_base_url(base_url) or None,
             timeout=timeout,
-            http_client=_HttpClient(verify=_ssl_context()),
+            http_client=_HttpClient(verify=_ssl_context(), event_hooks={"request": [observe_retry]}),
         )
         unsupported = set(kwargs.get("unsupported_params", []))
+        self._usage_stream = (urlsplit(base_url or "").hostname in {
+            "api.openai.com", "api.deepseek.com", "generativelanguage.googleapis.com"
+        } and "stream_options" not in unsupported)
         all_gen_kwargs: Dict[str, Any] = {
             "temperature": kwargs.get("temperature", 0.9),
             "top_p": kwargs.get("top_p", 0.95),
@@ -102,29 +106,33 @@ class OpenAICompatProvider(LLMProvider):
         if self._extra_body:
             merged["extra_body"] = self._extra_body
         try:
-            stream = await self.client.chat.completions.create(
-                model=self.model,
-                messages=_normalize_messages(messages),
-                stream=True,
-                **merged,
-            )
-            flt = ThinkTagFilter()
-            async for chunk in stream:
-                if not getattr(chunk, "choices", None) or not chunk.choices:
-                    continue
-                choice = chunk.choices[0]
-                if choice is None:
-                    continue
-                delta = getattr(choice, "delta", None)
-                if delta is not None:
-                    content = getattr(delta, "content", None)
-                    if content:
-                        visible = flt.feed(content)
-                        if visible:
-                            yield visible
-            tail = flt.flush()
-            if tail:
-                yield tail
+            with attempt(self.model) as meter:
+                if getattr(self, "_usage_stream", False) and "stream_options" not in (self._extra_body or {}):
+                    merged.setdefault("stream_options", {"include_usage": True})
+                stream = await send(meter, self.client.chat.completions.create(
+                    model=self.model,
+                    messages=_normalize_messages(messages),
+                    stream=True,
+                    **merged,
+                ))
+                flt = ThinkTagFilter()
+                async for chunk in stream:
+                    meter.observe(chunk)
+                    if not getattr(chunk, "choices", None) or not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    if choice is None:
+                        continue
+                    delta = getattr(choice, "delta", None)
+                    if delta is not None:
+                        content = getattr(delta, "content", None)
+                        if content:
+                            visible = flt.feed(content)
+                            if visible:
+                                yield visible
+                tail = flt.flush()
+                if tail:
+                    yield tail
         except Exception as e:
             err_msg = str(e)
             logger.error(f"[LLM] stream_chat error: {e}")
@@ -137,26 +145,30 @@ class OpenAICompatProvider(LLMProvider):
         if self._extra_body:
             merged["extra_body"] = self._extra_body
         try:
-            result = await self.client.chat.completions.create(
-                model=self.model,
-                messages=_normalize_messages(messages),
-                stream=False,
-                **merged,
-            )
-            if not getattr(result, "choices", None) or not result.choices:
-                err = "API returned no choices"
-                log_error("llm", err, {"model": self.model})
-                log_debug("llm_chat_error", model=self.model, error=err)
-                return f"[LLM Error: {err}]"
-            choice = result.choices[0]
-            message = getattr(choice, "message", None)
-            if message is None:
-                err = "API returned choice with no message"
-                log_error("llm", err, {"model": self.model})
-                log_debug("llm_chat_error", model=self.model, error=err)
-                return f"[LLM Error: {err}]"
-            content = getattr(message, "content", None)
-            return strip_think_tags(content) if content else ""
+            with attempt(self.model) as meter:
+                result = await send(meter, self.client.chat.completions.create(
+                    model=self.model,
+                    messages=_normalize_messages(messages),
+                    stream=False,
+                    **merged,
+                ))
+                meter.observe(result)
+                if not getattr(result, "choices", None) or not result.choices:
+                    meter.failed = True
+                    err = "API returned no choices"
+                    log_error("llm", err, {"model": self.model})
+                    log_debug("llm_chat_error", model=self.model, error=err)
+                    return f"[LLM Error: {err}]"
+                choice = result.choices[0]
+                message = getattr(choice, "message", None)
+                if message is None:
+                    meter.failed = True
+                    err = "API returned choice with no message"
+                    log_error("llm", err, {"model": self.model})
+                    log_debug("llm_chat_error", model=self.model, error=err)
+                    return f"[LLM Error: {err}]"
+                content = getattr(message, "content", None)
+                return strip_think_tags(content) if content else ""
         except Exception as e:
             err_msg = str(e)
             logger.error(f"[LLM] chat error: {e}")

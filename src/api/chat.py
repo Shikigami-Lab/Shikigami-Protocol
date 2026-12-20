@@ -1,3 +1,4 @@
+from src.usage.context import attributed_stream
 import asyncio
 from contextlib import aclosing
 import json
@@ -585,7 +586,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 streaming_set.discard(session_id)
 
     return StreamingResponse(
-        generate(),
+        attributed_stream(generate(), getattr(session, "profile_id", None), "chat"),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -761,7 +762,7 @@ async def system_trigger_endpoint(session_id: str, body: SystemTriggerRequest,
             yield f"data: {json.dumps({'error': str(e), 'done': True})}\n\n"
 
     return StreamingResponse(
-        generate(),
+        attributed_stream(generate(), getattr(session, "profile_id", None), "trigger"),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
                  "Connection": "keep-alive"},

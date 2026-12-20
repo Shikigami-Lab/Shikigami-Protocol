@@ -7,6 +7,7 @@
   - _build_retrieval_query: 三轴向量检索查询
   - status(): 返回当前记忆系统状态
 """
+from src.usage.context import attributed
 import asyncio
 import json
 import logging
@@ -630,6 +631,7 @@ class MemoryManager:
             "activity_note": ("\n" + activity_note) if activity_note else "",
         }
 
+    @attributed("daily_summary", lambda self, *a, **kw: self._profile_id)
     async def generate_day_summary(self, date_str: str,
                                    store, profile: Dict, app,
                                    force: bool = False,
@@ -847,6 +849,7 @@ class MemoryManager:
             return cutoff
         return 0
 
+    @attributed("rolling_summary", lambda self, *a, **kw: self._profile_id)
     async def maybe_update_rolling_summary(self, store, profile: Dict, app,
                                            force_all: bool = False, *, up_to_id: Optional[int] = None,
                                            single_step=False) -> bool:
@@ -1187,6 +1190,7 @@ class MemoryManager:
 
         return [{"role": "system", "content": system}, {"role": "user", "content": context}]
 
+    @attributed("extraction", lambda self, *a, **kw: self._profile_id)
     async def _extract_facts_llm(self, recent_turns: List[Dict], profile: Dict, app,
                                  *, candidates=(), review=None) -> List[Dict]:
         messages = self._extraction_messages(recent_turns, profile, app, candidates, review=review)

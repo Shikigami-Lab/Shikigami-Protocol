@@ -97,6 +97,7 @@ const SettingsMixin = {
       settingsTabs: [
         { id: 'onboarding', labelZh: '新手引导', labelEn: 'First steps', shortEn: 'Guide', icon: 'book-open' },
         { id: 'profiles',   labelZh: '人格',  labelEn: 'Profiles',   shortEn: 'Profile', icon: 'contact-round' },
+        { id: 'usage', labelZh: '用量统计', labelEn: 'Usage', shortEn: 'Usage', icon: 'chart-no-axes-column' },
         { id: 'llm',        labelZh: '模型',  labelEn: 'Models',     shortEn: 'Models',  icon: 'cpu' },
         { id: 'tts',        labelZh: '语音',  labelEn: 'Voice',      shortEn: 'Voice',   icon: 'mic' },
         { id: 'behavior',   labelZh: '行为',  labelEn: 'Behavior',   shortEn: 'Behavior', icon: 'sliders-horizontal' },

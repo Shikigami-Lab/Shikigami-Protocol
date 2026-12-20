@@ -17,6 +17,7 @@ The reflection state is consumed by:
     1. ReflectionStateSegment — injected into every normal chat (if enabled)
     2. AseEngine — reads urgency to decide whether to speak proactively
 """
+from src.usage.context import attributed
 import asyncio
 import json
 import logging
@@ -413,6 +414,7 @@ class ReflectionEngine:
             self._next_run_at = time.time() + sleep_duration
             await asyncio.sleep(sleep_duration)
 
+    @attributed("reflection", lambda self, session, *a, **kw: session.profile_id)
     async def _reflect(self, session, cfg: Dict[str, Any]):
         """Run one reflection cycle for a single session."""
         from src.utils.debug_logger import log_reflection_result, log_reflection_skip

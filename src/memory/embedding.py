@@ -3,6 +3,7 @@
 所有依赖均懒导入，缺少时静默降级，不影响事实库和中期摘要。
 本地模型支持 device 配置：cuda / cpu / auto（默认 auto 即优先 GPU）。
 """
+from src.usage.recorder import attempt
 import hashlib
 import logging
 import os
@@ -367,7 +368,9 @@ class EmbeddingProvider:
                 base_url=base_url,
                 timeout=30.0,
             )
-            resp = client.embeddings.create(input=texts, model=self._gemini_model)
+            with attempt(self._gemini_model, "embedding") as meter:
+                resp = client.embeddings.create(input=texts, model=self._gemini_model)
+                meter.observe(resp)
             return [item.embedding for item in resp.data]
         except Exception as e:
             logger.warning("[EmbeddingProvider] Gemini embed 失败: %s", e)
@@ -375,7 +378,9 @@ class EmbeddingProvider:
 
     def _embed_compat(self, texts: List[str]) -> Optional[List[List[float]]]:
         try:
-            resp = self._compat_client.embeddings.create(input=texts, model=self._compat_model)
+            with attempt(self._compat_model, "embedding") as meter:
+                resp = self._compat_client.embeddings.create(input=texts, model=self._compat_model)
+                meter.observe(resp)
             return [item.embedding for item in resp.data]
         except Exception as e:
             logger.warning("[EmbeddingProvider] openai_compat embed 失败: %s", e)

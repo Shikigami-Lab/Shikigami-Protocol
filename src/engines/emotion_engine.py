@@ -4,6 +4,7 @@
   - 后台 EnergyRefreshTask（每 5 分钟）：apply_time_recovery() + apply_emotion_decay()
   - Chat 流完成后 fire-and-forget：maybe_classify()
 """
+from src.usage.context import attributed
 import json
 import logging
 import os
@@ -290,6 +291,7 @@ class EmotionEngine:
 
         return await self._do_classify(session, recent_ai_msgs, app)
 
+    @attributed("emotion", lambda self, session, *a, **kw: session.profile_id)
     async def _do_classify(
         self,
         session,

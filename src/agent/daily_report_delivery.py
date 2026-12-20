@@ -85,7 +85,8 @@ async def run_daily_report(runtime, profile_id, instructions, still_current):
     provider = get_provider(preset)
     parts = []
     characters = 0
-    async with aclosing(provider.stream_chat(messages)) as tokens:
+    from src.usage.context import attributed_stream
+    async with aclosing(attributed_stream(provider.stream_chat(messages), profile_id, "daily_report")) as tokens:
         async for token in tokens:
             if token.lstrip().startswith("[LLM Error:"):
                 raise RuntimeError("The chat model could not generate a daily report")
