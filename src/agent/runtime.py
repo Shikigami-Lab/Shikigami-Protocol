@@ -65,6 +65,7 @@ class _Run:
     before_files: dict = field(default_factory=dict)
     workspace_warning: str = ''
     autonomy_summary: str = ''
+    research_queries: set = field(default_factory=set, repr=False)
     research_sources: dict = field(default_factory=dict, repr=False)
     research_fetch_urls: set = field(default_factory=set, repr=False)
     cancel_requested: bool = False
@@ -207,13 +208,7 @@ class AgentRuntime:
             if sum(not r.terminal for r in self._runs.values()) >= 2:
                 raise ValueError("Two tasks are already running; wait or stop one")
             revision = self.store.revision(session.profile_id)
-            # Chat/reflection-origin runs receive the catalog from the
-            # workspace_catalog pipeline segment (build_messages path); only
-            # proactive research runs bypass that pipeline and need it here.
-            directory_context = self.workspace_context(session.profile_id) if origin == 'proactive' else ''
-            if directory_context:
-                messages = [copy(m) for m in messages]
-                next(m for m in messages if m['role'] == 'system')['content'] += directory_context
+            # A public research worker receives no private workspace directory.
             if continue_run_id:
                 prior = self.task_context(session, continue_run_id, access=self.access_for(session.profile_id))
                 messages = [copy(m) for m in messages]
@@ -745,6 +740,10 @@ class AgentRuntime:
 
             if not is_public_query(args.get("query")):
                 raise ValueError('Proactive web search requires a short public query')
+            query_key = " ".join(args["query"].casefold().split())
+            if query_key in run.research_queries or len(run.research_queries) >= 2:
+                raise ValueError("Search already attempted or limit reached. Finish with available sources.")
+            run.research_queries.add(query_key)
         if name == 'task_context':
             result = self.task_context(run.session, args.get('run_id', ''), access=run.access)
         elif name == 'task_search':

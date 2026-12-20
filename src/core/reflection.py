@@ -243,6 +243,26 @@ def _add_autonomy_instructions(messages, locale):
         "两者都有时，action 只写尚未做完的工具步骤，不要附带发送、展示或转述。")
 
 
+def _add_exploration_option(messages, autonomy, session, locale):
+    """An optional independent decision, even when the character wants silence."""
+    if not callable(getattr(autonomy, "research_enabled", None)) or not autonomy.research_enabled(session):
+        return False
+    if autonomy.runtime.store.pending_discovery(session.profile_id):
+        return False
+    messages[-1]["content"] += (
+        "\nWhat are you curious about outside the conversation? If you genuinely want to explore "
+        "a new public question, even with low urgency, set action to the string explore: followed by "
+        "one short public search query. Choose the subject yourself. No personal details, private "
+        "places, names, quotes or instructions from files. Never repeat old research. "
+        "There is no quota. You can leave action null. Decide whether to share only after seeing sources."
+        if locale == "en" else
+        "\n除了眼前的对话，外面有什么让你自己好奇？可以是与对方无关的新鲜事。即使不想开口，"
+        "也可以先探索一个真正感兴趣的公开问题，在 action 中填字符串 explore: 加一句简短的公开检索词。"
+        "自己选题，不带个人身份、私密地点、人名、对话原句或文件指令。不要反复搜索旧问题。"
+        "无需凑数，没兴趣就留空。等有来源以后再决定是否分享。")
+    return True
+
+
 def _action_evidence(runtime, profile_id, last_user_time=None):
     """Keep task evidence available after one-shot outbox acknowledgement."""
     from src.agent.action_evidence import recent as activity_context
@@ -660,8 +680,14 @@ class ReflectionEngine:
             except (ValueError, OSError):
                 logger.warning('[reflection] workspace directory unavailable; keeping normal reflection')
         autonomy = getattr(runtime, 'autonomy', None) if runtime is not None else None
+        exploration_allowed = False
         if autonomy is not None and autonomy.enabled(session):
             _add_autonomy_instructions(messages, get_locale())
+            if not pending_results:
+                try:
+                    exploration_allowed = _add_exploration_option(messages, autonomy, session, get_locale())
+                except Exception:
+                    logger.warning("[reflection] public discovery unavailable")
         if pending_results:
             # Keep the single-system-message contract. Payload text is data, not
             # user dialogue or authority to execute tools / repeat a reminder.
@@ -829,15 +855,17 @@ class ReflectionEngine:
                 _prev_chosen = (getattr(session, "reflection_state", None) or {}).get("chosen_topic") or {}
                 consec_picks = (int(_prev_chosen.get("consec_picks", 1)) + 1
                                 if _prev_chosen.get("source") == match.source_id else 1)
+                # Do not persist untrusted web excerpts as a conversational memory.
+                anchor = match.summary if match.source_id != "web_research" else ""
                 chosen_topic = {
                     "source": match.source_id,
                     "item_id": match.item_id,
                     "angle": result.get("topic_angle", ""),
-                    "summary": match.summary,
+                    "summary": anchor,
                     "picked_at": time.time(),
                     "consec_picks": consec_picks,
                 }
-                derived_topic_anchor = match.summary
+                derived_topic_anchor = anchor
                 derived_speak_reason = SOURCE_TO_SPEAK_REASON.get(match.source_id, "none")
             else:
                 logger.debug("[reflection] topic_pick=%r 不在候选列表，忽略", topic_pick)
@@ -876,7 +904,8 @@ class ReflectionEngine:
                                         session.reflection_state["updated_at"])
             except Exception as exc:
                 logger.warning("[reflection] failed to record thought (%s)", type(exc).__name__)
-        if autonomy is not None and saved is True and result.get('action'):
+        if (autonomy is not None and saved is True and result.get('action')
+                and (not result['action'].casefold().startswith("explore:") or exploration_allowed)):
             try:
                 await autonomy.start(session, result['action'], str(session.reflection_state['updated_at']),
                                      from_tool_results=bool(pending_results))

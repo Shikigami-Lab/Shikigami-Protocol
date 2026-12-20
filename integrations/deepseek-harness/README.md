@@ -2,6 +2,10 @@
 
 The existing chat, Settings and timer UI connect to the pinned full Harness SDK for tool-assisted chat, native files/code, controlled web retrieval, search, original-history tools, plans and task continuation. Task details appear inline with their associated messages. The workspace button in the chat header opens a right-hand drawer with **Files**, **Plans** and **Tasks** tabs. Opt-in reflection tasks use the same Harness loop. **AI tools, autonomous tasks and all optional capabilities are disabled by default.**
 
+## Optional public discoveries
+
+With autonomous tools, web access, topic discovery and web research enabled, a character can explore a public question during reflection without first deciding to speak. The isolated research worker receives a short query and web tools only. A discovery reserves at most four model requests within the existing limits and allows up to two distinct search attempts. The host retains one pending source bundle per profile for up to 24 hours of eligibility. A later reflection can select it or leave it alone. The proactive speaker uses the recorded sources and existing silence rules. A source link is required for delivery. Link validation cannot guarantee that every claim in a reply is accurate.
+
 ## Modules
 
 - `src/agent/context.py`: adapts the existing `PromptPipeline` messages into trusted profile/source/revision context, preserving normalized roles, user-side time cues and plain assistant replies.

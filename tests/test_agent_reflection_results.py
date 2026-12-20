@@ -197,6 +197,27 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await actual.close()
 
+    async def test_discovery_needs_permission_and_persistence_but_not_speech_urgency(self):
+        self.rows.clear()
+        self.runtime.store = SimpleNamespace(pending_discovery=lambda _: None)
+        autonomy = SimpleNamespace(runtime=self.runtime, enabled=lambda _: True,
+                                   research_enabled=lambda _: True, start=mock.AsyncMock())
+        self.runtime.autonomy = autonomy
+        self.provider.chat.return_value = json.dumps({
+            "thought": "Curious about optics", "urgency": 0, "action": "explore: lens design"})
+        await self.reflect()
+        autonomy.start.assert_awaited_once()
+        self.assertEqual(autonomy.start.await_args.args[1], "explore: lens design")
+        self.assertEqual(self.session.reflection_state["urgency"], 0)
+        autonomy.start.reset_mock()
+        autonomy.research_enabled = lambda _: False
+        await self.reflect()
+        autonomy.start.assert_not_awaited()
+        autonomy.research_enabled = lambda _: True
+        self.rows.append({"id":"fresh", "payload":{"type":"result"}})
+        await self.reflect()
+        autonomy.start.assert_not_awaited()
+
     async def test_share_ready_result_keeps_speech_signal_without_starting_a_worker(self):
         self.rows.clear()
         autonomy = SimpleNamespace(enabled=lambda session: True, start=mock.AsyncMock())

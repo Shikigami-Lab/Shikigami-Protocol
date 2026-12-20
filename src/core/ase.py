@@ -721,6 +721,7 @@ class AseEngine:
             "source_id": source_id,
             "item_id": item_id,
             "material": material.material,
+            "evidence": material.meta.get("evidence") if source_id == "web_research" else None,
             "_source": src,
             "_tctx": tctx,
         }
@@ -851,6 +852,12 @@ class AseEngine:
 
         # 主动话题发现：解析自省选定的话题，开口前现拉完整新鲜素材
         chosen_topic = self._resolve_chosen_topic(session)
+        discovery = (chosen_topic or {}).get("evidence")
+        if discovery:
+            # The grounded speaker uses its own source contract, not local topic markers.
+            chosen_topic = None
+        elif ((reflection_state or {}).get("chosen_topic") or {}).get("source") == "web_research":
+            return
 
         # ── Build messages ────────────────────────────────────────────────────
         store = session.conversation_store
@@ -900,8 +907,17 @@ class AseEngine:
         research_topic = {}
 
         def research_valid():
-            return bool(turn_valid() and autonomy and autonomy.research_enabled(session))
+            if not (turn_valid() and autonomy and autonomy.research_enabled(session)):
+                return False
+            if discovery:
+                live = runtime.store.pending_discovery(session.profile_id)
+                return bool(live and live["run_id"] == discovery["run_id"])
+            return True
 
+        # A deferred discovery must not trigger a second search merely
+        # because a different topic won the next reflection.
+        pending_lookup = getattr(getattr(runtime, "store", None), "pending_discovery", None)
+        pending = bool(not discovery and callable(pending_lookup) and pending_lookup(session.profile_id))
         llm = get_provider(preset)
         gen_kwargs = {
             k: preset.get(k)
@@ -925,7 +941,14 @@ class AseEngine:
             # so neither may ever be pushed. Ordinary replies are released after a few characters.
             holding = True
             late_error = ""
-            if research_valid():
+            if discovery:
+                from src.core.proactive_research import stream_grounded_reply
+                from src.prompt.segments.reflection.topic_candidates import recently_used_refs
+                if not research_valid():
+                    return
+                recent = recently_used_refs(session.storage_root, 10)
+                tokens = stream_grounded_reply(llm, messages, discovery, research_valid, recent, research_topic)
+            elif not pending and research_valid():
                 from src.core.proactive_research import stream_reply
                 from src.prompt.segments.reflection.topic_candidates import recently_used_refs
 
@@ -1019,6 +1042,11 @@ class AseEngine:
                     runtime.store.bind_messages(run_id, assistant_message_id=assistant_message_id)
                 except Exception:
                     logger.warning("[ASE] Could not attach research task to proactive message")
+                if discovery:
+                    try:
+                        runtime.store.forget_discovery(session.profile_id, run_id)
+                    except Exception:
+                        logger.warning("[ASE] discovery cleanup failed")
                 chosen_topic = research_topic
             else:
                 run_id = None

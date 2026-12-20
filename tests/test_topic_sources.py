@@ -19,11 +19,12 @@ class TopicSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("weather", segment_ids)
         self.assertNotIn("trend_awareness", segment_ids)
 
-    def test_web_research_is_not_a_candidate_source(self):
+    def test_web_research_candidates_are_opt_in_and_require_evidence(self):
         self.assertNotIn("trend", all_source_ids())
-        self.assertNotIn("web_research", all_source_ids())
+        self.assertNotIn("web_research", {s.source_id for s in get_enabled_sources({})})
         enabled = get_enabled_sources({"sources": {"trend": {"enabled": True}, "web_research": {"enabled": True}}})
-        self.assertFalse({"trend", "web_research"} & {source.source_id for source in enabled})
+        self.assertIn("web_research", {source.source_id for source in enabled})
+        self.assertFalse(get_source("web_research").get_candidates(TopicSourceContext("sample", "")))
 
     async def test_manual_life_topic_honors_the_existing_source_setting(self):
         with tempfile.TemporaryDirectory() as root, patch("src.config.profile_loader.PROFILES_DIR", root):

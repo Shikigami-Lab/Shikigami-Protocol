@@ -1,7 +1,7 @@
 """Proactive topic discovery: the TopicSource abstraction.
 
 Reflection collects local candidates from get_enabled_sources(). ASE resolves material
-by ID with get_source(). Web research is a separate ASE generation option.
+by ID with get_source(). ASE may also research on demand when no saved finding is selected.
 """
 from src.core.topics.base import (TopicCandidate, TopicMaterial, TopicSource,
                                   TopicSourceContext, topic_id_hash)
@@ -14,6 +14,7 @@ SOURCE_TO_SPEAK_REASON = {
     "conversation_recall": "memory_recall",
     "ai_self":             "emotional_overflow",
     "user_life":           "silence_concern",
+    "web_research":         "web_research",
     "random_api":          "none",
     "user_todo_review":    "todo_review",
 }

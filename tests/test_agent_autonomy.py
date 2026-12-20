@@ -63,6 +63,62 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runner._build_messages.call_args.args[2], selected)
         self.assertEqual(self.config.get_active_llm_preset()['model'], 'fake')
 
+    async def test_exploration_is_quiet_scoped_bounded_and_expires(self):
+        import time
+        from src.core.topics import get_source, TopicSourceContext
+        from src.core.reflection import _add_exploration_option
+
+        self.config.agent.update(web_enabled=True, workspace_enabled=True)
+        self.config.get_topic_discovery_config = lambda: {
+            "enabled": True, "sources": {"web_research": {"enabled": True}}}
+        self.app.state.agent_runtime = self.runtime
+        ctx = TopicSourceContext("a", self.tmp.name, session=self.current, app=self.app)
+        source = get_source("web_research")
+        self.assertEqual(source.get_candidates(ctx), [])
+        goal = "explore: public telescope designs"
+        self.assertFalse(await self.runner.start(self.current, goal, "outbox", from_tool_results=True))
+        self.assertFalse(await self.runner.start(self.current, "explore: /workspace/example.txt", "secret"))
+        self.assertTrue(_add_exploration_option([{"content": ""}], self.runner, self.current, "en"))
+        async def drive(run):
+            self.assertLessEqual(run.gateway.max_requests, 4)
+            self.assertEqual(run.envelope["origin"], "proactive")
+            self.assertNotIn("private.txt", str(run.envelope))
+            result = {"ok": True, "results": [{"title": "Optics",
+                      "url": "https://example.org/lens", "snippet": "Reflector geometry."}]}
+            with patch("src.agent.business_tools.call_business_tool", return_value=result) as search:
+                async def ask(q):
+                    await self.runtime.execute_tool(run.id, "web_search", {"query":q}, "search")
+                await ask("Telescope designs")
+                with self.assertRaises(ValueError):
+                    await ask("  TELESCOPE  designs ")
+                await ask("Telescope geometry")
+                with self.assertRaises(ValueError):
+                    await ask("Telescope mirrors")
+                self.assertEqual(search.await_count, 2)
+            await self.runtime._publish(run, {"type":"completed"})
+            await run.queue.put(None)
+        with patch.object(self.runtime, "_drive", side_effect=drive), \
+                patch.object(self.runtime, "workspace_context", return_value="private.txt"):
+            self.assertTrue(await self.runner.start(self.current, goal, "search-cycle"))
+            await self.settle()
+        candidate, = source.get_candidates(ctx)
+        self.assertIn("Optics", candidate.summary)
+        self.assertIsNotNone(source.resolve(candidate.item_id, ctx))
+        self.assertFalse(_add_exploration_option([{"content": ""}], self.runner, self.current, "zh"))
+        self.assertFalse(await self.runner.start(self.current, "explore: different", "busy"))
+        self.assertIsNone(self.runtime.store.pending_discovery("b"))
+        self.assertEqual(self.runtime.reflection_results("a"), [])
+        self.runner.group_view = True
+        self.assertEqual(source.get_candidates(ctx), [])
+        self.runner.group_view = False
+        self.config.agent.update(web_enabled=False)
+        self.assertIsNone(source.resolve(candidate.item_id, ctx))
+        self.config.agent.update(web_enabled=True)
+        with patch("src.agent.link_store.time.time", return_value=time.time()+86401):
+            self.assertIsNone(self.runtime.store.pending_discovery("a"))
+        self.runtime.store.invalidate("a")
+        self.assertIsNone(self.runtime.store.pending_discovery("a"))
+
     async def test_proactive_research_uses_only_public_query_and_web_tools(self):
         self.config.agent.update(web_enabled=True, history_enabled=True, todo_enabled=True)
         self.config.get_topic_discovery_config = lambda: {

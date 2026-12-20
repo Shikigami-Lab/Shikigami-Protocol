@@ -176,6 +176,9 @@ class LinkStore:
                         WHERE state='running' AND stale=0""",
                     "CREATE INDEX IF NOT EXISTS profile_runs ON runs(profile_id, ordinal)",
                     "CREATE INDEX IF NOT EXISTS session_runs ON runs(session_id)",
+                    """CREATE TABLE IF NOT EXISTS discoveries (
+                        profile_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(run_id),
+                        expires REAL NOT NULL, evidence TEXT NOT NULL)""",
                     """CREATE TABLE IF NOT EXISTS events (
                         run_id TEXT NOT NULL REFERENCES runs(run_id), seq INTEGER NOT NULL,
                         native_id TEXT, payload TEXT NOT NULL, PRIMARY KEY(run_id,seq),
@@ -609,6 +612,33 @@ class LinkStore:
                 self._enqueue_result(db, run["profile_id"], run_id, "task-finished", payload)
             return self._decode_run(db, self._run(db, run_id))
 
+    def remember_discovery(self, profile_id, evidence):
+        """Keep one bounded, expiring set of public sources, never the search prompt."""
+        payload = _json(evidence, maximum=32768)
+        with self._transaction(write=True) as db:
+            run = self._run(db, evidence["run_id"], current=True)
+            if (run["profile_id"] != profile_id or run["origin"] != "proactive"
+                    or run["state"] not in ("completed", "failed") or run["assistant_message_id"]):
+                return False
+            now = time.time()
+            db.execute("DELETE FROM discoveries WHERE expires<=?", (now,))
+            inserted = db.execute("INSERT OR IGNORE INTO discoveries VALUES(?,?,?,?)",
+                                  (profile_id, run["run_id"], now + 86400, payload))
+            return inserted.rowcount == 1
+
+    def pending_discovery(self, profile_id):
+        with self._transaction() as db:
+            row = db.execute("""SELECT d.evidence FROM discoveries d JOIN runs r ON d.run_id=r.run_id
+                JOIN profiles p ON p.profile_id=r.profile_id
+                WHERE d.profile_id=? AND r.profile_id=d.profile_id AND d.expires>?
+                  AND r.stale=0 AND r.revision=p.revision AND r.assistant_message_id IS NULL""",
+                (profile_id, time.time())).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def forget_discovery(self, profile_id, run_id):
+        with self._transaction(write=True) as db:
+            db.execute("DELETE FROM discoveries WHERE profile_id=? AND run_id=?", (profile_id, run_id))
+
     def invalidate(self, profile_id):
         """Advance revision and tombstone all previous runs in one transaction."""
         _id(profile_id, "profile_id")
@@ -621,6 +651,7 @@ class LinkStore:
             db.execute("""UPDATE runs SET stale=1,
                 state=CASE WHEN state='running' THEN 'cancelled' ELSE state END,
                 updated_at=? WHERE profile_id=? AND stale=0""", (time.time(), profile_id))
+            db.execute("DELETE FROM discoveries WHERE profile_id=?", (profile_id,))
             db.execute("UPDATE outbox SET acknowledged=1 WHERE profile_id=?", (profile_id,))
             return self._revision(db, profile_id), active
 

@@ -294,6 +294,26 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
         await self._speak(["A new topic."])
         self.assertEqual(self.stored, [("assistant", "A new topic.")])
 
+    async def test_saved_discovery_uses_existing_sources_and_consumes_only_after_speech(self):
+        evidence = {"run_id":"example-run", "summary":"Shapes",
+                    "sources":[{"title":"Glass", "url":"https://example.org/glass", "snippet":"Blue glass."}]}
+        runtime = SimpleNamespace(
+            autonomy=SimpleNamespace(research_enabled=lambda _: True, research=mock.AsyncMock()),
+            store=SimpleNamespace(bind_messages=mock.Mock(), forget_discovery=mock.Mock(),
+                                  pending_discovery=mock.Mock(return_value=evidence)))
+        self.engine._app.state.agent_runtime = runtime
+        material = {"source_id":"web_research","item_id":"example-run","evidence":evidence}
+        with mock.patch.object(self.engine, "_resolve_chosen_topic", return_value=material):
+            await self._speak(["(silence)"])
+            await self._speak(["Unsupported story https://example.org/invented"])
+            self.assertFalse(self.stored)
+            runtime.store.forget_discovery.assert_not_called()
+            spoken = "Blue glass [link](https://example.org/glass)"
+            await self._speak([spoken])
+            self.assertEqual(self.stored, [("assistant",spoken)])
+            runtime.store.forget_discovery.assert_called_once_with("p1", "example-run")
+            runtime.autonomy.research.assert_not_awaited()
+
     async def test_proactive_chat_selects_query_and_writes_only_the_grounded_final_reply(self):
         runtime = SimpleNamespace(
             autonomy=SimpleNamespace(research_enabled=lambda _: True, research=mock.AsyncMock(

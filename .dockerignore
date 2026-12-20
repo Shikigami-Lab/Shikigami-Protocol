@@ -160,6 +160,7 @@
 !src/core/topics/speech.py
 !src/core/topics/registry.py
 !src/core/topics/sources/__init__.py
+!src/core/topics/sources/web_research.py
 !src/core/topics/sources/ai_self.py
 !src/core/topics/sources/conversation_recall.py
 !src/core/topics/sources/random_api.py
