@@ -130,13 +130,35 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         view = await self.read(PROFILE)
         english = await self.read(PROFILE + "?locale=en")
         self.assertIn("organize", view["prompts"])
-        self.assertEqual(set(view["prompts"]), {"management", "mandates", "organize"})
+        self.assertEqual(set(view["prompts"]), {"management", "mandates", "organize", "review", "daily_summary"})
         for key, item in view["prompts"].items():
             self.assertTrue(item["default"])
             self.assertNotEqual(item["default"], english["prompts"][key]["default"])
         await self.save(PROFILE, {"v3_prompts": {"anchor": "Keep shape", "portrait": "Use only evidence"}})
         result = await self.save(PROFILE, {"v3_prompts": {"anchor": None}})
         self.assertEqual(result["values"]["v3_prompts"], {"portrait": "Use only evidence", "day": "Calendar"})
+
+    async def test_five_prompts_inherit_reset_and_preserve_classic(self):
+        from src.config.memory_prompts import memory_task_prompt
+        from src.config.memory_v3 import task_instruction
+        old = dict(extraction_prompt="Classic only", review_prompt="Prior review", day_summary_prompt="Prior day")
+        self.state.config.memory["task_prompts"] = old.copy()
+        view = await self.read(PROFILE)
+        self.assertEqual(view["prompts"]["daily_summary"]["effective"], "Prior day")
+        self.assertEqual(view["prompts"]["review"]["effective"], "Prior review")
+        keys = ("management", "daily_summary", "review", "mandates", "organize")
+        global_rules = {key: {"zh":"G "+key, "en":"EN "+key} for key in keys}
+        await self.save(GLOBAL, {"v3_prompts":global_rules})
+        personal = await self.save(PROFILE, {"v3_prompts":{k:{"zh":"P "+k} for k in keys}})
+        for k in keys:
+            self.assertEqual(personal["prompts"][k]["effective"], "P "+k)
+            self.assertEqual(personal["prompts_by_locale"]["en"][k]["effective"], "EN "+k)
+            self.assertEqual(task_instruction(personal["effective"], k, "zh"), "P "+k)
+        reset = await self.save(PROFILE, {"v3_prompts":{k:{"zh":None} for k in keys}})
+        for k in keys:
+            self.assertEqual(reset["prompts"][k]["effective"], "G "+k)
+        self.assertEqual(json.loads(self.card.read_text(encoding="utf8"))["memory_config"]["extraction_prompt"],"archived")
+        self.assertEqual(memory_task_prompt({"task_prompts": old}, "extraction_prompt"), "Classic only")
 
     async def test_localized_merge_preview_and_sparse_reset(self):
         from src.config.memory_v3 import v3_override

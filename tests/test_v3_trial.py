@@ -415,6 +415,22 @@ class RoundTrip(IsolatedAsyncioTestCase):
         self.assertFalse(service.active(*owner))
         self.assertEqual(service.list_tasks(*owner)[0]["status"],"paused")
 
+    async def test_switching_back_selects_original_prompt_rules(self):
+        cfg = self.app.state.config.memory
+        cfg["task_prompts"] = {"extraction_prompt":"Classic capture", "day_summary_prompt":"Classic diary",
+                               "review_prompt":"Classic review"}
+        cfg["v3_prompts"] = {"daily_summary":"Global V3 diary"}
+        profile = {"display_name":"Example","memory_config":{"v3_prompts":{"daily_summary":"Personal V3 diary"}}}
+        current = await self.flip("migrate")
+        text = current._memory_system_prompt("day_summary_prompt", profile, self.app)
+        self.assertIn("Personal V3 diary", text)
+        self.assertNotIn("Classic diary", text)
+        original = await self.flip("rollback")
+        for task, rule in cfg["task_prompts"].items():
+            text = original._memory_system_prompt(task, profile, self.app)
+            self.assertIn(rule, text)
+            self.assertNotIn("V3 diary", text)
+
     async def test_legacy_to_trial_and_back_preserves_new_speech_and_original(self):
         m=await self.flip("migrate")
         self.assertEqual(self.reg.inspect().engine,"v3")

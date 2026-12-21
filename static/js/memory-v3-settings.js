@@ -41,7 +41,7 @@
     shared: ['同名设置与旧版共用。切换此处的标签不会改变正在使用的版本。', 'Recall, review, history and summary fields are shared with legacy settings. Changing tabs does not switch engines.'],
     schedule: ['全局每日时间', 'Global daily time'],
     automation: ['整理与遗忘', 'Organization and forgetting'], budget: ['请求与费用', 'Requests and cost'],
-    cognition: ['画像与每日摘要', 'Profile and daily summary'], prompts: ['专项提示词', 'Task prompts'],
+    cognition: ['画像与每日摘要', 'Profile and daily summary'], prompts: ['记忆系统', 'Memory'],
     enabled: ['记忆总开关', 'Memory'], vector_enabled: ['按含义查找记忆', 'Search by meaning'],
     vectorHint: ['开启后，只有本地索引会在整理旧记忆主题后自动重建。远程索引需在维护中手动重建。远程嵌入服务会在重建时收到有效记忆、主题及总结，在检索时收到查询文本，两者均可能产生费用。', 'With vector search enabled, only local indexes rebuild automatically after organization. Rebuild remote indexes manually in Maintenance. A remote embedding service receives active memories, topics and summaries for indexing and query text for search. Both may incur charges.'],
     recall_budget: ['引用记忆的长度上限（词元）', 'Recall budget (tokens)'],
@@ -58,6 +58,16 @@
     day_summary_enabled: ['每日摘要（第一人称，每天一篇）', 'Daily summary (one first-person entry per day)'],
     daily_run_at_hour: ['每日执行小时（0–23）', 'Daily hour (0–23)'],
     daily_run_at_minute: ['每日执行分钟（0–59）', 'Daily minute (0–59)'],
+    daily_summary:['每日随记','Daily diary'], review:['记忆遗忘','Memory review'],
+    managementHint:['决定日常对话中的记忆提取、更正和主题关联。','Guides capture, corrections and topic links in everyday conversations.'],
+    reviewHint:['用于定期遗忘审阅和手动批量预览，决定保留或归档。','Guides scheduled reviews and manual batch previews.'],
+    daily_summaryHint:['按当前角色的口吻写下当天的经历和感受。','Write about the day in the character’s own voice.'],
+    organizeHint:['仅在手动整理旧记忆主题时使用。','Used only when organizing imported memories.'],
+    copyRule:['填入当前规则','Copy current rule'],
+    savedRules:['提示词已保存','Prompts saved'], saveRules:['保存提示词','Save prompts'],
+    previous:['原全局提示词','Previous global prompt'], usePrevious:['恢复原全局提示词','Restore previous global prompt'],
+    classicNote:['该人格仍在使用旧引擎。此处编辑的规则将在切换到 V3 后生效。','This character is using the legacy engine. These rules take effect after switching to V3.'],
+    languageHint:['编辑语言不改变应用当前使用的语言。','Selecting a language here only changes the editor.'],
     management: ['记忆管理', 'Memory management'], mandates: ['长期委托', 'Long-term mandates'],
     language: ['提示词语言', 'Prompt language'],
     merged: ['旧分项合并预览', 'Preview merged legacy rules'],
@@ -116,7 +126,7 @@
     }
     return draft;
   }
-  const daily = ['management','mandates'];
+  const tasks = ['management','review','daily_summary','mandates','organize'];
   function original(values, key, lang) {
     const value = values?.[key];
     return typeof value === 'string' ? value : value?.[lang] ||
@@ -139,7 +149,7 @@
       }
     }
     for (const [key,value] of Object.entries(prompts)) {
-      if (daily.includes(key)) {
+      if (tasks.includes(key) && typeof value === "object" && value) {
         for (const [lang,entry] of Object.entries(value)) {
           const text = entry.trim();
           if (text !== original(snapshot.values.v3_prompts,key,lang))
@@ -156,7 +166,7 @@
   const component = {
     props: {pid: String, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
     emits: ['advanced','preview','saved','invalidated'],
-    data: () => ({snapshot:null, draft:{}, prompts:{management:{},mandates:{}}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
+    data: () => ({snapshot:null, draft:{}, prompts:{}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
     computed: {
       l() { return strings[this.locale === 'en' ? 'en' : 'zh']; },
       url() {
@@ -165,16 +175,9 @@
           + '?locale=' + (this.locale === 'en' ? 'en' : 'zh');
       },
       language() { return this.promptLang || (this.locale === 'en' ? 'en' : 'zh'); },
-      migrationPrompt() {
-        return (this.snapshot.prompts_by_locale?.[this.locale] || this.snapshot.prompts).organize;
-      },
       restoreManagement() {
         const raw = this.snapshot.values.v3_prompts;
         return raw?.legacy_management?.[this.language] && raw?.management?.[this.language];
-      },
-      dailyPrompts() {
-        const items = this.snapshot.prompts_by_locale?.[this.language] || this.snapshot.prompts;
-        return Object.fromEntries(daily.filter(k => items[k]).map(k => [k,items[k]]));
       },
       groups() {
         return {
@@ -222,7 +225,7 @@
         this.status = 'conflict';
         this.$emit('invalidated');
       },
-      canLeave() { return !this.dirty || window.confirm(this.l.discard); },
+      canLeave() { return this.status!=='saving' && (!this.dirty || window.confirm(this.l.discard)); },
       async switchEditor() {
         if (this.switching || this.status === 'saving' || !this.canLeave()) return;
         this.switching = true;
@@ -281,10 +284,17 @@
             this.status = 'conflict';
             return;
           }
+          if (this.promptEditor && !tasks.every(k=>['zh','en'].every(lang=>data.prompts_by_locale?.[lang]?.[k]?.effective))) {
+            this.status='failed';
+            return;
+          }
           this.draft = { ...Object.fromEntries(Object.keys(data.effective).map(k => [k,null])), ...fields(data.values) };
           const raw = data.values.v3_prompts;
-          this.prompts = {organize:raw?.organize || ''};
-          for (const k of daily) this.prompts[k] = {zh:original(raw,k,'zh'),en:original(raw,k,'en')};
+          this.prompts = {};
+          if (this.promptEditor) {
+            for (const k of tasks) this.prompts[k] = {zh:original(raw,k,'zh'),en:original(raw,k,'en')};
+            this.draft = {};
+          }
           this.key = key;
           this.snapshot = data;
           this.status = changes ? 'saved' : '';
@@ -355,36 +365,6 @@
               <input v-else class="seg-num-input" :name="k" :inputmode="cost(k) || k==='semantic_distance' ? 'decimal':'numeric'" v-model="draft[k]" :placeholder="pid && !k.startsWith('group_chat_') ? l.inherit : l.default">
             </label>
           </component>
-          <details class="settings-param-block">
-          <summary class="block-header">{{ l.prompts }}</summary>
-          <label>{{ l.language }}
-            <select class="form-select" :value="language" @change="promptLang=$event.target.value">
-              <option value="zh">中文</option><option value="en">English</option>
-            </select>
-          </label>
-          <details v-for="(p,k) in dailyPrompts" :key="k" style="margin-top:8px">
-            <summary>{{ l[k] }} · {{ l[p.source] }}</summary>
-            <p v-if="k==='mandates'" class="form-hint">{{ l.mandateHint }}</p>
-            <p class="form-hint" style="white-space:pre-wrap">{{ l.effective }} · {{ p.effective || l.unknown }}</p>
-            <details v-if="p.merged">
-              <summary>{{ l.merged }}</summary>
-              <p v-if="p.merged!==p.effective" style="white-space:pre-wrap">{{ p.merged }}</p>
-              <button type="button" class="s-btn s-btn-secondary" @click="prompts[k][language]=p.merged">{{ l.useMerged }}</button>
-            </details>
-            <p v-if="p.merged" class="form-hint">{{ l.mergeHint }}</p>
-            <label>{{ l.edit }}<textarea class="form-input" rows="6" :name="'v3_prompts.'+k+'.'+language" v-model="prompts[k][language]" :placeholder="p.inherited"></textarea></label>
-            <button type="button" class="s-btn s-btn-secondary" @click="prompts[k][language]=''">{{ k==='management' && restoreManagement ? l.restoreLegacy : pid ? l.reset : l.resetDefault }}</button>
-          </details>
-          <details v-if="migrationPrompt" style="margin-top:12px">
-            <summary>{{ l.legacy }}</summary>
-            <template v-for="p in [migrationPrompt]">
-              <p>{{ l.organize }} · {{ l[p.source] }}</p>
-              <p class="form-hint" style="white-space:pre-wrap">{{ l.effective }} · {{ p.effective || l.unknown }}</p>
-              <label>{{ l.edit }}<textarea class="form-input" rows="4" name="v3_prompts.organize" v-model="prompts.organize" :placeholder="p.inherited"></textarea></label>
-              <button type="button" class="s-btn s-btn-secondary" @click="prompts.organize=''">{{ pid ? l.reset : l.resetDefault }}</button>
-            </template>
-          </details>
-          </details>
           <div v-show="dirty || status" class="memory-settings-actions">
           <button type="button" class="s-btn s-btn-primary" :disabled="!dirty || status==='conflict'" @click="save">{{ l.save }}</button>
           <span role="status" v-if="status && !(dirty && status==='saved')">{{ l[status] }}</span>
@@ -393,6 +373,70 @@
         </div>
       </section>`
   };
-  if (typeof window !== 'undefined') (window.SK_COMPONENTS ||= {})['memory-v3-settings'] = component;
-  if (typeof module !== 'undefined') module.exports = {fromYuan,toYuan,component,strings,diff};
+  // Both editors use the same versioned API. The prompt editor submits only
+  // language-specific changes and never serializes unrelated memory settings.
+  const editor = {
+    ...component,
+    data:()=>({...component.data(),promptEditor:true,prompts:Object.fromEntries(tasks.map(k=>[k,{}]))}),
+    computed:{
+      ...component.computed,
+      rules(){return this.snapshot?.prompts_by_locale?.[this.language] || this.snapshot?.prompts || {};}
+    },
+    methods:{
+      ...component.methods,
+      resetLabel(k,p){
+        if(k==='management' && this.restoreManagement) return this.l.restoreLegacy;
+        if(this.pid) return this.l.reset;
+        return p.previous ? this.l.usePrevious : this.l.resetDefault;
+      },
+    },
+    template:`
+      <section class="memory-rules" :aria-label="l.prompts">
+        <div class="memory-rules-head">
+          <label>{{ l.language }}
+            <select class="form-select" :value="language" @change="promptLang=$event.target.value">
+              <option value="zh">中文</option><option value="en">English</option>
+            </select>
+          </label>
+          <span class="form-hint">{{ l.languageHint }}</span>
+        </div>
+        <p v-if="snapshot && pid && snapshot.version.engine!=='v3'" class="form-hint">{{ l.classicNote }}</p>
+        <fieldset v-if="snapshot" :disabled="status==='saving'">
+          <details v-for="(p,k) in rules" :key="k" class="memory-rule" :data-rule="k">
+            <summary>{{ k==='organize'?l.legacy:l[k] }} <small>{{ l[p.source] }}</small></summary>
+            <strong v-if="k==='organize'">{{l.organize}}</strong>
+            <p class="form-hint">{{ k==='mandates'?l.mandateHint:l[k+'Hint'] }}</p>
+            <details v-if="p.merged">
+              <summary>{{ l.merged }}</summary>
+              <p style="white-space:pre-wrap">{{ p.merged }}</p>
+              <button type="button" class="s-btn s-btn-secondary" @click="prompts[k][language]=p.merged">{{ l.useMerged }}</button>
+            </details>
+            <p v-if="p.merged" class="form-hint">{{ l.mergeHint }}</p>
+            <label>{{l.edit}}
+              <textarea class="form-input" rows="7" :key="language" :name="'v3_prompts.'+k+'.'+language"
+                v-model="prompts[k][language]" :placeholder="p.inherited"></textarea>
+            </label>
+            <div class="memory-rules-head">
+              <details>
+                <summary>{{ l.effective }}</summary>
+                <p style="white-space:pre-wrap">{{ p.effective }}</p>
+              </details>
+              <button type="button" class="s-btn s-btn-secondary" v-if="!prompts[k][language]" @click="prompts[k][language]=p.effective">{{ l.copyRule }}</button>
+              <button type="button" class="s-btn s-btn-secondary" v-else @click="prompts[k][language]=''">{{ resetLabel(k,p) }}</button>
+            </div>
+          </details>
+        </fieldset>
+        <div class="memory-rules-head" v-if="dirty || status">
+          <button v-if="dirty" type="button" class="s-btn s-btn-primary" :disabled="status==='saving'||status==='conflict'" @click="save">{{l.saveRules}}</button>
+          <span v-if="status && !(dirty && status==='saved')" role="status">{{status==='saved'?l.savedRules:l[status]}}</span>
+          <button v-if="['failed','conflict'].includes(status)" type="button" class="s-btn s-btn-secondary" @click="canLeave() && load()">{{l.reload}}</button>
+        </div>
+      </section>`
+  };
+  if (typeof window !== 'undefined') {
+    const components=window.SK_COMPONENTS ||= {};
+    components['memory-v3-settings']=component;
+    components['memory-task-prompts']=editor;
+  }
+  if (typeof module !== 'undefined') module.exports = {fromYuan,toYuan,component,editor,strings,diff};
 })();

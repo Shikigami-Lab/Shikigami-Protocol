@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="css/settings.css?v=voiceguide2" />
   <link rel="stylesheet" href="css/conversation.css?v=layout2" />
   <link rel="stylesheet" href="css/preferences.css?v=layout2" />
-  <link rel="stylesheet" href="css/memory-settings.css?v=1" />
+  <link rel="stylesheet" href="css/memory-settings.css?v=memoryRules1" />
   <link rel="stylesheet" href="css/memory-entries.css?v=1" />
   <link rel="stylesheet" href="css/memory-v3.css?v=2" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=voiceguide2"></script>
+  <script src="js/i18n.js?v=memoryRules1"></script>
 </head>
 <body>
 
@@ -4336,35 +4336,22 @@
 
 
             </div><!-- end profile-specific settings -->
-            <collapsible-section v-if="profileSubTab === 'prompts'" id="global-memory-prompts" tabindex="-1"
-                                 :title="t('secMemoryExtractPrompts')" v-model:open="memPromptExpanded">
-              <p class="form-hint">{{ t('hintGlobalMemoryPrompts') }}</p>
-              <p v-if="memoryPromptsError" class="form-hint" role="alert">{{ t(memoryPromptsError) }}</p>
-              <p v-if="memoryPromptsBusy" class="form-hint" role="status">
-                {{ t(memoryPromptsRequest === 'saving' ? 'memoryPromptsSaving' : 'memoryPromptsLoading') }}
-              </p>
-              <button v-if="memoryPromptsError === 'memoryPromptsLoadFailed'" id="memory-prompts-retry" type="button"
-                      class="s-btn s-btn-secondary" @click="loadMemoryPrompts()">{{ t('btnRefresh') }}</button>
-              <template v-if="memoryPrompts">
-                <template v-for="(label, key) in { extraction_prompt: 'lblExtractionPrompt', day_summary_prompt: 'lblDaySummaryPrompt', review_prompt: 'lblMemoryReviewPrompt' }"
-                          :key="key">
-                  <div v-if="key in memoryPrompts.defaults" class="form-field">
-                    <label class="form-label" :for="'memory-prompt-' + key">{{ t(label) }}</label>
-                    <p v-if="key === 'review_prompt'" id="memory-review-prompt-hint" class="form-hint">{{ t('hintMemoryReviewPrompt') }}</p>
-                    <textarea :id="'memory-prompt-' + key" class="form-input" rows="4" style="resize:vertical;"
-                              :aria-describedby="key === 'review_prompt' ? 'memory-review-prompt-hint' : undefined"
-                              v-model="memoryPromptDraft[key]" :disabled="memoryPromptsBusy"></textarea>
-                    <div class="btn-row" style="margin-top:6px;">
-                      <button :id="'memory-prompt-' + key + '-save'" type="button" class="s-btn s-btn-primary"
-                              :disabled="memoryPromptsBusy || !memoryPromptIsDirty(key)"
-                              @click="saveMemoryPrompt(key)">{{ t('btnSaveLLM') }}</button>
-                      <button :id="'memory-prompt-' + key + '-reset'" type="button" class="s-btn s-btn-secondary"
-                              :disabled="memoryPromptsBusy || (memoryPrompts.overrides[key] === null && !memoryPromptIsDirty(key))"
-                              @click="saveMemoryPrompt(key, true)">{{ t('btnResetMemoryPrompt') }}</button>
-                    </div>
-                  </div>
-                </template>
-              </template>
+            <collapsible-section v-if="profileSubTab === 'prompts'" id="memory-system-prompts" tabindex="-1"
+                                 :title="t('memoryRulesTitle')" :open="memoryRulesOpen" @update:open="v => { if (v || $refs.memoryRules?.canLeave() !== false) memoryRulesOpen = v }">
+              <div class="memory-panel-tabs" :aria-label="t('memoryRulesTitle')">
+                <button type="button" :aria-pressed="memoryRulesGlobal || !selectedProfileId"
+                        :class="{active:memoryRulesGlobal || !selectedProfileId}" @click="setMemoryRulesScope(true)">
+                  {{ t('layoutGlobal') }}
+                </button>
+                <button v-if="selectedProfileId" type="button" :aria-pressed="!memoryRulesGlobal"
+                        :class="{active:!memoryRulesGlobal}" @click="setMemoryRulesScope(false)">
+                  {{ prefName }}
+                </button>
+              </div>
+              <p class="form-hint">{{ t(memoryRulesGlobal || !selectedProfileId ? 'memoryRulesShared' : 'memoryRulesPersonal') }}</p>
+              <memory-task-prompts v-if="settingsOpen && memoryRulesOpen" ref="memoryRules"
+                 :key="memoryRulesGlobal ? 'global' : 'persona:'+selectedProfileId"
+                 :pid="memoryRulesGlobal ? '' : selectedProfileId" :locale="locale"></memory-task-prompts>
             </collapsible-section>
           </div>
 
@@ -5801,10 +5788,7 @@
           <div class="s-card">
             <div class="s-card-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span>{{ locale === 'en' ? 'Legacy ' : '旧版' }}{{ t('memSectLtm') }}</span>
-              <button id="memory-prompts-jump" type="button" class="s-btn s-btn-secondary" style="font-size:12px;margin-left:auto;"
-                      @click="memPromptExpanded = true; openSettingsSection('profiles', 'global-memory-prompts', 'prompts')">
-                {{ t('secMemoryExtractPrompts') }}
-              </button>
+
             </div>
             <p class="form-hint">{{ locale === 'en' ? 'The memory, vector search and daily summary switches, recall budget and daily time also apply to V3.' : '记忆总开关、向量检索和日摘要开关、召回预算及每日时刻与 V3 共用。' }}</p>
             <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEnableLtm') }}</p>
@@ -6625,13 +6609,13 @@
 </div><!-- end #app -->
 
 <!-- CRITICAL: settings.js must load before app.js (defines SettingsMixin) -->
-<script src="js/api-paths.js?v=20261214memory"></script>
+<script src="js/api-paths.js?v=memoryRules1"></script>
 <script src="js/icons.js?v=layout1"></script>
 <script src="js/components.js?v=layout1"></script>
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=3"></script>
-<script src="js/settings.js?v=memorysettings4"></script>
+<script src="js/memory-v3-settings.js?v=memoryRules1"></script>
+<script src="js/settings.js?v=memoryRules1"></script>
 <script src="js/memory-entries.js?v=1"></script>
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=1"></script>
@@ -6643,8 +6627,8 @@
 <script src="js/pet-bridge.js?v=20261218status"></script>
 <script src="js/pet-settings.js?v=20261218appearance"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
-<script src="js/preferences.js?v=voiceguide2"></script>
+<script src="js/preferences.js?v=memoryRules1"></script>
 <script src="js/memory-cognition.js?v=1"></script>
-<script src="js/app.js?v=group2"></script>
+<script src="js/app.js?v=memoryRules1"></script>
 </body>
 </html>

@@ -40,6 +40,14 @@ class ReviewTests(IsolatedAsyncioTestCase):
         old = await self.call("maintenance/old")
         return await self.call("maintenance/review", self.write(old, **kwargs))
 
+    async def test_override_reaches_review_and_invalidates_old_selection(self):
+        self.m._cfg["v3_prompts"] = {"review":{"zh":"Review amber","en":"Review amber"}}
+        result = await self.preview()
+        self.assertIn("Review amber",self.send.await_args.kwargs["system"])
+        self.m._cfg["v3_prompts"]["review"] = "Other policy"
+        await self.call("maintenance/apply",self.write(result, review_id=result["review_id"],
+                                                       fact_ids=[self.a.id]),409)
+
     async def test_selection_history_and_undo(self):
         view = await self.preview()
         self.assertEqual("preview", view["status"])

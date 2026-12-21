@@ -45,15 +45,8 @@ def status(m):
 def _settings(app, session, m):
     profile = cognition.effective(m, host._profile(session))
     locale = get_locale()
-    configs = (profile.get("memory_config") or {}, m._global_memory_cfg)
-    rules = get_prompt("memory_organize.organize", locale=locale)
-    for cfg in configs:
-        value = (cfg.get("v3_prompts") or {}).get("organize")
-        if isinstance(value, dict):
-            value = value.get(locale)
-        if isinstance(value, str) and value.strip():
-            rules = value.strip()
-            break
+    from src.config.memory_v3 import resolve_settings, task_instruction
+    rules = task_instruction(resolve_settings(m._global_memory_cfg, profile), "organize", locale)
     protocol = get_prompt("memory_organize.protocol", locale=locale)
     if not rules or not protocol:
         raise ValueError("Missing organization template")

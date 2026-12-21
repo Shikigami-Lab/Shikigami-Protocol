@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {fromYuan, toYuan, component, strings} = require('../static/js/memory-v3-settings.js');
+const {fromYuan, toYuan, component, editor, strings} = require('../static/js/memory-v3-settings.js');
 
 test('nanoyuan round trip without rounding or invented prices', () => {
   for (const n of [1, 100000001, 1234567890, Number.MAX_SAFE_INTEGER]) {
@@ -14,7 +14,8 @@ test('nanoyuan round trip without rounding or invented prices', () => {
   }
 });
 
-function view() {
+const base=component;
+function view(component=base) {
   const vm = Object.assign(component.data(), component.methods, {
     pid: 'unit', locale: 'en', generation: 0, $emit() {},
   });
@@ -32,19 +33,19 @@ test('language edits and reset patch only the edited language', () => {
 });
 
 test('switching languages retains drafts and selects the matching preview', () => {
-  const ctx = view();
+  const ctx = view(editor);
   ctx.snapshot = {prompts_by_locale:{en:{management:{effective:'EN'}},zh:{management:{effective:'ZH'}}}};
-  assert.equal(ctx.dailyPrompts.management.effective,'EN');
+  assert.equal(ctx.rules.management.effective,'EN');
   ctx.prompts.management.en = 'Edited';
   ctx.promptLang = 'zh';
-  assert.equal(ctx.dailyPrompts.management.effective,'ZH');
+  assert.equal(ctx.rules.management.effective,'ZH');
   ctx.prompts.management.zh = '修改';
   component.watch.locale.call(ctx);
   assert.equal(ctx.language,'en');
   assert.deepEqual(ctx.prompts.management,{en:'Edited',zh:'修改'});
   ctx.locale = 'zh';
   ctx.snapshot.prompts_by_locale.zh.organize = {default:'迁移'};
-  assert.equal(ctx.migrationPrompt.default,'迁移');
+  assert.equal(ctx.rules.organize.default,'迁移');
 });
 
 test('Chinese and English labels cover controls and pause reasons', () => {
@@ -107,10 +108,10 @@ test('shipping Vue compiles the settings panel and renders both locales', () => 
     const walk = n => typeof n === 'string' ? n : Array.isArray(n) ? n.map(walk).join(' ') : n?.children ? walk(n.children) : '';
     const text = walk(render(ctx, []));
     assert.ok(text.includes(strings[locale].pricing_unknown));
-    assert.deepEqual(Object.keys(ctx.dailyPrompts), ['management','mandates']);
-    assert.ok(text.includes(strings[locale].management));
-    assert.ok(text.includes('Merged'));
-    assert.ok(text.includes(strings[locale].legacy));
+    assert.ok(!component.template.includes('v3_prompts'));
+    assert.ok(!text.includes(strings[locale].management));
+    assert.ok(!text.includes('Merged'));
+    assert.ok(!text.includes(strings[locale].legacy));
     assert.ok(!ctx.groups.cognition.includes('v3_diary_enabled'));
     assert.ok(text.includes('¥0.000000001'));
     assert.ok(text.includes('00:05'));
@@ -152,7 +153,7 @@ test('sparse PATCH preserves an explicit false, active model and one-nanoyuan bu
   t.mock.method(globalThis,'fetch',async (_,opts) => {
     const body = opts.body && JSON.parse(opts.body);
     if (body) {
-      assert.deepEqual(body.changes,{enabled:false,extraction_llm_preset:'',v3_daily_cost:1,v3_prompts:{management:{en:null}}});
+      assert.deepEqual(body.changes,{enabled:false,extraction_llm_preset:'',v3_daily_cost:1});
       assert.equal(opts.headers['X-Memory-Version'],'current');
     }
     return {ok:true,headers:{get:()=> 'current'},json:async()=>body ? {...snapshot,
@@ -161,7 +162,7 @@ test('sparse PATCH preserves an explicit false, active model and one-nanoyuan bu
   await ctx.load();
   assert.equal(ctx.dirty,false);
   Object.assign(ctx.draft,{enabled:false,extraction_llm_preset:'',v3_daily_cost:'0.000000001'});
-  ctx.prompts.management.en = '';
+  assert.deepEqual(ctx.prompts,{});
   await ctx.save();
   assert.equal(ctx.status,'saved');
   assert.equal(saved.revision,'r2');

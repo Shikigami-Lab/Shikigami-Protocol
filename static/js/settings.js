@@ -10,7 +10,7 @@ const EMOTION_KEYS_FALLBACK = [
   'sad', 'disappointed', 'angry', 'sarcastic', 'vulnerable', 'tired',
 ];
 
-const MEMORY_PROMPT_KEYS = ['extraction_prompt', 'day_summary_prompt', 'review_prompt'];
+
 const MEMORY_SHARED_FIELDS = ['enabled', 'vector_enabled', 'day_summary_enabled',
   'recall_budget', 'daily_run_at_hour', 'daily_run_at_minute'];
 
@@ -279,7 +279,8 @@ const SettingsMixin = {
       lorebookCreateNameDraft: '',
       lorebookCreateSaving: false,
       showLorebookDeleteConfirm: false,
-      memPromptExpanded: false,
+      memoryRulesOpen: false,
+      memoryRulesGlobal: false,
       profileWizardOpen: false,
       profileWizardDesc: '',
       profileWizardGenerating: false,
@@ -448,11 +449,6 @@ const SettingsMixin = {
       _embeddingSaveTimer: null,
       embedTestResult: null,
       embedTestLoading: false,
-      memoryPrompts: null,
-      memoryPromptDraft: {},
-      memoryPromptsRequest: '',
-      memoryPromptsRefreshQueued: false,
-      memoryPromptsError: '',
       memoryTabProfileForm: {},
       memorySettingsKey: '',
       memorySettingsEngine: '',
@@ -891,12 +887,6 @@ const SettingsMixin = {
     isMemoryBrowser() {
       return this.activeTab === 'memory-content';
     },
-    memoryPromptsVisible() {
-      return this.settingsOpen && this.activeTab === 'profiles' && this.profileSubTab === 'prompts' && this.memPromptExpanded;
-    },
-    memoryPromptsBusy() {
-      return this.memoryPromptsRequest !== '';
-    },
     currentTabLabel() {
       if (this.isMemoryBrowser) return this.t('memSubTabContent');
       const tab = this.settingsTabs.find(t => t.id === this.activeTab);
@@ -939,9 +929,6 @@ const SettingsMixin = {
         if (!this.memoryGlobalFormLoaded) return;
         this.saveMemoryGlobalConfig(true, true);
       },
-    },
-    memoryPromptsVisible(visible) {
-      if (visible) return this.loadMemoryPrompts();
     },
     memoryTabProfileForm: {
       deep: true,
@@ -1447,7 +1434,14 @@ const SettingsMixin = {
       this.loadReflectionConfig();
     },
 
+    setMemoryRulesScope(global) {
+      if (global !== this.memoryRulesGlobal && this.$refs?.memoryRules?.canLeave() !== false)
+        this.memoryRulesGlobal = global;
+    },
+
     closeSettings() {
+      if (this.$refs?.memoryRules?.canLeave() === false) return;
+      this.memoryRulesOpen = this.memoryRulesGlobal = false;
       if (this.setupDownloadPollId) {
         clearInterval(this.setupDownloadPollId);
         this.setupDownloadPollId = null;
@@ -2368,7 +2362,9 @@ const SettingsMixin = {
       document.addEventListener('pointercancel', onUp);
     },
     selectProfile(profileId) {
+      if (profileId !== this.selectedProfileId && this.$refs?.memoryRules?.canLeave() === false) return;
       if (profileId !== this.selectedProfileId) {
+        this.memoryRulesGlobal = false;
         // Invalidate immediately, including a switch away and back before Vue's watchers run.
         this.profilesLoadSequence++;
         this.toolsLoadSequence++;
@@ -4746,82 +4742,6 @@ const SettingsMixin = {
         this.embedTestResult = { ok: false, error: e.message };
       } finally {
         this.embedTestLoading = false;
-      }
-    },
-
-    loadMemoryPrompts() {
-      if (this.memoryPromptsBusy) {
-        this.memoryPromptsRefreshQueued = true;
-        return;
-      }
-      return this.requestMemoryPrompts();
-    },
-
-    memoryPromptIsDirty(key) {
-      if (!this.memoryPrompts) return false;
-      const { defaults, overrides } = this.memoryPrompts;
-      return this.memoryPromptDraft[key] !== (overrides[key] ?? defaults[key]);
-    },
-
-    saveMemoryPrompt(key, reset = false) {
-      if (!this.memoryPrompts || !MEMORY_PROMPT_KEYS.includes(key)
-          || !Object.hasOwn(this.memoryPrompts.defaults, key)) return;
-      const dirty = this.memoryPromptIsDirty(key);
-      if (!dirty && !(reset && this.memoryPrompts.overrides[key] !== null)) return;
-      return this.requestMemoryPrompts({ [key]: reset ? null : this.memoryPromptDraft[key] });
-    },
-
-    async requestMemoryPrompts(patch) {
-      // Global state survives persona and tab changes. Allow only one request at a time.
-      if (this.memoryPromptsBusy) return;
-      this.memoryPromptsRequest = patch ? 'saving' : 'loading';
-      this.memoryPromptsError = '';
-      try {
-        if (!patch) {
-          // The endpoint resolves built-in text using the server's saved locale.
-          let pendingLocale = this.flushSettingsWrite('ui-locale');
-          while (pendingLocale) {
-            await pendingLocale;
-            pendingLocale = this.flushSettingsWrite('ui-locale');
-          }
-          this.memoryPromptsRefreshQueued = false;
-        }
-        const url = getBaseUrl() + API_PATHS.memoryPrompts();
-        const res = patch
-          ? await fetch(url, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(patch),
-          })
-          : await fetch(url, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (!patch && this.memoryPromptsRefreshQueued && this.memoryPromptsVisible) return;
-        // Older servers expose only the extraction and summary prompts.
-        const keys = MEMORY_PROMPT_KEYS.filter(key => key !== 'review_prompt'
-          || Object.hasOwn(data?.defaults ?? {}, key) || Object.hasOwn(data?.overrides ?? {}, key)
-          || Object.hasOwn(patch ?? {}, key));
-        if (!keys.every(key => typeof data?.defaults?.[key] === 'string' &&
-          (data?.overrides?.[key] === null || typeof data?.overrides?.[key] === 'string'))) {
-          throw new Error('Invalid memory prompts response');
-        }
-        const { defaults, overrides } = data;
-        for (const key of keys) {
-          if ((patch && Object.hasOwn(patch, key)) || !this.memoryPromptIsDirty(key)) {
-            this.memoryPromptDraft[key] = overrides[key] ?? defaults[key];
-          }
-        }
-        this.memoryPrompts = data;
-        if (patch) this.showToastKey('toastSaved', 'success');
-      } catch {
-        this.memoryPromptsError = patch ? 'settingsSaveFailed' : 'memoryPromptsLoadFailed';
-        if (patch) this.showToastKey('settingsSaveFailed', 'error');
-      } finally {
-        this.memoryPromptsRequest = '';
-        if (this.memoryPromptsRefreshQueued) {
-          this.memoryPromptsRefreshQueued = false;
-          if (this.memoryPromptsVisible) await this.loadMemoryPrompts();
-        }
       }
     },
 

@@ -717,7 +717,6 @@ const App = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ locale: lang }),
       }).catch(() => {}));
-      if (this.memoryPromptsVisible) this.loadMemoryPrompts();
       return write;
     },
 

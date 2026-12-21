@@ -62,3 +62,14 @@
 @container (max-width: 440px) {
   .memory-settings-editor label.param-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+.memory-rules fieldset {min-width:0;border:0;padding:0;margin:0}
+.memory-rules-head {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;margin-block:12px}
+.memory-rules-head label {display:flex;gap:10px;align-items:center}
+.memory-rules-head select.form-select {width:auto}
+.memory-rule {padding:10px 0;border-top:1px solid var(--line)}
+.memory-rule summary {cursor:pointer;padding:5px 0;font-size:14px;color:var(--text-primary)}
+.memory-rule summary small {margin-inline-start:8px;color:var(--text-secondary)}
+.memory-rule textarea.form-input {display:block;width:100%;box-sizing:border-box;resize:vertical;line-height:1.65;margin-top:6px}
+.memory-rule .memory-rules-head details {min-width:0;overflow-wrap:anywhere}
+.memory-rule .memory-rules-head summary {color:var(--highlight)}

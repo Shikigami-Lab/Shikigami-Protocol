@@ -25,9 +25,10 @@ GLOBAL_ONLY = {"v3_total_calls", "v3_total_cost", "daily_run_at_hour", "daily_ru
 PROFILE_ONLY = {"group_chat_merge_into_history", "group_chat_self_recap_max_groups"}
 REVIEW_CLOCK = {"curation_run_at_hour": "daily_run_at_hour", "curation_run_at_minute": "daily_run_at_minute"}
 LANGS = ("zh", "en")
-DAILY = ("management", "mandates")
+EDITABLE = ("management", "review", "daily_summary", "mandates", "organize")
+LEGACY_TASKS = {"review": "review_prompt", "daily_summary": "day_summary_prompt"}
 PARTS = ("write", "topics", "maintenance")
-TEMPLATES = (*DAILY, "organize", *PARTS, "portrait", "evolution", "anchor", "day", "diary")
+TEMPLATES = (*EDITABLE, *PARTS, "portrait", "evolution", "anchor", "day", "diary")
 MAX_SAFE = 2**53 - 1
 BOUNDS = {"recall_budget": (96, 4096), "daily_run_at_hour": (0, 23),
           "curation_active_limit": (1, 1_000_000), "curation_batch_size": (1, MAX_CURATION_BATCH_SIZE),
@@ -77,12 +78,18 @@ def _profile_merge(global_memory, own, lang):
 def _combined(global_memory, local):
     result = {}
     own = overrides(local)
+    # The earlier global editor kept custom task text separately. Leave it
+    # untouched for rollback, and inherit those values until overridden.
+    prior = global_memory.get("task_prompts") or {}
+    for task, field in LEGACY_TASKS.items():
+        if isinstance(prior, dict) and isinstance(prior.get(field), str) and prior[field].strip():
+            result[task] = dict.fromkeys(LANGS, prior[field].strip())
     for scope in (overrides(global_memory), own):
         for key, value in scope.items():
             # A pre-merge management string is only the first section.
             if key == "management" and isinstance(value, str):
                 key = "legacy_management"
-            if key in (*DAILY, "legacy_management"):
+            if key in (*EDITABLE, "legacy_management"):
                 for lang in LANGS:
                     if text := _text(value, lang):
                         result.setdefault(key, {})[lang] = text
@@ -139,14 +146,23 @@ def resolve_settings(global_memory, card):
     return cfg
 
 
+def task_instruction(cfg, key, locale):
+    """Resolve exactly the editable rule. Protocols and persona stay separate."""
+    if key not in EDITABLE:
+        raise ValueError("Unknown memory task")
+    path = {"daily_summary": "memory.day_summary_task", "organize": "memory_organize.organize",
+            "review": "memory.review_task" if locale == "en" else "memory_v3.review"}.get(key, "memory_v3." + key)
+    return v3_override(cfg, key, locale) or get_prompt(path, locale=locale).strip()
+
+
 def prompt_preview(global_memory, local, locale, *, profile=True):
-    inherited = {"v3_prompts": _combined(global_memory, {}) if profile else {}}
+    base = global_memory if profile else {"task_prompts": global_memory.get("task_prompts")}
+    inherited = {"v3_prompts": _combined(base, {})}
     current = {"v3_prompts": _combined(global_memory, local)}
     own = overrides(local)
     result = {}
-    for key in (*DAILY, "organize"):
-        namespace = "memory_organize" if key == "organize" else "memory_v3"
-        default = get_prompt(f"{namespace}.{key}", locale=locale).strip()
+    for key in EDITABLE:
+        default = task_instruction({}, key, locale)
         effective = v3_override(current, key, locale)
         local_source = bool(_text(own.get(key), locale))
         item = result[key] = {"default": default, "inherited": v3_override(inherited, key, locale) or default,
@@ -158,7 +174,11 @@ def prompt_preview(global_memory, local, locale, *, profile=True):
                 local_source |= any(_text(own.get(k), locale) for k in PARTS)
             if not _text(prompts.get(key), locale):
                 local_source |= bool(_text(own.get("legacy_management"), locale))
-        item["source"] = "profile" if local_source else "global" if effective else "default"
+        item["source"] = "profile" if profile and local_source else "global" if effective else "default"
+        if not profile and key in LEGACY_TASKS and v3_override(inherited, key, locale):
+            item["previous"] = True
+            if not _text(overrides(global_memory).get(key), locale):
+                item["source"] = "previous"
     return result
 
 
@@ -201,7 +221,7 @@ def update_settings(memory, changes, *, profile):
                 raise ValueError(key)
             prompts = dict(memory.get(key) or {})
             for name, text in value.items():
-                if name in DAILY and isinstance(text, dict):
+                if name in EDITABLE and isinstance(text, dict):
                     if text:
                         _patch_languages(prompts, name, text)
                     continue

@@ -100,11 +100,15 @@ If `custom_prompt` is absent, reflection still runs but without persona context;
 
 ---
 
-## Fact extraction and diary prompts
+## Memory system prompts
 
-Edit the two global task instructions under **Settings → Profiles → Prompt editor → Global memory prompts**. Each memory request includes the character's full current persona and the context for that task. Chat and memory use the same rule to select the original or evolved persona.
+Open **Settings → Prompts → Memory system**. Select Defaults or the current character and choose a language. Each task and language has its own override. Clear an override and save to inherit the default again. Selecting a language here only changes the editor.
 
-Legacy memory prompt fields remain in character files for rollback. This version reads the global instructions when assembling a memory request.
+- **Memory management** handles extraction, corrections, consolidation and topics. **Memory review** guides scheduled reviews and manual batch previews.
+- **Daily diary** and memory management include the current persona and style. **Long-term mandates** apply when an active record is in scope and tool permissions allow tracking.
+- **Advanced · Legacy migration** controls manual organization of imported memories.
+
+These controls apply to V3. The legacy engine keeps its original instructions, including the old extraction prompt. V3 inherits existing global diary and review overrides until you replace them.
 
 ---
 

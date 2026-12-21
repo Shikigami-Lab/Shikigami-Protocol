@@ -71,7 +71,6 @@ window.API_PATHS = {
   profileGenerateVoice: (id) => `/profiles/${encodeURIComponent(id)}/generate-voice`,
   profileSaveGeneratedVoice: (id) => `/profiles/${encodeURIComponent(id)}/save-generated-voice`,
 
-  memoryPrompts: () => '/settings/memory/prompts',
   memoryFactsAll: (pid) => `/memory/${encodeURIComponent(pid)}/facts/all`,
   memorySummaries: (pid) => `/memory/${encodeURIComponent(pid)}/summaries`,
   retryMemoryExtraction: (pid, key) => `/memory/${encodeURIComponent(pid)}/extraction/${encodeURIComponent(key)}/retry`,

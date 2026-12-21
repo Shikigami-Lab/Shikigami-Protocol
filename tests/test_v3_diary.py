@@ -289,6 +289,16 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.tick(at(4)), "completed")
         self.assertEqual(diary.get_day(self.m, "2092-02-03")["diary"], "I saw Triangle.")
 
+    async def test_daily_prompt_editor_reaches_generation(self):
+        self.app.state.config.memory = {"task_prompts": {"day_summary_prompt": "Prior global"}}
+        self.card["memory_config"]["v3_prompts"] = {"daily_summary": {"zh":"Local diary", "en":"Local diary"}}
+        self.turn("Ink", at(2))
+        self.fake.return_value = "Blue."
+        self.assertEqual(await self.tick(), "completed")
+        prompt = self.fake.await_args.kwargs["system"]
+        self.assertIn("Local diary",prompt)
+        self.assertNotIn("Prior global",prompt)
+
     async def test_templates_redaction_read_and_withdrawal(self):
         self.card["memory_config"]["v3_prompts"] = {"day": "Card rule", "diary": " "}
         self.app.state.config.memory = {"task_prompts": {"day_summary_prompt": "Global rule"}}

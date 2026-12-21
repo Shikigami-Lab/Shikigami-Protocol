@@ -6,7 +6,9 @@ from time import time
 from uuid import uuid4
 
 from .. import batch_curation as legacy
-from ..curation import _curation_keep_reason, fixed_review_prompt
+from ..curation import _curation_keep_reason
+from src.config.memory_v3 import task_instruction
+from src.config.prompt_loader import get_locale
 from . import host, operations, queries, runner, specialist, visibility
 from .budget import BudgetDenied
 from .management import digest, expect
@@ -28,7 +30,7 @@ def snapshot(app, m):
     cfg = m._cfg
     limit, size = legacy.review_options(cfg)
     stamp = queries.read_stamp(m)
-    prompt = fixed_review_prompt(app)
+    prompt = task_instruction(m._cfg, "review", get_locale())
     rules = digest(prompt, cfg.get("extraction_llm_preset"), limit)
     active = visibility.authorized(m, active=True)
     facts = sorted((f for f in active if f.evidence and not f.retention_reason
@@ -141,7 +143,7 @@ async def run(app, session, m, *, now=None, body=None):
             batch = legacy.make_review_batch(subjects, facts, info["active"], info["active_limit"])
             # No cross-entry transformation without a complete V3 evidence proof.
             batch = replace(batch, groups=())
-            system, prompt = legacy.review_batch_messages(batch, review_prompt=fixed_review_prompt(app))
+            system, prompt = legacy.review_batch_messages(batch, review_prompt=task_instruction(m._cfg, "review", get_locale()))
             raw = await specialist.generate(app, m, purpose="review", job_id=key, valid=valid,
                                             system=system["content"], prompt=prompt["content"])
             decisions, _ = legacy.validate_batch_review(batch, json.loads(raw))

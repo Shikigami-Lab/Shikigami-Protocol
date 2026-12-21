@@ -304,7 +304,7 @@ shikigami-protocol/
 - **Back up first.** Stop the app and all tool tasks, then copy your old source, `.env`, and the complete `config/`, `profiles/` (including workspaces), `data/`, `Voices/` and `models/` directories. Keep these files when updating, reinstall dependencies, and rebuild the Harness image if you use it. To roll back, restore the matching source, dependencies and data together.
 - **Older Docker containers** may store `/app/data` inside the container. Copy it out before recreating them. See the [upgrade steps](docs/SETUP_FIRST_RUN.en.md#upgrading-from-v0110).
 - **Desktop pets** — Also back up `desktop-pet/` under Electron’s user data directory.
-- **Custom memory prompts** — Per-character `extraction_prompt` and `day_summary_prompt` are no longer used and are removed on save. Copy anything you want to keep into **Settings → Memory → Defaults → Global memory prompts** first.
+- **Custom memory prompts** — Open **Settings → Prompts → Memory system**. Choose Defaults or the current character to edit V3 rules for memory management, review, daily diaries, long-term mandates, and organizing imported memories.
 
 ## FAQ
 

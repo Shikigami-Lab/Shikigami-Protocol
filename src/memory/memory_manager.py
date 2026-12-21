@@ -695,7 +695,13 @@ class MemoryManager:
         global_memory = getattr(config, "memory", self._global_memory_cfg)
         persona = self._expand_card_macros("\n\n".join(persona_prompt_parts(profile)), profile, app,
                                            macro_now=macro_now)
-        instruction = self._expand_card_macros(memory_task_prompt(global_memory, task), profile, app,
+        if task == "day_summary_prompt" and self.engine_version.engine == "v3":
+            from src.config.memory_v3 import resolve_settings, task_instruction
+            from src.config.prompt_loader import get_locale
+            rule = task_instruction(resolve_settings(global_memory, profile), "daily_summary", get_locale())
+        else:
+            rule = memory_task_prompt(global_memory, task)
+        instruction = self._expand_card_macros(rule, profile, app,
                                                macro_now=macro_now)
         return "\n\n".join(part for part in (persona, get_prompt("memory.task_boundary"), instruction, protocol)
                            if part)

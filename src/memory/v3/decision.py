@@ -53,7 +53,7 @@ def _route(config, name):
 
 def _system(m, profile, app, work, now):
     locale = work.get('locale') or get_locale()
-    from src.config.memory_v3 import resolve_settings, v3_override
+    from src.config.memory_v3 import resolve_settings, task_instruction
     cfg = resolve_settings(getattr(m, '_global_memory_cfg', {}), profile)
     macros = build_macro_table(profile.get('display_name'), resolve_user_name(profile, app),
                                (profile.get('user_persona') or {}).get('introduction'), now)
@@ -66,9 +66,8 @@ def _system(m, profile, app, work, now):
             sections.extend(['mandates', 'mandate_protocol'])
     rules = []
     for key in [*sections, 'tools', 'protocol']:
-        text = v3_override(cfg, key, locale) if key in ('management', 'mandates') else ''
-        if not text:
-            text = get_prompt('memory_v3.' + key, locale=locale).strip()
+        text = (task_instruction(cfg, key, locale) if key in ('management', 'mandates')
+                else get_prompt('memory_v3.' + key, locale=locale).strip())
         if not text:
             raise ValueError('missing memory template')
         rules.append(text)

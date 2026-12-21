@@ -128,7 +128,7 @@ def _view(state, card, version, locale):
                 presets=list(state.config.llm_presets), paused_reason=reason,
                 prompts=previews[locale], prompts_by_locale=previews,
                 revision=_hash([token, values, cfg, sources, model, raw.get("day_summary_enabled"),
-                                memory.get("v3_prompts")]))
+                                memory.get("v3_prompts"), memory.get("task_prompts")]))
 
 
 def _write_card(path, card):
