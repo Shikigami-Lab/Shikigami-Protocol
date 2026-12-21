@@ -242,6 +242,8 @@ class RoundTrip(IsolatedAsyncioTestCase):
                        user_persona={"introduction":"Sample catalog."})
         if change in ("persona", "introduction", "send"):
             self.enterContext(patch("src.config.profile_loader.ProfileLoader.load", return_value=profile))
+        from src.api import v3_history
+        self.app.include_router(v3_history.router)
         self.app.include_router(memory_v3.router)
         cfg = self.app.state.config
         if count > 1:
@@ -283,7 +285,7 @@ class RoundTrip(IsolatedAsyncioTestCase):
             path = req.url.split(".invalid/")[-1].split("#")[0]
             if not path:
                 return await route.fulfill(content_type="text/html", body=HTML.replace("'p'", "'demo'"))
-            if path in ("libs/vue.global.prod.js","js/settings.js","js/memory-v3.js","css/memory-v3.css"):
+            if path in ("libs/vue.global.prod.js","js/settings.js","js/memory-v3.js","js/memory-history.js","js/memory-entries.js","js/memory-journal.js","css/memory-v3.css"):
                 return await route.fulfill(path=STATIC / path)
             if not path.startswith("memory/demo/"):
                 return await route.abort()

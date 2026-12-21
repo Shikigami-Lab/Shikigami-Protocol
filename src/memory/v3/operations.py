@@ -326,6 +326,8 @@ def _revalidate(db, sources):
                 fact.merged_into = None
             changed = True
     if changed:
+        if db.execute("SELECT 1 FROM sqlite_temp_master WHERE name='projection_changed'").fetchone():
+            db.execute("INSERT OR IGNORE INTO projection_changed VALUES(2)")
         save_facts(db, facts)
 
 

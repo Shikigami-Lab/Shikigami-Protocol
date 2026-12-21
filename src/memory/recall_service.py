@@ -56,19 +56,34 @@ def pack(trace, header, rows, *, reserve=0):
 
 def journal_rows(manager, query, *, permitted=None, entries=None):
     qt = terms(query)
-    blocked = manager.facts.excluded_diary_dates()
+    # V3 passes only the model-visible projection. Applying the legacy date
+    # filter again would discard unrelated entries on an expired fact's day.
+    blocked = manager.facts.excluded_diary_dates() if entries is None else set()
     source = manager.day_store.get_all() if entries is None else entries
     days = [row for row in source if row["date"] not in blocked
             and (permitted is None or permitted(row))]
+    requested = set()
+    if entries is not None:
+        for year, month, day in re.findall(
+                r"(?<!\d)(?:(\d{4})\s*[-年/]\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", query):
+            suffix = f"-{int(month):02}-{int(day):02}"
+            found = [row["date"] for row in days if row["date"].endswith(suffix)]
+            if year:
+                requested.add(year + suffix)
+            elif found:
+                requested.add(max(found))
+        requested.update(re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", query))
     matches = []
     for pos, row in enumerate(days):
         day = row["date"]
+        if requested and day not in requested:
+            continue
         for part in re.split(r"(?<=[。！？!?])|(?<=\. )|\n", row["summary"]):
             text = part.strip()
             if not text:
                 continue
             common = terms(text) & qt
-            score = len(common) + 3 * any(t[0].isdigit() for t in common) + 6 * (day in query)
+            score = len(common) + 3 * any(t[0].isdigit() for t in common) + 6 * (day in query or day in requested)
             if score or (not qt and pos >= len(days) - 3):
                 matches.append((score, day, text))
     matches.sort(key=lambda row: (row[0], row[1]), reverse=True)
@@ -191,8 +206,6 @@ def _private(ctx, manager, build, *args):
 
 
 def _journal(ctx, manager, trace):
-    from . import source_guard
-    from .v3.visibility import authorized
     from .v3.diary import prompt_rows
     if manager._cfg.get("day_summary_enabled"):
         days = prompt_rows(manager)
@@ -209,18 +222,7 @@ def _journal(ctx, manager, trace):
                 parts.append(text)
         if parts:
             return "".join(parts)
-    if not manager._cfg.get("day_summary_enabled") or not manager.day_store.count():
-        return ""
-    stamp = source_guard.epoch(manager._storage_root)
-    active = {f.id for f in authorized(manager, active=True)}
-
-    def permitted(row):
-        ids = row.get("experience_ids")
-        return (row.get("memory_generation", "") == stamp and ids and active.issuperset(ids))
-
-    rows = journal_rows(manager, ctx.user_msg, permitted=permitted)
-    header = "[Diary · impressions]" if get_locale() == "en" else "【日记·感受，非事实依据】"
-    return pack(trace, header, rows)
+    return ""
 
 
 def directory_context(ctx, manager):
@@ -228,6 +230,21 @@ def directory_context(ctx, manager):
 
 
 def _directory(ctx, manager, trace):
+    # Exact journal questions should not lose their excerpt to a list of topic names.
+    if (manager._cfg.get("day_summary_enabled") and not trace.get("journals")
+            and re.search(r"\d{4}-\d{2}-\d{2}|\d{1,2}\s*月\s*\d{1,2}\s*[日号]", ctx.user_msg or "")):
+        if trace["estimated_tokens"] + trace["budget"] // 3 >= trace["budget"]:
+            return ""
+        remaining = trace["budget"]
+        trace["budget"] -= trace["budget"] // 3
+        try:
+            return _directory_text(ctx, manager, trace)
+        finally:
+            trace["budget"] = remaining
+    return _directory_text(ctx, manager, trace)
+
+
+def _directory_text(ctx, manager, trace):
     from .v3 import topics, visibility
     allowed = visibility.authorized(manager)
     with manager.facts._connection(write=False) as db:

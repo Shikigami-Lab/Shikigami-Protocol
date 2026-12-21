@@ -83,6 +83,23 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.reflection_trace = getattr(ctx, "memory_trace", {})
             return messages[0]["content"]
 
+    def test_recent_slots_and_vector_quota_only_promote_relevant_candidates(self):
+        import time
+        from src.memory.v3.recall import ranked
+        old = self.fact("ceramic bowl", updated_at=time.time()-86400*9)
+        new = self.fact("ceramic vase with blue patterns", updated_at=time.time()-200)
+        other = self.fact("windmill", topic="Wind")
+        self.m._cfg.update(recent_days=2,recent_fact_quota=1,semantic_fact_quota=0,vector_enabled=True)
+        with patch("src.memory.v3.vectors.recall_hits",return_value=([other.id], [])) as call:
+            rows,_,trace = ranked(self.m,"ceramic",limit=1,details=True)
+            self.assertEqual(rows[0].id,new.id)
+            self.assertEqual(trace['channels'][new.id]['recent'],1)
+            call.assert_not_called()
+            self.m._cfg.update(recent_fact_quota=0,semantic_fact_quota=1)
+            rows,_,trace = ranked(self.m,"zephyr",limit=3,details=True)
+            self.assertEqual([row.id for row in rows],[other.id])
+            self.assertNotIn('recent',trace['channels'][other.id])
+
     async def test_tools_off_chat_transport_and_group_isolation(self):
         from src.api import chat
         self.fact("Lattice folds use cobalt ink.")
@@ -359,6 +376,19 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Round", text)
         self.assertNotIn("Hexagonal", text)
 
+    def test_date_question_reserves_space_before_the_topic_directory(self):
+        from src.memory import recall_service as service
+        self.m._cfg["recall_budget"]=180
+        self.m.day_store.add_summary("2024-05-04","The kiln fired successfully.")
+        ctx=NS(session=self.session,user_msg="你还记得 5 月 4 日写了什么吗？",extras={"app":self.app})
+        trace=service.trace_for(ctx,self.m)
+        trace["estimated_tokens"]=118
+        with patch("src.memory.v3.topics.directory",return_value=[
+                dict(id=str(i), name="long topic label "+str(i),aliases=[]) for i in range(25)]):
+            service.directory_context(ctx,self.m)
+        self.assertIn("kiln",service.journal_context(ctx,self.m))
+        self.assertLessEqual(trace["estimated_tokens"],trace["budget"])
+
     def test_independent_switches_and_diary_epoch(self):
         f = self.fact("Lattice red")
         self.m.day_store.add_summary("2020-02-03", "Lattice diary", experience_ids=[f.id])
@@ -388,7 +418,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             _, trace = self.prompt("Hollow")
             self.assertEqual([f.id, g.id], seen)
             self.assertEqual(g.id, trace["chosen"][0]["id"])
-            self.assertEqual({"keyword", "vector"}, set(trace.get("channels", {}).get(g.id, ())))
+            self.assertEqual({"keyword", "vector", "recent"}, set(trace.get("channels", {}).get(g.id, ())))
             self.assertEqual("vector", self.prompt("quadrilateral")[1]["chosen"][0]["reason"])
             stub.side_effect = RuntimeError("offline")
             self.assertIn("triangle", self.prompt("Hollow")[0])

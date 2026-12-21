@@ -1,8 +1,17 @@
 """V3 settings shared by the manager and the settings preview. No card mutation."""
+from src.config.app_config import DEFAULT_CURATION_ACTIVE_LIMIT, DEFAULT_CURATION_BATCH_SIZE, MAX_CURATION_BATCH_SIZE
 from src.config.prompt_loader import get_prompt
 
 
 DEFAULTS = {
+    "curation_active_limit": DEFAULT_CURATION_ACTIVE_LIMIT, "curation_batch_size": DEFAULT_CURATION_BATCH_SIZE,
+    "curation_interval_days": 1, "curation_run_at_hour": None, "curation_run_at_minute": None,
+    "recent_days": 3, "recent_fact_quota": 3, "semantic_fact_quota": 2, "semantic_distance": 0.45,
+    "max_facts_in_prompt": 8, "max_history_turns": 60, "reflection_history_enabled": False,
+    "rolling_summary_enabled": False, "rolling_summary_interval_turns": 60,
+    "rolling_summary_keep_turns": 60, "rolling_summary_max_chars": 800,
+    "day_summary_max_messages": 100, "day_summary_max_conv_chars": 12000,
+    "group_chat_merge_into_history": True, "group_chat_self_recap_max_groups": 5,
     "enabled": False, "vector_enabled": False, "recall_budget": 384,
     "extraction_llm_preset": "", "day_summary_enabled": False,
     "daily_run_at_hour": 0, "daily_run_at_minute": 5,
@@ -13,12 +22,21 @@ DEFAULTS = {
     "v3_allow_forget": False, "v3_portrait_enabled": True, "v3_evolution_enabled": True,
 }
 GLOBAL_ONLY = {"v3_total_calls", "v3_total_cost", "daily_run_at_hour", "daily_run_at_minute"}
+PROFILE_ONLY = {"group_chat_merge_into_history", "group_chat_self_recap_max_groups"}
+REVIEW_CLOCK = {"curation_run_at_hour": "daily_run_at_hour", "curation_run_at_minute": "daily_run_at_minute"}
 LANGS = ("zh", "en")
 DAILY = ("management", "mandates")
 PARTS = ("write", "topics", "maintenance")
 TEMPLATES = (*DAILY, "organize", *PARTS, "portrait", "evolution", "anchor", "day", "diary")
 MAX_SAFE = 2**53 - 1
 BOUNDS = {"recall_budget": (96, 4096), "daily_run_at_hour": (0, 23),
+          "curation_active_limit": (1, 1_000_000), "curation_batch_size": (1, MAX_CURATION_BATCH_SIZE),
+          "curation_interval_days": (1, 30), "curation_run_at_hour": (0, 23), "curation_run_at_minute": (0, 59),
+          "recent_days": (1, 30), "recent_fact_quota": (0, 20), "semantic_fact_quota": (0, 20),
+          "semantic_distance": (0, 1), "max_history_turns": (1, 200), "group_chat_self_recap_max_groups": (1, 20),
+          "rolling_summary_interval_turns": (5, 200), "rolling_summary_keep_turns": (10, 200),
+          "rolling_summary_max_chars": (200, 4000), "day_summary_max_messages": (10, 500),
+          "day_summary_max_conv_chars": (2000, 100000),
           "daily_run_at_minute": (0, 59), "v3_idle_minutes": (0, MAX_SAFE)}
 
 
@@ -109,10 +127,13 @@ def resolve_settings(global_memory, card):
     cfg["v3_evolution_enabled"] = (card.get("persona_evolved") or {}).get("enabled", True)
     cfg["v3_allow_forget"] = local.get("allow_forget", global_memory.get("allow_forget", False))
     for key in DEFAULTS:
-        if global_memory.get(key) is not None:
+        if key not in PROFILE_ONLY and global_memory.get(key) is not None:
             cfg[key] = global_memory[key]
         if key not in GLOBAL_ONLY and local.get(key) is not None:
             cfg[key] = local[key]
+    for key, daily in REVIEW_CLOCK.items():
+        if cfg[key] is None:
+            cfg[key] = cfg[daily]
     cfg["day_summary_enabled"] = bool(cfg["day_summary_enabled"] or cfg["v3_diary_enabled"])
     cfg["v3_prompts"] = _combined(global_memory, local)
     return cfg
@@ -191,7 +212,7 @@ def update_settings(memory, changes, *, profile):
                 else:
                     prompts.pop(name, None)
             value = prompts or None
-        elif key not in DEFAULTS or (profile and key in GLOBAL_ONLY):
+        elif key not in DEFAULTS or key in (GLOBAL_ONLY if profile else PROFILE_ONLY):
             raise ValueError("unknown setting")
         elif value is not None:
             if key == "extraction_llm_preset":
@@ -203,7 +224,8 @@ def update_settings(memory, changes, *, profile):
                     raise ValueError(key)
             else:
                 low, high = BOUNDS.get(key, (1, MAX_SAFE))
-                if type(value) is not int or not low <= value <= high:
+                allowed = (int, float) if key == "semantic_distance" else (int,)
+                if type(value) not in allowed or not low <= value <= high:
                     raise ValueError(key)
         if value is None:
             memory.pop(key, None)

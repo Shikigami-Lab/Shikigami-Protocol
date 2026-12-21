@@ -253,3 +253,57 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         for h in ({}, headers):
             self.assertEqual((await self.client.put(OLD, headers=h, json={"enabled": True})).status_code, 409)
         self.assertNotIn("enabled", json.loads(self.card.read_text(encoding="utf8"))["memory_config"])
+
+    async def test_review_recall_and_history_round_trip(self):
+        shared = dict(curation_active_limit=710, curation_batch_size=9, curation_interval_days=4,
+                      daily_run_at_hour=7, daily_run_at_minute=21, recent_days=6, recent_fact_quota=3,
+                      semantic_fact_quota=2, semantic_distance=0.34, max_facts_in_prompt=11,
+                      max_history_turns=55, rolling_summary_enabled=True, reflection_history_enabled=True,
+                      rolling_summary_interval_turns=20, rolling_summary_keep_turns=10,
+                      rolling_summary_max_chars=900, day_summary_max_messages=110,
+                      day_summary_max_conv_chars=24000)
+        await self.save(GLOBAL, shared)
+        own = dict(curation_batch_size=1, recent_fact_quota=0, semantic_distance=0,
+                   curation_run_at_hour=0, rolling_summary_enabled=False)
+        await self.save(PROFILE, own)
+        data = await self.read(PROFILE)
+        for k, v in {**shared, **own}.items():
+            self.assertEqual(data["effective"][k], v)
+            self.assertEqual(data["sources"][k], "profile" if k in own else "global")
+        self.assertEqual(data["effective"]["curation_run_at_minute"], 21)
+        data = await self.save(PROFILE, dict.fromkeys(own))
+        self.assertEqual(data["effective"]["curation_run_at_hour"], 7)
+        for k, v in shared.items():
+            self.assertEqual(data["effective"][k], v)
+        self.assertEqual(self.reg.inspect(), self.version)
+
+    async def test_review_bounds_and_legacy_only(self):
+        for key, value in dict(curation_active_limit=1000001, curation_interval_days=31,
+                               curation_batch_size=True, recent_days=0, semantic_fact_quota=-1,
+                               semantic_distance=1.01, recent_fact_quota=21, max_facts_in_prompt=0,
+                               extraction_weight_threshold=0.3, vector_dedup_distance_threshold=0.2).items():
+            await self.save(PROFILE, {key: value}, 422)
+
+    async def test_group_history_change_revokes_once_and_is_profile_only(self):
+        with patch("src.memory.source_policy.SourcePolicy.merge_changed") as revoke:
+            await self.save(GLOBAL, {"group_chat_merge_into_history": False}, 422)
+            await self.save(PROFILE, {"group_chat_merge_into_history": False, "max_history_turns": 32})
+            await self.save(PROFILE, {"group_chat_self_recap_max_groups": 7})
+            revoke.assert_called_once()
+            await self.save(PROFILE, {"group_chat_merge_into_history": None})
+            self.assertEqual(revoke.call_count, 2)
+
+    async def test_read_preexisting_values_without_rewriting_card(self):
+        self.state.config.memory.update(curation_run_at_hour=0, curation_batch_size=44, recent_days=9,
+                                        semantic_distance=0.38, vector_dedup_distance_threshold=0.15)
+        self.original["memory_config"].update(curation_active_limit=320, semantic_fact_quota=0,
+                                               recent_days=None, extraction_weight_threshold=0.6)
+        raw = json.dumps(self.original)
+        self.card.write_text(raw, encoding="utf8")
+        result = await self.read(PROFILE)
+        for key, value in dict(curation_active_limit=320, curation_run_at_hour=0, curation_batch_size=44,
+                               recent_days=9, semantic_fact_quota=0, semantic_distance=0.38).items():
+            self.assertEqual(result["effective"][key], value)
+        self.assertNotIn("extraction_weight_threshold", result["effective"])
+        self.assertNotIn("vector_dedup_distance_threshold", result["effective"])
+        self.assertEqual(self.card.read_text(encoding="utf8"), raw)

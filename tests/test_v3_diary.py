@@ -59,6 +59,185 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
             t.finish("completed")
         return mid
 
+    def recall(self, query):
+        from src.memory.recall_service import journal_context
+        return journal_context(NS(session=self.session, extras={}, user_msg=query), self.m)
+
+    async def test_imported_days_in_mixed_journal(self):
+        for n in range(1, 8):
+            self.m.day_store.add_summary(f"2092-02-0{n}", f"Prism {n}")
+        before = Path(self.m.day_store._path).read_bytes()
+        self.turn("Circle", at(8))
+        self.assertEqual(await self.tick(at(9)), "completed")
+        self.assertEqual(diary.list_days(self.m)["total"], 8)
+        row = diary.get_day(self.m, "2092-02-02")
+        self.assertEqual((row["legacy"], row["summary"], row["sources"]), (True, "", []))
+        self.assertIn("Prism 2", self.recall("2092-02-02"))
+        self.m._cfg["recall_budget"] = 1
+        self.assertFalse(self.recall("Prism"))
+        self.m._cfg["recall_budget"] = 384
+        self.policy.restrict("single", 1, "no_record")
+        self.assertFalse(self.recall("Prism"))
+        self.assertEqual(Path(self.m.day_store._path).read_bytes(), before)
+
+    async def test_preview_history_and_page_settings(self):
+        with patch("time.time", return_value=at(1)):
+            self.chat.append("user", "Hexagon")
+        self.turn("Arc", at(1, 2))
+        day = "2092-02-01"
+        def preview():
+            return diary.preview(self.app, self.session, self.m, day, day)["items"][0]
+        self.m._cfg.update(day_summary_max_messages=1, day_summary_max_conv_chars=10)
+        self.assertEqual(preview()["pages"], 2)
+        self.m._cfg.update(day_summary_max_messages=10, day_summary_max_conv_chars=3)
+        self.assertEqual(preview()["pages"], 4)
+        self.m._cfg["day_summary_max_conv_chars"] = 10
+        self.assertEqual(preview()["pages"], 1)
+        self.fake.assert_not_awaited()
+
+    async def test_range_revision_is_per_day(self):
+        from src.memory.v3 import management
+        for day in (2, 3):
+            self.turn("Shape", at(day))
+        items = diary.preview(self.app, self.session, self.m, "2092-02-02", "2092-02-03")["items"]
+        for item in items:
+            day = item["date"]
+            result = await diary.process(self.app, self.session, self.m, ledger=self.ledger,
+                                         date=day, revision=item["revision"])
+            self.assertEqual(result["status"], "completed")
+            detail = management.day_item(self.m, diary.get_day(self.m, day))
+            self.assertEqual(detail["revision"],
+                             diary.preview(self.app, self.session, self.m, day, day)["items"][0]["revision"])
+            self.assertEqual(detail, management.day_item(self.m, management.days(self.m)[0]))
+
+    async def test_message_delete_does_not_revive_import(self):
+        day = "2092-02-02"
+        mid = self.turn("Sector", at(2))
+        self.m.day_store.add_summary(day, "Prior sketch")
+        item = diary.preview(self.app, self.session, self.m, day, day)["items"][0]
+        result = await diary.process(self.app, self.session, self.m, ledger=self.ledger,
+                                     date=day, revision=item["revision"], overwrite=True)
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(self.chat.delete_by_id(mid))
+        self.assertFalse(self.recall(day))
+        self.assertEqual(diary.get_day(self.m, day)["status"], "withdrawn")
+        self.assertFalse(diary.preview(self.app, self.session, self.m, day, day)["items"][0]["can_generate"])
+
+    async def test_manual_legacy_input_budget_and_masks(self):
+        day = "2092-02-02"
+        with patch("time.time", return_value=at(2)):
+            mid = self.chat.append("user", "Arc Grey Dot")
+        self.policy.restrict("single", mid, "no_record", content="Arc Grey Dot", start=4, end=8)
+        self.m._cfg.update(day_summary_max_messages=1, v3_max_requests=1)
+        item = diary.preview(self.app, self.session, self.m, day, day)["items"][0]
+        self.assertEqual((item["message_count"], item["pages"]), (1, 2))
+        for limit, expected in ((1, "paused_budget"), (2, "completed")):
+            self.m._cfg["v3_max_requests"] = limit
+            result = await diary.process(self.app, self.session, self.m, ledger=self.ledger,
+                                         date=day, revision=item["revision"])
+            self.assertEqual(result["status"], expected)
+        self.assertEqual(self.fake.await_count, 2)
+        self.assertNotIn("Grey", str(self.fake.await_args_list))
+
+    async def test_manual_one_day_includes_reply_across_midnight(self):
+        self.turn("Octagon", at(2, 23), at(3))
+        day = "2092-02-03"
+        row = diary.preview(self.app, self.session, self.m, day, day)["items"][0]
+        self.assertEqual((row["user_count"], row["assistant_count"]), (0, 1))
+
+    async def test_unrelated_expiry_forgotten_and_missing_fact_evidence_do_not_hide_diary(self):
+        from src.memory.long_term_store import LongTermFact
+        from src.memory.v3 import management
+        from src.memory.v3.store import save_facts
+        days = ["2092-02-02", "2092-02-03", "2092-02-04", "2092-02-05"]
+        for day, label in zip(days, ("Crystal", "Mosaic", "Spiral", "Lattice")):
+            self.m.day_store.add_summary(day, label)
+        self.m.day_store.invalidate([days[2]])
+        def refs(n):
+            return [dict(timestamp=at(n, 12), source="single", id=i) for i in (501, 502)]
+        with self.m.facts.transaction() as db:
+            save_facts(db, [
+                LongTermFact("Timer", evidence=refs(2), expires_at=1),
+                LongTermFact("Unknown", evidence=refs(3), archived=True, archive_reason="source_changed"),
+                LongTermFact("Removed", evidence=refs(5), archived=True, archive_reason="forgotten"),
+            ])
+        rows = {r["date"]: management.day_item(self.m, r) for r in management.days(self.m)}
+        self.assertEqual(rows[days[0]]["diary"], "Crystal")
+        self.assertIn("Crystal", self.recall(days[0]))
+        self.assertEqual(rows[days[1]]["diary"], "Mosaic")
+        self.assertEqual(rows[days[1]]["sources"], [])
+        self.assertIn("Mosaic", self.recall(days[1]))
+        self.assertIn("Mosaic", self.recall("你还记得 2 月 3 日写了什么吗？"))
+        self.assertNotIn("Mosaic", self.recall("2091年2月3日的随记"))
+        self.assertEqual([r["date"] for r in diary.prompt_rows(self.m)], days[:2]+days[3:])
+        self.assertIn("Lattice", self.recall(days[3]))
+        for day in days[2:3]:
+            self.assertEqual(rows[day]["status"], "withdrawn")
+            self.assertIsNone(rows[day]["diary"])
+        self.policy.restrict("single", 501, "deleted")
+        self.assertIsNone(diary.get_day(self.m, days[1])["diary"])
+
+    async def test_import_authority_change_blocks_even_linked_note(self):
+        from src.memory.long_term_store import LongTermFact
+        from src.memory.v3.store import save_facts
+        day = "2092-02-02"
+        fact = LongTermFact("Pattern")
+        with self.m.facts.transaction() as db:
+            save_facts(db, [fact])
+        self.m.day_store.add_summary(day, "Canvas", experience_ids=[fact.id])
+        self.assertIn("Canvas", self.recall(day))
+        self.policy.restrict("single", 101, "no_record")
+        self.assertIsNone(diary.get_day(self.m, day)["diary"])
+        self.assertFalse(self.recall(day))
+
+    async def test_manual_api(self):
+        from fastapi import FastAPI
+        from src.api.v3_diary import router
+        from src.api.memory_v3 import router as center
+        from src.memory.v3.api_guard import HEADER, version_key
+        app = FastAPI()
+        app.include_router(router)
+        app.include_router(center)
+        app.state = self.app.state
+        app.state.session_manager.get_by_id = lambda pid: self.session
+        self.enterContext(patch.object(host, "_ledger", return_value=self.ledger))
+        client = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost/memory/fixture/v3/diary/",
+            headers={HEADER: version_key(self.m.engine_version)}))
+        day = "2092-02-02"
+        self.turn("Arc", at(2), at(2, 2))
+        self.m.day_store.add_summary(day, "Prism")
+        async def preview():
+            response = await client.post("preview", json=dict(start=day, end="2092-02-03"))
+            self.assertEqual(response.status_code, 200, response.text)
+            a, b = response.json()["items"]
+            self.assertEqual((a["message_count"], a["assistant_count"], b["message_count"]), (2, 1, 0))
+            return dict(date=day, revision=a["revision"])
+        body = await preview()
+        path = "/memory/fixture/v3/days"
+        for route in (path, path + "/" + day):
+            response = await client.get("http://localhost" + route)
+            self.assertEqual(response.status_code, 200, response.text)
+            row = response.json()["items"][0] if route == path else response.json()
+            self.assertEqual((row["revision"], row["legacy"], row["sources"]), (body["revision"], True, []))
+        self.assertEqual((await client.post("generate", json=body)).status_code, 409)
+        self.fake.assert_not_awaited()
+        self.fake.side_effect = [BudgetDenied(), "Triangle"]
+        for status in ("paused_budget", "completed"):
+            response = await client.post("generate", json=dict(await preview(), overwrite=True))
+            self.assertEqual(response.json().get("status"), status, response.text)
+            if status == "paused_budget":
+                self.assertIn("Prism", self.recall("Prism"))
+        self.assertEqual(diary.list_days(self.m)["total"], 1)
+        self.assertIn("Triangle", self.recall("Triangle"))
+        self.assertEqual((await client.post("delete", json=body)).status_code, 409)
+        fresh = (await client.get("http://localhost" + path + "/" + day)).json()
+        delete = dict(date=day, revision=fresh["revision"])
+        self.assertEqual((await client.post("delete", json=delete)).json()["status"], "deleted")
+        self.assertFalse(diary.list_days(self.m)["items"])
+        self.assertFalse(self.recall("Prism"))
+        self.assertEqual(self.m.day_store.get_all()[0]["summary"], "Prism")
+
     async def tick(self, now=at(3)):
         return (await diary.process(self.app, self.session, self.m, now=now,
                                     ledger=self.ledger, transport=self.transport))["status"]
@@ -82,7 +261,8 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diary.get_day(self.m, "2092-02-01")["diary"], "I saw Blue circle.")
         self.assertEqual(self.m.day_store.get_all()[0]["summary"], "Unsplit original")
         self.assertEqual(self.m.status()["summary_count"],3)
-        self.assertEqual(diary.list_days(self.m, 1, 1)["items"][0]["date"], "2092-02-01")
+        self.assertEqual(diary.list_days(self.m, 0, 1)["items"][0]["date"], "2092-02-03")
+        self.assertEqual(diary.list_days(self.m, 2, 1)["items"][0]["date"], "2092-02-01")
         self.assertIsNone(diary.get_day(self.m, "2092-02-04"))
         with self.assertRaises(ValueError):
             diary.get_day(self.m, "20920204")

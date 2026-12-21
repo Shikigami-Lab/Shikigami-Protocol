@@ -5,7 +5,8 @@ import json
 import time
 from uuid import uuid4
 
-from ..long_term_store import EXPERIENCE_CONTENT_LIMIT, _restore_fields
+from ..long_term_store import EXPERIENCE_CONTENT_LIMIT, LongTermFact, _restore_fields, valid_category, _is_iso_date
+from . import owner_facts
 from ..source_policy import SourcePolicy, intersects_mask
 from . import host, operations, outbox, topics, vectors, visibility
 from .operations import Blocked
@@ -63,6 +64,10 @@ def days(m):
 
 def day_item(m, row):
     item = {key: row[key] for key in ("date", "summary", "diary", "status")}
+    if row.get("legacy"):
+        item["legacy"] = True
+    if row.get("revision") and row["status"] != "withdrawn":
+        item["revision"] = row["revision"]
     if row["status"] != "completed":
         return dict(item, summary="", diary=None, sources=[])
     return dict(item, sources=sources(m, row["sources"], diary=True))
@@ -111,6 +116,10 @@ def fact_item(f):
     state = f.archive_reason or "active"
     return dict(id=f.id, revision=visibility.revision(f), content=f.content,
                 legacy_uncited=not f.evidence and not f.is_manual,
+                category=f.category, weight=f.weight, emotional_note=f.emotional_note, tags=f.tags,
+                source=f.source, is_manual=f.is_manual, updated_at=f.updated_at, recorded_at=f.recorded_at,
+                occurred_from=f.occurred_from, occurred_to=f.occurred_to, date_basis=f.date_basis,
+                event_status=f.event_status, expires_at=f.expires_at, record_version=f.record_version,
                 date=f.event_date, event_id=topics._event(f) or f.id, subject=f.subject,
                 kind=f.kind, pinned=f.pinned, related_ids=f.related_ids, state=state,
                 reason=state if state != "active" else "pinned" if f.pinned else "eligible")
@@ -132,13 +141,33 @@ def previous(f, allowed):
             yield index, fields
 
 
+def _recover_fields(f, allowed):
+    if not f.versions:
+        return None
+    row = f.versions[-1]
+    if isinstance(row, dict) and row.get("archived"):
+        if (row.get("archive_reason") not in ("archived", "consolidated")
+                or row.get("merged_into") or row.get("timeline", {}).get("hidden")
+                or row.get("evidence") != f.evidence or row.get("content") != f.content
+                or not _restore_fields(row, f)):
+            return None
+        return dict(archived=True, archive_reason=row["archive_reason"],
+                    archive_revision=row.get("archive_revision", ""))
+    return dict(previous(f, allowed)).get(len(f.versions) - 1)
+
+
 def recovery(facts, allowed):
     for f in facts:
+        excluded = getattr(allowed, "excluded", {}).get(f.id)
+        if excluded and excluded[0] in ("delete", "delete_archive") and excluded[2] == visibility.revision(f):
+            yield dict(id=f.id, revision=excluded[2], content=f.content, date=f.event_date,
+                       legacy_uncited=True, can_restore=True)
+            continue
         if (f.archive_reason == "forgotten" and f.archived and not f.merged_into
                 and not f.timeline.get("hidden") and (f.expires_at is None or f.expires_at > time.time())
                 and _verified(allowed, f.evidence, f.is_manual and f.source == "manual")):
             yield dict(id=f.id, revision=visibility.revision(f), content=f.content, date=f.event_date,
-                       can_restore=any(i == len(f.versions) - 1 for i, _ in previous(f, allowed)))
+                       can_restore=_recover_fields(f, allowed) is not None)
 
 
 def advanced(m, db, allowed):
@@ -232,7 +261,7 @@ def overview(m, session, db, allowed, *, organization, fingerprint):
     pending = dict(windows=windows, oldest_at=oldest, ranges=list(_ranges(m, db)))
     counts = dict(topics=len(entries), events=len({topics._event(f) or f.id for f in allowed}),
                   pinned=sum(f.pinned for f in allowed),
-                  diaries=sum(bool(d["diary"]) and d["status"] == "completed" for d in days(m)))
+                  diaries=sum(1 for d in days(m) if d["status"] == "completed" and d["diary"]))
     budget = dict(host.budget_snapshot(m))
     if not budget.get("pricing_configured"):
         budget.update(spent_cost=None, pending_cost=None, remaining_cost=None)
@@ -278,7 +307,7 @@ def find(items, key):
     raise Blocked("not_found")
 
 
-def _fact_target(db, allowed, action, key, data):
+def _fact_target(db, allowed, action, key, data, *, owner_store=None):
     facts = load_facts(db)
     f = find(facts, key)
     if action == "recover":
@@ -288,18 +317,36 @@ def _fact_target(db, allowed, action, key, data):
     else:
         expect(visibility.revision(find(allowed, key)), visibility.revision(f))
     expect(visibility.revision(f), data["expected_revision"])
+    if not f.evidence and not f.is_manual:
+        if (action in ("pin", "correct") and owner_store is not None
+                and not f.archived and visibility.is_legacy_inherited(find(allowed, key))):
+            return facts, f, None
+        return facts, f, owner_facts.transition(f, allowed, action)
+    if (action == "unarchive" and f.archive_reason not in ("archived", "consolidated")
+            or action == "archive" and f.archive_reason == "archived"):
+        raise Blocked("stale_revision")
     fields = None
-    if action in ("restore", "recover"):
-        index = data.get("index", len(f.versions) - 1)
-        fields = dict(previous(f, allowed)).get(index)
-        if fields is None:
-            raise Blocked("source_denied")
+    if action == "recover":
+        fields = _recover_fields(f, allowed)
+    elif action == "restore":
+        fields = dict(previous(f, allowed)).get(data["index"])
+    if action in ("recover", "restore") and fields is None:
+        raise Blocked("source_denied")
     return facts, f, fields
 
 
-def edit(db, allowed, action, key, data):
-    facts, f, fields = _fact_target(db, allowed, action, key, data)
-    if action == "pin":
+def edit(db, allowed, action, key, data, *, owner_store=None):
+    facts, f, fields = _fact_target(db, allowed, action, key, data, owner_store=owner_store)
+    if isinstance(fields, LongTermFact):
+        facts[facts.index(f)] = fields
+    elif action in ("archive", "delete", "unarchive"):
+        f.versions.append(f.snapshot())
+        f.updated_at = time.time()
+        f.archived = action != "unarchive"
+        f.archive_reason = {"archive": "archived", "delete": "forgotten", "unarchive": ""}[action]
+        f.archive_revision = uuid4().hex if f.archived else ""
+        f.curation_protected = True
+    elif action == "pin":
         if f.pinned == data["pinned"]:
             return []
         f.pinned = data["pinned"]
@@ -319,8 +366,11 @@ def edit(db, allowed, action, key, data):
         f.updated_at = time.time()
         f.curation_protected = True
         f.review_note = ""
-    if f.archive_reason == "consolidated" or action in ("recover", "restore"):
+    keep_archive = action == "recover" and isinstance(fields, dict) and fields.get("archived")
+    if not keep_archive and (f.archive_reason == "consolidated" or action in ("recover", "restore")):
         f.archived, f.archive_reason, f.archive_revision = False, "", ""
+    if action in ("pin", "correct") and not f.evidence and not f.is_manual:
+        owner_facts.advance_revision(owner_store, db, f, data["expected_revision"])
     topics.invalidate(db, key)
     save_facts(db, facts)
     return [key]
@@ -374,9 +424,48 @@ def _merge_change(db, row, groups, names):
                 revision=row["revision"], reason=reason, can_undo=not reason)
 
 
+def create_fact(db, data):
+    text = data["content"].strip()
+    category = data.get("category", "other").strip()
+    weight = data.get("weight", 1.0)
+    kind = data.get("kind", "stable")
+    day = data.get("event_date")
+    if (not valid_category(category) or type(weight) not in (int, float) or not 0 <= weight <= 1
+            or kind not in ("stable", "experience") or day is not None and not _is_iso_date(day)
+            or kind == "experience" and len(text) > EXPERIENCE_CONTENT_LIMIT):
+        raise ValueError("Invalid fact")
+    fact = LongTermFact(text, id="f_" + uuid4().hex, category=category, weight=float(weight),
+                        kind=kind, event_date=day, recorded_at=time.time(), curation_protected=True,
+                        emotional_note=data.get("emotional_note", "").strip())
+    topics.assign(db, fact, category, [])
+    save_facts(db, [*load_facts(db), fact])
+    return dict(status="applied", reason="", changed_ids=[fact.id])
+
+
+def vector_rows(m, db):
+    if not vectors._enabled(m):
+        return [], [], digest("disabled")
+    route = vectors._route(m)
+    docs = vectors._documents(m, catalog_db=db)
+    rows, stale = [], []
+    dimension = None
+    for key, blob in vectors._rows(db, route, docs):
+        if not blob or dimension and len(blob) != dimension:
+            stale.append(key)
+            continue
+        dimension = len(blob)
+        rows.append(dict(kind=key[0], id=key[1], content=docs[key][1], dimension=dimension // 4))
+    return rows, stale, digest(route, sorted(docs.items()), rows, sorted(stale))
+
+
 def preview(m, session, db, allowed, action, key, data):
     from . import undo
     expected = data["expected_revision"]
+    if action == "prune":
+        _, stale, revision = vector_rows(m, db)
+        expect(revision, expected)
+        return dict(can_apply=bool(stale), conflicts=[], vectors_removed=len(stale),
+                    changes=[dict(op=action, revision=revision, vectors_removed=len(stale))])
     if action == "undo_job":
         job = job_item(m, session, db, job_row(db, key))
         expect(job["revision"], expected)
@@ -405,7 +494,7 @@ def preview(m, session, db, allowed, action, key, data):
     return dict(can_apply=True, conflicts=[], changes=[change])
 
 
-def apply(db, allowed, action, key, data):
+def apply(db, allowed, action, key, data, *, owner_store=None):
     from . import undo
     result = dict(status="applied", reason="")
     if action == "merge":
@@ -426,7 +515,7 @@ def apply(db, allowed, action, key, data):
     elif action == "undo_job":
         ids = undo.undo_job(db, key, allowed=allowed)
     else:
-        ids = edit(db, allowed, action, key, data)
+        ids = edit(db, allowed, action, key, data, owner_store=owner_store)
     if action == "merge" or key.startswith("tm_") and action == "undo":
         db.execute("UPDATE v3_fact_state SET revision=revision+1 WHERE singleton=1")
         db.execute("INSERT OR IGNORE INTO projection_changed VALUES(1)")

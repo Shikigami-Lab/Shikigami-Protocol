@@ -150,6 +150,9 @@
 !src/api/trial.py
 !src/api/memory_v3.py
 !src/api/memory_v3_settings.py
+!src/api/v3_diary.py
+!src/api/v3_maintenance.py
+!src/api/v3_history.py
 !src/api/ws_tts.py
 !src/commands/__init__.py
 !src/commands/base.py
@@ -248,6 +251,8 @@
 !src/memory/source_policy.py
 !src/memory/v3/__init__.py
 !src/memory/v3/identity.py
+!src/memory/v3/batch_review.py
+!src/memory/v3/owner_facts.py
 !src/memory/v3/turns.py
 !src/memory/topic_catalog.py
 !src/memory/timeline_query.py
@@ -377,6 +382,8 @@
 !static/css/conversation.css
 !static/css/preferences.css
 !static/coast.svg
+!static/css/memory-entries.css
+!static/css/memory-settings.css
 !static/css/pet-settings.css
 !static/docs-viewer.html
 !static/icon.png
@@ -399,6 +406,9 @@
 !static/js/voice-setup.js
 !static/js/voice.js
 !static/js/pet-bridge.js
+!static/js/memory-journal.js
+!static/js/memory-entries.js
+!static/js/memory-history.js
 !static/js/pet-settings.js
 !static/libs/marked.min.js
 !static/libs/vue.global.prod.js

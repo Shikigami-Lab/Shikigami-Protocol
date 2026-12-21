@@ -230,3 +230,73 @@ test('late legacy save response cannot replace the V3 revision or replay a switc
   assert.equal(m.memoryGlobalForm.enabled,true);
   assert.equal(m.memoryGlobalShared.enabled,true);
 });
+
+test('one V3 editor per scope, sparse recall overrides and no legacy thresholds', () => {
+  const {diff} = require('../static/js/memory-v3-settings.js');
+  for (const pid of ['', 'unit']) {
+    const ctx = view();
+    ctx.pid = pid;
+    const keys = Object.values(ctx.groups).flat();
+    assert.equal(new Set(keys).size, keys.length);
+    for (const k of ['curation_active_limit','curation_interval_days','curation_batch_size',
+      'recent_days','recent_fact_quota','max_facts_in_prompt','semantic_distance','rolling_summary_enabled']) {
+      assert.ok(keys.includes(k), k);
+      assert.ok(strings.zh[k] && strings.en[k]);
+    }
+    assert.ok(!keys.includes('extraction_weight_threshold') && !keys.includes('vector_dedup_distance_threshold'));
+  }
+  assert.deepEqual(diff({values:{recent_days:2}}, {recent_days:'',semantic_distance:'0.35',recent_fact_quota:'0'}, {}),
+    {recent_days:null,semantic_distance:0.35,recent_fact_quota:0});
+});
+
+test('switching editors refreshes shared state, and scheduled review follows permission', async () => {
+  const ctx = view();
+  ctx.pid = '';
+  ctx.snapshot = {values:{},effective:{v3_auto_enabled:true,v3_allow_forget:false}};
+  ctx.prompts = {};
+  ctx.refreshLegacy = async () => false;
+  await ctx.switchEditor();
+  assert.equal(ctx.legacyMode, false);
+  ctx.refreshLegacy = async () => true;
+  await ctx.switchEditor();
+  assert.equal(ctx.legacyMode, true);
+  assert.equal(ctx.status, '');
+  let loads = 0;
+  ctx.load = async () => loads++;
+  await ctx.switchEditor();
+  assert.equal(loads, 1);
+  assert.equal(ctx.legacyMode, false);
+  assert.match(ctx.dependency('curation_interval_days'), /forget/i);
+  Object.assign(ctx.snapshot.effective, {v3_auto_enabled:false,v3_allow_forget:true});
+  assert.equal(ctx.dependency('curation_interval_days'), '');
+});
+
+test('global and profile V3 forms render a single save and fold technical fields', () => {
+  const vue = vm.runInNewContext(read('libs/vue.global.prod.js') + ';Vue', {console});
+  const render = vue.compile(component.template, {decodeEntities:s=>s});
+  for (const pid of ['', 'unit']) {
+    const ctx = view();
+    ctx.pid = pid;
+    ctx.refreshLegacy = async () => true;
+    ctx.snapshot = {version:{engine:'v3'},values:{},effective:{enabled:false,v3_allow_forget:false},
+      sources:{},presets:[],model:{},prompts:{}};
+    const fields = new Map();
+    let saves = 0;
+    function visit(n, folded=false) {
+      if (Array.isArray(n)) return n.forEach(child => visit(child, folded));
+      if (!n || typeof n !== 'object') return;
+      if (n.type === 'button' && n.children === ctx.l.save) saves++;
+      if (n.props?.name) {
+        assert.ok(!fields.has(n.props.name));
+        fields.set(n.props.name, folded);
+      }
+      visit(n.children, folded || n.type === 'details');
+    }
+    visit(render(ctx, []));
+    assert.equal(saves, 1);
+    assert.equal(fields.get('curation_active_limit'), false);
+    assert.equal(fields.get('semantic_distance'), true);
+    assert.equal(fields.has('group_chat_merge_into_history'), !!pid);
+    assert.equal(fields.has('daily_run_at_hour'), !pid);
+  }
+});

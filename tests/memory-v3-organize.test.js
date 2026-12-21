@@ -24,6 +24,7 @@ function setup(locale,receipt) {
   const scope={version:{profile_id:'sample',engine:'v3'},key:'key',signal:new AbortController().signal};
   const view={locale,scope,$refs:{},$nextTick:fn=>fn()};
   Object.assign(view,center.data.call(view),center.methods);
+  for(const [name,get] of Object.entries(center.computed)) Object.defineProperty(view,name,{get});
   const posts=[];
   ctx.fetch=async(url,opt)=>{
     const post=opt.method==='POST';
@@ -69,7 +70,7 @@ for (const locale of ['zh','en']) {
     await view.go('advanced');
     await loaded();
     screen(view).actions.organize();
-    const guidance=zh?/本地.*自动重建.*远程.*高级管理/:/local.*automatically.*remote.*Advanced/i;
+    const guidance=zh?/本地.*自动重建.*远程.*维护/:/local.*automatically.*remote.*Maintenance/i;
     assert.match(screen(view).text,guidance);
     assert.match(strings[locale].vectorHint,guidance);
     await screen(view).actions['confirm-organize']();
@@ -173,7 +174,7 @@ for (const locale of ['zh','en']) {
 }
 
 test('missing index result is unverified, a paused index warns and a verified index shows reported usage',async()=>{
-  for (const [index,message] of [[null,'Not reported'],['remote_pending','Rebuild it in Advanced'],['paused_budget','Budget paused'],['ready','Ready']]) {
+  for (const [index,message] of [[null,'Not reported'],['remote_pending','Rebuild it in Maintenance'],['paused_budget','Budget paused'],['ready','Ready']]) {
     const {view,loaded}=setup('en',{status:'completed',vector_status:index,usage:{calls:2,cost:250000000}});
     await view.go('advanced');
     await loaded();

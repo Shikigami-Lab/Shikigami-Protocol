@@ -17,6 +17,7 @@ from . import cognition, host, visibility
 from .budget import BudgetDenied, BudgetLedger
 from .decision import _local_time
 from .queries import read_stamp
+from .operations import Blocked
 
 
 def _init(db):
@@ -30,6 +31,9 @@ def _init(db):
         fingerprint TEXT, template TEXT, refs TEXT, parts TEXT, retry_day TEXT, macro_at TEXT)""")
     if not any(r[1] == "macro_at" for r in db.execute("PRAGMA table_info(v3_days)")):
         db.execute("ALTER TABLE v3_days ADD COLUMN macro_at TEXT")
+
+    db.execute("CREATE TABLE IF NOT EXISTS v3_day_drafts AS SELECT * FROM v3_days WHERE 0")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS draft_date ON v3_day_drafts(date)")
 
 
 def _settings(db):
@@ -52,6 +56,7 @@ def sync_settings(m, *, settings=None, now=None):
         if cfg.get("enabled") and cfg.get("day_summary_enabled"):
             starts = old if old[0] == epoch and any(x is not None for x in old[1:]) else (epoch, stamp, None)
         if starts != old:
+            db.execute("DELETE FROM v3_day_drafts")
             db.execute("INSERT OR REPLACE INTO v3_day_settings VALUES(1,?,?,?)", starts)
             db.execute("""DELETE FROM v3_days WHERE status IN
                           ('partial','paused_budget','running','pending')""")
@@ -65,20 +70,31 @@ def _verified(m, records):
     return visible.verify(records) if hasattr(visible, "verify") else set()
 
 
+def _blocked_days(m):
+    # Explicit exclusions belong to the diary. A fact's date is not evidence
+    # that the entry used that fact. Native entries verify their own refs.
+    return set(m.facts.curation_snapshot()[-1].get("excluded_diary_dates", ()))
+
+
 def _read(m, *, day=None, offset=0, limit=None):
     if not host.is_v3(m) or not m._cfg.get("enabled"):
         return [], 0
     stamp = read_stamp(m)
+    legacy = {r["date"]: r for r in m.day_store.get_all(include_stale=True)
+              if not day or r["date"] == day}
     with m.facts._connection(write=False) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_days'").fetchone():
-            return [], 0
-        total = db.execute("SELECT count(*) FROM v3_days").fetchone()[0]
-        if day:
-            rows = db.execute("SELECT * FROM v3_days WHERE date=?", (day,)).fetchall()
-        else:
-            rows = db.execute("SELECT * FROM v3_days ORDER BY date DESC LIMIT ? OFFSET ?",
-                              (-1 if limit is None else limit, offset)).fetchall()
-    blocked = m.facts.excluded_diary_dates()
+        from .owner_facts import clean_boundary
+        unchanged = clean_boundary(db, stamp[2])
+        native = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_days'").fetchone():
+            native = dict(db.execute("SELECT date,status FROM v3_days WHERE ? IS NULL OR date=?", (day, day)))
+        dates = sorted((legacy.keys() | native.keys()) -
+                       {k for k, v in native.items() if v == "deleted"}, reverse=True)
+        total = len(dates)
+        keys = dates[offset:offset + limit if limit else None]
+        rows = [db.execute("SELECT * FROM v3_days WHERE date=?", (key,)).fetchone()
+                for key in keys if key in native]
+    blocked = _blocked_days(m)
     evidence = {r["date"]: json.loads(r["refs"]) for r in rows
                 if r["status"] != "withdrawn" and r["date"] not in blocked}
     allowed = _verified(m, {k: v for k, v in evidence.items() if v})
@@ -95,6 +111,27 @@ def _read(m, *, day=None, offset=0, limit=None):
             item["sources"] = [{k: ref[k] for k in ("source", "id", "timestamp", "speaker_role",
                                                     "start_char", "end_char")} for ref in evidence[key]]
         items.append(item)
+    # Legacy drafts without citations inherit only the clean migration boundary.
+    # Never revive one behind a withdrawn or deleted native entry.
+    old = [key for key in keys if key not in native]
+    active = {f.id for f in visibility.authorized(m, active=True)} if any(
+        legacy[k].get("experience_ids") for k in old) else set()
+    for key in old:
+        row = legacy[key]
+        ids = row.get("experience_ids", [])
+        valid = (key not in blocked and not row.get("source_changed")
+                 and not row.get("memory_generation")
+                 and isinstance(ids, list) and all(isinstance(i, str) and i in active for i in ids)
+                 and unchanged and not stamp[3])
+        items.append(dict(date=key, status="completed" if valid else "withdrawn",
+                          legacy=True,
+                          summary="", diary=row["summary"] if valid else None, sources=[]))
+    versions = {r["date"]: r["updated"] for r in rows}
+    for item in items:
+        key = item["date"]
+        if item["status"] != "withdrawn":
+            item["revision"] = _hash([stamp[0], stamp[2:], item, versions.get(key), legacy.get(key)])
+    items.sort(key=lambda item: item["date"], reverse=True)
     if read_stamp(m) != stamp:
         raise StaleEngine("Day projection changed")
     return items, total
@@ -119,10 +156,11 @@ def prompt_rows(m):
         return []
     rows, _ = _read(m)
     return [dict(date=r["date"], summary=r["summary"], diary=r["diary"])
-            for r in reversed(rows) if r["status"] == "completed" and (r["summary"] or r["diary"])]
+            for r in reversed(rows) if r["status"] == "completed"
+            and (r["summary"] or r["diary"])]
 
 
-def _sources(m, session, app, profile, starts, cutoff, skipped):
+def _sources(m, session, app, profile, starts, cutoff, skipped, *, manual=False):
     """Only closed turns with the original audience. Group replies must be our own."""
     since = min(x for x in starts[1:] if x is not None)
     zone = m._cfg.get("timezone")
@@ -134,20 +172,31 @@ def _sources(m, session, app, profile, starts, cutoff, skipped):
             continue
         view = V3Extraction()
         with policy.messages(path, stream, view) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_closed'").fetchone():
+            ledger = db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_closed'").fetchone()
+            if manual and stream == "single":
+                # Pre-ledger private history has no turn identity. Never infer group audiences.
+                exclude = """AND id NOT IN (SELECT user_id FROM v3_turns WHERE user_id IS NOT NULL
+                             UNION SELECT message_id FROM v3_replies)""" if ledger else ""
+                for mid, ts in db.execute(f"""SELECT id,timestamp FROM messages
+                        WHERE timestamp>=? AND timestamp<? AND role IN ('user','assistant')
+                        AND generation_status='completed' {exclude}""", (since, cutoff)):
+                    day = _local_time(ts, zone).date().isoformat()
+                    if day not in skipped:
+                        days.setdefault(day, {}).setdefault(stream, {})[mid] = (None, "")
+            if not ledger:
                 continue
             # Do not read dialogue text until after the time, audience and day filters.
             rows = db.execute("""WITH turns AS (
                 SELECT t.turn_id,t.user_id FROM v3_closed c JOIN v3_turns t USING(turn_id)
                 JOIN v3_audience p USING(turn_id) JOIN messages u ON u.id=t.user_id
-                WHERE p.instance=? AND t.source=? AND u.role='user' AND u.timestamp>=?
+                WHERE p.instance=? AND t.source=? AND u.role='user' AND (? OR u.timestamp>=?)
             ), eligible AS (
                 SELECT turn_id,user_id AS mid,'' AS speaker FROM turns UNION ALL
                 SELECT t.turn_id,r.message_id,r.speaker FROM turns t JOIN v3_attempts a USING(turn_id)
                 JOIN v3_replies r ON r.attempt=a.id WHERE a.ended IS NOT NULL
             ) SELECT m.id,m.timestamp,e.turn_id,e.speaker,m.role FROM eligible e
                 JOIN messages m ON m.id=e.mid WHERE m.generation_status='completed'
-                AND m.timestamp>=? AND m.timestamp<?""", (policy.instance, stream, since, since, cutoff))
+                AND m.timestamp>=? AND m.timestamp<?""", (policy.instance, stream, manual, since, since, cutoff))
             for mid, ts, turn, speaker, role in rows:
                 if role not in ("user", "assistant") or (role == "assistant" and stream.startswith("group:")
                                                          and speaker != m._profile_id):
@@ -161,10 +210,12 @@ def _sources(m, session, app, profile, starts, cutoff, skipped):
             matches = visibility._verify_stream(m, policy, stream, ids)
             for mid, (ts, role, digest, masks, text, turn) in matches.items():
                 tid, speaker = ids[mid]
-                if not turn or turn[0] != tid:
+                if (turn[0] if turn else None) != tid:
                     continue
                 ref = dict(source=stream, id=mid, timestamp=ts, turn_id=tid, speaker_role=role,
                            speaker=speaker, content_hash=digest)
+                if tid is None:
+                    ref.pop("turn_id")
                 left = 0
                 for start, end in sorted(masks or []) + [(len(text), len(text))]:
                     if text[left:start].strip():
@@ -219,8 +270,81 @@ def _scope(m):
     return version, permissions
 
 
-async def process(app, session, m, *, ledger=None, transport=None, now=None):
-    """Claim the oldest due day. Each successful page is durable before the next send."""
+def _running(db):
+    return db.execute("""SELECT 1 FROM v3_days WHERE status='running'
+                         UNION ALL SELECT 1 FROM v3_day_drafts WHERE status='running' LIMIT 1""").fetchone()
+
+
+def _manual_days(app, session, m, start, end):
+    first, last = (datetime.strptime(x, "%Y-%m-%d") for x in (start, end))
+    if (first.date().isoformat() != start or last.date().isoformat() != end
+            or not 0 <= (last-first).days < 31 or last.date() == datetime.max.date()):
+        raise ValueError("Invalid range")
+    if (not session or not host.is_v3(m) or not m._cfg.get("enabled") or getattr(session, "retired", False)
+            or session.profile_id != m._profile_id or host.current_manager(app, session) is not m
+            or Path(session.storage_root).absolute() != m.engine_registry.root):
+        raise PermissionError()
+    zone = m._cfg.get("timezone")
+    tz = _local_time(time.time(), zone).tzinfo if zone else None
+    since = first.replace(tzinfo=tz).timestamp()
+    cutoff = (last + timedelta(days=1)).replace(tzinfo=tz).timestamp()
+    stamp = _scope(m)
+    blocked = _blocked_days(m)
+    entries = dict(_sources(m, session, app, host._profile(session), (None, since), cutoff,
+                            blocked, manual=True))
+    for n in range((last-first).days + 1):
+        day = (first + timedelta(days=n)).date().isoformat()
+        with m.facts._connection(write=False) as db:
+            version = _day_version(db, day)
+        row = get_day(m, day) or {}
+        status = row.get("status", "missing")
+        data = entries.get(day, [])
+        pages = _pages(m, data)
+        messages = {(r["source"], r["id"]): r["speaker_role"] for r, _, _ in data}
+        users = sum(role == "user" for role in messages.values())
+        revision = row.get("revision") or _hash([stamp, day, version, [p["refs"] for p in pages], zone])
+        if _scope(m) != stamp:
+            raise StaleEngine("Day changed")
+        yield dict(date=day, status=status, legacy=bool(row.get("legacy")), revision=revision,
+                   message_count=len(messages), user_count=users, assistant_count=len(messages)-users,
+                   pages=len(pages), can_delete=bool(row) and status not in ("running", "withdrawn"),
+                   can_generate=bool(pages and host._enabled(m, session)
+                                     and m._cfg.get("day_summary_enabled") and status != "running")), data, version
+
+
+def _day_version(db, day):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_days'").fetchone():
+        return None
+    row = db.execute("SELECT * FROM v3_days WHERE date=?", (day,)).fetchone()
+    return _hash(dict(row)) if row else None
+
+
+def preview(app, session, m, start, end):
+    return dict(items=[item for item, _, _ in _manual_days(app, session, m, start, end)])
+
+
+def delete_day(app, session, m, date, revision):
+    item, _, version = next(_manual_days(app, session, m, date, date))
+    if item["revision"] != revision or not item["can_delete"]:
+        raise Blocked("stale_revision")
+    with m.facts.transaction() as db:
+        _init(db)
+        if _day_version(db, date) != version or _running(db):
+            raise Blocked("stale_revision")
+        db.execute("DELETE FROM v3_day_drafts WHERE date=?", (date,))
+        db.execute("INSERT OR REPLACE INTO v3_days(date,status,updated,refs,parts) VALUES(?,'deleted',?,'[]','[]')",
+                   (date, time.time()))
+        # The legacy return path also consults this exclusion set.
+        state = json.loads(db.execute("SELECT state FROM v3_fact_state").fetchone()[0])
+        cur = state.setdefault("curation", {})
+        cur["excluded_diary_dates"] = sorted(set(cur.get("excluded_diary_dates", [])) | {date})
+        db.execute("UPDATE v3_fact_state SET revision=revision+1,state=?", (json.dumps(state),))
+    return dict(date=date, status="deleted")
+
+
+async def process(app, session, m, *, ledger=None, transport=None, now=None,
+                  date=None, revision=None, overwrite=False):
+    """Claim the oldest due day, or stage an owner-requested replacement until all pages succeed."""
     from .specialist import generate
 
     def bound():
@@ -228,7 +352,7 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None):
                 and session.profile_id == m._profile_id and not getattr(session, "retired", False)
                 and Path(session.storage_root).absolute() == m.engine_registry.root)
 
-    if not bound():
+    if not session or not bound():
         return {"status": "disabled"}
     now = time.time() if now is None else now
     try:
@@ -237,41 +361,53 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None):
             return {"status": "disabled"}
         local = _local_time(now, m._cfg.get("timezone"))
         today = local.date().isoformat()
-        due = (m._cfg.get("daily_run_at_hour", 0), m._cfg.get("daily_run_at_minute", 5))
-        until = local.date() - timedelta(days=int((local.hour, local.minute) < due))
-        midnight = datetime.combine(until, datetime.min.time())
-        if m._cfg.get("timezone"):
-            midnight = midnight.replace(tzinfo=local.tzinfo)
-        cutoff = midnight.timestamp()
-        if all(s is None or s >= cutoff for s in starts[1:]):
-            return {"status": "idle"}
+        manual = date is not None
+        table = "v3_day_drafts" if manual else "v3_days"
         stamp = _scope(m)
         limit = host.options(m)["max_requests"]
         profile = host._profile(session)
         preset = m._cfg.get("extraction_llm_preset")
-        skipped = m.facts.excluded_diary_dates() | {r["date"] for r in m.day_store.get_all(include_stale=True)}
         with m.facts.transaction() as db:
-            db.execute("""UPDATE v3_days SET status='failed', owner=NULL
-                          WHERE status='running' AND updated<?""", (time.time()-3600,))
-            if db.execute("SELECT 1 FROM v3_days WHERE status='running'").fetchone():
+            for name in ("v3_days", "v3_day_drafts"):
+                db.execute(f"""UPDATE {name} SET status='failed', owner=NULL
+                               WHERE status='running' AND updated<?""", (time.time()-3600,))
+            if _running(db):
                 return {"status": "running"}
-            paused = db.execute("SELECT date FROM v3_days WHERE status='paused_budget' AND retry_day=?",
-                                (today,)).fetchone()
-            if paused:
-                return {"status": "paused_budget", "date": paused[0]}
-            skipped.update(r[0] for r in db.execute(
-                "SELECT date FROM v3_days WHERE status IN ('completed','failed','withdrawn')"))
-            capped = {r[0] for r in db.execute("""SELECT date FROM v3_days JOIN v3_day_usage USING(date)
-                      WHERE status='paused_budget' AND calls>=?""", (limit,))}
-        # A task cap must not starve independent days.
-        skipped.update(capped)
-        candidate = next(_sources(m, session, app, profile, starts, cutoff, skipped), None)
-        if not candidate:
-            for day in sorted(capped):
-                row = get_day(m, day)
-                if row and row["status"] == "paused_budget":
-                    return {"status": "paused_budget", "date": day}
-            return {"status": "idle"}
+        if manual:
+            item, entries, version = next(_manual_days(app, session, m, date, date))
+            if (item["revision"] != revision or not item["can_generate"]
+                    or (item["status"] == "completed" and overwrite is not True)):
+                raise Blocked("stale_revision")
+            candidate = date, entries
+        else:
+            due = (m._cfg.get("daily_run_at_hour", 0), m._cfg.get("daily_run_at_minute", 5))
+            until = local.date() - timedelta(days=int((local.hour, local.minute) < due))
+            midnight = datetime.combine(until, datetime.min.time())
+            if m._cfg.get("timezone"):
+                midnight = midnight.replace(tzinfo=local.tzinfo)
+            cutoff = midnight.timestamp()
+            if all(s is None or s >= cutoff for s in starts[1:]):
+                return {"status": "idle"}
+            skipped = _blocked_days(m) | {r["date"] for r in m.day_store.get_all(include_stale=True)}
+            with m.facts.transaction() as db:
+                paused = db.execute("SELECT date FROM v3_days WHERE status='paused_budget' AND retry_day=?",
+                                    (today,)).fetchone()
+                if paused:
+                    return {"status": "paused_budget", "date": paused[0]}
+                skipped.update(r[0] for r in db.execute("SELECT date FROM v3_day_drafts"))
+                skipped.update(r[0] for r in db.execute(
+                    "SELECT date FROM v3_days WHERE status IN ('completed','failed','withdrawn','deleted')"))
+                capped = {r[0] for r in db.execute("""SELECT date FROM v3_days JOIN v3_day_usage USING(date)
+                          WHERE status='paused_budget' AND calls>=?""", (limit,))}
+            # A task cap must not starve independent days.
+            skipped.update(capped)
+            candidate = next(_sources(m, session, app, profile, starts, cutoff, skipped), None)
+            if not candidate:
+                for day in sorted(capped):
+                    row = get_day(m, day)
+                    if row and row["status"] == "paused_budget":
+                        return {"status": "paused_budget", "date": day}
+                return {"status": "idle"}
         day, entries = candidate
         pages = _pages(m, entries)
         refs = [ref for p in pages for ref in p["refs"]]
@@ -283,9 +419,14 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None):
         with m.facts.transaction() as db:
             if _settings(db) != starts:
                 return {"status": "conflict"}
-            if db.execute("SELECT 1 FROM v3_days WHERE status='running'").fetchone():
+            if _running(db):
                 return {"status": "running"}
-            row = db.execute("SELECT * FROM v3_days WHERE date=?", (day,)).fetchone()
+            if manual and _day_version(db, day) != version:
+                return {"status": "conflict"}
+            row = db.execute(f"SELECT * FROM {table} WHERE date=?", (day,)).fetchone()
+            if manual and row and (row["status"] in ("failed", "withdrawn") or
+                                   row["fingerprint"] != _hash([row["template"], starts, layout])):
+                row = None
             if row and row["status"] not in ("partial", "paused_budget", "pending"):
                 return {"status": "idle"}
             if row and row["fingerprint"] != _hash([row["template"], starts, layout]):
@@ -302,7 +443,7 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None):
             calls = db.execute("SELECT calls FROM v3_day_usage WHERE date=?", (day,)).fetchone()[0]
             if row and row["template"] != template:
                 parts = []
-            db.execute("""INSERT OR REPLACE INTO v3_days
+            db.execute(f"""INSERT OR REPLACE INTO {table}
                        (date,status,owner,updated,fingerprint,template,refs,parts,macro_at)
                        VALUES(?,'running',?,?,?,?,?,?,?)""",
                        (day, owner, time.time(), fingerprint, template, json.dumps(refs), json.dumps(parts),
@@ -316,8 +457,8 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None):
                     or not m._cfg.get("day_summary_enabled")
                     or m._cfg.get("extraction_llm_preset") != preset
                     or _scope(m) != stamp or not memory_group_sources_allowed(app, session.profile_id, refs)
-                    or day in m.facts.excluded_diary_dates() or day not in _verified(m, {day: refs})
-                    or m.day_store.has_summary_for(day)):
+                    or day in _blocked_days(m) or day not in _verified(m, {day: refs})
+                    or (not manual and m.day_store.has_summary_for(day))):
                 return False
             live = cognition.effective(m, host._profile(session))
             if (live.get("memory_config") or {}).get("group_chat_merge_into_history") is False and any(
@@ -327,20 +468,27 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None):
                 return False
             with m.facts._connection(write=False) as db:
                 return _settings(db) == starts and bool(db.execute(
-                    "SELECT 1 FROM v3_days WHERE date=? AND owner=?", (day, owner)).fetchone())
+                    f"SELECT 1 FROM {table} WHERE date=? AND owner=?", (day, owner)).fetchone())
         except Exception:
             return False
 
     def save(status, *, daily=False):
         try:
             with m.facts.transaction() as db:
-                changed = db.execute("""UPDATE v3_days SET status=?, owner=?, updated=?, parts=?, retry_day=?
+                changed = db.execute(f"""UPDATE {table} SET status=?, owner=?, updated=?, parts=?, retry_day=?
                     WHERE date=? AND owner=?""",
                     (status, owner if status == "running" else None, time.time(),
                      json.dumps(parts) if status != "withdrawn" else "[]",
                      today if daily else None, day, owner)).rowcount
                 if changed:
                     db.execute("UPDATE v3_day_usage SET calls=? WHERE date=?", (calls, day))
+                if changed and manual and status == "completed":
+                    if _day_version(db, day) != version:
+                        raise StaleEngine("Day changed")
+                    db.execute("INSERT OR REPLACE INTO v3_days SELECT * FROM v3_day_drafts WHERE date=?", (day,))
+                    db.execute("DELETE FROM v3_day_drafts WHERE date=?", (day,))
+                if changed and status == "completed":
+                    db.execute("UPDATE v3_fact_state SET revision=revision+1")
                 if not changed or status in ("withdrawn", "pending"):
                     status = "conflict"
         except StaleEngine:
@@ -349,7 +497,7 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None):
 
     def conflict():
         try:
-            if day in m.facts.excluded_diary_dates() or day not in _verified(m, {day: refs}):
+            if day in _blocked_days(m) or day not in _verified(m, {day: refs}):
                 return save("withdrawn")
         except (StaleEngine, PermissionError):
             pass

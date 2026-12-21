@@ -105,3 +105,62 @@
   .mv3 article, .mv3-review { padding: 12px; }
   .mv3 .mv3-stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
+
+/* Keep the memory drawer aligned with the original preferences list. */
+.mv3 nav.mem-subtab-bar {gap: 0 24px; padding: 0; margin: 4px 0 14px}
+.mv3 nav.mem-subtab-bar .mem-subtab-btn {
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  padding-inline: 0; color: var(--text-secondary); background: transparent;
+}
+.mv3 nav.mem-subtab-bar .mem-subtab-btn[aria-current] {
+  border-bottom-color: var(--highlight); color:var(--text-primary);
+}
+.mv3 .mv3-link {
+  border: 0; color: var(--highlight); font-size: 13px;
+  background:transparent; padding:0 3px; min-height:28px;
+}
+.mv3 .mv3-tools { border-block:1px solid var(--line); padding:6px 0; }
+.mv3 .mv3-tools input[type=date] {
+  border:1px solid var(--line); border-radius:6px; background:var(--bg-sidebar);
+  padding:6px; color:var(--text-primary); font:inherit; max-width:100%;
+}
+.mv3 .mv3-line {display:flex;align-items:center;gap:6px 18px;flex-wrap:wrap;padding:8px 0}
+.mv3 .mv3-content article {
+  padding:14px 0; border:0; border-bottom:1px solid var(--line);border-radius:0;margin:0;
+}
+.mv3 .mv3-content h3 {line-height:1.6}
+.mv3 .mv3-diary h3 button {margin-left:auto}
+.mv3 .mv3-diary article p {line-height:1.85;max-width:72ch}
+.mv3 .mv3-maint button {min-height:32px;font-size:14px;padding:4px 10px}
+.mv3 .mv3-maint button[aria-pressed=false] {background:transparent;border-color:transparent}
+.mv3 .mv3-content dl {max-width:480px}
+.mv3 .mv3-content .mv3-maint {margin-bottom:10px}
+.mv3 .mv3-content input[type=checkbox]{accent-color:var(--highlight)}
+@media(max-width:600px) {
+  .mv3 nav.mem-subtab-bar {display:grid; grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+  .mv3 .mv3-row input[type=date]{min-width:0}
+}
+
+.mv3 .me-extra {display:flex;order:10;align-items:center;flex-wrap:wrap;gap:8px 18px;flex:1 1 100%}
+.mv3 .me-tools input[type=search].form-input {flex:1 1 12em;width:auto}
+.mv3 .mv3-diary input[type=date].form-input {flex:0 1 12em;width:auto}
+.mv3 .mv3-entries .mem-fact-row {
+  border:0;border-bottom:1px solid var(--line);background:transparent;border-radius:0;
+  padding:11px 0;margin:0;gap:8px 16px;box-shadow:none;font-size:14px;
+}
+.mv3 .me-actions button {background:transparent;border-color:transparent; color:var(--text-secondary)}
+.mv3 .me-actions button:hover {color:var(--highlight)}
+.mv3 .me-actions .app-icon {flex-shrink:0}
+.mv3 .me-meta {margin-bottom:4px;gap:6px 14px}
+.mv3 .me-tools {font-size:14px}
+.mv3 .me-tools select {min-height:34px}
+.mv3 .me-tools button[data-v3-action=add]{background:var(--accent-dim);color:var(--highlight)}
+.mv3 .mv3-content .me-text {line-height:1.65}
+
+.mv3-identities {display:flex;align-items:center;gap:12px}
+@media(max-width:600px) {
+  #app .memory-browser .mv3 .mem-status-row {row-gap:0}
+  .mv3-identities {width:100%}
+  .mv3 .me-tools input[type=search].form-input {flex-basis:100%}
+  .mv3 .me-tools {gap:8px}
+}

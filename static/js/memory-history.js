@@ -1,0 +1,123 @@
+window.MemoryHistory = {
+  props: {center: {type:Object, required:true}, locale:String, mode:String},
+  data() {
+    const {q='',from='',until=''}=this.center.route;
+    return {query:q,from,until,inventory:null,invalid:false,loading:false,failed:false};
+  },
+  mounted() {
+    if (this.mode==='cleanup') this.refresh();
+  },
+  methods: {
+    tr(zh,en) { return this.locale==='en'?en:zh; },
+    async refresh() {
+      const c=this.center, signal=c.controller.signal;
+      this.failed=false;
+      this.loading=true;
+      try {
+        const data=await c.request('history/cleanup',signal);
+        if (c.current(signal)) this.inventory=data;
+      } catch(e) {
+        if (c.current(signal)) this.failed=true;
+      } finally { this.loading=false; }
+    },
+    search() {
+      const c=this.center, {from,until}=this;
+      this.invalid=!!(from && until && Date.parse(from)>=Date.parse(until));
+      if (this.invalid || c.saving || c.busy) return;
+      return c.load({...c.route,q:this.query.trim(),from,until,offset:0,snapshot:null});
+    },
+    title(action) {
+      return {
+        clear:this.tr('清空全部单聊记录','Clear all direct messages'),
+        facts:this.tr('将可恢复的自动事实移入恢复区','Move eligible automatic facts to Recovery'),
+        days:this.tr('清空已完成的 V3 日摘要和日记','Clear completed V3 summaries and diaries'),
+        vectors:this.tr('清空当前 V3 向量索引','Clear the current V3 vector index'),
+        delete:this.tr('删除这条消息','Delete this message'),
+        reset:this.center.result?.compact?this.tr('压缩并重置上下文','Compress and reset context'):
+          this.tr('重置上下文（压缩已关闭）','Reset context (compression off)')
+      }[action];
+    },
+    warning(action) {
+      if (action==='facts') return this.tr('保留手动、置顶、受保护及缺少证据的事实。来源仍有效时可逐条恢复。',
+        'Manual, pinned, protected and uncited facts stay. Restore individually while sources remain valid.');
+      if (action==='days') return this.tr('无法撤销。跳过有草稿的日期，保留用量记录。回退后同日旧摘要也会隐藏。',
+        'Permanent. Dates with drafts are skipped. Usage records stay. Rollback hides legacy summaries for cleared dates.');
+      if (action==='vectors') return this.tr('保留事实和主题。后续可能重新生成，远程重建可能收费。',
+        'Facts and topics stay. Indexing can resume later. Remote rebuilding may cost money.');
+      if (action==='reset') return this.tr('针对全部当前上下文，忽略搜索条件。保留聊天原文。启用压缩时可能调用付费模型。',
+        'Applies to the entire current context regardless of filters. Keeps raw messages. Compression may use a paid model.');
+      return this.tr('各版本共用聊天原文。删除不可撤销，关联记忆的来源也将撤销。群聊不受影响。',
+        'All versions share raw messages. Deletion is permanent and revokes linked evidence. Group chats stay.');
+    },
+    async change(action,id) {
+      const c=this.center, cleanup=this.mode==='cleanup';
+      const page=cleanup?this.inventory:c.result;
+      if (c.busy || c.saving || c.scope.signal.aborted || !page) return;
+      const count=cleanup?' · '+page[action]:'';
+      if (!window.confirm(this.title(action)+count+'?\n'+this.warning(action))) return;
+      const body={action,expected_revision:action==='clear'?page.chat_revision:page.revision};
+      if (action==='delete') body.message_id=id;
+      const signal=c.begin();
+      c.saving=true;
+      c.notice=null;
+      try {
+        await c.request('history',signal,body);
+        if (!c.current(signal)) return;
+        if (action==='clear' || action==='delete') {
+          const root=this.$root, pid=c.scope.version?.profile_id;
+          if (root && pid && root.currentSessionId===pid && !root.currentGroupId) {
+            if (action==='delete') root._applyMessageDeleted?.(id,pid);
+            else {
+              root.clearAgentTaskSearch?.();
+              void root.loadHistory?.(pid);
+            }
+          }
+        }
+        c.stats=null;
+        c.notice={status:'completed',success:true};
+        c.saving=false;
+        return c.load({...c.route,offset:0,snapshot:null},true);
+      } catch(e) {
+        if (c.current(signal)) c.fail(e,signal);
+      } finally {
+        if (c.current(signal)) c.busy=c.saving=false;
+      }
+    }
+  },
+  template:`
+  <section v-if="mode==='history'">
+    <form class="mv3-row" @submit.prevent="search">
+      <input class="form-input" type="search" maxlength="500" v-model="query"
+        :aria-label="tr('搜索原文','Search messages')" :placeholder="tr('搜索原文','Search messages')">
+      <label>{{ tr('从','From') }} <input class="form-input" type="datetime-local" v-model="from"></label>
+      <label>{{ tr('到（不含）','Until (exclusive)') }} <input class="form-input" type="datetime-local" v-model="until"></label>
+      <button type="submit" :disabled="center.busy">{{ tr('搜索','Search') }}</button>
+      <button type="button" :disabled="center.busy" @click="query=from=until='';search()">{{ tr('全部','Show all') }}</button>
+    </form>
+    <p role="alert" v-if="invalid">{{ tr('结束时间须晚于开始时间。','End must follow start.') }}</p>
+    <div class="mv3-row">
+      <button type="button" :disabled="center.busy || !center.result.has_history" @click="change('reset')">{{ title('reset') }}</button>
+      <small v-if="center.result.context_since_ts">{{ tr('上次重置','Last reset') }} · {{ center.when(center.result.context_since_ts) }}</small>
+    </div>
+    <article v-for="row in center.result.items" :key="row.id">
+      <div class="mv3-row">
+        <small>{{ center.when(row.timestamp) }} · {{ center.label(row.role) }}</small>
+        <button type="button" :disabled="center.busy" @click="change('delete',row.id)">{{ title('delete') }}</button>
+      </div>
+      <p style="white-space:pre-wrap;overflow-wrap:anywhere">{{ row.content }}</p>
+    </article>
+  </section>
+  <section v-else-if="mode==='cleanup'">
+    <h3>{{ tr('清理数据','Clean up data') }}</h3>
+    <p v-if="failed" role="alert">{{ tr('读取失败，请刷新后重试。','Could not load. Refresh and retry.') }}</p>
+    <button v-if="!inventory" type="button" :disabled="loading || center.busy" @click="refresh">{{ tr('读取数量','Load counts') }}</button>
+    <template v-else>
+      <article v-for="action in ['clear','facts','vectors','days']" :key="action">
+        <button type="button" :disabled="center.busy || !inventory[action]" @click="change(action)">
+          {{ title(action) }} · {{ inventory[action] }}
+        </button>
+        <p>{{ warning(action) }}</p>
+      </article>
+    </template>
+  </section>`
+};

@@ -74,8 +74,9 @@ const MemoryV3 = window.MemoryV3 = (() => {
   });
 
   const labels = {
-    overview:['总览','Overview'],topics:['主题记忆','Topics'],days:['随记','Diary'],jobs:['整理历史','Runs'],advanced:['高级管理','Advanced'],
-    events:['独立事件','Events'],pinned:['珍藏','Pinned'],diaries:['随记篇数','Diary entries'],facts:['全部事件','All events'],
+    overview:['整理状态','Activity'],vectors:['语义向量','Vectors'],old:['遗忘审阅','Review'],audits:['审阅历史','Reviews'],topics:['主题记忆','Topics'],days:['随记','Diary'],jobs:['整理历史','Runs'],advanced:['维护','Maintenance'],
+    delete:['删除','Delete'],prune:['清理失效索引','Clean obsolete entries'],unarchive:['恢复','Unarchive'],audit:['审阅详情','Review details'],empty:['没有符合条件的记忆','No eligible entries'],
+    events:['事实','Facts'],pinned:['珍藏','Pinned'],diaries:['随记篇数','Diary entries'],facts:['事实库','Facts'],
     active:['普通召回','Active'],consolidated:['归纳明细','Consolidated'],archived:['档案','Archived'],all:['全部','All'],
     applied:['已应用','Applied'],completed:['已完成','Completed'],idle:['没有待处理内容','Nothing pending'],
     partial:['部分完成','Partially complete'],paused_budget:['预算暂停','Budget paused'],paused_no_progress:['无进展，已暂停','Paused without progress'],
@@ -122,14 +123,14 @@ const MemoryV3 = window.MemoryV3 = (() => {
     resume:['继续整理','Resume'],manual:['手动整理','Run now'],
     organize:['整理旧记忆主题','Organize old memories'],
     backfill:['核验并恢复旧库索引','Verify and restore the legacy index'],
-    remote_pending:['远程索引待重建，请前往高级管理','Remote index pending. Rebuild it in Advanced.'],
+    remote_pending:['远程索引待重建，请前往维护','Remote index pending. Rebuild it in Maintenance.'],
     needsReview:['需模型整理','Need model review'],
     covered:['已归入主题','Assigned to topics'],
     max_requests:['已达本次请求上限，可确认后继续','Run request limit reached. Confirm to continue.'],
     budget_or_capacity:['请检查预算、计价和单页容量','Check the budget, pricing and page capacity.'],
     page_failed:['本页整理失败，请核对记忆模型设置后重试','Page failed. Check the memory model settings and retry.'],
     pin:['珍藏','Pin'],unpin:['取消珍藏','Unpin'],correct:['纠正','Correct'],versions:['旧版','Versions'],
-    timeline:['事件时间线','Timeline'],recovery:['恢复区','Recovery'],history:['聊天历史','Chat history'],
+    timeline:['事件时间线','Timeline'],recovery:['恢复区','Recovery'],history:['聊天记录','Chat history'],
     summary:['旧版客观摘要','Earlier objective summary'],diary:['日摘要 · 随记','Daily diary'],user:['用户','User'],assistant:['助手','Assistant'],
     ready:['就绪','Ready'],unavailable_index:['索引不可用','Index unavailable'],enabled:['已启用','Enabled'],
     degraded:['索引不完整','Index degraded'],untrusted_remote:['远程索引未获信任','Untrusted remote index'],
@@ -149,9 +150,11 @@ const MemoryV3 = window.MemoryV3 = (() => {
     missing_disposition:['缺少处理决定','Missing decision'],stale_entry:['记录已更改','Entry changed'],
     expired:['过期','Expired'],forgotten:['已遗忘','Forgotten'],allowed:['获准','Allowed'],eligible:['可召回','Eligible'],
   };
-  const pages = ['overview','topics','days','jobs','advanced'];
-  const lists = ['topics','merges','timeline','facts','versions','jobs','days','recovery','history'];
+  const pages = ['facts','topics','vectors','days','history','advanced'];
+  const lists = ['old','audits','vectors','topics','merges','timeline','facts','versions','jobs','days','recovery','history'];
   const components = window.SK_COMPONENTS ??= {};
+  if(window.MemoryEntries) components['memory-entries']=window.MemoryEntries;
+  if(window.MemoryHistory) components['memory-history']=window.MemoryHistory;
   const localized = {
     lang(zh,en) { return this.locale === 'en' ? en : zh; },
     label(code) {
@@ -181,20 +184,28 @@ const MemoryV3 = window.MemoryV3 = (() => {
   };
 
   components['memory-v3-center'] = {
+    computed:{
+      center(){return this;},
+      listsPage(){return lists.includes(this.route.kind);},
+      maintenance(){return ['advanced','recovery','jobs','overview','old','audits','audit'].includes(this.route.page);}
+    },
     props:['scope','locale','start'],emits:['identity','refresh'],
     data() {
-      return {pages,route:{page:'overview'},result:null,notice:null,error:'',busy:false,saving:false,
+      return {pages,stats:null,route:{page:'facts'},result:null,notice:null,error:'',busy:false,saving:false,
         controller:null,confirmation:null,migration:null,edit:null,mergeSource:null,mergeUndo:null,
         query:'',state:'all',date:'',backstack:[],focusOrigin:null};
     },
     watch:{
-      // Load migration progress only on demand in Advanced.
+      // Load migration progress only on demand in Maintenance.
       async result(page) {
         if (!page || !this.controller || this.route.kind!=='advanced') return;
         const signal=this.controller.signal;
         try {
           const overview=await this.request('overview',signal);
-          if (this.current(signal) && page===this.result) page.overview=overview;
+          if (this.current(signal) && page===this.result) {
+            page.overview=overview;
+            this.stats=overview.counts;
+          }
         } catch(e) {
           if (!this.current(signal) || page!==this.result) return;
           if (['stale','denied'].includes(e.message)) this.fail(e,signal);
@@ -215,9 +226,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
         });
         return;
       }
-      if (this.start === 'history') return this.go('days','history');
-      const page = {maintenance:'advanced',vectors:'advanced',summaries:'days'}[this.start] || this.start;
-      this.go(pages.includes(page)?page:'overview');
+      const page = {maintenance:'advanced',summaries:'days'}[this.start] || this.start;
+      this.go([...pages,'overview','jobs'].includes(page)?page:'facts');
     },
     beforeUnmount() {
       this.scope.signal.removeEventListener('abort',this.expire);
@@ -242,7 +252,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
       },
       relatedText(items) { return items.map(v=>v.name||v.id||v).join(' · '); },
       amount(budget,key) { return this.money(budget.pricing_configured ? budget[key] : null); },
-      showFacts(state) { return this.load({page:'topics',kind:'facts',path:'facts',state}); },
+      showFacts(state) { return this.load({page:'facts',kind:'facts',path:'facts',state}); },
       repairLabel(provider) {
         return this.label(provider==='local'?'localRepair':!provider || provider==='none'?'rebuild':'repair');
       },
@@ -286,7 +296,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
       undo(item) { return this.preview('undo','changes/'+enc(item.id)+'/undo',item.revision); },
       expire() {
         this.controller?.abort();
-        this.result=this.edit=this.confirmation=this.migration=this.mergeSource=this.mergeUndo=this.notice=null;
+        this.stats=this.result=this.edit=this.confirmation=this.migration=this.mergeSource=this.mergeUndo=this.notice=null;
         this.backstack=[];
       },
       discard() {
@@ -329,16 +339,6 @@ const MemoryV3 = window.MemoryV3 = (() => {
         if (res.headers.get(header)!==key) throw Error('stale');
         return res.json();
       },
-      async history(params,signal) {
-        const pid=this.scope.version.profile_id;
-        const url=API_PATHS.sessionChatHistory(pid,20,params.offset,params.q);
-        const res=await fetch(getBaseUrl()+url,{signal,cache:'no-store'});
-        if (!res.ok) throw Error('denied');
-        const data=await res.json();
-        // The existing read-only history endpoint has no memory version echo.
-        if (data.session_id!==pid || (await resolve(pid,signal)).key!==this.scope.key) throw Error('stale');
-        return {items:data.messages,total:data.total,offset:params.offset,limit:20};
-      },
       go(page,kind=page,path=kind,subject=null) {
         if (this.saving || !this.discard()) return;
         this.backstack=[];
@@ -361,7 +361,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
       },
       paginate(offset) {
         if (!this.result || this.saving || !this.discard()) return;
-        if (this.route.kind!=='history' && !this.result.snapshot) {this.error='stale';return;}
+        if (!this.result.snapshot) {this.error='stale';return;}
         return this.load({...this.route,offset,snapshot:this.result.snapshot});
       },
       async load(route,keepNotice=false) {
@@ -374,18 +374,34 @@ const MemoryV3 = window.MemoryV3 = (() => {
         if (!keepNotice) this.notice=null;
         const {kind,path,offset=0,snapshot,q='',state='all'}=route;
         try {
-          const params={offset,limit:20};
+          const params={...route.filters,offset,limit:20};
           if (snapshot) params.snapshot=snapshot;
-          if (['facts','topics','history'].includes(kind)) params.q=q;
+          if (kind==='history') {
+            if(route.from) params.start=Date.parse(route.from)/1000;
+            if(route.until) params.end=Date.parse(route.until)/1000;
+          }
+          if (['facts','topics','vectors','history'].includes(kind)) params.q=q;
           if (kind==='facts') params.state=state;
           const url=lists.includes(kind)?path+'?'+new URLSearchParams(params):path;
-          const data=kind==='history'?await this.history(params,signal):await this.request(url,signal);
+          const data=await this.request(url,signal);
           if (!this.current(signal)) return;
           if (lists.includes(kind) && (!Array.isArray(data.items) || data.offset!==offset ||
               (snapshot && snapshot!==data.snapshot))) throw Error('stale');
           this.result=data;
+          if (kind==='overview') this.stats=data.counts;
+          if (kind==='days') this.date='';
+          if (['facts','days'].includes(kind) && (!this.stats || keepNotice)) {
+            this.request('overview',signal).then(info=>{
+              if (this.current(signal)) this.stats=info.counts;
+            }).catch(e=>{if (['stale','denied'].includes(e.message)) this.fail(e,signal);});
+          }
           if (kind==='day') this.date=data.date;
-          this.focus('content');
+          this.$nextTick(()=>{
+            const content=this.$refs.content;
+            content?.focus?.({preventScroll:true});
+            const host=content?.closest?.('.settings-body');
+            if(host && !keepNotice) host.scrollTop=0;
+          });
         } catch(e) {this.fail(e,signal);}
         finally {if (this.current(signal)) this.busy=false;}
       },
@@ -441,11 +457,12 @@ const MemoryV3 = window.MemoryV3 = (() => {
           }
           if (success && path.endsWith('/merge') && data.change_id && data.revision)
             this.mergeUndo={id:data.change_id,revision:data.revision};
+          if (success) this.stats=null;
           if (success && path.endsWith('/undo')) this.mergeUndo=null;
           if (!success && this.edit) return;
           this.mergeSource=null;
           const {page,kind}=this.route;
-          const keep=['timeline','facts','job','recovery','merges'].includes(kind);
+          const keep=['timeline','facts','job','recovery','merges','vectors','old','audits'].includes(kind);
           this.backstack=keep?this.backstack.map(r=>({...r,offset:0,snapshot:null})):[];
           this.saving=false;
           const route=keep?{...this.route,offset:0,snapshot:null}:{page,kind:page,path:page};
@@ -525,7 +542,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
           this.saving=this.busy=false;
           const ok=switched && outcome==='completed';
           const message=ok ? this.lang('已切换至 V3，所选步骤已完成。','Switched to V3. Selected steps completed.') :
-            (switched ? this.lang('已切换至 V3，未完成的步骤请在高级管理继续。','Switched to V3. Continue unfinished steps in Advanced.'):
+            (switched ? this.lang('已切换至 V3，未完成的步骤请在维护继续。','Switched to V3. Continue unfinished steps in Maintenance.'):
               this.lang('升级未确认，请刷新并核对引擎和恢复点。','Upgrade unconfirmed. Refresh and check the engine and restore point.'))+' '+this.label(outcome);
           invalidate(pid,{upgrade:true,message,type:ok?'success':'warning'});
         }
@@ -639,10 +656,30 @@ const MemoryV3 = window.MemoryV3 = (() => {
   <template v-if="scope.version.engine !== 'v3'">
     <button data-v3-action="migrate" type="button" :disabled="saving" @click="migrate('migrate')">V3 · {{ label('migrate') }}</button>
   </template>
-  <nav v-else :aria-label="lang('记忆中心','Memory center')">
-    <button type="button" v-for="page in pages" :key="page" :data-v3-page="page"
-      :aria-current="route.page===page?'page':null" :disabled="saving" @click="go(page)">{{ label(page) }}</button>
-  </nav>
+  <template v-else>
+    <div v-if="stats" class="mem-status-row">
+      <span class="mem-stat-badge" v-for="k in ['events','topics','pinned','diaries']" :key="k">
+        {{ label(k) }} {{ stats[k] ?? '—' }}
+      </span>
+      <div class="mv3-identities">
+      <button type="button" class="mv3-link" @click="$emit('identity','portrait')">{{ lang('用户画像','User portrait') }}</button>
+      <button type="button" class="mv3-link" @click="$emit('identity','evolution')">{{ lang('人格演化','Persona evolution') }}</button>
+      </div>
+    </div>
+    <nav class="mem-subtab-bar" :aria-label="lang('记忆内容','Memory')">
+      <button type="button" v-for="page in pages" :key="page" :data-v3-page="page" class="mem-subtab-btn"
+        :aria-current="(page==='advanced'?maintenance:route.page===page)?'page':null" :disabled="saving" @click="go(page)">
+        <app-icon :name="({facts:'brain',topics:'folder',vectors:'cpu',days:'book-open',history:'messages-square',advanced:'wrench'})[page]" :size="17"></app-icon>
+        {{ label(page) }}
+      </button>
+    </nav>
+    <div class="mv3-row mv3-maint" v-if="maintenance">
+      <button v-for="tab in ['advanced','overview','jobs','old','audits']" :key="tab" type="button"
+        :aria-pressed="route.page===tab" :disabled="saving" :data-v3-section="tab"
+        @click="go(tab,tab,tab==='old'?'maintenance/old':tab==='audits'?'maintenance/history':tab)">
+        {{ tab==='advanced'?lang('索引与备份','Index & backup'):label(tab) }}</button>
+    </div>
+  </template>
   <section class="mv3-review" v-if="migration" ref="migration" data-v3-review="migration" tabindex="-1" @keydown.esc.stop="cancel()">
     <h3>{{ label(migration.mode) }} · {{ scope.version.engine }}</h3>
     <p>{{ lang('仅对当前人格生效，不会自动升级。普通备份不能用于切换。','Only this profile changes. No automatic upgrade. An ordinary backup cannot authorize a switch.') }}</p>
@@ -688,7 +725,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <p v-if="plan.remote" class="mv3-warn">{{ lang('有效记忆、主题和总结将发往远程嵌入服务，可能收费。预计请求','Active memories, topics and summaries will go to the remote embedding service. Charges may apply. Estimated requests') }} · {{ plan.batches }} · {{ estimateCost(plan.vector_cost) }}</p>
             <p v-else-if="plan.vectors">{{ lang('本地计算，无远程请求或费用。','Local processing. No remote calls or charges.') }}</p>
             <p v-else>{{ lang('请检查向量开关、模型和服务配置。','Check vector settings, model and service configuration.') }}</p>
-            <small>{{ lang('按当前主题和预设预留量估算，新增主题可能改变用量。每项任务最多请求','Estimates use current topics and preset reservations. New topics can change usage. Request limit per task') }} · {{ plan.limit }} · {{ lang('暂停后在高级管理继续。','Resume in Advanced if paused.') }}</small>
+            <small>{{ lang('按当前主题和预设预留量估算，新增主题可能改变用量。每项任务最多请求','Estimates use current topics and preset reservations. New topics can change usage. Request limit per task') }} · {{ plan.limit }} · {{ lang('暂停后在维护继续。','Resume in Maintenance if paused.') }}</small>
           </template>
         </template>
         <p v-else>{{ lang('没有旧记忆。','No old memories.') }}</p>
@@ -779,7 +816,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
       </template>
       <template v-else-if="confirmation.action==='organize'">
         <p>{{ lang('将把人格设定、主题目录和待整理的旧记忆分批发送给配置的记忆模型。外部服务会收到这些内容，可能产生费用。本次可能请求多次，暂停后继续需再次确认。','This run will send persona details, the topic list and old memories to the configured memory model in batches. External services receive this data and may incur charges. A run may make multiple requests. Resuming requires confirmation.') }}</p>
-        <p>{{ lang('开启向量检索后，本地索引会在整理后自动重建。远程向量需在高级管理中手动重建，本次整理不会向远程嵌入服务发送数据。','With vector search enabled, local indexes rebuild automatically after organization. Rebuild remote indexes manually in Advanced. This run sends no data to a remote embedding service.') }}</p>
+        <p>{{ lang('开启向量检索后，本地索引会在整理后自动重建。远程向量需在维护中手动重建，本次整理不会向远程嵌入服务发送数据。','With vector search enabled, local indexes rebuild automatically after organization. Rebuild remote indexes manually in Maintenance. This run sends no data to a remote embedding service.') }}</p>
         <p>{{ label('needsReview') }} · {{ result.overview.organization.pending }}</p>
         <p>{{ lang('今日剩余额度','Remaining daily budget') }} · {{ result.overview.budget?.daily_cost!=null && result.overview.budget.pricing_configured ? amount(result.overview.budget,'remaining_cost') : lang('费用未知，请先核对预算','Cost unknown. Check your budget.') }}</p>
         <div class="mv3-row">
@@ -803,19 +840,13 @@ const MemoryV3 = window.MemoryV3 = (() => {
       </div>
       </template>
     </section>
-    <div ref="content" :data-v3-view="route.page" :data-v3-kind="route.kind" tabindex="-1" class="mv3-content" :inert="busy || !!confirmation || !!migration">
+    <div ref="content" :data-v3-view="route.page" :data-v3-kind="route.kind" tabindex="-1" class="mv3-content" :inert.prop="!!(busy || confirmation || migration)">
       <div v-if="backstack.length" class="mv3-row">
         <button type="button" @click="back">← {{ lang('返回','Back') }}</button>
         <h3>{{ route.subject?.name || label(route.kind) }}</h3>
       </div>
       <template v-if="result">
         <template v-if="route.kind==='overview'">
-          <div class="mv3-stats">
-            <button v-for="k in ['topics','events','pinned','diaries']" :key="k" type="button"
-              @click="k==='topics'?go('topics'):k==='diaries'?go('days'):showFacts(k==='pinned'?'pinned':'all')">
-              <strong>{{ result.counts?.[k] ?? '—' }}</strong>{{ label(k) }}
-            </button>
-          </div>
           <article>
             <h3>{{ lang('最近整理','Latest run') }} <small>{{ result.engine }} · {{ label(result.enabled?'enabled':'disabled') }}</small></h3>
             <p v-if="result.latest_job">{{ when(result.latest_job.started_at) }} · {{ label(result.latest_job.status) }}
@@ -831,7 +862,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
               <button type="button" @click="go('jobs')">{{ label('jobs') }}</button>
             </div>
           </article>
-          <article v-if="result.budget">
+          <details v-if="result.budget"><summary>{{ lang('请求与费用','Requests & cost') }}</summary>
+          <article>
             <h3>{{ lang('今日预算','Daily budget') }}</h3>
             <p v-if="!result.budget.pricing_configured" class="mv3-warn">{{ label(result.budget.reason || 'unpriced') }}</p>
             <dl>
@@ -840,16 +872,11 @@ const MemoryV3 = window.MemoryV3 = (() => {
               <dt>{{ lang('剩余','Remaining') }}</dt><dd>{{ amount(result.budget,'remaining_cost') }}</dd>
               <dt>{{ lang('待核实','Unverified') }}</dt><dd>{{ amount(result.budget,'pending_cost') }} · {{ result.budget.pending_calls ?? '—' }} {{ lang('次','calls') }}</dd>
             </dl>
-          </article>
-          <div class="mv3-row">
-            <button data-v3-action="portrait" type="button" @click="$emit('identity','portrait')">{{ lang('用户画像','User portrait') }}</button>
-            <button data-v3-action="evolution" type="button" @click="$emit('identity','evolution')">{{ lang('人格演化','Persona evolution') }}</button>
-            <button type="button" @click="go('days','history')">{{ label('history') }}</button>
-          </div>
+          </article></details>
         </template>
 
-        <div class="mv3-row" v-if="['topics','facts','merges'].includes(route.kind)">
-          <button v-for="kind in ['topics','facts']" :data-v3-action="kind" type="button" :aria-pressed="kind===route.kind" @click="go('topics',kind)">{{ label(kind) }}</button>
+        <div class="mv3-row" v-if="['topics','merges'].includes(route.kind)">
+          <button data-v3-action="topics" type="button" :aria-pressed="route.kind==='topics'" @click="go('topics')">{{ label('topics') }}</button>
           <button data-v3-action="merge-history" type="button" :aria-pressed="route.kind==='merges'" @click="go('topics','merges','topics/merges')">{{ label('merges') }}</button>
         </div>
         <template v-if="route.kind==='merges'">
@@ -859,11 +886,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <button v-if="entry.can_undo" data-v3-action="merge-history-undo" type="button" @click="undo(entry)">{{ label('undo') }}</button>
           </article>
         </template>
-        <form class="mv3-row" v-if="['topics','facts','history'].includes(route.kind)" @submit.prevent="search">
+        <form class="mv3-row" v-if="route.kind==='topics'" @submit.prevent="search">
           <input type="search" class="form-input" maxlength="256" :aria-label="lang('搜索','Search')" v-model="query" :placeholder="lang('搜索','Search')">
-          <select v-if="route.kind==='facts'" class="form-select" v-model="state" :aria-label="lang('召回状态','Recall status')" @change="search">
-            <option v-for="v in ['all','active','consolidated','archived','pinned']" :value="v">{{ label(v) }}</option>
-          </select>
           <button data-v3-action="search" type="submit">{{ lang('搜索','Search') }}</button>
         </form>
         <template v-if="route.kind==='topics'">
@@ -884,61 +908,10 @@ const MemoryV3 = window.MemoryV3 = (() => {
             </div>
           </article>
         </template>
-        <template v-if="['facts','timeline','versions'].includes(route.kind)">
-          <article v-for="item in result.items" :key="item.id ?? item.index">
-            <small>{{ item.date }} · {{ route.kind==='versions'?'#'+item.index:label(item.state) }} {{ item.subject }}
-              <span v-if="item.pinned"> · {{ label('pinned') }}</span></small>
-            <p>{{ item.content }}</p>
-            <small v-if="item.legacy_uncited">{{ lang('旧版记忆 · 未附原话','Legacy memory · No transcript') }}</small>
-            <p v-if="item.related_ids?.length">{{ lang('关联','Related') }} · {{ relatedText(item.related_ids) }}</p>
-            <p v-if="item.reason"><small>{{ lang('当前召回依据','Current recall eligibility') }} · {{ label(item.reason) }}</small></p>
-            <memory-v3-sources :sources="item.sources" :locale="locale"></memory-v3-sources>
-            <button data-v3-action="restore-version" v-if="route.kind==='versions'" type="button" @click="preview('restoreVersion','facts/'+enc(route.subject.id)+'/restore',route.subject.revision,{index:item.index})">{{ label('restoreVersion') }}</button>
-            <form v-else-if="edit?.id===item.id" @submit.prevent="write('facts/'+enc(edit.id)+'/correct',edit.revision,{content:edit.content.trim()})">
-              <textarea class="form-input" maxlength="8000" :aria-label="label('correct')" v-model="edit.content" rows="4"></textarea>
-              <div class="mv3-row">
-                <button data-v3-action="save" type="submit" :disabled="!edit.content.trim() || edit.content.trim()===item.content">{{ lang('保存纠正','Save correction') }}</button>
-                <button type="button" @click="edit=null">{{ lang('取消','Cancel') }}</button>
-              </div>
-            </form>
-            <div v-else class="mv3-row">
-              <button data-v3-action="correct" type="button" :disabled="!!edit" @click="edit={id:item.id,revision:item.revision,content:item.content}">{{ label('correct') }}</button>
-              <button data-v3-action="pin" type="button" :disabled="!!edit" @click="write('facts/'+enc(item.id)+'/pin',item.revision,{pinned:!item.pinned})">{{ label(item.pinned?'unpin':'pin') }}</button>
-              <button data-v3-action="versions" type="button" @click="drill('versions','facts/'+enc(item.id)+'/versions',item)">{{ label('versions') }}</button>
-            </div>
-          </article>
-        </template>
-
-        <template v-if="route.page==='days'">
-          <div class="mv3-row">
-            <button data-v3-action="diary" type="button" :aria-pressed="route.kind!=='history'" @click="go('days')">{{ label('diary') }}</button>
-            <button data-v3-action="history" type="button" :aria-pressed="route.kind==='history'" @click="go('days','history')">{{ label('history') }}</button>
-          </div>
-          <template v-if="route.kind==='history'">
-            <article v-for="row in result.items" :key="row.id">
-              <small>{{ when(row.timestamp) }} · {{ label(row.role) }}</small><p>{{ row.content }}</p>
-            </article>
-          </template>
-          <template v-else>
-            <form class="mv3-row" @submit.prevent="go('days','day','days/'+enc(date))">
-              <input required class="form-input" type="date" v-model="date" :aria-label="lang('日期','Date')">
-              <button data-v3-action="date" type="submit">{{ lang('查看当天','Open date') }}</button>
-              <button v-if="route.kind==='day'" type="button" @click="go('days')">{{ lang('所有日期','All dates') }}</button>
-            </form>
-            <article v-for="day in route.kind==='day'?[result]:result.items" :key="day.date">
-              <h3>{{ day.date }} <small>{{ label(day.status) }}</small></h3>
-              <template v-if="day.status==='completed'">
-                <p v-if="day.diary || !day.summary">{{ day.diary || lang('没有写入','No entry') }}</p>
-                <details v-if="day.summary" :open="!day.diary">
-                  <summary>{{ label('summary') }}</summary>
-                  <p>{{ day.summary }}</p>
-                </details>
-                <memory-v3-sources :sources="day.sources" :locale="locale"></memory-v3-sources>
-              </template>
-            </article>
-          </template>
-        </template>
-
+        <memory-entries v-if="['facts','timeline','versions','vectors'].includes(route.kind)" :center="center" :locale="locale"></memory-entries>
+        <memory-history v-if="route.kind==='history'" :center="center" :locale="locale" mode="history"></memory-history>
+        <memory-diary v-if="route.page==='days'" :center="center" :locale="locale"></memory-diary>
+        <memory-review v-if="['old','audits','audit'].includes(route.kind)" :center="center" :locale="locale"></memory-review>
         <template v-if="route.page==='jobs'">
           <article v-for="job in route.kind==='job'?[result]:result.items" :key="job.id">
             <h3>{{ label(job.status) }} <small>{{ when(job.started_at) }} – {{ when(job.finished_at) }}</small></h3>
@@ -1017,13 +990,14 @@ const MemoryV3 = window.MemoryV3 = (() => {
             </div>
           </article>
         </template>
+        <memory-history v-if="route.kind==='advanced'" :center="center" :locale="locale" mode="cleanup"></memory-history>
         <template v-if="route.kind==='recovery'">
           <article v-for="row in result.items" :key="row.id">
             <small>{{ row.date }}</small><p>{{ row.content }}</p>
             <button data-v3-action="recover" type="button" :disabled="!row.can_restore" @click="preview('recover','recovery/'+enc(row.id)+'/restore',row.revision)">{{ label('recover') }}</button>
           </article>
         </template>
-        <template v-if="result.items">
+        <template v-if="result.items && listsPage">
           <p v-if="!result.items.length">{{ lang('没有记录','No records') }}</p>
           <div class="mv3-row mv3-pages" v-if="result.total>result.limit">
             <button data-v3-action="previous" type="button" :disabled="!result.offset" @click="paginate(Math.max(0,result.offset-result.limit))">{{ lang('上一页','Previous') }}</button>

@@ -59,6 +59,13 @@ def _enabled(manager, session):
                 and not getattr(session, "retired", False))
 
 
+async def scheduled_review(app, session, manager, now):
+    from . import batch_review
+    if (_enabled(manager, session) and current_manager(app, session) is manager
+            and options(manager)["allow_forget"] is True):
+        return await batch_review.run(app, session, manager, now=now)
+
+
 def tracking_enabled(app, session):
     """Effective chat permission, independent of autonomous tools and extraction."""
     manager = current_manager(app, session)

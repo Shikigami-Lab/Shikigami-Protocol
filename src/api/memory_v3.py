@@ -16,6 +16,7 @@ from src.memory.source_policy import SourcePolicy
 from src.memory.v3 import diary, host, management as mg, queries, visibility
 from src.memory.v3.api_guard import HEADER, admit_request, require_current
 from src.memory.v3.operations import Blocked
+from src.memory.v3 import owner_facts
 from src.memory.v3.store import load_facts
 
 
@@ -173,31 +174,89 @@ def merge_history(request: Request, offset: int = Query(0, ge=0), limit: int = Q
 @router.get("/facts")
 def facts(request: Request, q: str = Query("", max_length=256), offset: int = Query(0, ge=0),
           limit: int = Query(20, ge=1, le=100), snapshot: str = "",
+          category: str = "", date_from: str = "", date_to: str = "",
+          min_weight: float | None = Query(None, allow_inf_nan=False),
+          max_weight: float | None = Query(None, allow_inf_nan=False),
+          emotional: bool | None = None, experience: bool | None = None,
+          sort: Literal["date", "updated_at", "weight", "category", "emotional", "experience"] = "date",
+          order: Literal["asc", "desc"] = "desc",
           state: Literal["all", "active", "consolidated", "archived", "pinned"] = "all"):
     m = request.state.manager
-    allowed = visibility.authorized(m, history=True)
+    if (any(day and not mg._is_iso_date(day) for day in (date_from, date_to))
+            or date_to and date_from > date_to
+            or min_weight is not None and max_weight is not None and min_weight > max_weight):
+        raise ValueError("Invalid range")
+    allowed = owner_facts.history(m)
     tid = request.path_params.get("topic_id")
     if tid:
         with m.facts._connection(write=False) as db:
             entries, membership = mg.catalog(db, allowed)
         if tid not in entries:
             raise Blocked("not_found")
-    selected = {f.id: f for f in allowed if (not tid or f.id in membership[tid])
+    def overlaps(f):
+        start = f.occurred_from or f.event_date or f.occurred_to
+        end = f.occurred_to or f.event_date or f.occurred_from
+        return (not date_from or end and end >= date_from) and (not date_to or start and start <= date_to)
+
+    scope = [f for f in allowed if not tid or f.id in membership[tid]]
+    selected = {f.id: f for f in scope if (not category or category == f.category)
+                and overlaps(f)
+                and (min_weight is None or f.weight >= min_weight)
+                and (max_weight is None or f.weight <= max_weight)
+                and (emotional is None or bool(f.emotional_note.strip()) == emotional)
+                and (experience is None or (f.kind == "experience") == experience)
                 and q.strip().casefold() in f.content.casefold()
                 and (state == "all" or state == (f.archive_reason or "active") or state == "pinned" and f.pinned)}
-    rows = sorted(map(mg.fact_item, selected.values()), key=lambda r: (r["date"] or "", r["id"]), reverse=True)
-    page = _page(request, rows, offset, limit, snapshot, q, state)
+
+    def sort_key(row):
+        if sort == "date":
+            return row["date"] or row["occurred_from"] or row["occurred_to"] or "", row["id"]
+        if sort == "experience":
+            return row["kind"] == "experience", row["id"]
+        if sort == "emotional":
+            return bool(row["emotional_note"].strip()), row["id"]
+        return row[sort], row["id"]
+
+    rows = sorted(map(mg.fact_item, selected.values()), key=sort_key, reverse=order == "desc")
+    page = _page(request, rows, offset, limit, snapshot, q, state, category, date_from, date_to,
+                 min_weight, max_weight, emotional, experience, sort, order)
+    page.update(categories=sorted({f.category for f in scope}), revision=mg.digest(request.state.stamp))
     for item in page["items"]:
         item["sources"] = mg.sources(m, selected[item["id"]].evidence)
     return page
+
+
+@router.get("/facts/{key}")
+def fact_detail(key: str, request: Request):
+    m = request.state.manager
+    f = mg.find(owner_facts.history(m), key)
+    return dict(mg.fact_item(f), sources=mg.sources(m, f.evidence))
+
+
+@router.get("/vectors")
+def vector_list(request: Request, q: str = Query("", max_length=256),
+                kind: Literal["all", "fact", "topic", "summary"] = "all",
+                sort: Literal["kind", "id", "content", "dimension"] = "kind",
+                order: Literal["asc", "desc"] = "asc", offset: int = Query(0, ge=0),
+                limit: int = Query(20, ge=1, le=100), snapshot: str = ""):
+    m = request.state.manager
+    with m.facts._connection(write=False) as db:
+        rows, stale, revision = mg.vector_rows(m, db)
+    rows = [r for r in rows if (kind == "all" or kind == r["kind"])
+            and q.strip().casefold() in r["content"].casefold()]
+    rows.sort(key=lambda r: (r[sort], r["kind"], r["id"]), reverse=order == "desc")
+    page = _page(request, rows, offset, limit, snapshot, q, kind, sort, order, revision)
+    return dict(page, revision=revision, obsolete=len(stale))
 
 
 @router.get("/facts/{key}/versions")
 def versions(key: str, request: Request, offset: int = Query(0, ge=0),
              limit: int = Query(20, ge=1, le=100), snapshot: str = ""):
     m = request.state.manager
-    allowed = visibility.authorized(m, history=True)
+    allowed = owner_facts.history(m)
     visible = mg.find(allowed, key)
+    if not visible.evidence and not visible.is_manual:
+        return _page(request, [], offset, limit, snapshot)
     with m.facts._connection(write=False) as db:
         f = mg.find(load_facts(db), key)
     mg.expect(visibility.revision(f), visibility.revision(visible))
@@ -244,7 +303,7 @@ def job(key: str, request: Request):
 @router.get("/advanced")
 def advanced(request: Request):
     m = request.state.manager
-    allowed = visibility.authorized(m, history=True)
+    allowed = owner_facts.history(m)
     with m.facts._connection(write=False) as db:
         from src.memory.v3.organize import upgrade_config
         return dict(upgrade=upgrade_config(request.app, m), **mg.advanced(m, db, allowed))
@@ -254,19 +313,28 @@ def advanced(request: Request):
 def recovery(request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
              snapshot: str = ""):
     m = request.state.manager
-    allowed = visibility.authorized(m, history=True)
+    allowed = owner_facts.history(m)
     with m.facts._connection(write=False) as db:
         rows = list(mg.recovery(load_facts(db), allowed))
     return _page(request, rows, offset, limit, snapshot)
 
 
-_CONFIRM = {"merge", "restore", "recover", "undo", "undo_job"}
+_CONFIRM = {"merge", "restore", "recover", "undo", "undo_job", "archive", "unarchive", "delete", "prune"}
 _PARAMS = {"correct": {"content": str}, "pin": {"pinned": bool}, "restore": {"index": int},
            "merge": {"target_id": str, "target_revision": str}}
 
 
 def _validate(action, body, preview):
     fields = {"expected_revision": str, **_PARAMS.get(action, {})}
+    if action == "create_fact":
+        fields["content"] = str
+        for name in ("category", "event_date", "kind", "emotional_note"):
+            if name in body:
+                fields[name] = str
+        if "weight" in body:
+            if type(body["weight"]) not in (int, float) or not 0 <= body["weight"] <= 1:
+                raise ValueError("Invalid weight")
+            fields["weight"] = type(body["weight"])
     if not preview:
         fields["request_id"] = str
         if action in _CONFIRM:
@@ -300,6 +368,11 @@ def _signed(request, db, action, key, body, allowed, preview):
         raise Blocked(plan["conflicts"][0]["reason"] if plan["conflicts"] else "stale_revision")
     if not hmac.compare_digest(signature.encode(), body["signature"].encode()):
         raise Blocked("stale_revision")
+    if action == "prune":
+        _, stale, revision = mg.vector_rows(state.manager, db)
+        mg.expect(revision, data["expected_revision"])
+        db.executemany("DELETE FROM v3_vectors WHERE kind=? AND id=?", stale)
+        return dict(status="applied", reason="", changed_ids=[], vectors_removed=len(stale))
 
 
 def _check_write(request):
@@ -316,8 +389,9 @@ def change(request: Request, body: dict):
     _validate(action, body, preview)
     state = request.state
     m = state.manager
-    key = request.path_params["key"]
-    allowed = visibility.authorized(m, history=True)
+    key = request.path_params.get("key", "")
+    allowed = (owner_facts.history(m) if action in ("archive", "unarchive", "delete", "recover")
+               else visibility.authorized(m, history=True))
     if preview:
         _check_write(request)
         with m.facts._connection(write=False) as db:
@@ -327,14 +401,25 @@ def change(request: Request, body: dict):
         prior = mg.begin(db, body["request_id"], mg.digest(action, key, body), state.authority)
         if prior:
             return prior
-        if action in _CONFIRM:
-            _signed(request, db, action, key, body, allowed, False)
-        receipt = mg.apply(db, allowed, action, key, body)
+        if action == "create_fact":
+            mg.expect(mg.digest(state.stamp), body["expected_revision"])
+            receipt = mg.create_fact(db, body)
+        elif action == "prune":
+            receipt = _signed(request, db, action, key, body, allowed, False)
+        else:
+            if action in _CONFIRM:
+                _signed(request, db, action, key, body, allowed, False)
+            receipt = mg.apply(db, allowed, action, key, body,
+                               owner_store=m.facts if action in ("pin", "correct") else None)
         _check_write(request)
-        return mg.finish(db, body["request_id"], receipt)
+        result = mg.finish(db, body["request_id"], receipt)
+        return result
 
 
 for action, path in (
+        ("create_fact", "/facts"), ("archive", "/facts/{key}/archive"),
+        ("unarchive", "/facts/{key}/unarchive"), ("delete", "/facts/{key}/delete"),
+        ("prune", "/vectors/prune"),
         ("correct", "/facts/{key}/correct"), ("pin", "/facts/{key}/pin"),
         ("restore", "/facts/{key}/restore"), ("recover", "/recovery/{key}/restore"),
         ("merge", "/topics/{key}/merge"), ("undo", "/changes/{key}/undo"),
@@ -351,7 +436,7 @@ def _claim(request, body, action, key):
     counts = None
     if action in ("manual", "organize", "backfill"):
         counts = _organization(request, expected_prompt=body.get("upgrade_prompt"))
-    allowed = visibility.authorized(m, history=True)
+    allowed = owner_facts.history(m) if action == "repair" else visibility.authorized(m, history=True)
     with m.facts.transaction() as db:
         _check_write(request)
         prior = mg.begin(db, body["request_id"], mg.digest(action, key, body), state.authority)

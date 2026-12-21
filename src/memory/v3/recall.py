@@ -2,6 +2,7 @@
 from collections import Counter
 from math import log1p
 import re
+import time
 
 from .. import source_guard
 from ..engine import StaleEngine
@@ -145,7 +146,9 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
     allowed = [f for f in original if _personal(f)] if proactive else original
     active = [f for f in allowed if not f.archived and f.id not in exclude]
     vectors, topic_vectors = [], []
-    if query and allowed and not preview and manager._cfg.get("vector_enabled"):
+    chat = details and not proactive
+    vector_slots = max(0, int(manager._cfg.get("semantic_fact_quota", 2))) if chat else limit
+    if query and allowed and not preview and vector_slots and manager._cfg.get("vector_enabled"):
         try:
             if details and not proactive:
                 from .vectors import recall_hits
@@ -179,7 +182,8 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
                 channels.setdefault(key, {})[reason] = rank
 
     fuse(direct, "keyword")
-    fuse((k for k in vectors if k in facts and not facts[k].archived), "vector")
+    semantic = [k for k in vectors if k in facts and not facts[k].archived]
+    fuse(semantic[:vector_slots] if chat else semantic, "vector")
     fuse(_bm25(bags, context), "context")
     summaries = []
     with manager.facts._connection(write=False) as db:
@@ -215,6 +219,13 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
     for k in trace["links"]:
         if k not in scores:
             scores[k], reasons[k] = .009, "linked"
+    if chat and not dates and not exact:
+        # Recency is an additional ranking channel for matching facts only.
+        quota = min(limit, max(0, int(manager._cfg.get("recent_fact_quota", 3))))
+        cutoff = time.time() - 86400 * int(manager._cfg.get("recent_days", 3))
+        recent = [k for k in channels if facts[k].updated_at >= cutoff and not facts[k].archived]
+        recent.sort(key=lambda k: (-scores[k], -facts[k].updated_at, k))
+        fuse(recent[:quota], "recent")
     if proactive and not query and not context:
         fuse(sorted(facts, key=lambda k: (-facts[k].weight, -facts[k].updated_at, k)), "recent")
     for k in exact:

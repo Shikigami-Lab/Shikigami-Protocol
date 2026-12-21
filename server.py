@@ -466,6 +466,10 @@ from src.api.commitments import router as commitment_router
 app.include_router(commitment_router)
 from src.api import memory_v3
 app.include_router(memory_v3.router)
+from src.api import v3_diary, v3_history, v3_maintenance
+app.include_router(v3_diary.router)
+app.include_router(v3_history.router)
+app.include_router(v3_maintenance.router)
 from src.api import trial
 app.include_router(trial.router)
 app.include_router(timers_router)

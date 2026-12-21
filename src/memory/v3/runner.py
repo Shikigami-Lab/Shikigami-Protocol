@@ -23,6 +23,13 @@ _QUERIES = {'history_search', 'memory_search', 'topic_read', 'timeline', 'entry_
 
 def init(db):
     outbox.init(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS batch_reviews(
+        id TEXT PRIMARY KEY, request_id TEXT UNIQUE, day TEXT, automatic INTEGER,
+        revision TEXT, status TEXT, decisions TEXT DEFAULT '[]', changed TEXT DEFAULT '[]')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS batch_coverage(
+        id TEXT PRIMARY KEY, signature TEXT, over_limit INTEGER, review_id TEXT)""")
+    if "review_id" not in {r[1] for r in db.execute("PRAGMA table_info(batch_coverage)")}:
+        db.execute("ALTER TABLE batch_coverage ADD COLUMN review_id TEXT")
     db.execute("""CREATE TABLE IF NOT EXISTS runner_lease(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT, expires REAL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS runner_jobs(
@@ -33,6 +40,12 @@ def init(db):
                        ("started_at", "REAL"), ("finished_at", "REAL")):
         if name not in columns:
             db.execute(f"ALTER TABLE runner_jobs ADD COLUMN {name} {kind}")
+
+
+def claim_lease(db, owner, now):
+    return db.execute("""INSERT INTO runner_lease VALUES(1,?,?)
+        ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,
+        expires=excluded.expires WHERE expires<=?""", (owner, now + _LEASE_SECONDS, now)).rowcount
 
 
 def _json(data):
@@ -336,10 +349,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
         with store.transaction() as db:
             init(db)
             now = time()
-            if not db.execute("""INSERT INTO runner_lease VALUES(1,?,?)
-                    ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,
-                    expires=excluded.expires WHERE expires<=?""",
-                              (owner, now + _LEASE_SECONDS, now)).rowcount:
+            if not claim_lease(db, owner, now):
                 return report('busy')
             claimed = True
             db.execute("INSERT OR IGNORE INTO runner_jobs(page,binding,status,checkpoint,started_at) "

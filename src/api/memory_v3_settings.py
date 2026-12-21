@@ -13,7 +13,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config.memory_v3 import (DEFAULTS, GLOBAL_ONLY, check_turns, overrides,
+from src.config.memory_v3 import (DEFAULTS, GLOBAL_ONLY, PROFILE_ONLY, REVIEW_CLOCK, check_turns, overrides,
                                   prompt_preview, resolve_settings, update_settings)
 from src.memory.engine import EngineRegistry, StaleEngine
 from src.memory.timeline_query import enabled
@@ -102,12 +102,18 @@ def _view(state, card, version, locale):
     local = card.get("memory_config") or {}
     raw = local if version else memory
     cfg = resolve_settings(memory, card)
-    values = {k: raw[k] for k in DEFAULTS if raw.get(k) is not None and not (version and k in GLOBAL_ONLY)}
+    values = {k: raw[k] for k in DEFAULTS if raw.get(k) is not None
+              and k not in (GLOBAL_ONLY if version else PROFILE_ONLY)}
     values["v3_prompts"] = overrides(raw)
     if "day_summary_enabled" in values or "v3_diary_enabled" in values:
         values["day_summary_enabled"] = cfg["day_summary_enabled"]
     sources = {k: "profile" if version and k in values else "global" if memory.get(k) is not None
                else "default" for k in DEFAULTS}
+    for key in REVIEW_CLOCK:
+        if sources[key] == "default":
+            sources[key] = "schedule"
+    for key in PROFILE_ONLY - values.keys():
+        sources[key] = "default"
     if cfg["v3_diary_enabled"] and not local.get("day_summary_enabled"):
         sources["day_summary_enabled"] = "profile" if local.get("v3_diary_enabled") else "global"
     for key, old in (("v3_portrait_enabled", "user_portrait_config"),
@@ -200,7 +206,11 @@ def _apply(request, card, version, registry, changes):
             memory = card.setdefault("memory_config", {})
             update_settings(memory, changes, profile=True)
             check_turns(state.config.memory, card)
-            with _day_transition(state, registry, version, before, resolve_settings(state.config.memory, card)):
+            after = resolve_settings(state.config.memory, card)
+            with _day_transition(state, registry, version, before, after):
+                if before["group_chat_merge_into_history"] != after["group_chat_merge_into_history"]:
+                    from src.memory.source_policy import SourcePolicy
+                    SourcePolicy(registry.root, profile_id=pid).merge_changed()
                 _write_card(root / (pid + ".json"), card)
                 managers.pop(pid, None)
         else:

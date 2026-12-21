@@ -1,0 +1,64 @@
+.memory-settings-editor,
+.memory-settings-legacy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.memory-settings-legacy {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.memory-settings-editor > .memory-panel-tabs { margin-bottom: 12px; }
+.memory-settings-editor .settings-param-block { margin-top: 14px; }
+.memory-settings-editor summary.block-header { display: list-item; cursor: pointer; }
+.memory-settings-tools,
+.memory-settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.memory-settings-tools > span { margin-right: auto; }
+.memory-settings-editor { container-type: inline-size; }
+.memory-settings-editor label.param-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px;
+  align-items: center;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 12px 0;
+}
+.memory-settings-editor label.param-row + label.param-row {
+  border-top: 1px solid var(--line, var(--border));
+}
+.memory-settings-editor label.param-row .param-label {
+  min-width: 0;
+  line-height: 1.5;
+}
+.memory-settings-editor label.param-row small {
+  display: block;
+  margin: 3px 0 0;
+}
+.memory-settings-editor label.param-row > :is(select, input) {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  box-sizing: border-box;
+}
+.memory-settings-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--bg-panel, var(--bg-elevated));
+  border-top: 1px solid var(--line, var(--border));
+  padding: 10px 0;
+  margin-top: 12px;
+}
+.memory-settings-actions [role="status"] {
+  order: -1;
+  flex: 1 1 180px;
+}
+@container (max-width: 440px) {
+  .memory-settings-editor label.param-row { grid-template-columns: minmax(0, 1fr); }
+}

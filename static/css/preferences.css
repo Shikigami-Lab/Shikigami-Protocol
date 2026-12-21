@@ -8,28 +8,35 @@
   --highlight:color-mix(in srgb,var(--accent) 66%,var(--text-primary));
 }
 #app .settings-drawer.open { transform:none }
-#app .canvas-layout { height:100%;display:flex;min-width:0;overflow:hidden }
-#app .canvas-nav { width:clamp(212px,17vw,255px); flex:none; background:var(--bg-sidebar); border:0;
-  display:flex;flex-direction:column; align-items:stretch; gap:3px; padding:18px 14px 12px;overflow-y:auto;scrollbar-width:thin }
-#app .canvas-nav-header { padding:0 10px 15px; height:auto; border:none; margin:0; flex:none }
+#app .canvas-layout { position:relative;height:100%;display:flex;min-width:0;overflow:hidden }
+#app .canvas-nav { width:var(--shell-width); flex:none; background:var(--bg-sidebar); border:0;border-right:1px solid var(--layout-edge);
+  display:flex;flex-direction:column; align-items:stretch; gap:2px; padding:0 12px 12px;overflow-y:auto;scrollbar-width:thin }
+#app .canvas-nav-header { padding:0 8px; height:var(--shell-height); border:none; margin:0; flex:none }
 #app .canvas-nav .layout-brand { display:flex; align-items:center;color:var(--highlight) }
 #app .canvas-nav button,.pref-search,.scope-switch button,.pref-index button,.pref-results button { display:flex; align-items:center; gap:11px; margin:0;
   color:var(--text-secondary); background:none; border:0; padding:9px 12px; border-radius:9px; font:inherit; font-size:14px; cursor:pointer; text-align:left; flex:none }
 #app .canvas-nav button:is(:hover,.active),#app .scope-switch button[aria-pressed=true],#app .pref-results button:hover,.pref-index button:hover { color:var(--highlight);background:var(--choice) }
 #app .canvas-nav button:before { display:none }
-#app .canvas-nav .canvas-nav-item { min-height:38px;justify-content:flex-start;width:100%;line-height:1.5 }
+#app .canvas-nav .canvas-nav-item, #app .memory-browser .mem-subtab-btn {
+  display:flex;align-items:center;justify-content:flex-start;width:100%;min-height:36px;flex:none;
+  padding:7px 11px;gap:12px;margin:0;border:0;border-radius:9px;font:inherit;font-size:14px;
+  color:var(--layout-quiet);background:transparent;text-align:left;white-space:normal;line-height:1.5 }
+#app .canvas-nav .canvas-nav-item:hover, #app .memory-browser .mem-subtab-btn:hover:not(:disabled) {
+  background:var(--layout-hover);color:var(--text-primary) }
+#app .canvas-nav .canvas-nav-item.active, #app .memory-browser .mem-subtab-btn:is(.active,[aria-current=page]) {
+  background:var(--accent-dim);color:var(--layout-tone) }
 #app .canvas-nav .pref-search { background:var(--bg-app);font-size:13px;gap:8px }
 #app .pref-search kbd { margin-left:auto;font:11px var(--font-ui);border:1px solid var(--line);padding:1px 5px;border-radius:5px;white-space:nowrap }
 #app .canvas-nav .pref-back { margin-top:auto; border-top:1px solid var(--line);border-radius:0;padding-top:16px }
 .pref-section { color:var(--text-secondary);font-size:12px;margin:17px 12px 5px }
 #app .canvas-content { min-width:0;flex:1 }
-#app .canvas-content-header { gap:12px; padding:0 var(--gap-x); height:72px; flex:none; min-width:0; background:transparent; border-bottom:1px solid var(--line) }
+#app .canvas-content-header { gap:10px; padding:0 23px; height:var(--shell-height); flex:none; min-width:0; background:transparent; border-bottom:1px solid var(--layout-edge) }
 .pref-caption { font-size:16px }
 .scope-switch { display:flex;min-width:0;gap:2px; align-items:center;padding:3px;border-radius:11px;background:var(--bg-sidebar) }
-.scope-switch button { font-weight:500; font-size:13px; height:32px; white-space:nowrap;padding:0 12px;gap:7px;border-radius:8px }
+.scope-switch button { font-weight:500; font-size:13px; height:37px; white-space:nowrap;padding:0 10px;gap:7px;border-radius:8px }
 .scope-switch .pref-role { min-width:0; max-width:190px;flex:0 1 auto }
 .pref-role span { overflow:hidden;text-overflow:ellipsis }
-.pref-role img { width:21px;height:21px;object-fit:cover;border-radius:50%;flex:none }
+.pref-role .header-avatar { flex-basis:var(--shell-avatar) }
 #app .settings-body { padding:28px max(var(--gap-x),calc((100% - 795px)/2)) 70px; scrollbar-width:thin }
 .pref-heading { display:flex;align-items:center;gap:9px;justify-content:space-between;margin:0 0 20px }
 #app .pref-heading h2 { font-size:25px;letter-spacing:.01em;margin:0;line-height:1.4 }
@@ -87,19 +94,21 @@
  #app .pref-info.is-open {display:block}
  #app .pref-info-btn { display:inline-flex }
 }
-@media(max-width:840px){
+@media(max-width:768px){
  #app .settings-drawer { --gap-x:17px }
  #app .canvas-layout {flex-direction:row}
- #app .canvas-nav { position:absolute;display:none;top:0;left:0;bottom:0;z-index:10;max-width:94vw;width:245px;box-shadow:var(--shadow-3) }
+ #app .pref-scrim { position:absolute;inset:0;z-index:9;background:rgba(0,0,0,.32) }
+ #app .canvas-nav { position:absolute;display:none;top:0;left:0;bottom:0;z-index:10;box-shadow:var(--shadow-3) }
  #app .canvas-nav.is-open { display:flex }
+ #app .canvas-nav.is-open + .canvas-content { visibility:hidden }
  #app .canvas-nav .canvas-close-btn,#app .pref-menu-btn { display:inline-flex }
- #app .canvas-content-header { gap:5px;padding:0 9px;height:58px }
+ #app .canvas-content-header { gap:5px;padding:0 9px }
  #app .canvas-content-header .pref-caption { display:none }
  #app .pref-heading h2 {font-size:21px}
  #app .pref-heading {flex-wrap:wrap;margin-bottom:12px}
  #app .pref-heading button {font-size:12px}
  #app .scope-switch button { padding:0 7px;font-size:12px }
- #app .pref-role img {width:18px;height:18px}
+ #app .scope-switch .pref-role { padding:0 3px;gap:4px }
  #app .canvas-content-header .detail-icon { width:27px;padding:2px }
  #app .settings-body { padding-top:19px }
  #app .settings-body .tool-permissions .param-row {flex-direction:column;align-items:stretch; padding:11px 0!important;gap:7px}
@@ -108,7 +117,6 @@
  #app .pref-results button small { width:100%;padding-left:20px }
 }
 @media(max-height:770px){
- #app .canvas-nav .canvas-nav-item {min-height:31px;padding-block:6px}
  #app .pref-section {margin-top:9px}
 }
 
@@ -177,8 +185,6 @@
 
 /* Standalone library uses the dialog's main scroller, including for long lists. */
 #app .memory-browser { --library-inset:max(var(--gap-x),calc((100% - 1180px)/2));--fs-xs:13px;--fs-sm:14px;--fs-2xs:12px }
-#app .memory-browser .canvas-content-header { padding-inline:var(--library-inset) }
-#app .memory-browser .pref-caption { display:block;white-space:nowrap;font-size:18px }
 #app .memory-browser .settings-body { padding:16px var(--library-inset) 48px }
 #app .memory-browser .memory-canvas-content { height:auto;display:block;margin:0!important }
 #app .memory-browser :is(.memory-canvas-body,.memory-panel-content) { overflow:visible;padding:0;min-width:0 }
@@ -186,8 +192,16 @@
 #app .memory-browser .mem-stat-badge { background:none;border:none;padding:0;font-size:14px;font-variant-numeric:tabular-nums }
 #app .memory-browser .mem-stat-provider { font:inherit;color:var(--text-secondary) }
 .mem-vector-state { display:inline-flex;align-items:center;gap:4px;font-size:13px }
-#app .memory-browser .mem-subtab-bar { display:flex;gap:clamp(14px,2vw,32px);flex-wrap:nowrap;overflow:auto;border-color:var(--line);scrollbar-width:thin;margin-bottom:15px }
-#app .memory-browser .mem-subtab-btn { flex:none;padding:11px 0;font-size:15px }
+/* Keep the original V3 and legacy buttons, anchored to the canvas outside body scrolling. */
+#app .memory-browser .mem-subtab-bar {
+  position:absolute;z-index:11;left:12px;width:calc(var(--shell-width) - 25px);
+  top:calc(var(--shell-height) + 44px);bottom:64px;overflow:auto;scrollbar-width:thin;
+  display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:2px;
+  margin:0;padding:0;border:0 }
+@media(max-width:768px) {
+  #app .memory-browser .mem-subtab-bar { display:none }
+  #app .memory-browser .canvas-nav.is-open + .canvas-content .mem-subtab-bar { display:flex;visibility:visible }
+}
 #app .memory-browser .memory-panel-sub { display:flow-root;min-width:0 }
 #app .memory-browser .fact-extraction { font-size:13px;line-height:1.75;margin:0 0 12px;color:var(--text-secondary) }
 .fact-tools,.fact-actions,.fact-meta,.fact-emotion,.fact-create summary { display:flex;gap:10px;align-items:center;flex-wrap:wrap }
@@ -221,9 +235,6 @@
 #app .memory-browser .memory-panel-confirm-bar { position:sticky;top:0;z-index:3;background:var(--bg-app) }
 @media(max-width:700px){
   #app .memory-browser { --library-inset:15px }
-  #app .memory-browser .pref-caption { font-size:15px }
-  #app .memory-browser .mem-subtab-bar { flex-wrap:wrap;row-gap:2px }
-  #app .memory-browser .mem-subtab-btn { font-size:14px;padding:7px 0 }
   #app .memory-browser .scope-switch { min-width:0 }
   #app .memory-browser .mem-stat-badge { font-size:13px }
   #app .memory-browser .mem-status-row { gap:4px 12px }
@@ -279,8 +290,3 @@
 .recall-view .s-btn { margin:0; min-height:32px; }
 .recall-topic article { padding-block:3px; }
 .recall-topic time { color:var(--highlight); }
-@media (max-width:600px) {
-  #app .memory-browser .mem-subtab-bar:has(.mem-subtab-btn:nth-child(6)) {
-    display:grid; grid-template-columns:repeat(3,1fr); gap:3px 8px;
-  }
-}

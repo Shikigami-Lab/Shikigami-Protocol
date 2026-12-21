@@ -18,7 +18,7 @@ function harness(answer) {
       calls.push({url,...opt});
       return answer(url,opt);
     }});
-  vm.runInContext(read('js/settings.js')+'\n'+read('js/memory-v3.js')+'\nwindow.mixin=SettingsMixin',ctx);
+  vm.runInContext(read('js/settings.js')+'\n'+read('js/memory-entries.js')+'\n'+read('js/memory-journal.js')+'\n'+read('js/memory-v3.js')+'\nwindow.mixin=SettingsMixin',ctx);
   const mix = win.mixin;
   const parent = Object.assign(mix.data(), mix.methods, {memoryProfileId:'p',settingsOpen:true,isMemoryBrowser:true,
     $refs:{}, $nextTick:fn=>Promise.resolve().then(fn), t:k=>k});
@@ -28,6 +28,21 @@ function harness(answer) {
   Object.assign(view,def.methods,def.data.call(view));
   return {calls,parent,view,win,def};
 }
+
+test('the primary memory surface opens the fact library and preserves filters across pages',async()=>{
+  const {view,def,calls}=harness(url=>reply(url.endsWith('overview')?{counts:{}}:page([],url.includes('offset=20')?20:0,40)));
+  view.start='';
+  def.mounted.call(view);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(view.route.kind,'facts');
+  assert.deepEqual(Array.from(view.pages),['facts','topics','vectors','days','history','advanced']);
+  await view.load({...view.route,filters:{category:'music',sort:'weight',emotional:true}});
+  await view.paginate(20);
+  const url=calls.find(c=>c.url.includes('offset=20')).url;
+  assert.match(url,/category=music/);
+  assert.match(url,/sort=weight/);
+  assert.match(url,/emotional=true/);
+});
 
 test('confirmation labels preserve mixed-case action names',()=>{
   const {view}=harness();
@@ -244,11 +259,11 @@ test('a delayed correction, competing reads, a rejected confirmation and a faile
   await view.go('topics','facts');
   const operation=view.write('facts/a/correct','rev',{content:'lime'});
   await view.write('facts/a/pin','rev',{pinned:true});
-  assert.equal(calls.length,2);
+  assert.equal(calls.filter(c=>c.method==='POST').length,1);
   release(reply({status:'paused_budget'}));
   await operation;
   assert.equal(view.notice.success,false);
-  assert.deepEqual(JSON.parse(calls[1].body).content,'lime');
+  assert.deepEqual(JSON.parse(calls.find(c=>c.method==='POST').body).content,'lime');
   await view.write('recovery/a/restore','rev');
   assert.equal(view.notice.success,false);
 });
@@ -280,7 +295,7 @@ test('real Vue renders five pages and hides denied quotes, withdrawn days and un
     topics:page([{id:'t',name:'Lime',aliases:['C'],summary:'Shade'}]),
     merges:page([{id:'tm_x',source_name:'Blue',target_name:'Indigo',status:'applied',revision:'rx',can_undo:true},
                  {id:'tm_old',source_name:'Fern',target_name:'Moss',status:'undone',can_undo:false}]),
-    facts:page([{id:'f',state:'active',content:'Cyan',sources:[denied,{allowed:true,quote:'permitted'}]}]),
+    history:page(),vectors:page(),facts:page([{id:'f',state:'active',content:'Cyan',sources:[denied,{allowed:true,quote:'permitted'}]}]),
     days:page([{date:'2001-02-03',status:'withdrawn',diary:'blocked_text'},{date:'2001-02-02',status:'completed',diary:null}]),
     jobs:page([{id:'j',status:'paused_budget',can_resume:true,cost:null}]),
     advanced:{active:1,vector_count:4,backup:{warnings:['check']},restore_point:{verified:true,verified_at:123}},
@@ -301,14 +316,15 @@ test('real Vue renders five pages and hides denied quotes, withdrawn days and un
     });
     const root=node('root');
     const app=renderer.createApp({...def,render:compile(def.template)},{scope:view.scope,locale,start:'overview'});
-    const source=win.SK_COMPONENTS['memory-v3-sources'];
-    app.component('memory-v3-sources',{...source,render:compile(source.template)});
+    for(const [name,child] of Object.entries(win.SK_COMPONENTS)){
+      if(name!=='memory-v3-center') app.component(name,{...child,render:compile(child.template)});
+    }
     app.config.errorHandler=e=>{throw e;};
     const component=app.mount(root);
     const tick=()=>new Promise(r=>setImmediate(r));
     await tick();
     const nav=flat(root).filter(n=>n.props['data-v3-page']);
-    assert.deepEqual(nav.map(n=>n.props['data-v3-page']),['overview','topics','days','jobs','advanced']);
+    assert.deepEqual(nav.map(n=>n.props['data-v3-page']),['facts','topics','vectors','days','history','advanced']);
     const visible=()=>flat(root).map(n=>n.text).join(' ');
     assert.ok(!visible().includes('¥0'));
     assert.match(visible(),/731.*745/);
@@ -345,9 +361,12 @@ test('real Vue renders five pages and hides denied quotes, withdrawn days and un
         assert.ok(!visible().includes('blocked_text'));
       }
       if(key==='days') assert.match(visible(),locale==='en'?/No entry/:/没有写入/);
-      if(key==='jobs') assert.match(visible(),locale==='en'?/Budget paused/:/预算暂停/);
+
       if(key==='advanced') assert.match(visible(),locale==='en'?/Verified/:/验证通过/);
     }
+    await component.go('jobs');
+    await tick();
+    assert.match(visible(),locale==='en'?/Budget paused/:/预算暂停/);
     app.unmount();
   }
 });

@@ -2,16 +2,49 @@
 (function () {
   'use strict';
   const labels = {
-    title: ['记忆 V3', 'Memory V3'], basics: ['基础设置', 'Basic settings'],
-    preview: ['切换预览', 'Preview switch'], advanced: ['高级管理', 'Advanced'],
+    legacySettings: ['旧版设置（自动保存）', 'Legacy settings (autosave)'],
+    review: ['定期审阅', 'Scheduled review'],
+    reviewHint: ['超过活跃上限时重新审阅符合条件的记忆，不按数量自动删除。审阅时间留空沿用上级或每日时间。', 'Exceeding the limit triggers another review of eligible memories without deleting by count. Blank times follow global or daily settings.'],
+    curation_active_limit: ['触发审阅的记忆条数', 'Active memory limit (review threshold)'],
+    curation_interval_days: ['审阅间隔（1–30 天）', 'Days between reviews (1–30)'],
+    curation_batch_size: ['每轮审阅条数（1–100）', 'Items per review (1–100)'],
+    curation_run_at_hour: ['审阅小时（0–23）', 'Review hour (0–23)'],
+    curation_run_at_minute: ['审阅分钟（0–59）', 'Review minute (0–59)'],
+    recall: ['聊天时引用的记忆', 'Memories used in chat'],
+    max_facts_in_prompt: ['每次最多引用的事实条数', 'Maximum facts per reply'],
+    recent_days: ['近期天数（1–30）', 'Recent days (1–30)'],
+    recent_fact_quota: ['近期事实条数（0–20）', 'Recent facts (0–20)'],
+    semantic_fact_quota: ['按含义匹配的条数（0–20）', 'Matches by meaning (0–20)'],
+    semantic_distance: ['语义距离上限（0–1）', 'Maximum semantic distance (0–1)'],
+    history: ['历史与滚动摘要', 'History and rolling summary'],
+    max_history_turns: ['历史对话轮数（1–200）', 'History turns (1–200)'],
+    reflection_history_enabled: ['记忆提取参考自省', 'Include reflections in memory extraction'],
+    reflectionHint: ['开启后在本地保存自省原文，提取时可发送给记忆模型。关闭后保留已有记录。', 'Stores reflections locally and allows the memory model to receive them during extraction. Switching off keeps existing records.'],
+    groupHint: ['开启或留空时，单聊历史会合并近期群聊。', 'On or default includes recent group messages in individual chat history.'],
+    rolling_summary_enabled: ['滚动摘要', 'Rolling summary'],
+    rolling_summary_interval_turns: ['滚动摘要间隔（5–200 轮）', 'Rolling interval (5–200 turns)'],
+    rolling_summary_keep_turns: ['保留原文（10–200 轮）', 'Keep original turns (10–200)'],
+    rolling_summary_max_chars: ['滚动摘要字符数（200–4000）', 'Rolling summary characters (200–4000)'],
+    day_summary_max_messages: ['日摘要每批消息（10–500）', 'Daily messages per batch (10–500)'],
+    day_summary_max_conv_chars: ['日摘要对话字符数（2000–100000）', 'Daily input characters (2000–100000)'],
+    group_chat_merge_into_history: ['合并群聊历史', 'Merge group chat history'],
+    group_chat_self_recap_max_groups: ['群聊回顾群数（1–20）', 'Groups to recap (1–20)'],
+    technical: ['高级参数', 'Advanced parameters'],
+    vectorOff: ['需开启按含义查找记忆', 'Requires search by meaning'],
+    summaryOff: ['需开启每日摘要', 'Requires daily summary'],
+    rollingOff: ['需开启滚动摘要', 'Requires rolling summary'],
+    forgetOff: ['定期审阅需允许自主遗忘', 'Scheduled review requires autonomous forgetting'],
+    groupOff: ['需合并群聊历史', 'Requires group chat history'],
+    title: ['新版设置', 'New settings'], basics: ['基础设置', 'Basic settings'],
+    preview: ['切换前预览', 'Preview version change'], advanced: ['维护', 'Maintenance'],
     hint: ['关闭聊天工具会暂停长期委托，普通记忆照常整理。自主工具单独控制。', 'Turning off chat tools pauses managed logs. Ordinary memory continues. Autonomous tools have their own setting.'],
-    shared: ['总开关、记忆模型、向量、召回预算、摘要和每日时间与原有记忆设置共用。', 'Memory, model, vectors, recall budget, summary and daily time are shared with existing settings.'],
-    schedule: ['每日时间沿用全局设置', 'Daily time follows global settings'],
-    automation: ['自动整理', 'Automatic maintenance'], budget: ['请求与费用', 'Requests and cost'],
-    cognition: ['认知与日结', 'Cognition and daily writing'], prompts: ['专项提示词', 'Task prompts'],
-    enabled: ['记忆总开关', 'Memory'], vector_enabled: ['向量检索', 'Vector search'],
-    vectorHint: ['开启向量检索后，只有本地索引会在整理旧记忆主题后自动重建。远程索引需在高级管理中手动重建。远程嵌入服务会在重建时收到有效记忆、主题及总结，在检索时收到查询文本，两者均可能产生费用。', 'With vector search enabled, only local indexes rebuild automatically after organization. Rebuild remote indexes manually in Advanced. A remote embedding service receives active memories, topics and summaries for indexing and query text for search. Both may incur charges.'],
-    recall_budget: ['召回预算（令牌）', 'Recall budget (tokens)'],
+    shared: ['同名设置与旧版共用。切换此处的标签不会改变正在使用的版本。', 'Recall, review, history and summary fields are shared with legacy settings. Changing tabs does not switch engines.'],
+    schedule: ['全局每日时间', 'Global daily time'],
+    automation: ['整理与遗忘', 'Organization and forgetting'], budget: ['请求与费用', 'Requests and cost'],
+    cognition: ['画像与每日摘要', 'Profile and daily summary'], prompts: ['专项提示词', 'Task prompts'],
+    enabled: ['记忆总开关', 'Memory'], vector_enabled: ['按含义查找记忆', 'Search by meaning'],
+    vectorHint: ['开启后，只有本地索引会在整理旧记忆主题后自动重建。远程索引需在维护中手动重建。远程嵌入服务会在重建时收到有效记忆、主题及总结，在检索时收到查询文本，两者均可能产生费用。', 'With vector search enabled, only local indexes rebuild automatically after organization. Rebuild remote indexes manually in Maintenance. A remote embedding service receives active memories, topics and summaries for indexing and query text for search. Both may incur charges.'],
+    recall_budget: ['引用记忆的长度上限（词元）', 'Recall budget (tokens)'],
     extraction_llm_preset: ['记忆模型', 'Memory model'], active: ['当前模型', 'Active model'],
     v3_auto_enabled: ['自动整理', 'Automatic maintenance'], v3_min_turns: ['最低轮数', 'Minimum turns'],
     v3_idle_minutes: ['空闲分钟', 'Idle minutes'], v3_force_turns: ['强制整理轮数', 'Force after turns'],
@@ -96,6 +129,10 @@
       if (v == null || (v === '' && k !== preset)) updates[k] = null;
       else if (cost(k)) updates[k] = fromYuan(v);
       else if (k === preset || typeof v === 'boolean') updates[k] = v;
+      else if (k === 'semantic_distance') {
+        if (!/^(?:\d+\.?\d*|\.\d+)$/.test(v) || Number(v) > 1) throw Error('invalid');
+        updates[k] = Number(v);
+      }
       else {
         if (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v))) throw Error('invalid');
         updates[k] = Number(v);
@@ -117,9 +154,9 @@
   }
 
   const component = {
-    props: {pid: String, locale: String, generation: Number, expectedKey: String},
+    props: {pid: String, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
     emits: ['advanced','preview','saved','invalidated'],
-    data: () => ({snapshot:null, draft:{}, prompts:{management:{},mandates:{}}, promptLang:null, status:'', serial:0, key:'', controller:null}),
+    data: () => ({snapshot:null, draft:{}, prompts:{management:{},mandates:{}}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
     computed: {
       l() { return strings[this.locale === 'en' ? 'en' : 'zh']; },
       url() {
@@ -143,14 +180,21 @@
         return {
           basics:['enabled',preset,'vector_enabled','recall_budget'],
           automation:['v3_auto_enabled','v3_min_turns','v3_idle_minutes','v3_force_turns','v3_allow_forget'],
-          budget:['v3_max_requests','v3_page_chars','v3_mandate_page_size','v3_daily_calls','v3_daily_cost',
+          review:['curation_active_limit','curation_interval_days','curation_batch_size','curation_run_at_hour','curation_run_at_minute'],
+          recall:['max_facts_in_prompt','recent_days','recent_fact_quota'],
+          history:['max_history_turns','reflection_history_enabled','rolling_summary_enabled',
+            ...this.pid ? ['group_chat_merge_into_history','group_chat_self_recap_max_groups'] : []],
+          budget:['v3_max_requests','v3_daily_calls','v3_daily_cost',
             ...this.pid ? [] : ['v3_total_calls','v3_total_cost']],
           cognition:['v3_portrait_enabled','v3_evolution_enabled','day_summary_enabled',
-            ...this.pid ? [] : ['daily_run_at_hour','daily_run_at_minute']]
+            ...this.pid ? [] : ['daily_run_at_hour','daily_run_at_minute']],
+          technical:['semantic_fact_quota','semantic_distance','rolling_summary_interval_turns',
+            'rolling_summary_keep_turns','rolling_summary_max_chars','day_summary_max_messages',
+            'day_summary_max_conv_chars','v3_page_chars','v3_mandate_page_size']
         };
       },
       dirty() {
-        if (!this.snapshot) return false;
+        if (!this.snapshot || this.legacyMode) return false;
         try { return !!Object.keys(diff(this.snapshot,this.draft,this.prompts)).length; }
         catch { return true; }
       }
@@ -179,6 +223,27 @@
         this.$emit('invalidated');
       },
       canLeave() { return !this.dirty || window.confirm(this.l.discard); },
+      async switchEditor() {
+        if (this.switching || this.status === 'saving' || !this.canLeave()) return;
+        this.switching = true;
+        try {
+          if (!await this.refreshLegacy()) { this.status = 'failed'; return; }
+          this.legacyMode = !this.legacyMode;
+          if (this.legacyMode) this.status = '';
+          else await this.load();
+        } catch {
+          this.status = 'failed';
+        } finally { this.switching = false; }
+      },
+      dependency(k) {
+        const cfg = this.snapshot.effective;
+        if (k.startsWith('semantic_') && !cfg.vector_enabled) return this.l.vectorOff;
+        if (k.startsWith('rolling_summary_') && k !== 'rolling_summary_enabled' && !cfg.rolling_summary_enabled) return this.l.rollingOff;
+        if (k.startsWith('day_summary_max_') && !cfg.day_summary_enabled) return this.l.summaryOff;
+        if (k.startsWith('curation_') && !cfg.v3_allow_forget) return this.l.forgetOff;
+        if (k === 'group_chat_self_recap_max_groups' && !cfg.group_chat_merge_into_history) return this.l.groupOff;
+        return '';
+      },
       load() { return this.request(); },
       save() {
         if (!this.snapshot || ['saving','conflict'].includes(this.status)) return;
@@ -238,42 +303,60 @@
       }
     },
     template: `
-      <section class="s-card" tabindex="-1" :id="pid ? 'memory-v3-persona' : 'memory-v3-global'" style="min-width:0;overflow-wrap:anywhere">
-        <div class="s-card-title" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          {{ l.title }} <span v-if="pid && snapshot">{{ snapshot.version.engine }}</span>
-          <button type="button" class="s-btn s-btn-secondary" :disabled="status==='saving'" @click="canLeave() && load()">{{ l.reload }}</button>
+      <section class="memory-settings-editor" tabindex="-1" :id="pid ? 'memory-v3-persona' : 'memory-v3-global'">
+        <div v-if="!pid && refreshLegacy" class="memory-panel-tabs">
+          <button type="button" :class="{active:!legacyMode}" :aria-pressed="!legacyMode" :disabled="switching" @click="legacyMode && switchEditor()">{{ l.title }}</button>
+          <button type="button" :class="{active:legacyMode}" :aria-pressed="legacyMode" :disabled="switching || status==='saving'" @click="!legacyMode && switchEditor()">{{ l.legacySettings }}</button>
+        </div>
+        <fieldset v-if="legacyMode" :disabled="switching || status==='failed'" class="memory-settings-legacy">
+          <p role="status" v-if="status==='failed'">{{ l.failed }}</p>
+          <slot name="legacy"></slot>
+        </fieldset>
+        <div v-else :class="{'s-card':!pid}">
+        <div v-if="!pid || snapshot" class="memory-settings-tools">
+          <span v-if="pid && snapshot.version.engine!=='v3'" class="form-hint">{{ l.legacySettings }}</span>
+          <button v-if="!pid" type="button" class="s-btn s-btn-secondary" :disabled="switching || status==='saving' || status==='loading'" @click="canLeave() && load()">{{ l.reload }}</button>
           <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot" @click="canLeave() && $emit('advanced')">{{ l.advanced }}</button>
           <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot" @click="canLeave() && $emit('preview')">{{ l.preview }}</button>
         </div>
-        <p class="form-hint">{{ l.hint }}</p>
-        <p role="status" v-if="status">{{ l[status] }}</p>
-        <fieldset v-if="snapshot && (!pid || snapshot.version.engine === 'v3')" :disabled="status==='saving'" style="min-width:0;border:0;padding:0;margin:0">
+        <p role="status" v-if="status && (!snapshot || (pid && snapshot.version.engine !== 'v3'))">{{ l[status] }}</p>
+        <fieldset v-if="snapshot && (!pid || snapshot.version.engine === 'v3')" :disabled="switching || status==='saving'" style="min-width:0;border:0;padding:0;margin:0">
           <p class="form-hint" v-if="!pid">{{ l.shared }}</p>
-          <p>{{ l.extraction_llm_preset }} · {{ snapshot.model.model || l.unknown }} · {{ snapshot.model.strict ? l.strict : l.count }} · {{ l.pricing }} {{ snapshot.model.pricing_configured ? l.ready : l.unknown }}</p>
           <p class="form-hint" role="status" v-if="snapshot.paused_reason">{{ l[snapshot.paused_reason] }}</p>
-          <template v-for="(keys,group) in groups" :key="group">
-            <div class="block-header" style="margin-top:14px">{{ l[group] }}</div>
+          <component v-for="(keys,group) in groups" :key="group" :is="group==='technical' ? 'details' : 'div'" class="settings-param-block">
+            <summary v-if="group==='technical'" class="block-header">{{ l[group] }}</summary>
+            <div v-else class="block-header">{{ l[group] }}</div>
+            <template v-if="group==='review'">
+              <p class="form-hint">{{ l.reviewHint }}</p>
+              <p v-if="!snapshot.effective.v3_allow_forget" class="form-hint">{{ l.forgetOff }}</p>
+            </template>
             <p v-if="group==='budget'" class="form-hint">{{ l.cost }}</p>
             <p v-if="group==='cognition' && pid" class="form-hint">{{ l.schedule }} · {{ String(snapshot.effective.daily_run_at_hour).padStart(2,'0') }}:{{ String(snapshot.effective.daily_run_at_minute).padStart(2,'0') }}</p>
-            <label v-for="k in keys" :key="k" class="param-row" style="flex-wrap:wrap;gap:6px;margin-top:8px">
-              <span style="flex:1 1 180px;min-width:0">{{ l[k] }}<br>
+            <label v-for="k in keys" :key="k" class="param-row mem-cfg-item">
+              <span class="param-label">{{ l[k] }}
+                <small v-if="k==='extraction_llm_preset'" class="form-hint">{{ snapshot.model.model || l.unknown }} · {{ snapshot.model.strict ? l.strict : l.count }} · {{ l.pricing }} {{ snapshot.model.pricing_configured ? l.ready : l.unknown }}</small>
+                <small v-if="k==='enabled'" class="form-hint">{{ l.hint }}</small>
                 <small class="form-hint">{{ l.effective }} · {{ format(k) }} · {{ l[snapshot.sources[k]] }}</small>
+                <small v-if="group!=='review' && dependency(k)" class="form-hint">{{ dependency(k) }}</small>
+                <small v-if="k==='reflection_history_enabled'" class="form-hint">{{ l.reflectionHint }}</small>
+                <small v-if="k==='group_chat_merge_into_history'" class="form-hint">{{ l.groupHint }}</small>
                 <small v-if="k==='vector_enabled'" class="form-hint" style="display:block">{{ l.vectorHint }}</small>
               </span>
-              <select v-if="k==='extraction_llm_preset'" class="form-select" :name="k" style="width:160px;max-width:100%" v-model="draft[k]">
+              <select v-if="k==='extraction_llm_preset'" class="form-select" :name="k" v-model="draft[k]">
                 <option :value="null">{{ pid ? l.inherit : l.default }}</option>
                 <option value="">{{ l.active }}</option><option value="__none__">{{ l.off }}</option>
                 <option v-if="draft[k] && draft[k]!=='__none__' && !snapshot.presets.includes(draft[k])" :value="draft[k]" disabled>{{ draft[k] }}</option>
                 <option v-for="p in snapshot.presets" :key="p" :value="p">{{ p }}</option>
               </select>
-              <select v-else-if="typeof snapshot.effective[k]==='boolean'" class="form-select" :name="k" style="width:130px;max-width:100%" v-model="draft[k]">
-                <option :value="null">{{ pid ? l.inherit : l.default }}</option>
+              <select v-else-if="typeof snapshot.effective[k]==='boolean'" class="form-select" :name="k" v-model="draft[k]">
+                <option :value="null">{{ pid && !k.startsWith('group_chat_') ? l.inherit : l.default }}</option>
                 <option :value="true">{{ l.on }}</option><option :value="false">{{ l.off }}</option>
               </select>
-              <input v-else class="form-input" style="width:130px;max-width:100%" :name="k" :inputmode="cost(k)?'decimal':'numeric'" v-model="draft[k]" :placeholder="pid ? l.inherit : l.default">
+              <input v-else class="seg-num-input" :name="k" :inputmode="cost(k) || k==='semantic_distance' ? 'decimal':'numeric'" v-model="draft[k]" :placeholder="pid && !k.startsWith('group_chat_') ? l.inherit : l.default">
             </label>
-          </template>
-          <div class="block-header" style="margin-top:16px">{{ l.prompts }}</div>
+          </component>
+          <details class="settings-param-block">
+          <summary class="block-header">{{ l.prompts }}</summary>
           <label>{{ l.language }}
             <select class="form-select" :value="language" @change="promptLang=$event.target.value">
               <option value="zh">中文</option><option value="en">English</option>
@@ -301,9 +384,13 @@
               <button type="button" class="s-btn s-btn-secondary" @click="prompts.organize=''">{{ pid ? l.reset : l.resetDefault }}</button>
             </template>
           </details>
-          <button type="button" class="s-btn s-btn-primary" style="margin-top:14px" :disabled="!dirty || status==='conflict'" @click="save">{{ l.save }}</button>
-          <span role="status" v-if="status"> {{ l[status] }}</span>
+          </details>
+          <div v-show="dirty || status" class="memory-settings-actions">
+          <button type="button" class="s-btn s-btn-primary" :disabled="!dirty || status==='conflict'" @click="save">{{ l.save }}</button>
+          <span role="status" v-if="status && !(dirty && status==='saved')">{{ l[status] }}</span>
+          </div>
         </fieldset>
+        </div>
       </section>`
   };
   if (typeof window !== 'undefined') (window.SK_COMPONENTS ||= {})['memory-v3-settings'] = component;

@@ -1,5 +1,8 @@
 /* Shared frame, themed by the existing palette and user reading preferences. */
 .app-shell {
+  --shell-width:clamp(208px,16vw,240px);
+  --shell-height:65px;
+  --shell-avatar:31px;
   --layout-edge: color-mix(in srgb,var(--text-primary) 8%,transparent);
   --layout-hover: color-mix(in srgb,var(--text-primary) 6%,transparent);
   --layout-tone: color-mix(in srgb,var(--accent) 64%,var(--text-primary));
@@ -14,9 +17,9 @@
   font-size:13px; background:var(--layout-card); border-radius:10px; padding:9px 11px; min-width:0; width:100% }
 .layout-search::placeholder { color:var(--text-secondary) }
 .layout-search:focus { outline:1px solid var(--layout-tone) }
-#chat-sidebar { --sidebar-width:clamp(208px,16vw,240px); flex-direction:column; border-color:var(--layout-edge); color:var(--text-primary); background:var(--bg-sidebar) }
+#chat-sidebar { --sidebar-width:var(--shell-width); flex-direction:column; border-color:var(--layout-edge); color:var(--text-primary); background:var(--bg-sidebar) }
 #chat-sidebar :is(.brand-line,.rail-title,.rail-foot) { display:flex; align-items:center; justify-content:space-between; flex:none }
-#chat-sidebar .brand-line { padding:0 20px; height:65px }
+#chat-sidebar .brand-line { padding:0 20px; height:var(--shell-height) }
 #chat-sidebar .sidebar-shortcuts { width:auto; display:flex; flex-direction:column; align-items:stretch; gap:2px; padding:0 12px; border:none; background:none; flex:none }
 #chat-sidebar .sidebar-shortcut { border:0; border-radius:9px; justify-content:flex-start; gap:12px; padding:0 11px; min-height:36px; width:100%; height:36px;
   color:var(--layout-quiet); font:inherit; font-size:14px; margin:0; background:transparent; white-space:nowrap }
@@ -57,11 +60,11 @@
 #chat-sidebar .gear-btn { flex:1; min-width:0 }
 #chat-sidebar .gear-badge { left:24px; right:auto }
 #app .chat-main { min-width:0; background:var(--bg-app) }
-#app .chat-header { background:none; border-color:var(--layout-edge); padding:0 23px; height:65px; min-height:65px; flex:none; gap:10px }
+#app .chat-header { background:none; border-color:var(--layout-edge); padding:0 23px; height:var(--shell-height); min-height:var(--shell-height); flex:none; gap:10px }
 #app .chat-identity { min-width:0; font-size:16px; font-weight:600; gap:9px; padding-inline:4px }
 .chat-identity small { color:var(--text-secondary); font-weight:400; white-space:nowrap }
-#app .header-avatar { width:31px; height:31px; box-shadow:none; border:0 }
-#app .current-name { font-size:16px }
+#app .header-avatar { width:var(--shell-avatar); height:var(--shell-avatar); flex:none; box-shadow:none; border:0 }
+#app .current-name { font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis }
 #app .detail-toggle { width:33px; color:var(--layout-quiet) }
 #app .detail-toggle[aria-expanded=true] { background:var(--layout-card);color:var(--layout-tone) }
 #app .chat-header :is(.toolbar-btn,.gear-btn,.hamburger-btn,.header-back-single-btn) { background:none;border:0;box-shadow:none;color:var(--layout-quiet) }
@@ -174,8 +177,9 @@
  #app .detail-panel { position:fixed; inset:0 0 0 auto; z-index:220; width:min(370px,100%) }
 }
 @media(max-width:768px){
- #chat-sidebar { --sidebar-width:min(290px,87vw); width:var(--sidebar-width) }
- #app .chat-header { padding:0 9px; min-height:54px; height:54px }
+ .app-shell { --shell-width:min(290px,87vw); --shell-height:54px }
+ #chat-sidebar { width:var(--sidebar-width) }
+ #app .chat-header { padding:0 9px }
  #app .messages-area { padding:17px 14px 9px; scrollbar-gutter:auto; gap:16px }
  #app .composer-shell { width:calc(100% - 24px); margin-bottom:max(10px,env(safe-area-inset-bottom)); padding:6px }
  #app .chat-toolbar { gap:0 }
@@ -183,7 +187,6 @@
  #app .message-row { max-width:91% }
  #app .message-row.assistant,#app .group-view .message-row.user { gap:9px; max-width:100% }
  #app .msg-avatar { width:29px; height:29px }
- #app .header-avatar { display:none }
  #app .header-back-single-btn { max-width:110px;overflow:hidden;text-overflow:ellipsis }
  #app .detail-panel { width:100% }
 }

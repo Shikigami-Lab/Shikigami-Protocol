@@ -338,6 +338,8 @@ async def _run_scheduled_curation(session, app, *, now: Optional[datetime] = Non
             stamp = now.timestamp() if now else None
             try:
                 await process(app, session, reason="auto", now=stamp)
+                from src.memory.v3.host import scheduled_review
+                await scheduled_review(app, session, manager, now or datetime.now())
             finally:
                 await _run_v3_day(app, session, manager, now=stamp)
             return

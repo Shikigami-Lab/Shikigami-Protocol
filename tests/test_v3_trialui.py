@@ -15,7 +15,8 @@ HTML = """
  :key="memoryViewGeneration" :scope="memoryScope" :locale="locale" :start="memoryStart"></memory-v3-center></div>
 <script>function getBaseUrl(){return ''}</script>
 <script src="/libs/vue.global.prod.js"></script><script src="/js/settings.js"></script>
-<script src="/js/memory-v3.js"></script><link rel="stylesheet" href="/css/memory-v3.css">
+<script src="/js/memory-history.js"></script><script src="/js/memory-entries.js"></script>
+<script src="/js/memory-journal.js"></script><script src="/js/memory-v3.js"></script><link rel="stylesheet" href="/css/memory-v3.css">
 <script>
 const app=Vue.createApp({
   mixins:[SettingsMixin.mixins.at(-1)],
@@ -62,16 +63,18 @@ class TrialUI(unittest.TestCase):
         path = req.url.split(".invalid/")[-1].split("#")[0]
         if not path:
             return route.fulfill(content_type="text/html", body=HTML)
-        if path in ("libs/vue.global.prod.js", "js/settings.js", "js/memory-v3.js", "css/memory-v3.css"):
+        if path in ("libs/vue.global.prod.js", "js/settings.js", "js/memory-v3.js", "js/memory-history.js", "js/memory-entries.js", "js/memory-journal.js", "css/memory-v3.css"):
             return route.fulfill(path=STATIC / path)
         headers = {HEADER: self.key}
         if path == "memory/p/version":
             return route.fulfill(headers=headers, json={"version": self.version})
-        op = path.removeprefix("memory/p/v3/")
+        op = path.removeprefix("memory/p/v3/").split("?")[0]
         self.calls.append(op)
         if req.headers.get(HEADER.lower()) != self.key or op == self.conflict:
             return route.fulfill(status=409, json={"detail": "refresh_memory"})
-        if op in ("advanced", "overview"):
+        if op == "facts":
+            return route.fulfill(headers=headers, json=dict(items=[], offset=0, total=0, limit=20))
+        if op in ("advanced", "overview", "history/cleanup"):
             return route.fulfill(headers=headers, json={})
         body = req.post_data_json
         if op.startswith("migration/"):

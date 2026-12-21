@@ -355,7 +355,10 @@ def _restore_days(m, policy, original, payload, counts, blockers):
     excluded = payload["curation"]["excluded_diary_dates"]
     visible = {r["id"] for r in payload["facts"] if not r.get("archived")}
     days = []
-    if not epoch(policy.root) and not policy.version():
+    from .owner_facts import clean_boundary
+    with m.facts._connection(write=False) as db:
+        clean = clean_boundary(db, epoch(policy.root))
+    if clean and not policy.version():
         for day, row in old.items():
             current = live.get(day)
             if (not current or day in excluded or row.get("source_changed") or current.get("source_changed")

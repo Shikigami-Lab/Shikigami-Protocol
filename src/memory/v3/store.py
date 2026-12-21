@@ -11,7 +11,7 @@ import uuid
 
 from ..engine import EngineRegistry, EngineVersion, StaleEngine
 from ..long_term_store import LongTermFact, LongTermStore, _WRITE_LOCK, _restore_fields
-from ..source_guard import revoke
+from ..source_guard import epoch, revoke
 from .api_guard import version_key
 
 
@@ -239,10 +239,13 @@ class V3Store(LongTermStore):
                 if not row or tuple(row) != (self.version.profile_instance, self.version.generation):
                     raise StaleEngine("Wrong memory database")
                 if write:
+                    initial_epoch = epoch(self.registry.root)
                     db.execute("CREATE TEMP TABLE projection_changed(id INTEGER PRIMARY KEY)")
                 yield db
                 if write and db.execute("SELECT 1 FROM projection_changed").fetchone():
-                    revoke(self.registry.root)
+                    from .owner_facts import preserve_grants
+                    if not preserve_grants(self, db, initial_epoch):
+                        revoke(self.registry.root)
 
     def transaction(self):
         """Short synchronous unit of work. Do not commit or await inside it."""
