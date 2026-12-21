@@ -197,6 +197,12 @@
 !src/lorebooks/store.py
 !src/memory/__init__.py
 !src/memory/engine.py
+!src/memory/recovery.py
+!src/memory/v3/api_guard.py
+!src/memory/v3/budget.py
+!src/memory/v3/cost_report.py
+!src/memory/v3/replay.py
+!src/memory/v3/transport.py
 !src/memory/source_policy.py
 !src/memory/v3/__init__.py
 !src/memory/v3/identity.py

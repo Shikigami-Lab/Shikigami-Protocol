@@ -16,9 +16,12 @@ import asyncio
 import hashlib
 import logging
 import time
+from pathlib import Path
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 from src.config.app_config import MAX_CURATION_BATCH_SIZE
@@ -27,6 +30,11 @@ from src.memory.curation import CurationConflict, curation_for, curation_preset,
 from src.memory.recall import RecallCandidates, experience_links_by_day
 from src.memory.extraction_batches import memory_source_excerpt
 from src.memory.long_term_store import fact_action_revision
+from src.memory.engine import EngineRegistry, StaleEngine
+from src.memory.v3.api_guard import (
+    HEADER, admit_request, fact_write, inspect_version, pause_memory_api as pause_memory_api,
+    require_current, version_key,
+)
 from src.utils.debug_logger import (
     log_app_event,
     log_fact_add,
@@ -35,7 +43,126 @@ from src.utils.debug_logger import (
 )
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/memory", tags=["memory"])
+
+
+def _session_for(app, profile_id):
+    sm = getattr(app.state, "session_manager", None)
+    if not sm:
+        return None
+    session = sm.get_by_id(profile_id)
+    if session is None and hasattr(sm, "list_sessions"):
+        session = next((s for s in sm.list_sessions() if s.profile_id == profile_id), None)
+    return session
+
+
+def _memory_registry(request, profile_id):
+    from src.utils.paths import get_project_root
+    if profile_id in (".", "..") or any(c in profile_id for c in "/\\:\0"):
+        raise HTTPException(404, "Memory profile not found")
+    app = request.app
+    session = _session_for(app, profile_id)
+    if (profile_id in getattr(app.state, "deleting_profiles", ())
+            or getattr(session, "profile_id", profile_id) != profile_id or getattr(session, "retired", False)):
+        raise StaleEngine("Invalid profile binding")
+    cached = (getattr(app.state, "memory_managers", None) or {}).get(profile_id)
+    root = getattr(session, "storage_root", None) or getattr(cached, "_storage_root", None)
+    if root is None:
+        # Changelog also works for unloaded profiles.
+        root = Path(get_project_root()) / "profiles" / profile_id
+    if cached is not None:
+        registry = cached.engine_registry
+        if registry.root != Path(root).absolute() or registry.profile_id != profile_id:
+            raise StaleEngine("Wrong manager")
+        return registry
+    if session is None and not Path(root).is_dir() and request.scope["endpoint"] is memory_version:
+        raise HTTPException(404, "Memory profile not found")
+    from src.memory.timeline_query import enabled
+    config = getattr(app.state, "config", None)
+    cfg = config.get_memory_config() if config else {}
+    if config and session:
+        override = _profile_memory_config(profile_id).get("memory_v2_enabled")
+        if override is not None:
+            cfg = {**cfg, "memory_v2_enabled": override}
+    return EngineRegistry(root, profile_id, legacy_v2=enabled(cfg))
+
+
+class MemoryRoute(APIRoute):
+    """Fence before body parsing, then again after async reads. Never lock across await."""
+
+    def _bind(self, request, registry):
+        version = inspect_version(registry)
+        state = request.app.state
+        cached = (getattr(state, "memory_managers", None) or {}).get(registry.profile_id)
+        # Losing the pointer must not silently restore legacy access after cache eviction.
+        if not hasattr(state, "controlled_memory_roots"):
+            state.controlled_memory_roots = set()
+        if version.profile_instance:
+            state.controlled_memory_roots.add(registry.root)
+        elif registry.root in state.controlled_memory_roots or (cached and cached.engine_version.profile_instance):
+            raise StaleEngine("Missing control database")
+
+        key = version_key(version)
+        supplied = request.headers.getlist(HEADER)
+        if supplied and supplied != [key]:
+            raise StaleEngine("Invalid version header")
+        if self.endpoint is not memory_version:
+            if cached and cached.engine_version != version:
+                raise StaleEngine("Stale manager")
+            if version.profile_instance:
+                if not supplied or version.engine == "v3":
+                    raise StaleEngine("Refresh memory")
+                # Unversioned jobs, previews, bulk deletes and rollback fail closed.
+                if request.method != "GET" and self.endpoint not in (
+                    create_fact, update_fact, resolve_fact_review, restore_fact_version, preview_recall,
+                ):
+                    raise HTTPException(409, "Legacy action unavailable for versioned memory")
+                from src.api.agent import same_origin
+                same_origin(request)
+        request.state.memory_version = version
+        request.state.memory_registry = registry
+        return key
+
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def guarded(request: Request):
+            profile_id = request.path_params["profile_id"]
+            try:
+                with admit_request(request.app, profile_id):
+                    registry = _memory_registry(request, profile_id)
+                    key = self._bind(request, registry)
+                    response = await handle(request)
+                    require_current(registry, key)
+                    response.headers[HEADER] = key
+                    response.headers["Cache-Control"] = "no-store"
+                    return response
+            except StaleEngine as exc:
+                raise HTTPException(409, "Memory version unavailable or changed. Refresh memory.") from exc
+            except RequestValidationError as exc:
+                if request.state.memory_version.profile_instance and any(
+                    tuple(error["loc"]) == ("body", "expected_revision") for error in exc.errors()
+                ):
+                    raise HTTPException(409, "Refresh the fact before editing") from exc
+                raise
+
+        return guarded
+
+
+router = APIRouter(prefix="/memory", tags=["memory"], route_class=MemoryRoute)
+
+
+@router.get("/{profile_id}/version")
+async def memory_version(profile_id: str, request: Request):
+    return {"version": request.state.memory_version.token()}
+
+
+def _profile_memory_config(profile_id):
+    from src.config.profile_loader import ProfileLoader
+    try:
+        profile = ProfileLoader().load(profile_id)
+    except Exception:
+        profile = {}
+    return (profile or {}).get("memory_config") or {}
 
 
 # ── 辅助：懒创建 MemoryManager ─────────────────────────────────────────────────
@@ -52,17 +179,12 @@ def get_or_create_manager_for_session(app, session):
         app.state.memory_managers = {}
         managers = app.state.memory_managers
     if profile_id not in managers:
-        from src.config.profile_loader import ProfileLoader
         from src.memory.memory_manager import MemoryManager
         config = getattr(app.state, "config", None)
         if config is None:
             return None
-        try:
-            profile = ProfileLoader().load(profile_id)
-        except Exception:
-            profile = {}
         app_mem_cfg = config.get_memory_config()
-        profile_mem_cfg = (profile or {}).get("memory_config", {})
+        profile_mem_cfg = _profile_memory_config(profile_id)
         managers[profile_id] = MemoryManager(
             profile_id=profile_id,
             storage_root=session.storage_root,
@@ -75,15 +197,7 @@ def get_or_create_manager_for_session(app, session):
 
 def get_or_create_manager(request: Request, profile_id: str):
     """懒创建并缓存 MemoryManager 到 app.state.memory_managers。供 chat/sessions 等模块复用。"""
-    sm = getattr(request.app.state, "session_manager", None)
-    if not sm:
-        return None
-    session = sm.get_by_id(profile_id)
-    if session is None:
-        for s in sm.list_sessions():
-            if s.profile_id == profile_id:
-                session = s
-                break
+    session = _session_for(request.app, profile_id)
     if session is None:
         return None
     return get_or_create_manager_for_session(request.app, session)
@@ -94,9 +208,20 @@ _get_or_create_manager = get_or_create_manager
 
 
 def _require_manager(request: Request, profile_id: str):
+    version = getattr(getattr(request, "state", None), "memory_version", None)
+    if version is not None:
+        registry = request.state.memory_registry
+        require_current(registry, version_key(version))
     mgr = _get_or_create_manager(request, profile_id)
-    if mgr is None:
+    if mgr is None or mgr._profile_id != profile_id:
         raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
+    if version is None:
+        # In-process legacy readers do not pass through APIRoute.
+        if mgr.engine_version.profile_instance or inspect_version(mgr.engine_registry).profile_instance:
+            raise HTTPException(409, "Versioned memory requires a bound request")
+    elif (mgr.engine_version.profile_instance or version.profile_instance) and (
+            mgr.engine_version != version or mgr.engine_registry.root != registry.root):
+        raise StaleEngine("Stale manager")
     return mgr
 
 
@@ -241,8 +366,10 @@ class FactUpdate(BaseModel):
     expected_revision: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
-def _profile_action_revision(profile_id: str, revision: str) -> str:
-    return hashlib.sha256(f"{profile_id}\0{revision}".encode("utf-8")).hexdigest()
+def _profile_action_revision(manager, revision: str) -> str:
+    version = manager.engine_version
+    scope = version_key(version) if version.profile_instance else manager._profile_id
+    return hashlib.sha256(f"{scope}\0{revision}".encode("utf-8")).hexdigest()
 
 
 @router.get("/{profile_id}/facts")
@@ -252,7 +379,7 @@ async def get_facts(profile_id: str, request: Request, view: Optional[Literal["f
     return {"facts": [
         {**fact.to_dict(), "character_only": fact.character_only, "event_status": fact.status_on(), "archive_recallable": fact.id in pool.cold or fact.id in pool.aliases,
          "recallable": fact.id in pool.indexable,
-         "action_revision": _profile_action_revision(mgr._profile_id, fact_action_revision(fact))}
+         "action_revision": _profile_action_revision(mgr, fact_action_revision(fact))}
         for fact in pool.facts
         if view is None or (fact.id in pool.indexable) == (view == "facts")
     ]}
@@ -299,13 +426,14 @@ async def get_fact_evidence(profile_id: str, fact_id: str, request: Request):
 @router.post("/{profile_id}/facts", status_code=201)
 async def create_fact(profile_id: str, body: FactCreate, request: Request):
     mgr = _require_manager(request, profile_id)
-    fact = mgr.facts.add(
-        content=body.content,
-        category=body.category,
-        weight=body.weight,
-        source="manual",
-        tags=body.tags,
-    )
+    with fact_write(mgr):
+        fact = mgr.facts.add(
+            content=body.content,
+            category=body.category,
+            weight=body.weight,
+            source="manual",
+            tags=body.tags,
+        )
     if fact is None:
         raise HTTPException(status_code=409, detail="Duplicate fact skipped")
     log_fact_add(
@@ -321,7 +449,8 @@ async def create_fact(profile_id: str, body: FactCreate, request: Request):
         updated_at=fact.updated_at,
         is_manual=fact.is_manual,
     )
-    await mgr.reembed_fact(fact.id)
+    if not mgr.engine_version.profile_instance:
+        await mgr.reembed_fact(fact.id)
     return fact.to_dict()
 
 
@@ -330,18 +459,21 @@ async def update_fact(profile_id: str, fact_id: str, body: FactUpdate, request: 
     mgr = _require_manager(request, profile_id)
     kwargs = body.model_dump(exclude={"expected_revision"}, exclude_none=True)
     revision = None
+    if mgr.engine_version.profile_instance and body.expected_revision is None:
+        raise HTTPException(409, "Refresh the fact before editing")
     if body.expected_revision is not None:
-        if mgr._profile_id != profile_id:
-            raise HTTPException(status_code=404, detail="Memory profile not found")
         revision = _require_current_fact_revision(mgr, fact_id, body.expected_revision)
         kwargs["expected_revision"] = revision
     before = mgr.facts.get_by_id(fact_id)
-    if not mgr.facts.update(fact_id, **kwargs):
+    with fact_write(mgr):
+        updated = mgr.facts.update(fact_id, **kwargs)
+    if not updated:
         if revision is not None:
             raise HTTPException(status_code=409, detail="The memory changed or cannot be edited")
         raise HTTPException(status_code=404, detail="Fact not found")
     after = mgr.facts.get_by_id(fact_id)
-    if before and after and (before.content, before.tags) != (after.content, after.tags):
+    if (not mgr.engine_version.profile_instance and before and after
+            and (before.content, before.tags) != (after.content, after.tags)):
         await mgr.reembed_fact(fact_id)
     return {"ok": True}
 
@@ -495,7 +627,7 @@ def _require_current_fact_revision(manager, fact_id: str, expected_revision: str
     fact = manager.facts.get_by_id(fact_id)
     if fact is not None:
         revision = fact_action_revision(fact)
-        if _profile_action_revision(manager._profile_id, revision) == expected_revision:
+        if _profile_action_revision(manager, revision) == expected_revision:
             return revision
     raise HTTPException(status_code=409, detail="The memory changed or is unavailable")
 
@@ -506,9 +638,10 @@ async def resolve_fact_review(profile_id: str, fact_id: str, body: FactReviewDec
     if (body.decision == "archive") != (body.archive_reason is not None):
         raise HTTPException(status_code=422, detail="Choose a reason only when archiving")
     revision = _require_current_fact_revision(manager, fact_id, body.expected_revision)
-    if not manager.facts.resolve_review(fact_id, revision, body.decision, body.archive_reason):
-        raise HTTPException(status_code=409, detail="The memory changed or cannot be reviewed")
-    if body.decision == "archive":
+    with fact_write(manager):
+        if not manager.facts.resolve_review(fact_id, revision, body.decision, body.archive_reason):
+            raise HTTPException(status_code=409, detail="The memory changed or cannot be reviewed")
+    if body.decision == "archive" and not manager.engine_version.profile_instance:
         await manager.prune_curation_index()
     return {"ok": True}
 
@@ -517,9 +650,10 @@ async def resolve_fact_review(profile_id: str, fact_id: str, body: FactReviewDec
 async def restore_fact_version(profile_id: str, fact_id: str, body: FactVersionRestore, request: Request):
     manager, _ = _require_curation(request, profile_id)
     revision = _require_current_fact_revision(manager, fact_id, body.expected_revision)
-    if not manager.facts.restore_version(fact_id, body.version_index, revision):
-        raise HTTPException(status_code=409, detail="The memory changed or this version cannot be restored")
-    if manager.vectors and manager.vectors.is_available():
+    with fact_write(manager):
+        if not manager.facts.restore_version(fact_id, body.version_index, revision):
+            raise HTTPException(status_code=409, detail="The memory changed or this version cannot be restored")
+    if not manager.engine_version.profile_instance and manager.vectors and manager.vectors.is_available():
         await manager.reembed_fact(fact_id)
     return {"ok": True}
 
@@ -743,11 +877,8 @@ async def run_forgetting_now(profile_id: str, request: Request):
 @router.get("/{profile_id}/changelog")
 async def get_memory_changelog(profile_id: str, request: Request):
     """返回该人格的记忆变更历史（最近 20 条，最新在前）。无需人格已加载。"""
-    import os
     from src.memory.memory_changelog import get_changelog
-    from src.utils.paths import get_project_root
-    storage_root = os.path.join(get_project_root(), "profiles", profile_id)
-    return {"changelog": get_changelog(storage_root)}
+    return {"changelog": get_changelog(str(request.state.memory_registry.root))}
 
 
 class MemoryRollbackBody(BaseModel):

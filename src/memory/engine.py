@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 import hashlib
 import json
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 import re
@@ -46,23 +47,75 @@ class EngineRegistry:
         self.profile_id = profile_id
         self.legacy = 'v2' if legacy_v2 else 'classic'
         self.path = self.root / 'memory_control.sqlite3'
+        self.marker = self.root / '.memory-instance'
+        self.fence = self.root / '.memory-epoch.sqlite3'
 
     def _connect(self, mode):
-        if self.path.is_symlink():
+        if self.path.is_symlink() or self.fence.is_symlink():
             raise StaleEngine('Invalid engine registry')
-        return sqlite3.connect(self.path.as_uri() + '?mode=' + mode, timeout=5, uri=True)
+        if mode != 'rwc' and not self.fence.is_file():
+            raise StaleEngine('Engine epoch missing')
+        db = sqlite3.connect(self.path.as_uri() + '?mode=' + mode, timeout=5, uri=True)
+        try:
+            db.execute('ATTACH DATABASE ? AS barrier', (self.fence.as_uri() + '?mode=' + mode,))
+            if mode != 'ro':
+                # The two persistent files need SQLite's atomic multi-file commit.
+                for schema in ('main', 'barrier'):
+                    if db.execute(f'PRAGMA {schema}.journal_mode').fetchone()[0] != 'delete':
+                        raise StaleEngine("Engine controls require rollback journals")
+                    db.execute(f'PRAGMA {schema}.synchronous=FULL')
+            return db
+        except BaseException:
+            db.close()
+            raise
 
-    def _read(self, db):
+    def _read(self, db, *, initializing=False):
         row = db.execute('SELECT profile_id, profile_instance, engine, generation, epoch '
                          'FROM engine_pointer WHERE singleton=1').fetchone()
         if not row or row[0] != self.profile_id or not row[1]:
             raise StaleEngine('Invalid profile binding')
-        return EngineVersion(*row)
+        current = EngineVersion(*row)
+        if initializing:
+            db.execute('CREATE TABLE IF NOT EXISTS barrier.epoch_guard '
+                       '(singleton INTEGER PRIMARY KEY CHECK(singleton=1), instance TEXT, epoch INTEGER)')
+            db.execute('INSERT OR IGNORE INTO barrier.epoch_guard VALUES(1,?,0)',
+                       (current.profile_instance,))
+        try:
+            stamp = db.execute('SELECT instance,epoch FROM barrier.epoch_guard WHERE singleton=1').fetchone()
+        except sqlite3.Error as exc:
+            raise StaleEngine("Engine barrier unreadable") from exc
+        if stamp != (current.profile_instance, current.epoch):
+            raise StaleEngine("Engine epoch mismatch")
+        if self.marker.is_symlink():
+            raise StaleEngine("Invalid profile marker")
+        if initializing and not self.marker.exists():
+            # Persist before the first commit. An interrupted setup fails closed.
+            with self.marker.open('xb') as stream:
+                stream.write(current.profile_instance.encode('ascii'))
+                stream.flush()
+                os.fsync(stream.fileno())
+        try:
+            with self.marker.open("rb") as stream:
+                if stream.read(33) != current.profile_instance.encode("ascii"):
+                    raise StaleEngine("Profile instance mismatch")
+        except OSError as exc:
+            raise StaleEngine("Missing profile marker") from exc
+        return current
+
+    def _never_initialized(self):
+        if self.path.is_symlink() or self.marker.is_symlink():
+            raise StaleEngine("Invalid memory control location")
+        if self.path.exists():
+            return False
+        if self.marker.exists() or self.fence.exists() or (self.root / 'memory_v3').exists():
+            raise StaleEngine("Memory control missing; restore a verified snapshot")
+        return True
 
     def inspect(self):
-        if not self.path.exists() and not self.path.is_symlink():
+        if self._never_initialized():
             return EngineVersion(self.profile_id, '', self.legacy, 'legacy', 0)
         with closing(self._connect('ro')) as db:
+            db.execute("BEGIN")
             return self._read(db)
 
     def _instance(self):
@@ -85,16 +138,19 @@ class EngineRegistry:
     def ensure(self):
         """Explicit initialization only, from the host after checking profile existence."""
         self.root.mkdir(parents=True, exist_ok=True)
-        with closing(self._connect('rwc')) as db, db:
+        creating = self._never_initialized()
+        with closing(self._connect('rwc' if creating else 'rw')) as db, db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('''CREATE TABLE IF NOT EXISTS engine_pointer(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), profile_id TEXT NOT NULL,
                 profile_instance TEXT NOT NULL, engine TEXT NOT NULL,
                 generation TEXT NOT NULL, epoch INTEGER NOT NULL)''')
             if not db.execute('SELECT 1 FROM engine_pointer WHERE singleton=1').fetchone():
+                if not creating:
+                    raise StaleEngine('Missing engine pointer')
                 db.execute("INSERT INTO engine_pointer VALUES(1,?,?,?,'legacy',0)",
                            (self.profile_id, self._instance(), self.legacy))
-            return self._read(db)
+            return self._read(db, initializing=creating)
 
     @contextmanager
     def transaction(self, expected):
@@ -112,6 +168,7 @@ class EngineRegistry:
                                     engine, generation, expected.epoch + 1)
             db.execute('UPDATE engine_pointer SET engine=?, generation=?, epoch=? WHERE singleton=1',
                        (engine, generation, updated.epoch))
+            db.execute('UPDATE barrier.epoch_guard SET epoch=? WHERE singleton=1', (updated.epoch,))
             return updated
 
 

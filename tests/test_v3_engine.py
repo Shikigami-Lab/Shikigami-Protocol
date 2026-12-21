@@ -91,6 +91,40 @@ class EngineIsolation(unittest.TestCase):
                 self.fail()
         self.assertFalse(self.a.path.exists())
 
+    def test_missing_control_never_defaults_to_unversioned_after_cold_start(self):
+        stamp = self.a.ensure()
+        self.a.activate(stamp, 'v3', 'd' * 32)
+        self.a.path.unlink()
+        rebooted = EngineRegistry(self.a.root, "alpha")
+        for method in (rebooted.inspect, rebooted.ensure):
+            with self.assertRaises(StaleEngine):
+                method()
+            self.assertFalse(self.a.path.exists())
+
+    def test_replacing_control_by_an_older_instance_requires_recovery(self):
+        from shutil import copyfile
+        self.a.ensure()
+        another = EngineRegistry(self.root / 'other', 'alpha')
+        another.ensure()
+        copyfile(another.path, self.a.path)
+        with self.assertRaises(StaleEngine):
+            self.a.inspect()
+
+    def test_replacing_control_with_same_profile_older_epoch_is_rejected(self):
+        from shutil import copyfile
+        first = self.a.ensure()
+        before = self.root / 'control.copy'
+        copyfile(self.a.path, before)
+        second = self.a.activate(first, "v3", "d" * 32)
+        self.a.activate(second, "v2", "legacy")
+        copyfile(before, self.a.path)
+        cold = EngineRegistry(self.a.root, "alpha")
+        for read in (cold.inspect, cold.ensure):
+            with self.assertRaises(StaleEngine):
+                read()
+        with self.assertRaises(StaleEngine):
+            cold.activate(first, "v3", "b" * 32)
+
     def test_inventory_reads_no_vectors_and_never_seeds_a_cursor(self):
         import json
         from src.memory.engine import inspect_legacy
