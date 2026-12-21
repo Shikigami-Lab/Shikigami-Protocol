@@ -411,7 +411,7 @@ async def _memory_search(app, session, args: MemorySearchArgs) -> dict:
     query = args.query.strip()
     if args.activity:
         from src.memory.timeline_query import enabled, timeline
-        if not enabled():
+        if not enabled(manager._cfg):
             return _error("timeline_disabled", "Event timeline is disabled")
         try:
             revision, _, facts = await asyncio.to_thread(manager.facts.extraction_snapshot)
@@ -448,7 +448,7 @@ def _memory_search_results(manager, session, pool, query, limit, vectors):
     from src.memory.consolidation import render
     from src.memory.timeline_query import enabled
     rows = []
-    for fact, display in zip(facts, render(pool.facts, facts)):
+    for fact, display in zip(facts, render(pool.facts, facts, manager._cfg)):
         content = display.contextual_content()
         message_ids = []
         for ref in fact.evidence if store else ():
@@ -463,7 +463,7 @@ def _memory_search_results(manager, session, pool, query, limit, vectors):
                     break
         rows.append({
             **({"topic": fact.timeline["topic"], "activity": fact.timeline["activity"]}
-               if enabled() and getattr(fact, "timeline", None) else {}),
+               if enabled(manager._cfg) and getattr(fact, "timeline", None) else {}),
             "id": fact.id, "content": content[:1200], "truncated": len(content) > 1200,
             "subject": fact.subject, "revision": fact_action_revision(fact) if writable(fact) else None,
             "kind": fact.kind or None, "category": fact.category,

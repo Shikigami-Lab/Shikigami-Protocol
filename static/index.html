@@ -4918,6 +4918,9 @@
         </div>
         <div class="mem-subtab-bar">
           <button id="memory-facts-tab" type="button" :aria-pressed="memoryActiveSubTab==='facts'" :class="['mem-subtab-btn', {active: memoryActiveSubTab==='facts'}]" @click="memoryActiveSubTab='facts'">{{ t('memTabFacts') }}</button>
+          <button v-if="memoryStatus?.v2" type="button" :aria-pressed="memoryActiveSubTab==='topics'"
+                  :class="['mem-subtab-btn',{active:memoryActiveSubTab==='topics'}]"
+                  @click="memoryActiveSubTab='topics'; inspectRecall()">{{ t('memTopics') }}</button>
           <button type="button" :aria-pressed="memoryActiveSubTab==='vectors'" :class="['mem-subtab-btn', {active: memoryActiveSubTab==='vectors'}]" :disabled="!(memoryStatus && memoryStatus.vector_ok)" @click="memoryActiveSubTab='vectors'">{{ t('memTabVectors') }}</button>
           <button type="button" :aria-pressed="memoryActiveSubTab==='summaries'" :class="['mem-subtab-btn', {active: memoryActiveSubTab==='summaries'}]" @click="memoryActiveSubTab='summaries'; loadDiaryPreview(memoryProfileId)">{{ t('memTabSummaries') }}</button>
           <button type="button" :aria-pressed="memoryActiveSubTab==='history'" :class="['mem-subtab-btn', {active: memoryActiveSubTab==='history'}]" @click="memoryActiveSubTab='history'; loadChatHistory(memoryProfileId)">{{ t('memTabHistory') }}</button>
@@ -4925,6 +4928,59 @@
         </div>
         <!-- 子 Tab 内容复用：事实库/向量/摘要/历史 与设置里原记忆 Tab 一致，见下方 memory-panel-sub 占位，由下一段注入 -->
         <div class="memory-panel-sub" :inert="memoryPanelLoading || !memoryProfileId">
+          <section v-if="memoryActiveSubTab === 'topics' && memoryStatus?.v2" class="recall-view">
+            <form class="recall-controls" @submit.prevent="inspectRecall(true)">
+              <input class="form-input" v-model="recallQuestion" @input="recallResult=null"
+                     :aria-label="t('memRecallAsk')" :placeholder="t('memRecallAsk')" maxlength="800" />
+              <button type="submit" class="s-btn s-btn-primary" :disabled="recallBusy || !recallQuestion.trim()">{{ t('memRecallRun') }}</button>
+            </form>
+            <p class="mem-cfg-hint">{{ t('memRecallLocal') }}</p>
+            <div v-if="recallResult" class="recall-preview">
+              <small>{{ recallResult.trace.estimated_tokens }} / {{ recallResult.trace.budget }} Token ·
+                {{ t('memRecallLinks') }} {{ recallResult.trace.chosen.filter(r => r.reason === 'linked').length }} / {{ Object.keys(recallResult.trace.links).length }} ·
+                {{ t('memRecallOmit') }} {{ recallResult.trace.skipped.length }}</small>
+              <p v-if="recallResult.trace.pinned_overflow">{{ t('memRecallPinned') }}</p>
+              <p>{{ recallResult.text || t('memNoRecall') }}</p>
+            </div>
+            <template v-if="recallDirectory">
+              <p v-if="!recallDirectory.topics.length">{{ t('memNoTopic') }}</p>
+              <p class="mem-cfg-hint">{{ t('memRecallOld') }} {{ recallDirectory.unlinked }}</p>
+              <div class="recall-actions">
+                <button class="s-btn" type="button" :disabled="recallBusy" @click="changeTopic()">{{ t('memIndexPreview') }}</button>
+                <button class="s-btn" type="button" v-if="recallDirectory.topics.some(g=>g.events.some(e=>e.legacy))"
+                        :disabled="recallBusy" @click="changeTopic(null,true)">{{ t('memIndexUndo') }}</button>
+              </div>
+              <div v-if="topicPlan" class="recall-preview">
+                <p>{{ t(topicPlan.undo ? 'memIndexUndoHint':'memIndexHint') }} · {{ topicPlan.count }}</p>
+                <div class="recall-actions">
+                  <button class="s-btn s-btn-primary" type="button" :disabled="!topicPlan.count || recallBusy"
+                          @click="changeTopic(null,topicPlan.undo,topicPlan.revision)">{{ t('memTopicConfirm') }}</button>
+                  <button class="s-btn" type="button" @click="topicPlan=null">{{ t('memTopicCancel') }}</button>
+                </div>
+              </div>
+              <details v-for="topic in recallDirectory.topics" :key="topic.subject + ':' + topic.name" class="recall-topic">
+                <summary>{{ topic.name }} · {{ t('memSubject_' + topic.subject) }} <small>{{ topic.event_count }} {{ t('memRecallEvents') }}</small></summary>
+                <article v-for="event in topic.events" :key="event.event_id">
+                  <div class="recall-actions">
+                    <strong>{{ event.legacy ? t('memIndexOld') : event.activity }} {{ event.entity }}</strong>
+                    <button type="button" class="s-btn" @click="topicEditing=event.event_id; topicDraft=topic.name">{{ t('memTopicMove') }}</button>
+                    <button type="button" class="s-btn" v-if="event.can_undo" :disabled="recallBusy" @click="changeTopic(event,true)">{{ t('memTopicUndo') }}</button>
+                  </div>
+                  <form v-if="topicEditing===event.event_id" class="recall-controls" @submit.prevent="changeTopic(event)">
+                    <input v-model="topicDraft" class="form-input" maxlength="64" :aria-label="t('memTopicMove')" />
+                    <button type="submit" class="s-btn s-btn-primary" :disabled="recallBusy || !topicDraft.trim() || topic.name===topicDraft.trim()">{{ t('memTopicConfirm') }}</button>
+                    <button type="button" class="s-btn" @click="topicEditing=''">{{ t('memTopicCancel') }}</button>
+                  </form>
+                  <div v-for="item in event.details" :key="item.id">
+                    <small v-if="item.archived">{{ t('memFactFilterArchived') }}</small>
+                    <time>{{ item.date || '—' }}</time> {{ item.content }}
+                    <p v-if="item.metrics.length" class="mem-cfg-hint">{{ item.metrics.map(m => m.name + ' ' + m.value + ' ' + m.unit).join(' · ') }}</p>
+                    <small v-if="item.invalid">{{ t('memMetricWarning') }}</small>
+                  </div>
+                </article>
+              </details>
+            </template>
+          </section>
           <template v-if="memoryActiveSubTab === 'facts'">
             <details v-if="memoryStatus?.extraction" class="mem-cfg-hint fact-extraction">
               <summary style="cursor:pointer">
@@ -5549,7 +5605,19 @@
               </button>
             </div>
             <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEnableLtm') }}</p>
+
             <toggle-row :label="t('lblEnableLtm')" v-model="memoryGlobalForm.enabled"></toggle-row>
+            <div class="mem-cfg-item" v-if="memoryGlobalForm.enabled">
+              <toggle-row :label="t('memEventMode')" v-model="memoryGlobalForm.memory_v2_enabled"></toggle-row>
+              <p class="form-hint">{{ t('memEventHint') }}</p>
+              <template v-if="memoryGlobalForm.memory_v2_enabled">
+                <div class="param-row">
+                  <span class="param-label">{{ t('memTokenCap') }}</span>
+                  <input type="number" class="seg-num-input" min="96" max="4096" :aria-label="t('memTokenCap')" v-model.number="memoryGlobalForm.recall_budget" />
+                </div>
+                <toggle-row :label="t('memFeedback')" v-model="memoryGlobalForm.recall_feedback"></toggle-row>
+              </template>
+            </div>
 
             <div class="param-row" style="margin-top:10px;">
               <span class="param-label">{{ t('lblMaxHistoryTurns') }}</span>
@@ -5574,8 +5642,8 @@
                 <input type="number" class="seg-num-input" min="1"
                        v-model.number="memoryGlobalForm.max_facts_in_prompt" style="width:64px;" :disabled="!memoryGlobalForm.enabled" />
               </div>
-              <div class="form-hint">{{ t('hintMaxFactsInPrompt') }}</div>
-              <div class="param-row" style="margin-top:8px;">
+              <div class="form-hint">{{ t(memoryGlobalForm.memory_v2_enabled ? 'memV2Budget' : 'hintMaxFactsInPrompt') }}</div>
+              <template v-if="!memoryGlobalForm.memory_v2_enabled"><div class="param-row" style="margin-top:8px;">
                 <span class="param-label">{{ t('lblRecentDays') }}</span>
                 <input type="number" class="seg-num-input" min="1" max="30"
                        v-model.number="memoryGlobalForm.recent_days" style="width:64px;" :disabled="!memoryGlobalForm.enabled" />
@@ -5586,7 +5654,7 @@
                 <input type="number" class="seg-num-input" min="0" max="20"
                        v-model.number="memoryGlobalForm.recent_fact_quota" style="width:64px;" :disabled="!memoryGlobalForm.enabled" />
               </div>
-              <div class="form-hint">{{ t('hintRecentFactQuota') }}</div>
+              <div class="form-hint">{{ t('hintRecentFactQuota') }}</div></template>
 
               <div class="section-divider" role="button" tabindex="0" :aria-expanded="memGlobalAdvOpen.ltm"
                    @click="memGlobalAdvOpen.ltm = !memGlobalAdvOpen.ltm" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()" style="cursor:pointer;margin-top:10px;">
@@ -5617,12 +5685,12 @@
                     {{ t('lblTtsAdvanced') }} <app-icon :name="memGlobalAdvOpen.vector ? 'chevron-up' : 'chevron-down'" :size="14"></app-icon>
                   </div>
                   <div v-show="memGlobalAdvOpen.vector">
-                    <div class="param-row" style="margin-top:8px;">
+                    <template v-if="!memoryGlobalForm.memory_v2_enabled"><div class="param-row" style="margin-top:8px;">
                       <span class="param-label">{{ t('lblSemanticFactQuota') }}</span>
                       <input type="number" class="seg-num-input" min="0" max="20"
                              v-model.number="memoryGlobalForm.semantic_fact_quota" style="width:64px;" :disabled="!memoryGlobalForm.enabled" />
                     </div>
-                    <div class="form-hint">{{ t('hintSemanticFactQuota') }}</div>
+                    <div class="form-hint">{{ t('hintSemanticFactQuota') }}</div></template>
                     <div class="param-row" style="margin-top:8px;">
                       <span class="param-label">{{ t('lblSemanticDistance') }}</span>
                       <input type="number" class="seg-num-input" min="0" max="1" step="0.05"
@@ -5813,6 +5881,31 @@
             </div>
             <div class="mem-cfg-item" :class="{ disabled: !memoryProfileEffectiveEnabled }">
               <div class="param-row">
+                <span class="param-label">{{ t('memEventMode') }}</span>
+                <select class="form-select" :aria-label="t('memEventMode')" v-model="memoryTabProfileForm.memory_v2_enabled" :disabled="!memoryProfileEffectiveEnabled">
+                  <option :value="null">{{ t('optInheritGlobal') }}</option>
+                  <option :value="true">{{ t('optOn') }}</option>
+                  <option :value="false">{{ t('optOff') }}</option>
+                </select>
+              </div>
+              <template v-if="memoryV2Active">
+                <div class="param-row">
+                  <span class="param-label">{{ t('memTokenCap') }}</span>
+                  <input type="number" min="96" max="4096" class="seg-num-input" v-model="memoryTabProfileForm.recall_budget"
+                         :aria-label="t('memTokenCap')" :placeholder="memoryGlobalForm.recall_budget ?? 384" />
+                </div>
+                <div class="param-row">
+                  <span class="param-label">{{ t('memFeedback') }}</span>
+                  <select class="form-select" :aria-label="t('memFeedback')" v-model="memoryTabProfileForm.recall_feedback">
+                    <option :value="null">{{ t('optInheritGlobal') }}</option>
+                    <option :value="true">{{ t('optOn') }}</option>
+                    <option :value="false">{{ t('optOff') }}</option>
+                  </select>
+                </div>
+              </template>
+            </div>
+            <div class="mem-cfg-item" :class="{ disabled: !memoryProfileEffectiveEnabled }">
+              <div class="param-row">
                 <span class="param-label">{{ t('lblProfileVectorEnabled') }}</span>
                 <select class="form-select" v-model="memoryTabProfileForm.vector_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
                   <option :value="null">{{ t('optInheritGlobal') }}</option>
@@ -5888,8 +5981,8 @@
                 <input type="number" class="seg-num-input" min="1"
                        v-model="memoryTabProfileForm.max_facts_in_prompt" :placeholder="memoryGlobalForm.max_facts_in_prompt ?? 8" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
               </div>
-              <div class="form-hint">{{ t('hintProfileMaxFacts') }}</div>
-              <div class="param-row" style="margin-top:8px;">
+              <div class="form-hint">{{ t(memoryV2Active ? 'memV2Budget' : 'hintProfileMaxFacts') }}</div>
+              <template v-if="!memoryV2Active"><div class="param-row" style="margin-top:8px;">
                 <span class="param-label">{{ t('lblProfileRecentDays') }}</span>
                 <input type="number" class="seg-num-input" min="1" max="30"
                        v-model="memoryTabProfileForm.recent_days" :placeholder="memoryGlobalForm.recent_days ?? 3" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
@@ -5900,7 +5993,7 @@
                 <input type="number" class="seg-num-input" min="0" max="20"
                        v-model="memoryTabProfileForm.recent_fact_quota" :placeholder="memoryGlobalForm.recent_fact_quota ?? 3" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
               </div>
-              <div class="form-hint">{{ t('hintProfileRecentFactQuota') }}</div>
+              <div class="form-hint">{{ t('hintProfileRecentFactQuota') }}</div></template>
 
               <div class="section-divider" role="button" tabindex="0" :aria-expanded="memProfileAdvOpen.extract"
                    @click="memProfileAdvOpen.extract = !memProfileAdvOpen.extract" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()" style="cursor:pointer;margin-top:10px;">
@@ -5918,12 +6011,12 @@
                 <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
                   <div class="form-hint" style="margin-bottom:6px;font-weight:500;">{{ t('memSectProfileFactVectorSlots') }}</div>
                   <p v-if="!memoryProfileEffectiveVectorEnabled" class="mem-cfg-hint mem-cfg-block-hint">{{ t('hintProfileVectorDisabledSlots') }}</p>
-                  <div class="param-row">
+                  <template v-if="!memoryV2Active"><div class="param-row">
                     <span class="param-label">{{ t('lblProfileSemanticFactQuota') }}</span>
                     <input type="number" class="seg-num-input" min="0" max="20"
                            v-model="memoryTabProfileForm.semantic_fact_quota" :placeholder="memoryGlobalForm.semantic_fact_quota ?? 2" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
                   </div>
-                  <div class="form-hint">{{ t('hintProfileSemanticFactQuota') }}</div>
+                  <div class="form-hint">{{ t('hintProfileSemanticFactQuota') }}</div></template>
                   <div class="param-row" style="margin-top:8px;">
                     <span class="param-label">{{ t('lblProfileSemanticDistance') }}</span>
                     <input type="number" class="seg-num-input" min="0" max="1" step="0.05"
@@ -6019,7 +6112,7 @@
 
             <!-- Budget breakdown -->
             <div class="mem-cfg-item" style="margin-top:12px;padding:8px 10px;background:var(--bg-app);border-radius:6px;border:1px solid var(--border);">
-              <p class="mem-cfg-hint" style="margin:0;"><app-icon name="chart-no-axes-column" :size="14"></app-icon> {{ memoryBudgetBreakdown }}</p>
+              <p class="mem-cfg-hint" style="margin:0;"><app-icon name="chart-no-axes-column" :size="14"></app-icon> {{ memoryV2Active ? t('memV2Budget') : memoryBudgetBreakdown }}</p>
             </div>
 
             <!-- Profile auto-save indicator -->

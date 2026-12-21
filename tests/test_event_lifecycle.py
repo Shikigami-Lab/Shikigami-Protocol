@@ -138,7 +138,8 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         f=self.put("Reserved",state="planned")
         self.assertEqual(f.status_on(date(2027,1,1)),"unconfirmed")
         self.assertFalse(self.query()["completed"])
-        g=self.put("Done",f.timeline["id"],f,change_type="progress")
+        g=self.put("Done on March 8", f.timeline["id"], f, change_type="progress",
+                   completion_date_confirmed=True)
         self.assertEqual(g.change_type,"progress")
         self.assertEqual(g.versions[-1]["event_status"],"planned")
         self.assertEqual(self.query()["completed"],1)

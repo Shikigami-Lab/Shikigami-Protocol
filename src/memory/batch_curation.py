@@ -82,14 +82,14 @@ def select_review_subjects(facts, reviewed, limit, batch_size=DEFAULT_CURATION_B
     if not groups:
         return eligible[:batch_size], active
     # Place complete event groups together. Oversize groups still get individual review.
-    by_id = {f.id: f for f in eligible}
     selected = {}
+    members = {f.id:f for f in facts if not _curation_keep_reason(f)}
     for fact in eligible:
         ids = groups.get(fact.timeline.get("id"), ())
-        if not ids or len(ids) > batch_size or not all(i in by_id for i in ids):
+        if not ids or len(ids) > batch_size or not all(i in members for i in ids):
             ids = (fact.id,)
         if len(selected.keys() | set(ids)) <= batch_size:
-            selected.update((i, by_id[i]) for i in ids)
+            selected.update((i, members[i]) for i in ids)
         if len(selected) == batch_size:
             break
     return list(selected.values()), active

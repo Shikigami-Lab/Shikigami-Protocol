@@ -3,12 +3,32 @@ import hashlib
 import json
 import math
 import os
+from contextvars import ContextVar
+from functools import wraps
 import unicodedata
 from datetime import date
 
 
-def enabled():
+_policy = ContextVar("event_memory_policy", default=None)
+
+
+def enabled(config=None):
+    cfg = _policy.get() if config is None else config
+    if cfg is not None and cfg.get("memory_v2_enabled") is not None:
+        return bool(cfg["memory_v2_enabled"])
     return os.environ.get("SHIKIGAMI_MEMORY_V2") == "1"
+
+
+def scoped(fn):
+    """Isolate concurrent profile writes, including to_thread maintenance jobs."""
+    @wraps(fn)
+    async def run(self, *args, **kwargs):
+        token = _policy.set(getattr(self, "_cfg", None))
+        try:
+            return await fn(self, *args, **kwargs)
+        finally:
+            _policy.reset(token)
+    return run
 
 
 PROTOCOL = """
@@ -27,6 +47,16 @@ corrected metrics. Do not turn a different event into an update. No inferred
 metrics, third-party actions as user actions, or off-record entries.
 MANDATORY normalized event rows: represent EACH independent occurrence by
 one separate add operation, even within one user message on the same date.
+Use topic for a stable umbrella, not a stage, date, outcome or action.
+To join an existing topic set topic_ref to a candidate fact_id. Optionally
+supply entity (the specific object/person) and aliases (up to 4 supported names).
+Use different entity names for different objects of the same kind. An event_ref
+identifies a single instance, not its topic. An intention and an unrelated
+return or a capability claim never establish completion. For a correction
+cite the affected record, preserve its actual occurrence date, and do not infer
+dates from a plan. Set completion_date_confirmed=true only when the new source
+explicitly confirms the actual date. For a later report of a result, distinguish report time
+from occurrence. Keep compound values in prose; use one finite number per metric.
 Example: "morning printed 3 sheets, evening printed another 3 sheets" ->
 TWO operations with the SAME evidence ref and date but DIFFERENT content
 (morning / evening), event_ref new:1 / new:2, BOTH with topic="printing",
@@ -78,21 +108,45 @@ def fields(op, target, facts, allowed, evidence, batch, kind, subject):
         if anchor is None:
             raise ValueError("Unknown event")
     old = anchor.timeline if anchor else {}
-    topic = label(op.get("topic", old.get("topic")))
+    parent_id = op.get("topic_ref")
+    parent = next((f for f in facts if f.id == parent_id and f.id in allowed
+                   and f.is_active() and f.subject == subject and f.timeline), None)
+    if parent_id and not parent:
+        raise ValueError("Unknown topic reference")
+    topic = (parent.timeline["topic"] if parent else label(op.get("topic", old.get("topic"))))
     activity = label(op.get("activity", old.get("activity")))
     if old and (topic != old["topic"] or activity != old["activity"]):
         raise ValueError("Inconsistent event type")
     raw = op.get("metrics", [] if change == "correction" else previous.get("metrics", []))
-    if not isinstance(raw, list) or len(raw) > 20:
-        raise ValueError("Invalid measurements")
+    bad = 0
+    if not isinstance(raw, list):
+        raw, bad = [], 1
     metrics = []
-    for item in raw:
+    for item in raw[:20]:
         v = item.get("value") if isinstance(item, dict) else None
         if type(v) not in (int, float) or abs(v) > 1e15 or not math.isfinite(v):
-            raise ValueError("Expected finite numeric measurement")
-        metrics.append(dict(name=label(item.get("name")), unit=label(item.get("unit")), value=v))
-    return {"timeline":dict(id=event_id, topic=topic, activity=activity, metrics=metrics),
-            "change_type":change}
+            bad += 1
+            continue
+        try:
+            metrics.append(dict(name=label(item.get("name")), unit=label(item.get("unit")), value=v))
+        except ValueError:
+            bad += 1
+    detail = dict(id=event_id, topic=topic, activity=activity, metrics=metrics)
+    bad += max(0, len(raw) - 20)
+    if bad:
+        detail["invalid_metrics"] = bad
+    entity = op.get("entity", old.get("entity"))
+    if previous.get("legacy"):
+        detail["legacy"] = True
+    if "previous_topic" in previous:
+        detail["previous_topic"] = previous["previous_topic"]
+    if entity:
+        detail["entity"] = label(entity)
+    aliases = op.get("aliases", old.get("aliases", []))
+    if isinstance(aliases, list):
+        detail["aliases"] = list(dict.fromkeys(label(a) for a in aliases[:4]
+                                               if isinstance(a, str) and 0 < len(a.strip()) <= 64))
+    return {"timeline":detail, "change_type":change}
 
 
 def timeline(facts, topic, activity, start="", end="", limit=10, cursor=""):
@@ -107,7 +161,7 @@ def timeline(facts, topic, activity, start="", end="", limit=10, cursor=""):
     groups = {}
     for f in facts:
         t = f.timeline
-        if not t or t["topic"] != topic or t["activity"] != activity or f.subject != "user":
+        if not t or t.get("legacy") or t["topic"] != topic or t["activity"] != activity or f.subject != "user":
             continue
         if not f.is_active() and f.archive_reason not in ("consolidated", "event_history"):
             continue
@@ -149,20 +203,3 @@ def timeline(facts, topic, activity, start="", end="", limit=10, cursor=""):
                                   if u in {"km","m","mi","pcs","min","s","公里","千米","米","分钟","件"}],
                 excluded=uncertain, coverage="recorded events only; not all history",
                 next_cursor=f"{stamp}:{following}" if following < len(rows) else "")
-
-def expand(query, ranked, sources):
-    """Direct hits remain eligible. For a topic query cover distinct events first."""
-    if not query.strip():
-        return ranked
-    q = unicodedata.normalize("NFKC", query).strip().casefold()
-    explicit = {f.timeline["topic"] for f in sources.values()
-                if f.timeline and f.timeline["topic"] in q}
-    if not explicit:
-        return ranked
-    candidates = sorted((f for f in sources.values() if f.timeline
-                         and f.timeline["topic"] in explicit and f.is_active()),
-                        key=lambda f:(f.event_date or "", f.id), reverse=True)
-    chosen = {}
-    for f in candidates:
-        chosen.setdefault(f.timeline["id"], f.id)
-    return list(dict.fromkeys(ranked[:1] + list(chosen.values()) + ranked))

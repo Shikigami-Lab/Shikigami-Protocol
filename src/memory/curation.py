@@ -16,6 +16,7 @@ from src.config.app_config import DEFAULT_CURATION_BATCH_SIZE
 from src.memory.fact_operations import normalize, rank_related
 from src.memory.extraction_review import reconcile, record_failure, InvalidExtraction
 from src.memory.long_term_store import LongTermFact, LongTermStore, fact_action_revision, historical_experience
+from src.memory.timeline_query import scoped
 from src.memory.recall import semantic_version
 from src.utils.memory_time import has_floating_date
 
@@ -376,6 +377,7 @@ class MemoryCuration:
             raise CurationConflict("Memories changed after the review")
         return current, item
 
+    @scoped
     async def preview_batch(self, decide, *, limit, batch_size, comparison, review_is_current):
         from src.memory.batch_curation import make_review_batch, select_review_subjects, validate_batch_review
 
@@ -644,7 +646,7 @@ class MemoryCuration:
         ):
             raise CurationConflict("Memories changed after the preview")
         from src.memory.consolidation import register
-        register(facts, items, state, preview_id, CurationConflict)
+        register(facts, items, state, preview_id, CurationConflict, getattr(self, "_cfg", None))
         receipt = {"ok": True, **dict.fromkeys(_CURATION_COUNTS, 0)}
         for item in items:
             fact = by_id[item["fact_id"]]
@@ -690,6 +692,7 @@ class MemoryCuration:
     def status(self) -> dict:
         return self.store.curation_status()
 
+    @scoped
     async def run_daily(self, day: str, decide: Decide, *, enabled: Callable[[], bool] = lambda: True,
                         prepare_dialogue=None, decide_combined=None, decide_dialogue=None, model_key="",
                         review_is_current: Callable[[], bool] = lambda: True,
@@ -910,6 +913,7 @@ class MemoryCuration:
 def curation_for(manager) -> MemoryCuration:
     if getattr(manager, "curation", None) is None:
         manager.curation = MemoryCuration(manager._profile_id, manager.facts)
+    manager.curation._cfg = getattr(manager, "_cfg", {})
     return manager.curation
 
 

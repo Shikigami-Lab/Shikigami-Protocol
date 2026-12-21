@@ -102,6 +102,84 @@ def _require_manager(request: Request, profile_id: str):
 
 # ── Status ────────────────────────────────────────────────────────────────────
 
+class TopicEdit(BaseModel):
+    event_id: str = Field(min_length=1, max_length=128)
+    revision: str = Field(min_length=64, max_length=64)
+    name: str = Field(default="", max_length=64)
+    undo: bool = False
+
+
+@router.post("/{profile_id}/topics/edit")
+async def edit_topic(profile_id: str, body: TopicEdit, request: Request):
+    from src.api.agent import same_origin
+    from src.memory.topic_catalog import relabel
+    same_origin(request)
+    manager = _event_manager(request,profile_id)
+    try:
+        await asyncio.to_thread(relabel,manager,body.event_id,body.revision,body.name,body.undo)
+    except ValueError as exc:
+        raise HTTPException(409,detail="Refresh the event and check its name") from exc
+    return {"ok":True}
+
+
+class TopicMigration(BaseModel):
+    revision: Optional[str] = Field(default=None, min_length=64, max_length=64)
+    undo: bool = False
+
+
+@router.post("/{profile_id}/topics/index")
+async def index_topics(profile_id: str, body: TopicMigration, request: Request):
+    from src.api.agent import same_origin
+    from src.memory.topic_catalog import migrate
+    same_origin(request)
+    manager = _event_manager(request,profile_id)
+    try:
+        return await asyncio.to_thread(migrate,manager,body.revision,body.undo)
+    except ValueError as exc:
+        raise HTTPException(409,detail="Inventory changed") from exc
+
+
+class RecallQuery(BaseModel):
+    query: str = Field(min_length=1, max_length=800)
+
+
+def _event_manager(request, profile_id):
+    from src.memory.timeline_query import enabled
+    manager = _require_manager(request, profile_id)
+    if not manager._cfg.get("enabled") or not enabled(manager._cfg):
+        raise HTTPException(409, detail="Event memory disabled")
+    return manager
+
+
+@router.get("/{profile_id}/topics")
+async def topic_directory(profile_id: str, request: Request):
+    from src.memory.topic_catalog import catalog
+    manager = _event_manager(request, profile_id)
+    return await asyncio.to_thread(catalog, manager)
+
+
+@router.post("/{profile_id}/recall-preview")
+async def preview_recall(profile_id: str, body: RecallQuery, request: Request):
+    """Read-only diagnostic. Never contact a model, register exposure or write a turn."""
+    from types import SimpleNamespace
+    from src.memory.recall_service import fact_context, journal_context
+    manager = _event_manager(request, profile_id)
+    query = body.query.strip()
+    if not query:
+        raise HTTPException(422, detail="Empty query")
+
+    def build():
+        ctx = SimpleNamespace(extras={"local_preview":True}, user_msg=query,
+                              session=SimpleNamespace(profile_id=profile_id))
+        facts = fact_context(ctx,manager,manager._cfg.get("max_facts_in_prompt",8))
+        diary = journal_context(ctx,manager) if manager._cfg.get("day_summary_enabled") else ""
+        trace = ctx.extras["memory_trace"]
+        return {"text":"\n".join(part for part in (facts,diary) if part),
+                "trace":trace, "vector_query":False}
+
+    return await asyncio.to_thread(build)
+
+
 @router.get("/{profile_id}/status")
 async def get_memory_status(profile_id: str, request: Request):
     mgr = _require_manager(request, profile_id)
@@ -129,7 +207,8 @@ async def get_memory_status(profile_id: str, request: Request):
         cursors = mgr.facts.source_cursors()
         if "single" in cursors:
             progress["backlog"] = session.conversation_store.extraction_backlog(cursors["single"])
-    return {**mgr.status(), "curation": mgr.facts.curation_status(), "counts": counts, "extraction": progress}
+    from src.memory.timeline_query import enabled
+    return {**mgr.status(), "v2": bool(mgr._cfg.get("enabled") and enabled(mgr._cfg)), "curation": mgr.facts.curation_status(), "counts": counts, "extraction": progress}
 
 
 @router.post("/{profile_id}/extraction/{key}/retry")

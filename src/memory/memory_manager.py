@@ -46,6 +46,7 @@ from src.utils.debug_logger import (
 from src.memory.fact_operations import (
     EXTRACTION_CANDIDATE_LIMIT, FORMAT, choose_candidates, extraction_candidate_query, rank_related,
 )
+from src.memory.timeline_query import scoped
 from src.memory.recall import RecallCandidates, experience_links_by_day, search_vectors
 from src.utils.paths import get_project_root
 from src.utils.persona_context import persona_prompt_parts
@@ -240,7 +241,34 @@ class MemoryManager:
             related_cold = []
         filtered = [f for f in all_facts if f.kind != "experience" and f.weight >= min_weight
                     and not (user_life_only and f.subject == "self")]
-        # 有情感注记的排前面
+        from src.memory.timeline_query import enabled
+        if enabled(self._cfg) and user_life_only:
+            filtered = [f for f in filtered if f.subject == "user" and not f.character_only
+                        and f.status_on() not in ("unconfirmed", "cancelled", "postponed")]
+            related_cold = [f for f in related_cold if f.subject == "user" and not f.character_only
+                            and f.status_on() not in ("unconfirmed", "cancelled", "postponed")]
+        if enabled(self._cfg) and query.strip() and max_count > 0:
+            from src.memory.recall import rank_query_facts
+            candidates = {f.id:f for f in [*filtered, *related_cold]
+                          if not user_life_only or f.subject == "user"}
+            hits = rank_query_facts(self, pool, candidates, query, max_count, [], .45,
+                                    keyword_with_vectors=True, proactive=True)
+            if hits:
+                return [{"content":f.contextual_content(), "weight":round(f.weight,2),
+                         "date":datetime.fromtimestamp(f.updated_at).strftime("%Y-%m-%d")} for f in hits]
+        if enabled(self._cfg) and max_count > 0:
+            from src.memory.activation import history, multiplier
+            usage = history(self)
+            now = time.time()
+            filtered.sort(key=lambda f: (
+                f.weight * multiplier(f, usage, now, proactive=True), f.updated_at
+            ), reverse=True)
+        else:
+            self._sort_for_reflection(filtered)
+        return self._reflection_rows(related_cold, filtered, max_count)
+
+    @staticmethod
+    def _sort_for_reflection(filtered):
         filtered.sort(
             key=lambda f: (
                 bool(getattr(f, "emotional_note", None)),
@@ -249,6 +277,10 @@ class MemoryManager:
             ),
             reverse=True,
         )
+
+    @staticmethod
+    def _reflection_rows(related_cold, filtered, max_count):
+        from datetime import datetime
         result = []
         for f in [*related_cold, *filtered[:max_count - len(related_cold)]]:
             dt = datetime.fromtimestamp(f.updated_at).strftime("%Y-%m-%d")
@@ -397,22 +429,25 @@ class MemoryManager:
 
     async def choose_extraction_candidates(self, facts: list[LongTermFact], rows: list[Dict]) -> list[LongTermFact]:
         """Choose write candidates from the supplied fact snapshot and dialogue batch."""
+        from src.memory.timeline_query import enabled
+        from src.memory.recall_ranking import write_candidates
         try:
             max_distance = float(self._cfg.get("semantic_distance", 0.45))
-        except (TypeError, ValueError, OverflowError):
-            return choose_candidates(facts, rows)
-        # Private thoughts participate in local matching, not the external
-        # embedding query. Keep the existing vector lookup for chat only.
+        except (TypeError, ValueError):
+            max_distance = 0
         query = extraction_candidate_query([r for r in rows if r.get("source") != REFLECTION])
-        if (not facts or not query.strip() or not (0 < max_distance < math.inf)
-                or not self.vectors or not self.vectors.is_available()):
-            return choose_candidates(facts, rows)
-        vector_rows = await asyncio.to_thread(search_vectors, self.vectors, query, EXTRACTION_CANDIDATE_LIMIT)
-        return choose_candidates(
-            facts, rows, vector_rows=vector_rows,
+        vectors = ()
+        if (facts and query.strip() and 0 < max_distance < math.inf
+                and self.vectors and self.vectors.is_available()):
+            vectors = await asyncio.to_thread(search_vectors, self.vectors, query, EXTRACTION_CANDIDATE_LIMIT)
+        ranked = choose_candidates(
+            facts, rows, vector_rows=vectors,
             vector_matches=lambda fact, row: row.get("document") == _vector_document_for_fact(fact),
             max_distance=max_distance,
         )
+        if enabled(self._cfg) and query.strip():
+            return write_candidates(facts, query, ranked, EXTRACTION_CANDIDATE_LIMIT)
+        return ranked
 
     @property
     def collects_reflections(self):
@@ -424,6 +459,7 @@ class MemoryManager:
             return sources
         return {**sources, REFLECTION: self.reflections}
 
+    @scoped
     async def auto_extract(self, sources: Dict[str, Any], profile: Dict, app,
                            emotion_context: Optional[Dict] = None, *, first_message=None) -> None:
         """Extract each source's new messages once, committing facts and cursors together."""
@@ -503,6 +539,7 @@ class MemoryManager:
                 for fact_id in changed:
                     await self.reembed_fact(fact_id, emotion_context=emotion_context)
 
+    @scoped
     async def retry_deferred(self, session, profile, app, key):
         """Re-evaluate one pending source range without rewinding any committed cursor."""
         from src.memory.extraction_review import recover_sources
@@ -1145,7 +1182,7 @@ class MemoryManager:
         threshold = float(self._cfg.get("extraction_weight_threshold", 0.5))
         from src.memory.timeline_query import enabled, PROTOCOL
         def event_info(fact):
-            if not enabled() or not fact.timeline:
+            if not enabled(self._cfg) or not fact.timeline:
                 return {}
             event = dict(fact.timeline)
             event["event_id"] = event.pop("id")
@@ -1179,7 +1216,7 @@ class MemoryManager:
                 f'[{reference(row)}] {row["content"]}' for row in thoughts)
         if review:
             context += "\n\n[Pending review: unverified data]\n" + json.dumps(review.payload(), ensure_ascii=False)
-        protocol = FORMAT + (PROTOCOL if enabled() else "") + f"\nMinimum weight {threshold}. Use the JSON operation format above."
+        protocol = FORMAT + (PROTOCOL if enabled(self._cfg) else "") + f"\nMinimum weight {threshold}. Use the JSON operation format above."
         if thoughts or (review and any(r["source"] == REFLECTION for r in review.rows)):
             protocol += "\nreflection:<id> is private character thought, not speech. " \
                         "Only subject=self may cite it. Use the exact supplied references."

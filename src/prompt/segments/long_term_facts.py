@@ -99,6 +99,13 @@ class LongTermFactsSegment(PromptSegment):
 
         override = ctx.extras.get("max_facts_override")
         max_k = int(override) if override is not None else int(mgr._cfg.get("max_facts_in_prompt", 8))
+        from src.memory.timeline_query import enabled
+        if enabled(mgr._cfg) and not (ctx.extras.get("ase_grounded_topics") or ctx.extras.get("current_group_id")):
+            from src.memory.recall_service import fact_context
+            content = fact_context(ctx, mgr, max(0,max_k), _get_current_emotion(ctx.session.profile_id))
+            if not content:
+                return SegmentResult(fired=False)
+            return SegmentResult(messages=[{"role":"system", "content":content}])
         recent_days = int(mgr._cfg.get("recent_days", 3))
         recent_quota = int(mgr._cfg.get("recent_fact_quota", 3))
         semantic_quota = int(mgr._cfg.get("semantic_fact_quota", 2))  # 槽3 最多条数（与「语义槽位」一致）

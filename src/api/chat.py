@@ -490,6 +490,11 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     if agent_run:
                         agent_runtime.store.bind_messages(agent_run.id, assistant_message_id=assistant_message_id)
                     response_saved = True
+                    if run_state == "completed" and prompt_extras.get("memory_trace"):
+                        from src.memory.activation import commit_usage
+                        current = getattr(request.app.state, "memory_managers", {}).get(session.profile_id)
+                        await asyncio.to_thread(commit_usage, current, prompt_extras, assistant_message_id,
+                                                full_response, body.message)
 
                 # ── P4: 情绪分类 + 好感度 LLM（fire-and-forget）──────────────────
                 if run_state == 'completed':

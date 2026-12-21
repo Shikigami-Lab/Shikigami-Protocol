@@ -195,6 +195,14 @@
 !src/lorebooks/entry_utils.py
 !src/lorebooks/store.py
 !src/memory/__init__.py
+!src/memory/topic_catalog.py
+!src/memory/timeline_query.py
+!src/memory/source_guard.py
+!src/memory/recall_service.py
+!src/memory/recall_ranking.py
+!src/memory/event_storage.py
+!src/memory/consolidation.py
+!src/memory/activation.py
 !src/memory/batch_curation.py
 !src/memory/bm25_retriever.py
 !src/memory/cleanup_preview.py

@@ -361,6 +361,7 @@ const SettingsMixin = {
 
       // ── Memory Tab (P6) ──
       memoryActiveSubTab: 'facts',
+      topicEditing: '', topicDraft: '', topicPlan:null, recallQuestion: '', recallResult: null, recallBusy: false, recallDirectory: null,
       memoryProfileId: '',
       memoryRequestSequences: {},
       memoryViewGeneration: 0,
@@ -379,6 +380,7 @@ const SettingsMixin = {
       memoryRetrying: false,
       memoryGlobalExpanded: false,
       memoryGlobalForm: {
+        memory_v2_enabled: false, recall_feedback: true, recall_budget: 384,
         enabled: false,
         vector_enabled: false,
         extraction_frequency: 5,
@@ -749,6 +751,10 @@ const SettingsMixin = {
       // agent 可用的计时器类工具（模板里避免内联 filter 表达式）
       return (this.toolsList || []).filter(tw => tw.tool_id === 'timer' && tw.agent_capable === true);
     },
+    memoryV2Active() {
+      return this.memoryProfileEffectiveEnabled && (this.memoryTabProfileForm.memory_v2_enabled ?? this.memoryGlobalForm.memory_v2_enabled);
+    },
+
     memoryProfileEffectiveEnabled() {
       return this.memoryTabProfileForm.enabled ?? this.memoryGlobalForm.enabled;
     },
@@ -4330,6 +4336,8 @@ const SettingsMixin = {
         this.memoryGlobalSavedActiveLimit = data.curation_active_limit ?? DEFAULT_CURATION_ACTIVE_LIMIT;
         this.memoryGlobalSavedBatchSize = data.curation_batch_size ?? DEFAULT_CURATION_BATCH_SIZE;
         this.memoryGlobalForm = {
+          memory_v2_enabled: data.memory_v2_enabled ?? false,
+          recall_feedback: data.recall_feedback ?? true, recall_budget: data.recall_budget ?? 384,
           enabled:               data.enabled               ?? false,
           vector_enabled:        data.vector_enabled        ?? false,
           extraction_frequency:  data.extraction_frequency  ?? 5,
@@ -4379,6 +4387,9 @@ const SettingsMixin = {
       const batchSize = this.memoryGlobalForm.curation_batch_size;
       const cfg = {
         enabled:               this.memoryGlobalForm.enabled,
+        memory_v2_enabled: !!this.memoryGlobalForm.memory_v2_enabled,
+        recall_feedback: this.memoryGlobalForm.recall_feedback ?? true,
+        recall_budget: Math.max(96, Math.min(4096, number('recall_budget',384))),
         vector_enabled:        this.memoryGlobalForm.vector_enabled,
         extraction_frequency:  parseInt(this.memoryGlobalForm.extraction_frequency, 10) || 5,
         extraction_weight_threshold: Math.max(0, Math.min(1, number('extraction_weight_threshold', 0.5, parseFloat))),
@@ -4631,6 +4642,8 @@ const SettingsMixin = {
         this.memoryTabProfileSavedReview = review;
         this.memoryTabProfileForm = {
           enabled:              cfg.enabled              ?? null,
+          memory_v2_enabled: cfg.memory_v2_enabled ?? null,
+          recall_feedback: cfg.recall_feedback ?? null, recall_budget: _pn(cfg.recall_budget),
           vector_enabled:       cfg.vector_enabled       ?? null,
           reflection_history_enabled: cfg.reflection_history_enabled ?? null,
           day_summary_enabled:  cfg.day_summary_enabled  ?? null,
@@ -4675,7 +4688,7 @@ const SettingsMixin = {
       };
       const savedReview = this.memoryTabProfileSavedReview;
       const cfg = { extraction_llm_preset: form.extraction_llm_preset };
-      for (const key of ['enabled', 'vector_enabled', 'reflection_history_enabled', 'day_summary_enabled', 'rolling_summary_enabled', 'daily_forgetting_enabled',
+      for (const key of ['memory_v2_enabled', 'recall_feedback', 'enabled', 'vector_enabled', 'reflection_history_enabled', 'day_summary_enabled', 'rolling_summary_enabled', 'daily_forgetting_enabled',
         'daily_reinforcement_enabled', 'daily_consolidation_enabled']) {
         cfg[key] = form[key];
       }
@@ -4687,6 +4700,7 @@ const SettingsMixin = {
         extraction_weight_threshold: [parseFloat, 0, 1],
         max_facts_in_prompt: [parseInt],
         max_history_turns: [parseInt, 1, 200],
+        recall_budget: [parseInt,96,4096],
         recent_fact_quota: [parseInt],
         semantic_fact_quota: [parseInt],
         recent_days: [parseInt],
@@ -4763,6 +4777,12 @@ const SettingsMixin = {
       this.memoryProfileId = profileId;
       if (this.memoryContentProfileId === profileId) return;
       this.memoryViewGeneration++;
+      this.topicEditing = this.topicDraft = '';
+      this.topicPlan = null;
+      this.recallQuestion = '';
+      this.recallResult = this.recallDirectory = null;
+      this.recallBusy = false;
+      if (this.memoryActiveSubTab === 'topics') this.memoryActiveSubTab = 'facts';
       this.memoryContentProfileId = profileId;
       this.memoryPanelLoading = false;
       this.memoryTabFormProfileId = '';
@@ -4817,6 +4837,62 @@ const SettingsMixin = {
         && this.memoryRequestSequences[key] === sequence;
     },
 
+    async changeTopic(event = null, undo = false, revision = null) {
+      const pid = this.memoryProfileId;
+      if (this.recallBusy || !this.memoryStatus?.v2 || pid !== this.memoryContentProfileId) return;
+      const current = this.beginMemoryRequest(pid, 'memoryInspection');
+      if (!current) return;
+      this.recallBusy = true;
+      try {
+        const body = event ? { event_id:event.event_id, revision:event.revision, name:undo ? '' : this.topicDraft.trim(), undo }
+                           : { undo, revision };
+        const path = API_PATHS.memoryTopics(pid) + (event ? '/edit' : '/index');
+        const res = await fetch(getBaseUrl() + path, {method:'POST',
+          headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+        if (!res.ok) throw new Error('stale topic');
+        const result = await res.json();
+        if (!current()) return;
+        if (!event && !revision) {
+          this.topicPlan = {...result,undo};
+          return;
+        }
+        this.topicPlan = null;
+        this.topicEditing = '';
+        await Promise.all([this.loadMemoryFacts(pid),this.inspectRecall()]);
+      } catch (_) {
+        if (current()) {
+          this.topicPlan = null;
+          this.showToastKey('memRecallError','error');
+        }
+      } finally {
+        if (current()) this.recallBusy = false;
+      }
+    },
+
+    async inspectRecall(preview = false) {
+      const pid = this.memoryProfileId;
+      const question = this.recallQuestion.trim();
+      if (preview && !question) return;
+      const current = this.beginMemoryRequest(pid, 'memoryInspection');
+      if (!current) return;
+      this.recallBusy = true;
+      this.recallResult = null;
+      if (!preview) this.recallDirectory = null;
+      try {
+        const res = await fetch(getBaseUrl() + (preview ? API_PATHS.memoryPreview(pid) : API_PATHS.memoryTopics(pid)),
+          preview ? { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:question}) } : {});
+        if (!res.ok) throw new Error('recall unavailable');
+        const json = await res.json();
+        if (!current()) return;
+        if (!preview) this.recallDirectory = json;
+        else if (question === this.recallQuestion.trim()) this.recallResult = json;
+      } catch (_) {
+        if (current()) this.showToastKey('memRecallError','error');
+      } finally {
+        if (current()) this.recallBusy = false;
+      }
+    },
+
     async loadMemoryData(profileId = this.memoryProfileId) {
       if (!profileId || profileId !== this.memoryProfileId) return;
       this.selectMemoryProfile(profileId);
@@ -4830,6 +4906,7 @@ const SettingsMixin = {
           this.loadMemorySummaries(profileId),
           this.loadChatHistory(profileId),
           this.loadMemoryChangelog(profileId),
+          this.memoryActiveSubTab === 'topics' ? this.inspectRecall() : null,
           this.memoryActiveSubTab === 'summaries' ? this.loadDiaryPreview(profileId) : null,
         ]);
       } finally {
@@ -4877,6 +4954,7 @@ const SettingsMixin = {
 
     replaceMemoryFacts(facts) {
       this.memoryFacts = facts;
+      this.recallResult = null;
       this.memoryFactsRevision++;
       this.memoryFactEvidence = new Map();
       this.memoryFactActionDraft = null;

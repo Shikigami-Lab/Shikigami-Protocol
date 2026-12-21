@@ -104,6 +104,8 @@ def command(manager, query):
 
 
 def prompt_fact_lines(prompt):
+    if prompt.startswith(("【记忆·", "[Memory ·")):
+        return [line.removeprefix("? ") for line in prompt.splitlines()[1:]]
     return re.findall(r"^\d+\. (.+?)（", prompt, re.MULTILINE)
 
 

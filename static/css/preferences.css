@@ -261,3 +261,26 @@
   .usage-scroll td[data-label]::before {content:attr(data-label);display:block;color:var(--text-secondary);font-size:13px}
   .usage-scroll td.usage-extra {grid-column:1/-1}
 }
+
+.recall-view { overflow-wrap:anywhere; line-height:1.6; }
+.recall-controls { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.recall-controls .form-input { flex:1 1 215px; min-width:0; }
+.recall-preview { border:1px solid var(--line); border-radius:12px; padding:14px; margin-block:12px; }
+.recall-preview p { white-space:pre-wrap; margin:8px 0 0; }
+.recall-topic { border-top:1px solid var(--line); padding-block:10px; }
+.recall-topic summary { cursor:pointer; font-weight:600; }
+.recall-topic small, .recall-preview small { color:var(--highlight); margin-inline-start:6px; }
+.recall-topic article { margin:12px 4px; padding-inline-start:12px; border-inline-start:2px solid var(--line); }
+.recall-topic time { font-variant-numeric:tabular-nums; margin-inline-end:8px; }
+
+.recall-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-block:8px; }
+.recall-actions strong { margin-inline-end:auto }
+.recall-view .mem-cfg-hint { margin-block:8px; font-size:14px; color:var(--text-muted,var(--text)); }
+.recall-view .s-btn { margin:0; min-height:32px; }
+.recall-topic article { padding-block:3px; }
+.recall-topic time { color:var(--highlight); }
+@media (max-width:600px) {
+  #app .memory-browser .mem-subtab-bar:has(.mem-subtab-btn:nth-child(6)) {
+    display:grid; grid-template-columns:repeat(3,1fr); gap:3px 8px;
+  }
+}

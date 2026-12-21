@@ -3,8 +3,8 @@ from collections import defaultdict
 from src.memory.timeline_query import enabled
 
 
-def eligible_groups(facts):
-    if not enabled():
+def eligible_groups(facts, config=None):
+    if not enabled(config):
         return {}
     buckets = defaultdict(list)
     for f in facts:
@@ -39,8 +39,8 @@ def propose(batch, decisions):
             if item["action"] == "consolidate":
                 item["action"] = "keep"
         elif (f.timeline and item["action"] == "archive" and f.id not in grouped
-              and f.status_on() == "completed" and f.event_date and f.timeline.get("metrics")):
-            # Explicit history retains measured events after daily context retirement.
+              and f.status_on() == "completed" and f.event_date):
+            # Explicit history retains completed events after daily context retirement.
             item["archive_reason"] = "event_history"
         elif (f.timeline and item["action"] == "archive" and f.id not in grouped
               and f.status_on() not in ("planned", "postponed", "unconfirmed")):
@@ -53,10 +53,10 @@ def propose(batch, decisions):
             raise ValueError("Expected a complete event")
 
 
-def register(facts, items, state, revision, conflict):
+def register(facts, items, state, revision, conflict, config=None):
     if not any("members" in i for i in items):
         return
-    eligible = set(eligible_groups(facts).values())
+    eligible = set(eligible_groups(facts, config).values())
     selected = {i["fact_id"]: i for i in items}
     for item in items:
         if "members" not in item:
@@ -87,10 +87,10 @@ def undo(fact, facts, state, conflict):
     raise conflict("Missing event receipt")
 
 
-def render(facts, selected):
+def render(facts, selected, config=None):
     """Rebuild the event from valid members; never persist a duplicate body."""
     from copy import deepcopy
-    if not enabled():
+    if not enabled(config):
         return selected
     result = []
     for f in selected:

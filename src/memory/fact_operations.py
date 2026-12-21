@@ -494,6 +494,14 @@ def _apply_one(facts, op, rows, allowed, by_id, threshold):
         raise ValueError("Cannot merge reflection evidence into another subject")
     from src.memory.timeline_query import fields as event_fields
     fields.update(event_fields(op, target, facts, allowed, evidence, rows, fields["kind"], fields["subject"]))
+    if (target and fields.get("timeline") and target.event_status in ("planned", "postponed")
+            and fields["event_status"] == "completed" and fields["event_date"]
+            and fields["event_date"] == target.event_date
+            and op.get("completion_date_confirmed") is not True
+            and not any(datetime.fromtimestamp(r["timestamp"]).date().isoformat() == target.event_date
+                        for r in evidence)):
+        # The statement confirms an outcome but not when the planned activity took place.
+        fields.update(event_date=None, occurred_from=None, occurred_to=None, date_basis="unknown")
     if fields["weight"] < threshold:
         return "skipped", None
     fields["weight"] = round(fields["weight"], 2)

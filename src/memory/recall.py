@@ -145,7 +145,7 @@ def _rrf_merge(bm25_ranked, vec_ranked, k=60):
 
 
 def rank_query_facts(manager, pool, sources, query, limit, vector_rows, max_distance,
-                     *, keyword_with_vectors=False):
+                     *, keyword_with_vectors=False, trace=None, emotion="", proactive=False):
     """Rank eligible facts using the same BM25, lexical and vector paths."""
     if not sources:
         return []
@@ -169,7 +169,9 @@ def rank_query_facts(manager, pool, sources, query, limit, vector_rows, max_dist
     if keyword_with_vectors and not bm25_ranked:
         bm25_ranked = lexical_ranked
     ranked = _rrf_merge(bm25_ranked, vec_ranked) or lexical_ranked
-    from src.memory.timeline_query import enabled, expand
-    if enabled():
-        ranked = expand(query, ranked, sources)
+    from src.memory.timeline_query import enabled
+    if enabled(getattr(manager, "_cfg", {})):
+        from src.memory.recall_ranking import rank
+        return rank(manager, pool, sources, query, ranked, limit, trace=trace, emotion=emotion,
+                    proactive=proactive)
     return [pool.resolve(fid) for fid in ranked[:limit]]

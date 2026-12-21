@@ -3037,6 +3037,9 @@ class MemoryConfigBody(BaseModel):
     rolling_summary_max_chars: int = 800         # 摘要目标字符数
     # 检索槽位配额
     recent_fact_quota: int = 3
+    memory_v2_enabled: bool = False
+    recall_feedback: bool = True
+    recall_budget: int = Field(default=384, ge=96, le=4096, strict=True)
     semantic_fact_quota: int = 2
     recent_days: int = 3
     semantic_distance: float = 0.45
@@ -3359,6 +3362,9 @@ class ProfileMemoryConfigBody(BaseModel):
     embedding_provider: Optional[str] = None
     # 检索槽位配额（人格级可覆盖全局）
     recent_fact_quota: Optional[int] = None
+    memory_v2_enabled: Optional[bool] = None
+    recall_feedback: Optional[bool] = None
+    recall_budget: Optional[int] = Field(default=None, ge=96, le=4096, strict=True)
     semantic_fact_quota: Optional[int] = None
     recent_days: Optional[int] = None
     semantic_distance: Optional[float] = None

@@ -526,13 +526,15 @@ class LongTermStore:
 
     def delete(self, fact_id: str) -> bool:
         """按 ID 删除事实（唯一删除入口）。"""
-        self._refresh()
-        before = len(self._facts)
-        remaining = [f for f in self._facts if f.id != fact_id]
-        if len(remaining) < before:
-            from src.memory.source_guard import revoke
-            revoke(os.path.dirname(self._path))
-        if len(remaining) < before and self._commit(remaining, self._cursors):
+        revision, cursors, facts, state = self.curation_snapshot()
+        removed = [f for f in facts if f.id == fact_id]
+        if not removed:
+            return False
+        from src.memory.source_guard import revoke, exclude_diaries
+        revoke(os.path.dirname(self._path))
+        exclude_diaries(state, removed)
+        remaining = [f for f in facts if f.id != fact_id]
+        if self.apply_curation(revision, remaining, cursors, state):
             logger.info("[LongTermStore] 删除事实 id=%s", fact_id)
             return True
         return False
@@ -545,6 +547,15 @@ class LongTermStore:
         self._refresh()
         now = time.time() if now is None else now
         return [fact for fact in self._facts if fact.is_active(now)]
+
+    def excluded_diary_dates(self):
+        from src.memory.source_guard import source_days
+        self._refresh()
+        blocked = set(self._curation.get("excluded_diary_dates", ()))
+        for fact in self._facts:
+            if not fact.is_active() and fact.archive_reason not in ("merged","consolidated"):
+                blocked.update(source_days(fact))
+        return blocked
 
     def get_recallable(self, now: Optional[float] = None) -> List[LongTermFact]:
         return self.get_active(now)
@@ -635,7 +646,8 @@ class LongTermStore:
         revision, cursors, facts, state = self.curation_snapshot()
         state.pop("extraction", None)
         state.pop("event_groups", None)
-        from src.memory.source_guard import revoke
+        from src.memory.source_guard import revoke, exclude_diaries
+        exclude_diaries(state, facts)
         revoke(os.path.dirname(self._path))
         state["legacy_vectors_cleared"] = True
         state["index_cleanup_pending"] = uuid.uuid4().hex

@@ -75,6 +75,8 @@ window.API_PATHS = {
   memorySummaries: (pid) => `/memory/${encodeURIComponent(pid)}/summaries`,
   retryMemoryExtraction: (pid, key) => `/memory/${encodeURIComponent(pid)}/extraction/${encodeURIComponent(key)}/retry`,
   memoryStatus: (pid) => `/memory/${encodeURIComponent(pid)}/status`,
+  memoryTopics: (pid) => `/memory/${encodeURIComponent(pid)}/topics`,
+  memoryPreview: (pid) => `/memory/${encodeURIComponent(pid)}/recall-preview`,
   memoryFacts: (pid) => `/memory/${encodeURIComponent(pid)}/facts`,
   memoryVectors: (pid) => `/memory/${encodeURIComponent(pid)}/vectors`,
   memorySummariesDays: (pid, days) => `/memory/${encodeURIComponent(pid)}/summaries?days=${Math.max(1, parseInt(days, 10) || 30)}`,

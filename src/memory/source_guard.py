@@ -40,3 +40,24 @@ def current_evolution(card, root=None):
         return data
     return {k: v for k, v in data.items()
             if k not in ("base_prompt", "style_constraint", "core_anchor", "memory_generation")}
+
+
+def source_days(fact):
+    """Date is the finest provenance retained by a daily summary."""
+    from datetime import datetime
+    for row in [*fact.versions, {"evidence": fact.evidence}]:
+        if not isinstance(row, dict):
+            continue
+        for ref in row.get("evidence") or ():
+            try:
+                yield datetime.fromtimestamp(ref["timestamp"]).date().isoformat()
+            except (KeyError, TypeError, ValueError, OSError, OverflowError):
+                continue
+
+
+def exclude_diaries(state, removed):
+    days = set(state.get("excluded_diary_dates", ()))
+    for fact in removed:
+        days.update(source_days(fact))
+    if days:
+        state["excluded_diary_dates"] = sorted(days)
