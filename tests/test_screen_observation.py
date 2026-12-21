@@ -1,0 +1,170 @@
+"""Synthetic frames only. Never inspect the desktop or contact a model."""
+import asyncio
+import base64
+from io import BytesIO
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from PIL import Image
+
+from src.core.screen_observation import ScreenObserver, as_context, fingerprint, changed
+from src.core.screen_window import eligible
+
+
+def frame(value):
+    buffer = BytesIO()
+    Image.new("RGB", (320, 180), (value,) * 3).save(buffer, "PNG")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+class ObservationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.now = 1
+        self.cfg = dict(enabled=True, for_reflection=True, for_ase=True, ase_wait_seconds=1)
+        self.preset = {"api_key": "fixture", "model": "mock"}
+        self.session = NS(id="a", profile_id="a")
+        self.current = self.session
+        self.manager = NS(get_current=lambda: self.current, view_revision=0)
+        self.app = NS(state=NS(config=NS(get_vlm_config=lambda: self.cfg,
+            get_vlm_model_preset=lambda: self.preset), session_manager=self.manager))
+        self.window = eligible(16, "Editor", "private heading", "")
+        self.service = ScreenObserver(self.app, clock=lambda: self.now, focus=lambda _: self.window)
+        self.send = self.enterContext(patch("src.api.vlm._call_vlm", new_callable=AsyncMock, return_value="Editing"))
+        self.service.capture = AsyncMock(return_value=frame(25))
+
+    async def observe(self):
+        return await self.service.observe(self.session)
+
+    async def test_unavailable_disabled_excluded_and_group_skip(self):
+        self.assertIsNone(eligible(1, "Editor.exe", "document", "other,editor"))
+        self.assertIsNone(eligible(1, "Editor.exe", "Sensitive form", "other\nSENSITIVE"))
+        self.assertNotIn("private heading", repr(self.window))
+        self.cfg["for_reflection"] = False
+        self.assertIsNone(await self.observe())
+        self.cfg["for_reflection"] = True
+        self.app.state.agent_runtime = NS(autonomy=NS(group_view=True))
+        self.assertIsNone(await self.observe())
+        self.app.state.agent_runtime.autonomy.group_view = False
+        self.window = None
+        self.assertIsNone(await self.observe())
+        self.service.capture.assert_not_awaited()
+        self.send.assert_not_awaited()
+
+    async def test_same_image_ttl_and_short_reuse(self):
+        a, b = await asyncio.gather(self.observe(), self.observe())
+        self.assertEqual(a, b)
+        self.service.capture.assert_awaited_once()
+        self.assertNotIn("private heading", as_context(a))
+        self.now += 600
+        self.assertEqual((await self.observe())["age_seconds"], 600)
+        self.send.assert_awaited_once()
+        self.now += 600
+        self.assertEqual((await self.observe())["age_seconds"], 0)
+        self.assertEqual(self.send.await_count, 2)
+        self.assertTrue(self.send.await_args.kwargs["automatic"])
+
+    async def test_change_during_cooldown_drops_old_caption(self):
+        await self.observe()
+        self.now += 20
+        self.service.capture.return_value = frame(170)
+        stale = await self.observe()
+        self.assertEqual(stale["status"], "unconfirmed")
+        self.assertNotIn("Editing", as_context(stale))
+        self.now += 280
+        self.send.return_value = "New activity"
+        self.assertEqual((await self.observe())["description"], "New activity")
+        self.now += 2
+        self.window = eligible(16, "Editor", "different document", "")
+        self.assertNotIn("description", await self.observe())
+        self.window = eligible(19, "Music", "player", "")
+        self.assertEqual((await self.observe())["previous_app"], "Editor")
+        self.assertEqual(self.send.await_count, 2)
+
+    async def test_shared_rate_limits_survive_switch_failures_and_reset(self):
+        self.send.side_effect = TimeoutError()
+        self.assertIsNone(await self.observe())
+        self.service.reset()
+        self.current = self.session = NS(id="b", profile_id="b")
+        self.send.side_effect = None
+        self.assertEqual((await self.observe())["status"], "unconfirmed")
+        for i in range(1, 12):
+            self.now += 300
+            self.service.capture.return_value = frame((i % 2) * 240)
+            result = await self.observe()
+            if i >= 8:
+                self.assertNotIn("description", result)
+        self.assertEqual(self.send.await_count, 8)
+        self.now += 300
+        self.assertEqual((await self.observe())["status"], "confirmed")
+        self.assertEqual(self.send.await_count, 9)
+
+    async def test_focus_and_permission_race_before_and_after_recognition(self):
+        async def switch(*_):
+            self.manager.view_revision += 1
+            return frame(2)
+        self.service.capture.side_effect = switch
+        self.assertIsNone(await self.observe())
+        self.send.assert_not_awaited()
+        self.service.capture.side_effect = None
+        async def disable(*args, **kwargs):
+            self.cfg["for_reflection"] = False
+            return "Discard this"
+        self.send.side_effect = disable
+        self.assertIsNone(await self.observe())
+        self.assertIsNone(self.service.last)
+
+    async def test_capture_id_rejects_unbound_wrong_late_and_duplicate(self):
+        del self.service.capture
+        async def respond(pid, data):
+            token = data["capture_id"]
+            self.assertFalse(self.service.accept(self.session, "stale", frame(9)))
+            self.assertFalse(self.service.accept(NS(id="a", profile_id="a"), token, frame(9)))
+            self.assertTrue(self.service.accept(self.session, token, frame(3)))
+            self.assertFalse(self.service.accept(self.session, token, frame(9)))
+        with patch("src.core.broadcast.broadcast.push", side_effect=respond):
+            self.assertEqual((await self.observe())["status"], "confirmed")
+        self.assertFalse(self.service.accept(self.session, "stale", frame(9)))
+        self.assertIsNone(self.service.pending)
+        self.assertEqual(len(self.service.sample), 160 * 90)
+
+    def test_small_noise_does_not_hide_cumulative_change(self):
+        ref = fingerprint(frame(10))
+        self.assertFalse(changed(ref, fingerprint(frame(25))))
+        self.assertTrue(changed(ref, fingerprint(frame(45))))
+        with self.assertRaises(ValueError):
+            fingerprint("not-an-image")
+
+
+    async def test_hour_of_reflections_and_proactive_turns(self):
+        for changing, expected in [(False, 3), (True, 8)]:
+            self.now += 3600
+            self.send.reset_mock()
+            self.service.reset()
+            for i in range(20):
+                self.service.capture.return_value = frame((i % 2) * 240 if changing else 12)
+                first = await self.observe()
+                await self.observe()
+                if not changing:
+                    self.assertEqual(first["status"], "confirmed")
+                self.now += 180
+            self.assertEqual(self.send.await_count, expected)
+
+    async def test_upload_contract_and_revocation_during_capture(self):
+        from src.api.vlm import ScreenshotUploadRequest, upload_screenshot
+        del self.service.capture
+        self.manager.get_by_id = lambda _: self.current
+        self.app.state.screen_observer = self.service
+        local = NS(app=self.app, client=NS(host="127.0.0.1"))
+        remote = NS(app=self.app, client=NS(host="192.0.2.2"))
+
+        async def respond(pid, data):
+            payload = ScreenshotUploadRequest(image_b64=frame(80), capture_id=data['capture_id'],
+                                             triggered_by="foreground")
+            self.assertEqual((await upload_screenshot(pid, payload, remote)).status_code, 409)
+            self.assertEqual(await upload_screenshot(pid, payload, local), {"ok": True})
+            self.assertFalse(hasattr(self.session, "last_screenshot_b64"))
+            self.service.reset()
+        with patch("src.core.broadcast.broadcast.push", side_effect=respond):
+            self.assertIsNone(await self.observe())
+        self.send.assert_not_awaited()

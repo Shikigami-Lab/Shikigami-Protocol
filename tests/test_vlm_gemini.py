@@ -80,6 +80,12 @@ class NativeVisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prompt['text'], 'vlm.screenshot')
         self.compat.assert_not_called()
 
+    async def test_adaptive_observation_reuses_screen_prompt(self):
+        from src.api.vlm import _call_vlm
+        self.assertEqual(await _call_vlm(self.preset, PIXEL, automatic=True), "Test image.")
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][1]["contents"][0]["parts"][1]["text"], "vlm.screenshot")
+
     async def test_empty_description_and_bad_data_fail_closed(self):
         self.text = "   "
         result = await describe_image(VlmRequest(image_b64=PIXEL), self.request)

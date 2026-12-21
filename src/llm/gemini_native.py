@@ -106,6 +106,7 @@ class GeminiNativeProvider(LLMProvider):
         self.model = model or "gemini-2.5-flash"
         self.api_key = api_key or ""
         self._base_url = _normalize_native_base_url(base_url)
+        self._single_attempt = kwargs.get("single_attempt") is True
         self._unsupported = set(kwargs.get("unsupported_params") or [])
         timeout = kwargs.get("timeout")
         self._timeout = float(timeout) if timeout is not None else 60.0
@@ -125,6 +126,8 @@ class GeminiNativeProvider(LLMProvider):
         if self._client is None:
             genai, types = _lazy_import()
             http_options = types.HttpOptions(timeout=int(self._timeout * 1000))
+            if self._single_attempt:
+                http_options.retry_options = types.HttpRetryOptions(attempts=1)
             if self._base_url:
                 http_options.base_url = self._base_url
             self._client = genai.Client(

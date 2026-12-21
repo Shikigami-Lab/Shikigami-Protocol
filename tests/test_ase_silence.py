@@ -175,6 +175,19 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
                 ):
             await self.engine._speak(self.session, self.session.reflection_state, "medium", mode_cfg)
 
+    async def test_adaptive_ase_uses_shared_observation_and_never_falls_back_to_full_screen(self):
+        state = self.engine._app.state
+        state.config.get_ase_config = lambda: {"vlm_mode": "always"}
+        state.config.get_vlm_config = lambda: {"enabled": True, "for_ase": True, "for_reflection": True}
+        observe = mock.AsyncMock(return_value={"app": "Editor", "description": "Shared scene"})
+        state.screen_observer = SimpleNamespace(observe=observe)
+        build = mock.Mock(return_value=[{"role": "system", "content": "Synthetic context"}])
+        with mock.patch.object(self.engine, "_request_screenshot_and_describe") as legacy:
+            await self._speak(["Hello."], build=build)
+            observe.assert_awaited_once()
+            legacy.assert_not_called()
+            self.assertIn("Shared scene", build.call_args.kwargs["extra_context"]["ase_vlm_description"])
+
     def _review(self):
         self.session.reflection_state.update(
             chosen_topic={"source": "user_todo_review", "item_id": "work"},

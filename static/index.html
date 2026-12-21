@@ -4558,13 +4558,28 @@
                 </select>
               </div>
             <div class="section-divider" style="margin:10px 0 8px;font-size:11px;">{{ t('secVlmUsage') }}</div>
+            <toggle-row :label="t('screenObserve')" :title="t('screenObserveHint')"
+                        v-model="reflectionForm.vlm_for_reflection" :disabled="!reflectionForm.vlm_enabled"></toggle-row>
+            <p class="form-hint">{{ t('screenObserveHint') }}</p>
+            <div v-if="reflectionForm.vlm_for_reflection" class="settings-param-block">
+              <label class="param-row" v-for="field in ['screen_cooldown_minutes','screen_ttl_minutes','screen_hourly_limit']" :key="field">
+                <span class="param-label">{{ t(field) }}</span>
+                <input type="number" class="seg-num-input" min="1" :max="field === 'screen_ttl_minutes' ? 180 : 60"
+                       v-model.number="reflectionForm[field]" :disabled="!reflectionForm.vlm_enabled" style="width:68px;" />
+              </label>
+              <label class="param-label" for="screen-exclusions">{{ t('screenExclude') }}</label>
+              <textarea class="form-input" id="screen-exclusions" rows="2" maxlength="2000"
+                        :placeholder="t('screenExcludeExample')" :disabled="!reflectionForm.vlm_enabled"
+                        v-model="reflectionForm.screen_exclusions"></textarea>
+              <p class="form-hint">{{ t('screenLimitsHint') }}</p>
+            </div>
             <toggle-row :label="t('lblVlmForAse')" :title="t('titleVlmForAse')"
                         v-model="reflectionForm.vlm_for_ase" :disabled="!reflectionForm.vlm_enabled"></toggle-row>
             <div class="param-row">
               <span class="param-label" :title="t('titleVlmWaitSeconds')">{{ t('lblVlmWaitSeconds') }}</span>
               <input type="number" class="seg-num-input" min="1" max="10"
                      v-model.number="reflectionForm.vlm_ase_wait_seconds"
-                     :disabled="!reflectionForm.vlm_enabled || !reflectionForm.vlm_for_ase"
+                     :disabled="!reflectionForm.vlm_enabled || (!reflectionForm.vlm_for_ase && !reflectionForm.vlm_for_reflection)"
                      style="width:60px;" />
             </div>
             <toggle-row :label="t('lblVlmForChat')" :title="t('titleVlmForChat')"

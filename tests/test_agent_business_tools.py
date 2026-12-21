@@ -246,6 +246,18 @@ class BusinessToolsTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(response.isError, response.content)
             self.assertEqual(calls, [{"path": "paper.md", "description": "Revision"}])
 
+    async def test_observe_screen_schema_has_no_target_or_capture_override(self):
+        calls = []
+        async def callback(name, args, call_id):
+            calls.append((name, args))
+            return {"ok": True, "available": False}
+        async with business_client(callback, ("observe_screen",)) as client:
+            result = await client.call_tool("observe_screen", {})
+            self.assertEqual(result.structuredContent, {"ok": True, "available": False})
+            invalid = await client.call_tool("observe_screen", {"force": True})
+            self.assertTrue(invalid.isError)
+            self.assertEqual(calls, [("observe_screen", {})])
+
     async def test_native_mcp_to_original_history_end_to_end(self):
         mid = self.add("synthetic original quote", datetime(2025, 6, 1, 12).timestamp())
 

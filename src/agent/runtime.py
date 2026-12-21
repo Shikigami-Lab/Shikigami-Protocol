@@ -64,6 +64,8 @@ class _Run:
     task_reply_attempt: str = ''
     task_matches: list = field(default_factory=list, repr=False)
     task_search_calls: set = field(default_factory=set, repr=False)
+    screen_calls: set = field(default_factory=set, repr=False)
+    screen_result: dict | None = field(default=None, repr=False)
     cleanup_failed: bool = False
     before_files: dict = field(default_factory=dict)
     workspace_warning: str = ''
@@ -164,7 +166,11 @@ class AgentRuntime:
         return self.tools_allowed(profile_id) and ((profile.get("tool_configs") or {}).get("timer") or {}).get("enabled", True) is True
 
     def access_for(self, profile_id):
-        return capabilities(self.settings, self.profile_loader(profile_id))
+        access = capabilities(self.settings, self.profile_loader(profile_id))
+        if access.get("screen_enabled"):
+            from src.core.screen_observation import active
+            access["screen_enabled"] = active(self.app)
+        return access
 
     def _workspace_migration_allowed(self, profile_id):
         # Called while storage is locked. Do not invert its lock order by taking
@@ -374,7 +380,9 @@ class AgentRuntime:
             run.used_tools = True
             try:
                 tool_name = projected.get("tool_name", "").removeprefix("mcp__shikigami__")
-                if tool_name == "skill_view" and projected.get("call_id"):
+                if tool_name == "observe_screen" and projected.get("call_id"):
+                    run.screen_calls.add(projected["call_id"])
+                elif tool_name == "skill_view" and projected.get("call_id"):
                     run.skill_calls.add(projected["call_id"])
                 elif tool_name == "task_search" and projected.get("call_id"):
                     run.task_search_calls.add(projected["call_id"])
@@ -384,7 +392,9 @@ class AgentRuntime:
                 projected["summary"] = "Tool arguments could not be decoded"
         elif kind == "tool_result":
             projected["result"] = {"is_error": bool(event.get("is_error"))}
-            if projected.get("call_id") in run.skill_calls or projected.get("tool_name", "").endswith("skill_view"):
+            if projected.get("call_id") in run.screen_calls or projected.get("tool_name", "").endswith("observe_screen"):
+                projected["summary"] = "Screen observation finished"
+            elif projected.get("call_id") in run.skill_calls or projected.get("tool_name", "").endswith("skill_view"):
                 projected["summary"] = "Skill lookup finished"
             elif projected.get("call_id") in run.task_search_calls or (
                 projected.get("tool_name", "").removeprefix("mcp__shikigami__") == "task_search"
@@ -444,6 +454,9 @@ class AgentRuntime:
                     except Exception as error:
                         logger.warning("Optional activity record skipped: %s", type(error).__name__)
         visible = event
+        if kind == "tool_result" and (projected.get("call_id") in run.screen_calls
+                                      or projected.get("tool_name", "").endswith("observe_screen")):
+            visible = projected
         if run.envelope.get('origin') == 'proactive':
             if kind in ('tool_call','tool_result'):
                 visible = projected
@@ -891,6 +904,18 @@ class AgentRuntime:
             if query_key in run.research_queries or len(run.research_queries) >= 2:
                 raise ValueError("Search already attempted or limit reached. Finish with available sources.")
             run.research_queries.add(query_key)
+        if name == "observe_screen":
+            from src.agent.screen_tool import Observation
+            from src.core.screen_observation import observer
+            Observation.model_validate(args)
+            def permitted():
+                self._authorize(run)
+                return True
+            observation = await observer(self.app).observe(run.session, valid=permitted)
+            self._authorize(run)
+            if run.envelope.get("origin") == "user":
+                run.screen_result = observation
+            return {"ok": True, "observation": observation, "available": bool(observation)}
         if name == "skill_view":
             from src.agent.skills.tools import SkillView
             result = self.skills.view(run, SkillView.model_validate(args))

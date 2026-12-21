@@ -777,6 +777,20 @@ class ReflectionEngine:
             logger.debug("[reflection] no reflection preset available, skipping")
             return
 
+        from src.core.screen_observation import active, as_context, observer
+        if active(self._app):
+            captured = session.reflection_state
+            scene = await observer(self._app).observe(session)
+            if session.reflection_state is not captured or store.last_user_message_time() != last_user_message_time:
+                return
+            if scene:
+                messages[0]["content"] += as_context(scene)
+            if (not pending_results and autonomy is not None and autonomy.enabled(session)
+                    and runtime.access_for(session.profile_id).get("screen_enabled")):
+                messages[0]["content"] += (
+                    "\nIf a missing visual detail matters, you may request observe_screen via action. "
+                    "Use the available observation first. Never probe again when access is unavailable.")
+
         # Gen params: only pass keys explicitly set by user — unset keys fall through to preset's _gen_kwargs.
         # max_tokens is special: always cap at REFLECTION_MAX_TOKENS to avoid runaway generation.
         _sec_ref = getattr(self._app.state, "config", None)

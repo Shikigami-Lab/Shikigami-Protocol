@@ -810,7 +810,11 @@ class AseEngine:
         )
 
         if use_vlm:
-            vlm_description = await self._request_screenshot_and_describe(session)
+            if vlm_cfg.get("for_reflection"):
+                from src.core.screen_observation import as_context, observer
+                vlm_description = as_context(await observer(app).observe(session, valid=turn_valid))
+            else:
+                vlm_description = await self._request_screenshot_and_describe(session)
         if not turn_valid():
             return
 

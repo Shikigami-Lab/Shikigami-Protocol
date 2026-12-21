@@ -48,6 +48,7 @@ class VlmRequest(BaseModel):
 
 class ScreenshotUploadRequest(BaseModel):
     image_b64: str
+    capture_id: str = ""
     triggered_by: str = "user"   # "user" | "ase"
 
 
@@ -126,6 +127,12 @@ async def upload_screenshot(session_id: str, body: ScreenshotUploadRequest,
     if session is None:
         return JSONResponse(status_code=404, content={"ok": False, "error": "session not found"})
 
+    if body.capture_id or body.triggered_by == "foreground":
+        from src.core.screen_observation import observer
+        if (request.client is None or request.client.host not in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+                or not observer(request.app).accept(session, body.capture_id, body.image_b64)):
+            return JSONResponse(status_code=409, content={"ok": False})
+        return {"ok": True}
     session.last_screenshot_b64 = body.image_b64
     image_bytes = len(body.image_b64) * 3 // 4
 
@@ -155,6 +162,7 @@ async def _call_vlm(
     session_id: str = "",
     ocr_text: str = "",
     image_type: str = "screenshot",
+    automatic: bool = False,
 ) -> str:
     """Call the vision-capable model to describe the image.
 
@@ -206,7 +214,7 @@ async def _call_vlm(
     if ptype == "gemini":
         from src.llm.gemini_native import GeminiNativeProvider
 
-        provider = GeminiNativeProvider(**preset)
+        provider = GeminiNativeProvider(**({**preset, "single_attempt": True} if automatic else preset))
         description = await provider.describe_image(image, mime, _text_prompt, max_tokens=_max_tokens)
     else:
         from openai import AsyncOpenAI
@@ -214,18 +222,26 @@ async def _call_vlm(
         client = AsyncOpenAI(
             api_key=preset.get("api_key", "sk-placeholder"),
             base_url=_normalize_base_url(preset.get("base_url")) or None,
+            **({"max_retries": 0} if automatic else {}),
         )
         messages = [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
             {"type": "text", "text": _text_prompt},
         ]}]
-        result = await client.chat.completions.create(
-            model=model, messages=messages, stream=False, max_tokens=_max_tokens,
-        )
-        description = result.choices[0].message.content.strip()
+        try:
+            from src.usage.recorder import attempt
+            with attempt(model, "vision") as meter:
+                result = await client.chat.completions.create(
+                    model=model, messages=messages, stream=False, max_tokens=_max_tokens,
+                )
+                meter.observe(result)
+                description = result.choices[0].message.content.strip()
+        finally:
+            if automatic:
+                await client.close()
     log_secondary_llm_response(
         role="vlm",
-        response=description,
+        response="[screen description omitted]" if automatic else description,
         model=model,
         session_id=session_id,
         duration_ms=int((time.time() - _t0) * 1000),

@@ -489,6 +489,18 @@ class SettingsIntegrityTests(unittest.TestCase):
         self.assertEqual(200, self.client.post("/api/preferences", headers=same, json={"theme": "test"}).status_code)
         self.assertEqual("test", self.client.get("/api/preferences", headers=same).json()["theme"])
 
+    def test_screen_observation_round_trip_and_invalid_budget(self):
+        path = "/settings/reflection"
+        self.yaml.write_text("{}", encoding="utf-8")
+        self.assertFalse(self.client.get(path).json()["vlm_for_reflection"])
+        fields = dict(vlm_for_reflection=True, screen_exclusions="Sample window",
+                      screen_cooldown_minutes=7, screen_ttl_minutes=18, screen_hourly_limit=6)
+        self.assertEqual(self.client.post(path, json=fields).status_code, 200)
+        self.assertEqual(self.client.post(path, json={"screen_hourly_limit": 0}).status_code, 422)
+        self.assertEqual(self.client.post(path, json={"ase_enabled": False}).status_code, 200)
+        values = self.client.get(path).json()
+        self.assertEqual({k: values[k] for k in fields}, fields)
+
     def test_proactive_web_research_setting_round_trips_independently_of_permissions(self):
         path = "/settings/reflection"
         legacy_random = {"enabled": True, "mode": "http", "http_url": "https://old.invalid",

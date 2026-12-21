@@ -110,6 +110,25 @@ class AgentAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(FAKE_KEY, response.text)
         return response
 
+    async def test_screen_tool_obeys_character_override_and_live_permission(self):
+        self.config.get_vlm_config = lambda: {"enabled": True, "for_reflection": True}
+        self.runtime.profile_loader = lambda p: {"tool_configs": {"agent": {"screen_enabled": p == "alpha"}}}
+        observe = AsyncMock(return_value={"app": "Editor", "description": "sample"})
+        self.app.state.screen_observer = SimpleNamespace(observe=observe)
+        a, b = self.prepare("alpha"), self.prepare("beta")
+        self.assertIn("observe_screen", self.runtime._business_tools(a))
+        self.assertNotIn("observe_screen", self.runtime._business_tools(b))
+        with self.assertRaises(ValueError):
+            await self.runtime.execute_tool(b.id, "observe_screen", {}, "a")
+        with self.assertRaises(ValueError):
+            await self.runtime.execute_tool(a.id, "observe_screen", {"profile_id": "beta"}, "b")
+        result = await self.runtime.execute_tool(a.id, "observe_screen", {}, "c")
+        self.assertEqual(result["observation"]["app"], "Editor")
+        self.config.get_vlm_config = lambda: {"enabled": True, "for_reflection": False}
+        with self.assertRaises(ValueError):
+            await self.runtime.execute_tool(a.id, "observe_screen", {}, "d")
+        observe.assert_awaited_once()
+
     async def test_daily_report_settings_and_chat_tool_are_character_bound(self):
         args = {"time": "08:15", "instructions": "List today's to-dos", "enabled": True}
         url = "/daily-report?profile_id=alpha"

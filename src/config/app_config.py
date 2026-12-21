@@ -245,6 +245,11 @@ class AppConfig:
             "model_preset": "Gemini-3.0",
             "for_chat": True,
             "for_ase": True,
+            "for_reflection": False,
+            "screen_cooldown_minutes": 5,
+            "screen_ttl_minutes": 20,
+            "screen_hourly_limit": 8,
+            "screen_exclusions": "",
             "ase_wait_seconds": 3,
         }
         return {**defaults, **self.vlm}

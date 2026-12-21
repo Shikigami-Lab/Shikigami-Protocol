@@ -98,6 +98,7 @@ class SettingsPatch(BaseModel):
     web_enabled: Optional[bool] = Field(default=None, strict=True)
     history_enabled: Optional[bool] = Field(default=None, strict=True)
     memory_enabled: Optional[bool] = Field(default=None, strict=True)
+    screen_enabled: Optional[bool] = Field(default=None, strict=True)
     memory_write_enabled: Optional[bool] = Field(default=None, strict=True)
     skills_enabled: Optional[bool] = Field(default=None, strict=True)
     projects_enabled: Optional[bool] = Field(default=None, strict=True)

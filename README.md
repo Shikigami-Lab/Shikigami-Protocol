@@ -229,6 +229,9 @@ The character that comes back a month later is not quite the one you met on day 
 
 - **Time and place** — The character knows the time of day, how long it has been since you last spoke, holidays including Chinese lunar ones, and dates you’ve marked as special. Weather is optional.
 - **Images and screen** — Enable a vision model to let your companion look at images you share, or use your screen as context for proactive messages. Gemini and OpenAI-compatible vision models are supported.
+- **Foreground window during reflection** (Windows Electron only, off by default) — Enable vision and the global `vlm.for_reflection` setting. Before reflection in the active one-on-one chat, Shikigami can check the foreground window to help decide whether to interrupt. The `observe_screen` tool also requires `screen_enabled` for that character.
+  - Shikigami compares images locally and reuses a description for up to 20 minutes by default. A first look, window switch, significant change or cache expiry can send the window image to your configured vision provider (default limits of 5 minutes between calls and 8 calls per hour).
+  - Add sensitive app names or window title keywords to `vlm.screen_exclusions`. Checks skip matching windows, locked desktops and displays that are off. Manual screenshots are separate and can capture a whole display, including excluded apps.
 
 ### Voice
 

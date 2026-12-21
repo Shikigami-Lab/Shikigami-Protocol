@@ -73,7 +73,7 @@ const PRESET_TEMPLATES = {
 };
 
 const AGENT_SETTINGS_DEFAULTS = {
-  workspace_enabled: false, code_enabled: false, web_enabled: false, history_enabled: false, memory_enabled: false, memory_write_enabled: false, todo_enabled: false, skills_enabled: false, projects_enabled: false,
+  workspace_enabled: false, code_enabled: false, web_enabled: false, history_enabled: false, memory_enabled: false, memory_write_enabled: false, todo_enabled: false, skills_enabled: false, projects_enabled: false, screen_enabled: false,
   enabled: false, max_model_requests: null, timeout_seconds: null, autonomy_enabled: false,
   autonomy_interval_seconds: 900, autonomy_max_requests_per_hour: 12, model_preset: '',
 };
@@ -542,6 +542,11 @@ const SettingsMixin = {
         vlm_model_preset:           '',
         vlm_for_chat:               true,
         vlm_for_ase:                true,
+        vlm_for_reflection: false,
+        screen_cooldown_minutes: 5,
+        screen_ttl_minutes: 20,
+        screen_hourly_limit: 8,
+        screen_exclusions: '',
         vlm_ase_wait_seconds:       3,
         topic_discovery: {
           enabled:            true,

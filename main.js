@@ -20,6 +20,7 @@ const {
   ipcMain,
   Notification,
   desktopCapturer,
+  powerMonitor,
   nativeImage,
   screen,
   shell,
@@ -512,6 +513,7 @@ function startServer() {
       PYTHONUTF8: '1',
       PYTHONUNBUFFERED: '1',
       SHIKIGAMI_APP_ROOT: appRoot,
+      SHIKIGAMI_DESKTOP_CAPTURE: process.platform === "win32" ? "1" : "0",
     },
   });
 
@@ -1007,6 +1009,24 @@ function quitApp() {
 }
 
 // ─────────────────── IPC handlers ───────────────────
+
+// Automatic observation is window-only. Never substitute a monitor or a different window.
+ipcMain.handle('observe-window', async (event, handle) => {
+  if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed() ||
+      event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame ||
+      typeof handle !== 'string' || !/^[1-9][0-9]{0,19}$/.test(handle)) return null;
+  try {
+    const sameApp = () => new URL(event.senderFrame.url).origin === new URL(SERVER_URL).origin;
+    const available = () => ['active', 'idle'].includes(powerMonitor.getSystemIdleState(60));
+    if (!sameApp() || !available()) return null;
+    const windows = await desktopCapturer.getSources({
+      types: ['window'], thumbnailSize: { width: 1280, height: 800 }, fetchWindowIcons: false,
+    });
+    const source = windows.find(w => w.id.split(':')[1] === handle && w.id.startsWith('window:'));
+    if (!source || source.thumbnail.isEmpty() || !available() || !sameApp()) return null;
+    return source.thumbnail.toPNG().toString('base64');
+  } catch { return null; }
+});
 
 ipcMain.handle('take-screenshot', async () => {
   try {

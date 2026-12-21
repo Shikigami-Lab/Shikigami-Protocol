@@ -1598,6 +1598,8 @@ const App = {
             this.notifyDatedReminder(data.timer_id, data.label);
             if (this.agentRemindersVisible) this.refreshTimers();
             // system_trigger 已由后端直接处理，前端只负责 UI 刷新
+          } else if (data.type === 'foreground_screenshot_request') {
+            this._observeWindow(sessionId, data);
           } else if (data.type === 'heartbeat_screenshot_request') {
             uiLog('heartbeat', 'screenshot_request received, capturing...');
             this._sendHeartbeatScreenshot();
@@ -2090,6 +2092,21 @@ const App = {
     },
 
     /* ─────────────────── VLM / Heartbeat ─────────────────── */
+
+    async _observeWindow(sessionId, request) {
+      const current = () => this.currentSessionId === sessionId && !this.currentGroupId;
+      if (!IS_ELECTRON || !window.electronAPI?.observeWindow || !current() ||
+          !/^[a-f0-9]{40}$/.test(request.capture_id)) return;
+      try {
+        const image = await window.electronAPI.observeWindow(request.window_id);
+        if (!current()) return;
+        await fetch(getBaseUrl() + API_PATHS.sessionScreenshot(sessionId), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image_b64: image || '', capture_id: request.capture_id,
+            triggered_by: 'foreground' }),
+        });
+      } catch { /* a missing frame must not interrupt chat */ }
+    },
 
     async _sendHeartbeatScreenshot() {
       // Called when ASE broadcasts "heartbeat_screenshot_request" via SSE.

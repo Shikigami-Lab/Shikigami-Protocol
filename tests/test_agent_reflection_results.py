@@ -74,6 +74,19 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
     async def reflect(self):
         await self.engine._reflect(self.session, {})
 
+    async def test_scene_precedes_the_urgency_decision_and_never_creates_a_turn(self):
+        self.rows.clear()
+        self.app.state.config.get_vlm_config = lambda: {"enabled": True, "for_reflection": True}
+        observe = mock.AsyncMock(return_value={"app": "Editor", "status": "confirmed",
+                                              "description": "A presentation in progress"})
+        self.app.state.screen_observer = SimpleNamespace(observe=observe)
+        await self.reflect()
+        observe.assert_awaited_once_with(self.session)
+        messages = self.provider.chat.await_args.args[0]
+        self.assertIn("A presentation in progress", messages[0]["content"])
+        self.assertNotIn("presentation", messages[-1]["content"])
+        self.session._store.append.assert_not_called()
+
     async def test_reflection_uses_only_current_personal_pins(self):
         from src.agent.workspace_catalog import WorkspaceCatalog
         from src.agent.workspace import WorkspaceStore

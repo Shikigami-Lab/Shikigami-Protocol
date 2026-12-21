@@ -159,6 +159,9 @@
 !src/context/sleep_window.py
 !src/core/__init__.py
 !src/core/ase.py
+!src/core/screen_window.py
+!src/core/screen_observation.py
+!src/agent/screen_tool.py
 !src/core/ase_builtin_segments.py
 !src/core/broadcast.py
 !src/core/daily_memory_job.py

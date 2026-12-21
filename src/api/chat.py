@@ -493,6 +493,8 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         ]
                     if getattr(agent_run, "diary_pages", None):
                         evidence["summary_pages"] = agent_run.diary_pages
+                    if getattr(agent_run, "screen_result", None) and agent_runtime.permissions_valid(agent_run):
+                        evidence["foreground_observation"] = agent_run.screen_result
                     if agent_run.memory_matches:
                         evidence['fact_memory'] = list(agent_run.memory_matches.values())
                     if agent_run.history_checked:

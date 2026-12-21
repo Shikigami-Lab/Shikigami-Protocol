@@ -3457,6 +3457,11 @@ async def get_reflection_config(request: Request):
         "vlm_model_preset":     vlm.get("model_preset", ""),
         "vlm_for_chat":         vlm.get("for_chat", True),
         "vlm_for_ase":          vlm.get("for_ase", True),
+        "vlm_for_reflection": vlm.get("for_reflection", False),
+        "screen_cooldown_minutes": vlm.get("screen_cooldown_minutes", 5),
+        "screen_ttl_minutes": vlm.get("screen_ttl_minutes", 20),
+        "screen_hourly_limit": vlm.get("screen_hourly_limit", 8),
+        "screen_exclusions": vlm.get("screen_exclusions", ""),
         "vlm_ase_wait_seconds": vlm.get("ase_wait_seconds", 3),
         # Topic discovery（主动话题发现）
         "topic_discovery": {
@@ -3500,6 +3505,11 @@ class ReflectionConfigBody(BaseModel):
     vlm_for_chat:         bool = True
     vlm_for_ase:          bool = True
     vlm_ase_wait_seconds: int  = 3
+    vlm_for_reflection: Optional[bool] = Field(default=None, strict=True)
+    screen_cooldown_minutes: Optional[int] = Field(default=None, ge=1, le=60)
+    screen_ttl_minutes: Optional[int] = Field(default=None, ge=1, le=180)
+    screen_hourly_limit: Optional[int] = Field(default=None, ge=1, le=60)
+    screen_exclusions: Optional[str] = Field(default=None, max_length=2000)
     # Topic discovery（主动话题发现）—— 整块可选，前端不传则不改动
     topic_discovery:      Optional[Dict[str, Any]] = None
 
@@ -3583,6 +3593,11 @@ async def save_reflection_config(request: Request, body: ReflectionConfigBody):
     vlm["for_chat"]          = body.vlm_for_chat
     vlm["for_ase"]           = body.vlm_for_ase
     vlm["ase_wait_seconds"]  = body.vlm_ase_wait_seconds
+    if body.vlm_for_reflection is not None:
+        vlm["for_reflection"] = body.vlm_for_reflection
+    for key in ("screen_cooldown_minutes", "screen_ttl_minutes", "screen_hourly_limit", "screen_exclusions"):
+        if getattr(body, key) is not None:
+            vlm[key] = getattr(body, key)
 
     # ── topic_discovery section（主动话题发现）─────────────────────────────
     td = data.setdefault("topic_discovery", {})
@@ -3604,6 +3619,9 @@ async def save_reflection_config(request: Request, body: ReflectionConfigBody):
     # ── Hot-reload ─────────────────────────────────────────────────────────
     config.reflection = dict(ref)
     config.ase        = dict(ase)
+    observation = getattr(request.app.state, "screen_observer", None)
+    if observation and dict(vlm) != config.vlm:
+        observation.reset()
     config.vlm        = dict(vlm)
     config.topic_discovery = dict(td)
     config.secondary_models["reflection"] = dict(sec_ref)

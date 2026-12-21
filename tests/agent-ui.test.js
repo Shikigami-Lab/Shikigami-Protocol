@@ -359,7 +359,8 @@ test('profile permission truth table preserves overrides independently of global
   const { model } = harness();
   model.selectedProfileId = 'p1';
   const keys = ['enabled', 'autonomy_enabled', ...model.agentCapabilities];
-  assert.equal(keys.length, 11);
+  assert.equal(keys.length, 12);
+  assert.ok(keys.includes("screen_enabled"));
   assert.ok(keys.includes("memory_write_enabled"));
   assert.ok(keys.includes('skills_enabled') && keys.includes('projects_enabled'));
   assert.ok(keys.includes('memory_enabled'));
@@ -811,9 +812,9 @@ test('approval appears only for an explicit request and clears at terminal state
   assert.equal(Object.values(runs)[0].approval, null);
 });
 
-function harness(fetchImpl = async () => ({ ok: true, json: async () => ({}) }), { reactive = false } = {}) {
+function harness(fetchImpl = async () => ({ ok: true, json: async () => ({}) }), { reactive = false, desktop = null } = {}) {
   let app;
-  const sandbox = { console, AbortController, DOMException, TextDecoder, Uint8Array,
+  const sandbox = { console, AbortController, DOMException, TextDecoder, Uint8Array, electronAPI: desktop,
     crypto: require('node:crypto').webcrypto, fetch: fetchImpl,
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     requestAnimationFrame: fn => fn(),
@@ -1812,4 +1813,50 @@ test('actual switchSession still blocks group, pre-run VLM, and legacy streams',
     assert.equal(model.isStreaming, true, scenario.name);
     assert.equal(model.streamingText, 'Existing reply', scenario.name);
   }
+});
+
+test('foreground request is bound to one active chat and cannot fall back to screen sharing', async () => {
+  let captures = 0;
+  const calls = [];
+  const desktop = {isElectron: true, observeWindow: async id => { captures++; return 'synthetic'; }};
+  const { model } = harness(async (url, options) => calls.push([url, JSON.parse(options.body)]), {desktop});
+  const event = {capture_id:'a'.repeat(40),window_id:'42'};
+  await model._observeWindow('elsewhere', event);
+  await model._observeWindow('p1', {...event,capture_id:'bad'});
+  await model._observeWindow('p1', event);
+  assert.equal(captures, 1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0][1], {capture_id:event.capture_id,image_b64:'synthetic',triggered_by:'foreground'});
+  desktop.observeWindow = async () => { model.currentSessionId = 'p2'; return 'late'; };
+  await model._observeWindow('p1', event);
+  assert.equal(calls.length, 1);
+});
+
+test('adaptive Electron IPC returns only the requested window and fails closed on lock', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  const begin = source.indexOf("ipcMain.handle('observe-window'");
+  const end = source.indexOf("ipcMain.handle('take-screenshot'", begin);
+  const frame = {url:'http://127.0.0.1:7777/'};
+  const sender = {mainFrame:frame};
+  let handler, locked = false, calls = 0;
+  vm.runInNewContext(source.slice(begin,end), {
+    SERVER_URL:frame.url, process:{platform:'win32'}, URL,
+    mainWindow:{webContents:sender,isDestroyed:()=>false},
+    ipcMain:{handle:(_,callback)=>{handler=callback;}},
+    powerMonitor:{getSystemIdleState:()=>locked?'locked':'active'},
+    desktopCapturer:{getSources:async ({types})=>{
+      calls++;
+      if (types.join(',') !== 'window') throw new Error('unexpected screen capture');
+      return ['window:5:0','window:42:0'].map(id=>({id,thumbnail:{
+        isEmpty:()=>false, toPNG:()=>Buffer.from(id),
+      }}));
+    }},
+  });
+  const evt = {sender,senderFrame:frame};
+  assert.equal(await handler(evt,'42'),Buffer.from('window:42:0').toString('base64'));
+  assert.equal(await handler(evt,'8'),null);
+  assert.equal(await handler({...evt,senderFrame:{}},'42'),null);
+  locked=true;
+  assert.equal(await handler(evt,'42'),null);
+  assert.equal(calls,2);
 });

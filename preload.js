@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * @returns {Promise<string|null>}
    */
   captureScreen: () => ipcRenderer.invoke('take-screenshot'),
+  observeWindow: handle => ipcRenderer.invoke('observe-window', handle),
 
   /**
    * Gracefully quit the application (kills Python server, destroys tray).
