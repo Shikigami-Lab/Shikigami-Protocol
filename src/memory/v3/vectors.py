@@ -1,0 +1,326 @@
+"""Rebuildable V3 projections. SQLite stores fingerprints and vectors, never source text."""
+from array import array
+from functools import lru_cache
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+import time
+
+from .. import embedding
+from ..recall import _rrf_merge
+from . import host, topics, visibility
+from .budget import BudgetDenied, Call, Rates
+from .queries import read_stamp
+from .transport import BudgetTransport
+
+
+class _Offline(embedding.EmbeddingProvider):
+    def _try_init_local(self):
+        # The legacy path loader does not pass local_files_only for directories.
+        embedding._ensure_pretrained_model_on_transformers()
+        from sentence_transformers import SentenceTransformer
+        from src.utils.paths import get_models_root, get_project_root
+
+        name = self._config["local_model"]
+        for root in (get_models_root(), get_project_root()):
+            path = Path(root) / name
+            if path.is_dir():
+                name = str(path)
+                break
+        self._local_model = SentenceTransformer(
+            name, device=embedding._resolve_embedding_device(self._config), local_files_only=True)
+        self._provider = "local"
+
+
+@lru_cache(maxsize=2)
+def _local(model, device):
+    return _Offline(dict(provider="local", local_model=model, device=device, offline=True))
+
+
+def _enabled(m):
+    return (host.is_v3(m) and m._cfg.get("enabled") is True
+            and m._cfg.get("vector_enabled") is True)
+
+
+def _route(m):
+    cfg = m._cfg["embedding"]
+    provider, url = embedding.embedding_endpoint(cfg)
+    model = (cfg.get("local_model") if provider == "local" else
+             cfg.get("model") or (cfg.get("gemini_model") if provider == "gemini" else ""))
+    return provider, (model or "").strip(), url
+
+
+def _scope(m):
+    return m.facts, read_stamp(m), _route(m)
+
+
+def _permitted(m, route, remote):
+    provider, model, url = route
+    if not model:
+        return False
+    if provider == "local":
+        return True
+    return (remote is True and provider in ("gemini", "openai_compat") and url.startswith("https://")
+            and not m._cfg["embedding"].get("offline") and callable(getattr(m, "v3_vector_policy", None)))
+
+
+def _embed(m, route, texts, purpose, valid):
+    provider, model, url = route
+    cfg = m._cfg["embedding"].copy()
+    if provider == "local":
+        values = _local(model, cfg.get("device")).embed(texts)
+    else:
+        if not _permitted(m, route, True) or _route(m) != route:
+            raise BudgetDenied("embedding disabled")
+        policy = m.v3_vector_policy
+        url += "embeddings"
+        kwargs = dict(profile_id=m._profile_id, purpose=purpose, model=model, url=url, texts=tuple(texts))
+        terms = policy(**kwargs)
+        if (not isinstance(terms, tuple) or len(terms) != 2
+                or not isinstance(terms[0], Rates) or type(terms[1]) is not int
+                or terms[1] <= 0 or not (key := embedding.resolve_embedding_api_key(cfg))):
+            raise BudgetDenied("untrusted embedding policy")
+        call = Call(m._profile_id, "vectors." + m.engine_version.generation, "vector_" + purpose,
+                    model, terms[1], 0, terms[0])
+
+        def admit():
+            return (m.v3_vector_policy is policy and policy(**kwargs) == terms
+                    and m._cfg["embedding"] == cfg and valid())
+
+        # BudgetTransport.embed lacks the post-reservation authorization hook.
+        result = BudgetTransport(host._ledger(m))._send(
+            call, "openai", url, key, {"model": model, "input": texts}, admit_send=admit)
+        if result.state != "settled":
+            raise BudgetDenied("unknown embedding usage")
+        values = result.vectors
+    if not values or len(values) != len(texts):
+        raise ValueError("incomplete embeddings")
+    return [_unit(v) for v in values]
+
+
+def _unit(v):
+    if not v or any(type(x) not in (int, float) for x in v):
+        raise ValueError("invalid vector")
+    norm = math.hypot(*v)
+    if not norm or not math.isfinite(norm):
+        raise ValueError("invalid vector norm")
+    return array("f", (x / norm for x in v))
+
+
+def _facts(facts):
+    from ..memory_manager import _vector_document_for_fact
+    return {("fact", f.id): (f.record_version, _vector_document_for_fact(f))
+            for f in facts if f.is_active() and f.content.strip()}
+
+
+def _documents(m, allowed=None, *, include_topics=True):
+    facts = visibility.authorized(m, active=not include_topics)
+    current = _facts(facts)
+    docs = current if allowed is None else {k: v for k, v in _facts(allowed).items() if current.get(k) == v}
+    if not include_topics:
+        return docs
+    with m.facts._connection(write=False) as db:
+        for row in topics.directory(db, facts=facts):
+            title = " ".join([row["name"], *row["aliases"], row["scope"]]).strip()
+            docs["topic", row["id"]] = (row["version"], title)
+            if row["summary"]:
+                docs["summary", row["id"]] = (row["version"], row["summary"])
+    return docs
+
+
+def _stamp(route, key, doc, value):
+    digest = sha256(json.dumps([1, route, key, doc], ensure_ascii=False).encode())
+    digest.update(value)
+    return digest.digest()
+
+
+def _rows(db, route, docs):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_vectors'").fetchone():
+        for kind, ident, stamp, value in db.execute("SELECT kind,id,stamp,value FROM v3_vectors"):
+            key = kind, ident
+            current = (key in docs and isinstance(value, bytes) and value and len(value) % 4 == 0
+                       and stamp == _stamp(route, key, docs[key], value))
+            yield key, value if current else None
+
+
+def _inventory(m, prune=False):
+    scope = _scope(m)
+    route = scope[-1]
+    docs = _documents(m)
+    missing = dict(docs)
+    stale = []
+    dim = 0
+    with m.facts._connection(write=prune) as db:
+        if _scope(m) != scope:
+            raise ValueError("stale vector scope")
+        for key, blob in _rows(db, route, docs):
+            if blob and (not dim or dim == len(blob)):
+                dim = len(blob)
+                missing.pop(key)
+            else:
+                stale.append(key)
+        if prune and stale:
+            db.executemany("DELETE FROM v3_vectors WHERE kind=? AND id=?", stale)
+    return scope, docs, missing, len(stale), dim
+
+
+def status(manager):
+    """No model probes. Count only matching, authorized active fact projections."""
+    m = manager
+    try:
+        if not _enabled(m):
+            return dict(vector_ok=False, vector_count=0, vector_provider="none",
+                        vector_status="disabled", vector_pending=0)
+        scope, docs, missing, _, _ = _inventory(m)
+        route = scope[-1]
+        count = sum(k[0] == "fact" for k in docs.keys() - missing.keys())
+        state = getattr(m, "v3_vector_status", "ready")
+        if not _permitted(m, route, True):
+            state = "untrusted_remote" if route[0] != "local" else "degraded"
+        elif state in ("ready", "disabled") or (route[0] == "local" and state != "degraded"):
+            state = "pending" if missing else "ready"
+        return dict(vector_ok=state == "ready" and bool(docs), vector_count=count, vector_pending=len(missing),
+                    vector_provider=route[0], vector_status=state)
+    except Exception:
+        return dict(vector_ok=False, vector_count=0, vector_provider="none",
+                    vector_status="degraded", vector_pending=None)
+
+
+def _maintenance(m, remove):
+    try:
+        _, docs, _, obsolete, _ = _inventory(m, remove)
+        now = time.time()
+        expired = sum(not f.archived and f.expires_at is not None and f.expires_at <= now
+                      for f in m.facts.get_all())
+        return dict(active=sum(k[0] == "fact" for k in docs), expired=expired, vectors_removed=obsolete)
+    except Exception:
+        m.v3_vector_status = "degraded"
+        return dict(active=0, expired=0, vectors_removed=0, status="degraded")
+
+
+def preview(manager):
+    return _maintenance(manager, False)
+
+
+def prune(manager):
+    return _maintenance(manager, True)
+
+
+def sync(manager, *, allow_remote=False):
+    """Reconcile after commit. Never hold a database transaction across an embedding call."""
+    m = manager
+    result = dict(indexed=0, facts_indexed=0, removed=0)
+    state = "disabled"
+    try:
+        if host.is_v3(m):
+            scope, _, missing, result["removed"], size = _inventory(m, True)
+            route = scope[-1]
+            if _enabled(m):
+                if not _permitted(m, route, allow_remote):
+                    state = "untrusted_remote" if route[0] != "local" else "degraded"
+                else:
+                    _project(m, scope, missing, size, result)
+                    state = "ready"
+    except BudgetDenied:
+        state = "paused_budget"
+    except Exception:
+        state = "degraded"
+    m.v3_vector_status = state
+    return dict(result, status=state)
+
+
+def _project(m, scope, missing, size, result):
+    route = scope[-1]
+    items = list(missing.items())
+    # SentenceTransformer.encode already batches locally. Revalidate once per
+    # local job, and before each separately authorized remote dispatch.
+    step = max(1, len(items)) if route[0] == "local" else 64
+    for i in range(0, len(items), step):
+        batch = items[i:i + step]
+
+        def valid():
+            if not _enabled(m) or _scope(m) != scope:
+                return False
+            current = _documents(m)
+            return all(current.get(k) == doc for k, doc in batch)
+
+        values = _embed(m, route, [doc[1] for _, doc in batch], "index", valid)
+        size = size or 4 * len(values[0])
+        if not valid() or any(4 * len(v) != size for v in values):
+            raise ValueError("stale or incompatible projection")
+        added = []
+        with m.facts.transaction() as db:
+            if _scope(m) != scope:
+                raise ValueError("stale vector scope")
+            db.execute("""CREATE TABLE IF NOT EXISTS v3_vectors(
+                kind TEXT, id TEXT, stamp BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY(kind,id))""")
+            for (key, doc), value in zip(batch, values):
+                written = db.execute("INSERT OR IGNORE INTO v3_vectors VALUES(?,?,?,?)",
+                                     (*key, _stamp(route, key, doc, value), value)).rowcount
+                if written:
+                    added.append(key[0])
+        result["indexed"] += len(added)
+        result["facts_indexed"] += added.count("fact")
+
+
+def _rank(m, query, allowed, remote, include_topics):
+    if not _enabled(m) or not query.strip():
+        return [], []
+    scope = _scope(m)
+    route = scope[-1]
+    if not _permitted(m, route, remote):
+        m.v3_vector_status = "untrusted_remote" if route[0] != "local" else "degraded"
+        return [], []
+    docs = _documents(m, allowed, include_topics=include_topics)
+    with m.facts._connection(write=False) as db:
+        rows = {k: blob for k, blob in _rows(db, route, docs) if blob}
+    if not rows:
+        return [], []
+
+    def valid():
+        if not _enabled(m) or _scope(m) != scope:
+            return False
+        current = _documents(m, allowed, include_topics=include_topics)
+        return all(current.get(k) == docs[k] for k in rows)
+
+    q, = _embed(m, route, [query], "query", valid)
+    scores = {"fact": [], "topic": [], "summary": []}
+    for (kind, key), blob in rows.items():
+        v = array("f", blob)
+        if len(v) != len(q):
+            raise ValueError("incompatible query vector")
+        distance = 1 - math.fsum(a * b for a, b in zip(q, v))
+        if distance < float(m._cfg.get("semantic_distance", .45)):
+            scores[kind].append((distance, key))
+    if not valid():
+        return [], []
+    m.v3_vector_status = "ready"
+
+    def ranked(kind):
+        return [key for _, key in sorted(scores[kind])]
+
+    return ranked("fact"), _rrf_merge(ranked("topic"), ranked("summary"))
+
+
+def recall_hits(manager, query, allowed, *, include_topics=True, allow_remote=False):
+    """Return fact IDs and fused topic/summary IDs from one scoped query embedding."""
+    try:
+        return _rank(manager, query, list(allowed), allow_remote, include_topics)
+    except BudgetDenied:
+        manager.v3_vector_status = "paused_budget"
+    except Exception:
+        manager.v3_vector_status = "degraded"
+    return [], []
+
+
+def hits(manager, query, allowed, *, allow_remote=False):
+    """Rank only matching, authorized active facts. An empty channel permits lexical fallback."""
+    if not allowed:
+        return []
+    return recall_hits(manager, query, allowed, include_topics=False, allow_remote=allow_remote)[0]
+
+
+def topic_hits(manager, query, *, allow_remote=False):
+    """Pass the returned topic IDs to topics.candidates(vector_ids=...)."""
+    return recall_hits(manager, query, (), allow_remote=allow_remote)[1]

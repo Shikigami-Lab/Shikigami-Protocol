@@ -194,25 +194,34 @@ class ConversationStore:
         from src.memory.rolling_store import RollingSummaryStore
         RollingSummaryStore(self.storage_root).clear()
 
-    def _changed(self, ids, timestamps=()):
+    def _changed(self, ids, timestamps=(), *, edits=None):
         """Invalidate only summaries built from the changed rows, in this write transaction."""
         if ids:
             from src.memory.rolling_store import RollingSummaryStore
-            from src.memory.source_guard import revoke
-            from src.utils.debug_logger import withdraw_diagnostics
-            withdraw_diagnostics(os.path.basename(os.path.normpath(self.storage_root)))
-            revoke(self.storage_root)
+            from datetime import datetime
+            dates = {datetime.fromtimestamp(ts).date().isoformat() for ts in timestamps}
+            policy, stream, _ = self._read_scope()
+            previous, current = policy.changed(stream, ids, edits or {}, dates)
             self._bump_source_revision()
-            RollingSummaryStore(self.storage_root).invalidate(ids, self.source_revision)
+            # Preserve unaffected blocks only across this exact ledger transition.
+            # Never restamp them with a later, possibly unrelated restriction.
+            local = self._conn.execute("SELECT revision FROM memory_source_state").fetchone()[0]
+            rolling = RollingSummaryStore(self.storage_root)
+            checkpoint = rolling.get()
+            if checkpoint and previous and "source_revision" not in checkpoint:
+                # An unversioned prefix cannot prove it obeyed earlier denials.
+                rolling.clear()
+            elif checkpoint:
+                transition = local + (previous << 64)
+                rolling.invalidate(ids, transition)
+                remaining = rolling.get()
+                if remaining and remaining.get("source_revision") == transition:
+                    remaining["source_revision"] = local + (current << 64)
+                    rolling.update(**remaining)
             # Only explicit changes to existing speech invalidate its derivatives.
             # Never sweep other profiles, group evidence, or an ordinary context reset.
-            from datetime import datetime
-            from src.memory.day_store import DaySummaryStore
             from src.memory.long_term_store import LongTermStore
 
-            if os.path.isfile(os.path.join(self.storage_root, "day_summaries.json")):
-                dates = {datetime.fromtimestamp(ts).date().isoformat() for ts in timestamps}
-                DaySummaryStore(self.storage_root).invalidate(dates)
             if os.path.isfile(os.path.join(self.storage_root, "long_term_facts.json")):
                 LongTermStore(self.storage_root).invalidate_single_sources(ids)
 
@@ -305,7 +314,8 @@ class ConversationStore:
             )
             after = snapshot()
             changed = {key for key in before if before[key] != after.get(key)}
-            self._changed(changed, (rows[key][2] for rows in (before, after) for key in changed if key in rows))
+            self._changed(changed, (rows[key][2] for rows in (before, after) for key in changed if key in rows),
+                          edits={key: after[key][1] for key in changed if key in after})
 
     def delete_from_index(self, idx: int, *, removed_ids=None) -> bool:
         """Delete the idx-th message in time order (0-based, same order as get_all) and everything after it."""

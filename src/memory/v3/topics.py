@@ -26,6 +26,15 @@ def init(db):
     ):
         db.execute("CREATE TABLE IF NOT EXISTS " + ddl)
     db.execute("CREATE INDEX IF NOT EXISTS by_covered_fact ON topic_coverage(fact_id)")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_changes'").fetchone():
+        # Receipts are append-only. Losing one must not turn a command into
+        # a summary derived solely from its members.
+        db.execute("""CREATE INDEX IF NOT EXISTS by_consolidation ON v3_changes(result_id)
+                      WHERE action='consolidate'""")
+        for event in ("DELETE", "UPDATE"):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS retire_digest_on_{event}
+                         AFTER {event} ON v3_changes WHEN OLD.action='consolidate'
+                         BEGIN UPDATE topic_digest SET stale=1 WHERE id=OLD.result_id; END""")
 
 
 def _clean(name):
@@ -234,11 +243,13 @@ def _matches(f, row):
 
 def directory(db, *, facts=None):
     """Use the caller's authorized snapshot if supplied; never resurface missing members."""
-    entries, _, _ = _catalog(db, _snapshot(db, facts))
+    entries, _, _ = _catalog(db, _snapshot(db, facts), management=facts is None)
     return list(entries.values())
 
 
-def _catalog(db, facts):
+def _catalog(db, facts, *, management=False):
+    from .visibility import blocked_digests
+
     visible = {f.id: f for f in facts or [] if f.is_active() or f.archive_reason == "consolidated"}
     raw = defaultdict(set)
     for fid, tid in db.execute("SELECT fact_id,topic_id FROM topic_member"):
@@ -256,9 +267,12 @@ def _catalog(db, facts):
         entry = entries.get(roots.get(tid))
         if entry and label != entry["name"]:
             entry["aliases"].append(label)
+    if not entries:
+        return entries, roots, membership
+    blocked = blocked_digests(db, facts, management=management)
     for did, tid, body in db.execute("SELECT id,topic_id,body FROM topic_digest WHERE NOT stale ORDER BY rowid"):
         root = roots.get(tid)
-        if root not in entries:
+        if root not in entries or did in blocked:
             continue
         rows = coverage(db, did)
         if _digest_id(tid, [tuple(r.values()) for r in rows], body) != did:

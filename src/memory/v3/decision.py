@@ -11,7 +11,8 @@ from src.config.prompt_loader import get_locale, get_prompt
 from src.prompt.macros import build_macro_table, expand_macros
 from src.utils.persona_context import persona_prompt_parts, resolve_user_name
 from ..fact_operations import _protected, extraction_candidate_query, rank_related
-from ..long_term_store import fact_action_revision
+from .visibility import revision as fact_action_revision
+from . import maintenance
 from .budget import BudgetDenied, Call, Rates
 from .cost_report import InputMeter
 from .transport import BudgetTransport
@@ -54,7 +55,8 @@ def _system(m, profile, app, work, now):
     local = (profile.get('memory_config') or {}).get('v3_prompts') or {}
     default = getattr(m, '_global_memory_cfg', {}).get('v3_prompts') or {}
     sections = ['management', 'write', 'topics']
-    if (work.get('reason') in ('manual', 'forget') or work.get('allow_forget')
+    if (getattr(m.facts, 'version', None) is not None
+            or work.get('reason') in ('manual', 'forget') or work.get('allow_forget')
             or 'maintenance' in work.get('sections', ())):
         sections.append('maintenance')
     if work.get('mandates'):
@@ -75,6 +77,8 @@ def _system(m, profile, app, work, now):
                     text = value.strip()
                     break
         rules.append(text)
+        if key == 'maintenance':
+            work['_review_rules'] = sha256('\n'.join(rules).encode()).hexdigest()
     template = '\n\n'.join(rules)
     work['template_version'] = sha256(template.encode()).hexdigest()
     return persona, expand_macros(template, macros)
@@ -126,21 +130,34 @@ def _materials(m, profile, work, context, now, zone):
         item['local_time'] = _local_time(row['timestamp'], row.get('timezone') or zone).isoformat()
         rows[ref] = item
 
+    query = extraction_candidate_query(rows.values())
+    review = {}
+    work['_coverage'] = {}
+    work['_review'] = {}
     if getattr(m.facts, 'version', None) is not None:
         from . import visibility
         filtered = visibility.authorized(m)
-        active = visibility.authorized(m, active=True)
+        active = [f for f in filtered if f.is_active()]
+        ranked = rank_related(active, query, limit=6)
         with m.facts.transaction() as db:
             catalog = topics.directory(db, facts=filtered)
+            if db is not None and active:
+                extra, review, work['_coverage'] = maintenance.select(
+                    db, active, catalog, ranked, work.get('_review_rules', ''), now.date(),
+                    review_all=work.get('review_all') is True)
+                work['_review'] = {f.id: fact_action_revision(f) for f in extra}
+                ranked = list({f.id: f for f in [*ranked, *extra]}.values())
         _check_reads(context.get('reads'), filtered, catalog)
     else:  # Unversioned test adapters
         active = m.facts.get_recallable()
+        ranked = rank_related(active, query, limit=6)
         with m.facts.transaction() as db:
             catalog = topics.directory(db)
     directory = [_select(t, ('id', 'name', 'aliases', 'scope')) for t in catalog]
-    query = extraction_candidate_query(rows.values())
-    ranked = rank_related(active, query, limit=6)
-    candidates = [dict(id=f.id, revision=fact_action_revision(f), content=f.content[:600],
+    candidates = [dict(id=f.id, revision=fact_action_revision(f),
+                       content=f.content if f.id in work['_review'] else f.content[:600],
+                       event_id=f.timeline.get('id'), weight=f.weight, retention_reason=f.retention_reason[:200],
+                       status=f.status_on(now.date()), expires_at=f.expires_at,
                        subject=f.subject, kind=f.kind, event_date=f.event_date,
                        topic=f.timeline.get('topic'), event_status=f.event_status, protected=_protected(f))
                   for f in ranked]
@@ -153,6 +170,7 @@ def _materials(m, profile, work, context, now, zone):
     return dict(now=now.isoformat(), portrait=portrait.get('content', ''),
                 recent_context='' if recent['expired'] else recent['content'],
                 state=work.get('state', ''), topics=directory, candidates=candidates, rows=rows,
+                maintenance=review,
                 mandates=mandates, coverage_remaining=work.get('remaining', 0),
                 reason=work.get('reason', 'auto'), allow_forget=work.get('allow_forget') is True,
                 requests_left=work.get('requests_left'), context=_select(
@@ -232,7 +250,7 @@ def make_decider(m, profile, app, ledger, *, transport=None):
         system = '\n\n'.join((persona, rules)).strip()
         prompt = _json(data)
         measured = meter.measure(dict(
-            persona=persona, catalog=_json([data['topics'], data['candidates']]),
+            persona=persona, catalog=_json([data['topics'], data['candidates'], data['maintenance']]),
             mandates=_json(data['mandates']), source=_json(data['rows']),
             tools=rules + _json(data['context'])))
         policy = getattr(app.state, 'memory_rate_policy', None)
@@ -253,6 +271,6 @@ def make_decider(m, profile, app, ledger, *, transport=None):
         guard = _send_guard(check) if check is not None else None
         response = await asyncio.to_thread(client.generate, call, system=system, prompt=prompt,
                                            admit_send=guard, **route)
-        return _parse(response.text)
+        return maintenance.bind(_parse(response.text), work, context)
 
     return decide

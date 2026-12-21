@@ -8,6 +8,7 @@ _HELP_TEXT = """📌 可用命令（命令结果都会通过 AI 的语言表达�
 /fact add [分类:] 内容  — 记住一件关于你的事
 /fact delete <序号|词>  — 忘记某件事
 /recall <关键词>        — 查找与关键词相关的记忆
+/recall --history <主题> — V3 单次查询含归档明细（需历史权限）
 /memory status         — 查看记忆系统状态
 /topic [回忆|生活|自己|随机] — 让 AI 主动起一个新话题
 /help                  — 显示本帮助
@@ -59,6 +60,34 @@ async def handle_recall(query: str, session, app) -> CommandResult:
     mgr = _get_manager(session, app)
     if not mgr:
         return CommandResult(context_for_llm="[命令执行结果 · /recall]\n记忆系统尚未初始化。")
+
+    from src.memory.v3.host import is_v3
+    if is_v3(mgr):
+        from src.memory.v3.recall import select
+        if not mgr._cfg.get("enabled"):
+            return CommandResult(context_for_llm="[Memory disabled]")
+        flag, _, target = query.partition(" ")
+        if flag == "--history":
+            # This branch can only be reached by a direct user command. A
+            # worker-authored tool argument cannot grant itself history access.
+            from src.agent.business_tools import approved_history, call_business_tool
+            target = target.strip()
+            if not target or len(target) > 500:
+                return CommandResult(context_for_llm="[Usage: /recall --history <topic>]")
+            try:
+                with approved_history(app, session, query=target):
+                    result = await call_business_tool(app, session, "memory_search", {
+                        "query":target, "timeline":True, "history":True, "limit":min(limit,10)})
+            except ValueError:
+                result = {}
+            if not result.get("ok"):
+                return CommandResult(context_for_llm="[History unavailable for this request]")
+            entries = [f"- {item.get('date') or ''} {item['content'][:500]}" for item in result["items"]]
+            header = f"[Authorized history. Showing {len(entries)} of {result['total']} records.]"
+            return CommandResult(context_for_llm="\n".join([header, *entries]))
+        matches = select(mgr, query, limit=min(20, max(1, limit)))
+        lines = [f"- {f.contextual_content()}" for f in matches]
+        return CommandResult(context_for_llm="[Memory]\n" + ("\n".join(lines) or "No matching records."))
 
     def keyword_matches(pool, sources):
         matches = {}

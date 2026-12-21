@@ -34,6 +34,14 @@ def _get_manager(session, app):
     return managers.get(session.profile_id)
 
 
+def _command_facts(manager):
+    from src.memory.v3.host import is_v3
+    if is_v3(manager):
+        from src.memory.v3.visibility import authorized
+        return authorized(manager, active=True) if manager._cfg.get("enabled") else []
+    return manager.facts.get_all()
+
+
 async def handle_fact(sub: str, args: str, session, app) -> CommandResult:
     if sub in ("list", "列表", "ls", ""):
         return await handle_list(args.strip(), session, app)
@@ -50,7 +58,7 @@ async def handle_list(args: str, session, app) -> CommandResult:
     if not mgr:
         return CommandResult(context_for_llm="[命令执行结果 · /fact list]\n记忆系统尚未初始化。")
 
-    facts = mgr.facts.get_all()
+    facts = _command_facts(mgr)
     if not facts:
         return CommandResult(
             context_for_llm=(
@@ -181,7 +189,7 @@ async def handle_delete(target: str, session, app) -> CommandResult:
             )
         )
 
-    facts_sorted = sorted(mgr.facts.get_all(), key=lambda f: f.score(), reverse=True)
+    facts_sorted = sorted(_command_facts(mgr), key=lambda f: f.score(), reverse=True)
 
     # 纯数字 → 序号
     if target.isdigit():

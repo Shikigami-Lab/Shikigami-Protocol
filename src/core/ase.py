@@ -18,6 +18,7 @@ Cooldown formula:
 All operations are best-effort: exceptions never crash the loop.
 """
 from src.usage.context import attributed
+from src.memory.v3.read_guard import background_read
 import asyncio
 import json
 import logging
@@ -727,12 +728,15 @@ class AseEngine:
         }
 
     @attributed("proactive", lambda self, session, *a, **kw: session.profile_id)
+    @background_read
     async def _speak(
         self,
         session,
         reflection_state: Dict,
         mode_name: str,
         mode_cfg: Dict,
+        *,
+        memory_valid=None,
     ):
         """Execute heartbeat_speak: build messages, call LLM, broadcast, save."""
         from src.core.broadcast import broadcast
@@ -782,6 +786,8 @@ class AseEngine:
                     answered_runs.add(run_id)
 
         def turn_valid():
+            if memory_valid and not memory_valid(chunk=True):
+                return False
             return (chat_context(app, session) == context
                     and getattr(manager, "view_revision", 0) == view_revision
                     and getattr(autonomy, "view_revision", 0) == group_revision
@@ -946,6 +952,8 @@ class AseEngine:
             # so neither may ever be pushed. Ordinary replies are released after a few characters.
             holding = True
             late_error = ""
+            if memory_valid and not memory_valid():
+                return
             if discovery:
                 from src.core.proactive_research import stream_grounded_reply
                 from src.prompt.segments.reflection.topic_candidates import recently_used_refs

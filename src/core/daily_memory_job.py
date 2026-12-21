@@ -483,6 +483,7 @@ async def run_daily_for_profile(profile_id: str, yesterday: str, app) -> None:
     if manager is None and os.path.isfile(os.path.join(session.storage_root, "memory_control.sqlite3")):
         manager = _get_manager_for_session(session, app)
     if is_v3(manager):
+        await manager.maintain_fact_index()
         result = await process(app, session, reason="daily")
         if result["status"] in ("idle", "completed", "disabled"):
             _save_last_daily_run(session.storage_root, date.today().isoformat())

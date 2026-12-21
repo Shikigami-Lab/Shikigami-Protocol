@@ -18,6 +18,7 @@ The reflection state is consumed by:
     2. AseEngine — reads urgency to decide whether to speak proactively
 """
 from src.usage.context import attributed
+from src.memory.v3.read_guard import background_read
 import asyncio
 import json
 import logging
@@ -505,7 +506,8 @@ class ReflectionEngine:
             await asyncio.sleep(sleep_duration)
 
     @attributed("reflection", lambda self, session, *a, **kw: session.profile_id)
-    async def _reflect(self, session, cfg: Dict[str, Any]):
+    @background_read
+    async def _reflect(self, session, cfg: Dict[str, Any], *, memory_valid=None):
         """Run one reflection cycle for a single session."""
         from src.utils.debug_logger import log_reflection_result, log_reflection_skip
 
@@ -797,6 +799,8 @@ class ReflectionEngine:
         try:
             from src.llm.registry import get_provider
             provider = get_provider(preset)
+            if memory_valid and not memory_valid():
+                return
             raw = await provider.chat(messages, **_call_kwargs)
             # chat() swallows exceptions — detect error string and re-raise so fallback kicks in
             if raw.startswith("[LLM Error:"):
@@ -819,6 +823,8 @@ class ReflectionEngine:
                             session_id=session.id,
                         )
                         provider = get_provider(fallback_preset)
+                        if memory_valid and not memory_valid():
+                            return
                         raw = await provider.chat(messages, **_call_kwargs)
                         if raw.startswith("[LLM Error:"):
                             raise RuntimeError(raw)
@@ -853,6 +859,8 @@ class ReflectionEngine:
         if not result["thought"] and len(raw) < 80 and not used_fallback:
             logger.debug("[reflection] session=%s truncated (%d chars), retrying primary", session.id, len(raw))
             try:
+                if memory_valid and not memory_valid():
+                    return
                 raw_retry = await provider.chat(messages, **_call_kwargs)
                 if not raw_retry.startswith("[LLM Error:"):
                     result_retry = await _parse_reflection_response(raw_retry)
@@ -878,6 +886,8 @@ class ReflectionEngine:
                     )
                     t_fb = time.time()
                     provider_fb = get_provider(fallback_preset)
+                    if memory_valid and not memory_valid():
+                        return
                     raw = await provider_fb.chat(messages, **_call_kwargs)
                     duration_ms = int((time.time() - t_fb) * 1000)
                     if raw.startswith("[LLM Error:"):
@@ -900,6 +910,8 @@ class ReflectionEngine:
             log_reflection_skip(session.id, "empty_response")
             return
 
+        if memory_valid and not memory_valid():
+            return
         # 成功：清除反思警告
         from src.utils.engine_warnings import clear_warning
         clear_warning(self._app, "reflection")

@@ -49,6 +49,13 @@ class MidTermMemorySegment(PromptSegment):
         if not mgr or not mgr._cfg.get("day_summary_enabled"):
             return SegmentResult(fired=False)
 
+        from src.memory.v3.host import is_v3
+        if is_v3(mgr):
+            from src.memory.recall_service import journal_context
+            content = journal_context(ctx, mgr)
+            if not content:
+                return SegmentResult(fired=False)
+            return SegmentResult(messages=[{"role": "system", "content": content}])
         from src.memory.timeline_query import enabled
         if enabled(mgr._cfg) and not (ctx.extras.get("ase_grounded_topics") or ctx.extras.get("current_group_id")):
             if not mgr._cfg.get("enabled"):

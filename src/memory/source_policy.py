@@ -6,7 +6,9 @@ Standalone stores keep their ledger locally. No dialogue is persisted here.
 """
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
+from datetime import datetime
 from hashlib import sha256
+import json
 from pathlib import Path
 import sqlite3
 
@@ -38,6 +40,7 @@ def _digest(content):
 
 
 _prompt_sources = ContextVar("prompt_sources", default=None)
+_prompt_audiences = ContextVar("prompt_audiences", default=())
 
 
 class V3Extraction:
@@ -57,6 +60,7 @@ class SourceVersions:
     def __init__(self, policy, primary):
         self.policy = policy
         self.merge_version = None
+        self.projection_epoch = None
         self.primary = primary
         if primary:
             # Freeze before the pipeline loads the profile's merge setting.
@@ -69,13 +73,19 @@ class SourceVersions:
     def capture(self):
         # The pipeline creates fresh readers. Keep their dependencies local
         # to this synchronous build, never on a shared session or group store.
+        audience = _prompt_audiences.set((*_prompt_audiences.get(), self))
         token = _prompt_sources.set(self)
         try:
             yield
         finally:
             _prompt_sources.reset(token)
+            _prompt_audiences.reset(audience)
 
     def current(self):
+        if self.projection_epoch is not None:
+            from .source_guard import epoch
+            if epoch(self.policy.root) != self.projection_epoch:
+                return False
         if len(self.versions) == 1:
             stream, version = next(iter(self.versions.items()))
             return self.policy.version(stream) == version
@@ -87,6 +97,7 @@ class SourcePolicy:
 
     def __init__(self, storage_root, profile_instance="", *, profile_id=None):
         root = Path(storage_root).resolve()
+        self.root = root
         shared = root.parent.name in ("profiles", "groups")
         base = root.parent.parent / "profiles" if shared else root
         self.path = base / ".source-policy.sqlite3"
@@ -162,6 +173,28 @@ class SourcePolicy:
     def snapshot(self, primary):
         return SourceVersions(self, primary)
 
+    def permits_projection(self):
+        """Nested private reads cannot widen a calling prompt's audience."""
+        for prompt in _prompt_audiences.get():
+            caller = prompt.policy
+            if (prompt.primary not in ("single", "reflection", None)
+                    or caller.root != self.root or caller.profile != self.profile
+                    or (caller.instance and caller.instance != self.instance)):
+                return False
+        return True
+
+    def track(self, versions, streams, stamp):
+        """Bind projected facts (including reflections) to the enclosing request."""
+        prompt = _prompt_sources.get()
+        if prompt is None or prompt.policy.root != self.root:
+            return
+        if prompt.projection_epoch is None:
+            prompt.projection_epoch = stamp
+        for stream in streams:
+            prompt.versions.setdefault(stream, versions[stream])
+            if stream.startswith("group:") and "@merge" in versions:
+                prompt.versions.setdefault("@merge", versions["@merge"])
+
     @staticmethod
     @contextmanager
     def select_merged_sources():
@@ -190,6 +223,9 @@ class SourcePolicy:
         with self._write() as db:
             db.execute("INSERT INTO rules(profile,instance,stream,intent) VALUES(?,NULL,'@merge','change')",
                        (self.profile,))
+        if self.root.is_dir():
+            from .source_guard import revoke
+            revoke(self.root)
 
     def restrict(self, stream, message_id, intent, *, content=None, start=None, end=None):
         """Offsets are half-open Unicode character positions in the full original."""
@@ -202,7 +238,75 @@ class SourcePolicy:
                 raise ValueError("invalid source span")
             digest = _digest(content)
         with self._write() as db:
-            return self._record(db, self.profile, self.instance, stream, message_id, intent, digest, start, end)
+            version = self._record(db, self.profile, self.instance, stream, message_id, intent, digest, start, end)
+        self._withdraw(self.root, stream, {message_id}, span=(start, end) if digest else None,
+                       instance=self.instance, retire=intent not in ("archive", "no_proactive"))
+        return version
+
+    def _group_dir(self, stream):
+        gid = stream[6:]
+        if not gid or gid in (".", "..") or any(c in gid for c in "/\\:\0"):
+            return None
+        folder = self.path.parent.parent / "groups" / gid
+        return folder if folder.resolve() == folder else None
+
+    def _withdraw(self, root, stream, ids, *, span=None, instance="", retire=True, dates=None):
+        """Only after the policy commit. A failed cleanup cannot undo the denial."""
+        from .source_guard import revoke
+        from .day_store import DaySummaryStore
+        from .v3.store import withdraw_sources
+        if not root.is_dir() or root.resolve() != root:
+            return
+        marker = root / ".memory-instance"
+        if instance and marker.is_file() and (marker.is_symlink() or marker.read_text("ascii") != instance):
+            return
+        revoke(root)
+        generations = withdraw_sources(root, stream, ids, span=span, instance=instance, retire=retire)
+        for folder in [root, *generations]:
+            file = folder / "day_summaries.json"
+            if not file.is_file() or file.is_symlink():
+                continue
+            diary = DaySummaryStore(folder)
+            if dates is None:
+                source = self._group_dir(stream) if stream.startswith("group:") else root
+                path = source / "chat_records.db" if source and stream != "reflection" else None
+                if path and path.is_file() and not path.is_symlink():
+                    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                        dates = {datetime.fromtimestamp(ts).date().isoformat()
+                                 for mid, ts in db.execute("SELECT id,timestamp FROM messages")
+                                 if ids is None or mid in ids}
+            diary.invalidate(dates or {item["date"] for item in diary.get_all()})
+
+    def _withdraw_group(self, stream, ids, *, profiles=None, dates=None):
+        if profiles is None:
+            with self._read() as db:
+                profiles = {r[0] for r in db.execute(
+                    "SELECT DISTINCT profile FROM evidence WHERE stream=?", (stream,))}
+            folder = self._group_dir(stream)
+            card = folder / "group_config.json" if folder else None
+            if card and card.is_file() and not card.is_symlink():
+                data = json.loads(card.read_text("utf-8"))
+                profiles.update(p.get("profile_id") for p in data.get("participants", []))
+        for pid in profiles:
+            if isinstance(pid, str) and pid and pid not in (".", "..") and not any(c in pid for c in "/\\:\0"):
+                self._withdraw(self.path.parent / pid, stream, ids, dates=dates)
+
+    def changed(self, stream, ids, edits, dates):
+        """Bind edited IDs to the replacement text and tombstone deleted IDs."""
+        group = stream.startswith("group:")
+        marker = self.root / ".memory-instance"
+        instance = None if group or not marker.is_file() or marker.is_symlink() else marker.read_text("ascii")
+        with self._write() as db:
+            previous = self.version(stream)
+            for mid in ids:
+                digest = _digest(edits[mid]) if mid in edits else None
+                current = self._record(db, None if group else self.profile, instance, stream, mid,
+                                       "edited" if digest else "deleted", digest)
+        if group:
+            self._withdraw_group(stream, ids, dates=dates)
+        else:
+            self._withdraw(self.root, stream, ids, instance=instance, dates=dates)
+        return previous, current
 
     @staticmethod
     def _record(db, profile, instance, stream, mid, intent, digest=None, start=None, end=None):
@@ -229,18 +333,23 @@ class SourcePolicy:
                 self._record(db, pid, None, stream, None, "leave")
             for pid in joining:
                 self._record(db, pid, None, stream, None, "join", start=tail)
+        self._withdraw_group(stream, None, profiles=leaving)
 
     def revoke_group(self, group_id, message_ids=None):
         """None permanently revokes the whole stream, including restored copies."""
+        ids = None if message_ids is None else set(message_ids)
+        if ids == set():
+            return
         with self._write() as db:
-            for mid in ([None] if message_ids is None else message_ids):
+            for mid in ([None] if ids is None else ids):
                 self._record(db, None, None, "group:" + group_id, mid, "deleted")
+        self._withdraw_group("group:" + group_id, ids)
 
     def _rules(self, db, stream, purpose):
         if isinstance(purpose, V3Extraction):
             purpose = "extract"
         scope, args = self._scope()
-        cutoff, denied, spans = 0, False, {}
+        cutoff, denied, spans, edits = 0, False, {}, {}
         if db is not None:
             for mid, intent, digest, start, end in db.execute(
                 f"SELECT mid,intent,digest,start,end FROM rules WHERE {scope} AND stream=? ORDER BY version",
@@ -253,13 +362,17 @@ class SourcePolicy:
                     denied = True
                 elif mid is None:
                     return None
+                elif intent == "edited":
+                    edits[mid] = digest
                 elif purpose not in _EXCEPTIONS.get(intent, ()):
                     spans.setdefault(mid, []).append((digest, start, end))
-        return None if denied else (cutoff, spans)
+        return None if denied else (cutoff, spans, edits)
 
     @staticmethod
     def _filter(rules, mid, content, purpose=None):
         if rules is None or mid <= rules[0]:
+            return None
+        if mid in rules[2] and rules[2][mid] != _digest(content):
             return None
         spans = rules[1].get(mid)
         if not spans:

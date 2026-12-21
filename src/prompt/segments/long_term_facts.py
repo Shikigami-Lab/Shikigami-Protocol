@@ -99,6 +99,13 @@ class LongTermFactsSegment(PromptSegment):
 
         override = ctx.extras.get("max_facts_override")
         max_k = int(override) if override is not None else int(mgr._cfg.get("max_facts_in_prompt", 8))
+        from src.memory.v3.host import is_v3
+        if is_v3(mgr):
+            from src.memory.recall_service import fact_context
+            content = fact_context(ctx, mgr, max(0, max_k))
+            if not content:
+                return SegmentResult(fired=False)
+            return SegmentResult(messages=[{"role": "system", "content": content}])
         from src.memory.timeline_query import enabled
         if enabled(mgr._cfg) and not (ctx.extras.get("ase_grounded_topics") or ctx.extras.get("current_group_id")):
             from src.memory.recall_service import fact_context
@@ -232,3 +239,24 @@ class LongTermFactsSegment(PromptSegment):
 def _get_manager(app, ctx: BuildContext):
     managers = getattr(app.state, "memory_managers", {})
     return managers.get(ctx.session.profile_id)
+
+
+@register
+class MemoryDirectorySegment(PromptSegment):
+    segment_id = "memory_directory"
+    priority = 83
+    label = "记忆主题目录"
+    description = "仅显示当前可见的 V3 主题名称与有效委托标记"
+    requires = ("feature:memory",)
+    is_core = False
+    default_trigger_mode = "always"
+
+    def build(self, ctx):
+        from src.memory.v3.host import is_v3
+        from src.memory.recall_service import directory_context
+        app = ctx.extras.get("app")
+        mgr = _get_manager(app, ctx) if app else None
+        content = directory_context(ctx, mgr) if is_v3(mgr) else ""
+        if not content:
+            return SegmentResult(fired=False)
+        return SegmentResult(messages=[{"role": "system", "content": content}])

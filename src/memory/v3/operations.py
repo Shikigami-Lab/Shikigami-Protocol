@@ -1,6 +1,7 @@
 """Generation-local commands. Host checks visibility/policy and owns the transaction."""
 from dataclasses import replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 from hashlib import sha256
 import json
 import re
@@ -14,6 +15,7 @@ from ..long_term_store import LongTermFact, fact_action_revision
 from ..recall import semantic_version
 from ..source_policy import intersects_mask
 from .identity import Anchor, EventMap
+from . import maintenance
 
 
 class Blocked(ValueError):
@@ -29,17 +31,23 @@ _TARGET = {"id", "expected_revision"}
 _PAIR = _TARGET | {"target_id", "target_revision"}
 _CONTENT = {"content", "kind", "category", "topic", "activity", "related_topics", "weight", "keywords",
             "emotional_note", "retention_reason", "event_status", "event_date", "date_basis",
-            "occurred_from", "occurred_to", "expires_on"}
+            "occurred_from", "occurred_to", "expires_on", "metrics"}
 _FIELDS = {
     "add": _CONTENT, "update": _CONTENT | _TARGET, "reinforce": _TARGET,
     "archive": _TARGET, "forget": _TARGET, "keep": _TARGET,
     "link": _PAIR | {"relation"}, "merge": _PAIR | {"content"},
-    "consolidate": {"member_ids", "member_revisions", "content", "topic", "related_topics"},
+    "consolidate": {"member_ids", "member_revisions", "content"},
 }
 
 
 def init(db):
     EventMap(db)
+    maintenance.init(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS v3_metadata(
+        fact_id TEXT, version INTEGER, previous INTEGER NOT NULL, memberships TEXT NOT NULL,
+        PRIMARY KEY(fact_id,version))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS v3_review_undo(
+        change_id TEXT PRIMARY KEY, revisions TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS v3_changes(
         operation_id TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, result_id TEXT NOT NULL,
         action TEXT NOT NULL, targets TEXT NOT NULL, evidence TEXT NOT NULL)""")
@@ -132,6 +140,52 @@ def _dated(op, day, fact):
             raise ValueError("unverified_date")
         return dict(op, date_basis="inferred")
     return op
+
+
+def _quantities(text, unit):
+    pattern = (r"(?<![\dA-Za-z.+/−-])(?<!\d,)([+-]?(?:\d+(?:\.\d+)?|\.\d+))[ \t]*"
+               + re.escape(unit) + r"(?![\w/²³^·])")
+    for match in re.finditer(pattern, text):
+        yield match.start(), match.end(), Decimal(match[1])
+
+
+def _measurements(raw, row, anchor):
+    """Match whole quantities inside the verified quote, including token boundaries outside it."""
+    from ..timeline_query import label
+    if not isinstance(raw, list):
+        return [], 1
+    start = anchor.start - row.get("start_char", 0)
+    end = anchor.end - row.get("start_char", 0)
+    valid = []
+    for item in raw[:20]:
+        value = item.get("value") if isinstance(item, dict) else None
+        if type(value) not in (int, float) or not abs(value) <= 1e15:
+            continue
+        try:
+            name = label(item.get("name"))
+            unit = item.get("unit")
+            label(unit)  # Same size bound, preserve case-sensitive unit symbols.
+        except ValueError:
+            continue
+        unit = unit.strip()
+        if not re.fullmatch(r"[^\W\d_][\w°%·/²³^-]*|[%°℃℉‰]([A-Za-z]+)?", unit):
+            continue
+        if any(start <= left and right <= end and quantity == Decimal(str(value))
+               for left, right, quantity in _quantities(row["content"], unit)):
+            valid.append(dict(name=name, value=value, unit=unit))
+    return valid, len(raw) - len(valid)
+
+
+def _check_metric_edit(fact, content, metrics):
+    """Never publish a changed reading alongside the superseded quantity."""
+    if content == fact.content and re.search(r"\d", content):
+        raise Blocked("metrics_content_conflict")
+    units = {m["unit"] for m in [*fact.timeline.get("metrics", []), *metrics]
+             if isinstance(m, dict) and _text(m.get("unit"))}
+    for unit in units:
+        allowed = {Decimal(str(m["value"])) for m in metrics if m["unit"] == unit}
+        if any(quantity not in allowed for _, _, quantity in _quantities(content, unit)):
+            raise Blocked("metrics_content_conflict")
 
 
 def _fields(op, fact, by_id, evidence):
@@ -231,7 +285,7 @@ def _source_key(row):
 def _revalidate(db, sources):
     """Withdraw unsupported spans independently of any operation savepoint."""
     from . import topics
-    from .store import load_facts, save_facts
+    from .store import load_facts, restore_metadata, save_facts
 
     def invalid(refs):
         nonlocal changed
@@ -255,15 +309,19 @@ def _revalidate(db, sources):
 
     changed = False
     facts = load_facts(db)
-    for fact in facts:
+    for index, fact in enumerate(facts):
         for version in fact.versions:
             if not version.get("source_changed") and invalid(version.get("evidence", [])):
                 version["source_changed"] = True
                 changed = True
         if fact.archive_reason != "source_changed" and invalid(fact.evidence):
             topics.invalidate(db, fact.id)
-            fact.archived, fact.archive_reason = True, "source_changed"
-            fact.merged_into = None
+            restored = restore_metadata(db, fact)
+            if restored:
+                facts[index] = restored
+            else:
+                fact.archived, fact.archive_reason = True, "source_changed"
+                fact.merged_into = None
             changed = True
     if changed:
         save_facts(db, facts)
@@ -301,13 +359,34 @@ def _write(db, op, facts, targets, evidence, anchor):
     subject = op.get("subject", fact.subject if fact else "user")
     if fact and subject != fact.subject:
         raise Blocked("subject_mismatch")
-    if subject != "self" and (evidence[0]["speaker_role"] != "user"
+    if not evidence:
+        if any(not f.is_active() or not f.evidence or f.retention_reason for f in members):
+            raise Blocked("ineligible_review")
+    elif subject != "self" and (evidence[0]["speaker_role"] != "user"
                               or any(e["source"] == "reflection" for e in evidence)):
         raise Blocked("missing_user_evidence")
 
     if action in ("add", "update"):
-        fields = _fields(op, fact, by_id, evidence)
+        rewrite = fact and _text(op.get("content")) and op["content"].strip() != fact.content
+        base = fact
         timeline = dict(fact.timeline) if fact else {}
+        if rewrite:
+            # Replacing evidence retires every derived field of that assertion.
+            # Keep the identity and protection checks, never the old text labels.
+            base = replace(fact, category="other", weight=1.0, tags=[], related_ids=[],
+                           retention_reason="", emotional_note="", event_date=None,
+                           occurred_from=None, occurred_to=None, date_basis="unknown")
+            timeline = {"id": fact.timeline.get("id") or fact.id}
+            op = {"event_status": "unconfirmed" if op.get("kind", fact.kind) == "event" else "",
+                  "topic": op.get("category") or "other", "related_topics": [], **op}
+        fields = _fields(op, base, by_id, evidence)
+        if "metrics" in op:
+            if fields["kind"] not in ("event", "experience"):
+                raise ValueError("metrics_require_occurrence")
+            timeline["metrics"] = op["metrics"]
+            timeline.pop("invalid_metrics", None)
+            if op["invalid_metrics"]:
+                timeline["invalid_metrics"] = op["invalid_metrics"]
         if "activity" in op:
             from ..timeline_query import label
             timeline["activity"] = label(op["activity"])
@@ -323,9 +402,10 @@ def _write(db, op, facts, targets, evidence, anchor):
             facts.append(fact)
         else:
             reassigned = False
+            memberships = topics.for_fact(db, fact.id)
             if "topic" in op or "related_topics" in op:
                 primary, reassigned = _assign(db, fact, op)
-                if reassigned:
+                if reassigned or rewrite:
                     timeline["topic"] = primary
             fields["timeline"] = timeline
             changed = {k for k, v in fields.items() if getattr(fact, k) != v}
@@ -333,13 +413,30 @@ def _write(db, op, facts, targets, evidence, anchor):
                 return fact.id, False
             correction = bool(changed & {"content", "kind", "event_date", "event_status",
                                          "occurred_from", "occurred_to", "expires_at"})
+            if correction and "metrics" not in op:
+                timeline.pop("metrics", None)
+                timeline.pop("invalid_metrics", None)
+            if "metrics" in op and timeline["metrics"] != fact.timeline.get("metrics", []):
+                _check_metric_edit(fact, fields["content"], timeline["metrics"])
+                correction = True
             topics.invalidate(db, fact.id)
             _snapshot(fact)
             for key, value in fields.items():
                 setattr(fact, key, value)
             if correction:
                 fact.timeline["id"] = events.resolve(anchor, fact.timeline.get("id") or fact.id)
+                previous = fact.evidence
                 fact.evidence = evidence
+                if not rewrite:
+                    # Partial edits still rely on the former body and its citations.
+                    legacy._merge_evidence(fact, previous)
+            else:
+                # Topic membership, tags and notes also depend on their cited
+                # source. Keep the assertion first and append the new spans.
+                legacy._merge_evidence(fact, evidence)
+                if not fact.archived and "metrics" not in op:
+                    db.execute("INSERT INTO v3_metadata VALUES(?,?,?,?)",
+                               (fact.id, fact.record_version, fact.record_version - 1, json.dumps(memberships)))
             fact.change_type = "correction" if correction else "change"
             fact.archived, fact.archive_reason = False, ""
     elif action == "reinforce":
@@ -361,11 +458,26 @@ def _write(db, op, facts, targets, evidence, anchor):
         if (fact.subject != dest.subject or fact.kind != dest.kind or fact.expires_at != dest.expires_at
                 or fact.kind in ("event", "experience")):
             raise Blocked("incompatible_merge")
-        fields = _fields({"content": op.get("content")}, dest, by_id, evidence)
+        if evidence:
+            # Requoting either input (including an old revision) supplies no
+            # independent basis for rewriting the survivor.
+            cited = {(e["source"], e["id"]) for f in members
+                     for version in [*f.versions, {"evidence": f.evidence}]
+                     for e in version.get("evidence", [])}
+            if (evidence[0]["source"], evidence[0]["id"]) in cited:
+                raise Blocked("unproven_duplicate")
+            content = _fields({"content": op.get("content")}, dest, by_id, evidence)["content"]
+        else:
+            # Duplicate-only maintenance cannot manufacture a new assertion.
+            if op.get("content", dest.content) != dest.content:
+                raise Blocked("review_cannot_rewrite")
+            if not maintenance.duplicate(db, fact, dest):
+                raise Blocked("unproven_duplicate")
+            content = dest.content
         for f in members:
             topics.invalidate(db, f.id)
         _snapshot(dest)
-        dest.content = fields["content"]
+        dest.content = content
         legacy._merge_evidence(dest, fact.evidence + evidence)
         _archive(fact, "merged")
         fact.merged_into = dest.id
@@ -375,9 +487,6 @@ def _write(db, op, facts, targets, evidence, anchor):
     elif action == "consolidate":
         if not _text(op.get("content")):
             raise ValueError("missing_summary")
-        if "topic" in op or "related_topics" in op:
-            for member in members:
-                member.timeline["topic"], _ = _assign(db, member, op)
         digest = topics.consolidate(db, facts, [f.id for f in members], op["content"])
         for f in members:
             _archive(f, "consolidated")
@@ -390,6 +499,8 @@ def _write(db, op, facts, targets, evidence, anchor):
 
 
 def _one(db, op, rows, allow_forget, facts):
+    op = dict(op)
+    review = op.pop("_review", None)
     action = op.get("op")
     if "group" in op and not _text(op["group"]):
         raise ValueError("invalid_group")
@@ -399,6 +510,10 @@ def _one(db, op, rows, allow_forget, facts):
         raise ValueError("unexpected_fields")
     if action == "forget" and allow_forget is not True:
         raise Blocked("forget_disabled")
+    if review is not None and (action not in ("archive", "merge", "consolidate")
+                               or not isinstance(review, dict)
+                               or op.keys() & {"evidence", "quotes", "quote", "quote_start"}):
+        raise ValueError("invalid_review")
     if action == "keep":
         if "id" in op:
             key, rev = _targets(op)[0]
@@ -407,12 +522,20 @@ def _one(db, op, rows, allow_forget, facts):
             _evidence(op, rows)
         return dict(op=action, id=op.get("id", ""), status="unchanged", reason="keep")
     targets = _targets(op)
-    anchor, evidence = _evidence(op, rows)
-    # A policy edit elsewhere can change the full-message hash and page key.
-    # Use the verified quote at this exact position within this closed turn.
-    spans = [{k: v for k, v in e.items() if k != "content_hash"} for e in evidence]
-    anchor = replace(anchor, fingerprint=message_hash(json.dumps(spans[0], sort_keys=True)))
-    key = EventMap.operation_id(action, targets, op.get("relation", "related_to") if action == "link" else "", anchor)
+    if review is not None:
+        if any(review.get(fid) != rev for fid, rev in targets):
+            raise Blocked("outside_review")
+        anchor, evidence, spans = None, [], []
+        key = sha256(json.dumps(["review", action, targets]).encode()).hexdigest()
+    else:
+        anchor, evidence = _evidence(op, rows)
+        if "metrics" in op:
+            op["metrics"], op["invalid_metrics"] = _measurements(op["metrics"], rows[op["evidence"][0]], anchor)
+        # A policy edit elsewhere can change the full-message hash and page key.
+        # Use the verified quote at this exact position within this closed turn.
+        spans = [{k: v for k, v in e.items() if k != "content_hash"} for e in evidence]
+        anchor = replace(anchor, fingerprint=message_hash(json.dumps(spans[0], sort_keys=True)))
+        key = EventMap.operation_id(action, targets, op.get("relation", "related_to") if action == "link" else "", anchor)
     # Exclude transport-only fields: page numbers and group order do not identify an event.
     payload = {k: v for k, v in op.items() if k not in (
         "evidence", "quote", "quotes", "quote_start", "resolves", "group", "member_ids", "reason")}
@@ -426,8 +549,51 @@ def _one(db, op, rows, allow_forget, facts):
     if changed:
         db.execute("INSERT INTO v3_changes VALUES(?,?,?,?,?,?)",
                    (key, digest, result, action, json.dumps(targets), json.dumps(evidence)))
-    return dict(op=action, id=result, status="applied" if changed else "unchanged",
-                reason="" if changed else "no_change")
+        ids = [fid for fid, _ in targets] or [result]
+        if review is not None:
+            after = {f.id: fact_action_revision(f) for f in facts if f.id in ids}
+            db.execute("INSERT INTO v3_review_undo VALUES(?,?)", (key, json.dumps(after)))
+        return dict(op=action, id=result, status="applied", reason="", change_id=key, changed_ids=ids)
+    return dict(op=action, id=result, status="unchanged", reason="no_change")
+
+
+def undo(db, change_id, *, allowed):
+    """Explicit user reversal only. Supply fresh authorized(history=True) in this generation."""
+    from . import topics, visibility
+    from .store import load_facts, save_facts
+    if not db.in_transaction:
+        raise RuntimeError("Undo requires a transaction")
+    row = db.execute("""SELECT action,result_id,revisions FROM v3_review_undo
+                        JOIN v3_changes ON operation_id=change_id WHERE change_id=?""", (change_id,)).fetchone()
+    if not row:
+        raise Blocked("unknown_review")
+    action, result, revisions = row
+    expected = json.loads(revisions)
+    facts = load_facts(db)
+    current = {f.id: f for f in facts}
+    permitted = {f.id: visibility.revision(f) for f in allowed}
+    for key, rev in expected.items():
+        f = current.get(key)
+        if not f or fact_action_revision(f) != rev or not f.versions or f.versions[-1].get("source_changed"):
+            raise Blocked("stale_revision")
+        # Merged aliases are hidden. The authorized survivor must still carry
+        # every original citation before either record can be separated.
+        if action == "merge":
+            if permitted.get(result) != expected[result] or any(
+                    ref not in current[result].evidence for ref in f.versions[-1]["evidence"]):
+                raise Blocked("source_denied")
+        elif permitted.get(key) != rev:
+            raise Blocked("source_denied")
+    for key in expected:
+        f = current[key]
+        restored = LongTermFact.from_dict(f.versions[-1])
+        restored.versions = [*f.versions, f.snapshot()]
+        restored.curation_protected = True
+        restored.updated_at = time.time()
+        current[key] = restored
+        topics.invalidate(db, key)
+    save_facts(db, list(current.values()))
+    return list(expected)
 
 
 def apply(db: sqlite3.Connection, operations: list[dict], rows: dict[str, dict],
@@ -445,8 +611,13 @@ def apply(db: sqlite3.Connection, operations: list[dict], rows: dict[str, dict],
         _revalidate(db, sources)
     results = [None] * len(operations)
     groups = {}
+    coverage = {}
     for i, raw in enumerate(operations):
         op = raw if isinstance(raw, dict) else {}
+        if op.get("op") == "keep" and set(op) == {"op", "_coverage"}:
+            coverage = op["_coverage"]
+            results[i] = dict(op="keep", id="", status="unchanged", reason="review")
+            continue
         group = op.get("group")
         groups.setdefault(group if _text(group) else i, []).append((i, op))
     for group in groups.values():
@@ -477,4 +648,6 @@ def apply(db: sqlite3.Connection, operations: list[dict], rows: dict[str, dict],
         finally:
             if db.in_transaction:
                 db.execute("RELEASE v3_command")
+    if coverage and all(r["status"] in ("applied", "unchanged") for r in results):
+        maintenance.acknowledge(db, coverage)
     return results

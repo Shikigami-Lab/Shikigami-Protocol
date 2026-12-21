@@ -217,7 +217,7 @@ class MemoryManager:
                                 self.vectors._embed_config.get("provider", "none"))
                         if self.vectors else "none")
         src_counts = self.facts.count_by_source()
-        return {
+        info = {
             "enabled": bool(self._cfg.get("enabled")),
             "facts_count": self.facts.count(),
             "facts_by_source": src_counts,
@@ -227,6 +227,10 @@ class MemoryManager:
             "summary_count": self.day_store.count(),
             "day_summary_enabled": bool(self._cfg.get("enabled") and self._cfg.get("day_summary_enabled")),
         }
+        if self.engine_version.engine == "v3":
+            from .v3 import vectors
+            info.update(vectors.status(self))
+        return info
 
     def get_reflection_context_facts(
         self,
@@ -243,6 +247,16 @@ class MemoryManager:
         if not self._cfg.get("enabled"):
             return []
         from datetime import datetime
+        if self.engine_version.engine == "v3":
+            from .v3.recall import select
+            if max_count <= 0:
+                return []
+            candidates = select(self, query, limit=max(12, max_count), proactive=True)
+            visible = [f for f in candidates if f.weight >= min_weight
+                       and (not user_life_only or (f.subject == "user" and not f.character_only))]
+            return [{"content": f.contextual_content(), "weight": round(f.weight, 2),
+                     "date": f.event_date or datetime.fromtimestamp(f.updated_at).strftime("%Y-%m-%d")}
+                    for f in visible[:max_count]]
         if query and max_count > 0:
             pool = RecallCandidates(self.facts)
             all_facts = pool.active.values()
@@ -374,6 +388,9 @@ class MemoryManager:
 
     async def sync_facts_to_vectors(self) -> int:
         """Repair the existing index and embed missing recallable facts on request."""
+        if self.engine_version.engine == "v3":
+            result = await self.reconcile_v3_index()
+            return result["facts_indexed"]
         if not self.vectors or not self.vectors.is_available():
             return 0
         async with self._fact_index_lock:
@@ -387,7 +404,35 @@ class MemoryManager:
                 count += int(await self._write_fact_vector(fact_id))
             return count
 
+    async def reconcile_v3_index(self):
+        """Recoverable, local-only projection. Never repeat a committed model operation."""
+        from .v3 import vectors
+        async with self._fact_index_lock:
+            try:
+                result = await asyncio.to_thread(vectors.sync, self)
+            except Exception:
+                result = {"facts_indexed": 0, "status": "degraded"}
+            self.v3_vector_status = result["status"]
+            # Reopen and daily reconciliation always check the durable inventory.
+            self.v3_next_index_check = time.monotonic() + 300
+            return result
+
+    async def repair_v3_index(self):
+        """Only local missing projections are eligible for an unattended repair."""
+        from .v3 import vectors
+        info = await asyncio.to_thread(vectors.status, self)
+        self.v3_next_index_check = time.monotonic() + 300
+        if (info["vector_provider"] == "local" and info.get("vector_pending")
+                and info["vector_status"] in ("pending", "degraded")):
+            return await self.reconcile_v3_index()
+        return {"status": info["vector_status"], "facts_indexed": 0}
+
     def get_address_facts(self):
+        if self.engine_version.engine == "v3":
+            from .v3.visibility import authorized
+            if not self._cfg.get("enabled"):
+                return []
+            return [f for f in authorized(self, active=True) if f.kind == "address"]
         return [fact for fact in self.facts.get_active() if fact.kind == "address"]
 
     @staticmethod
@@ -412,12 +457,18 @@ class MemoryManager:
         return len(pool.active), expired, obsolete
 
     def preview_fact_index(self) -> dict:
+        if self.engine_version.engine == "v3":
+            from .v3 import vectors
+            return vectors.preview(self)
         active, expired, obsolete = self._fact_index_cleanup()
         return {"active": active, "expired": expired, "vectors_removed": len(obsolete)}
 
     async def maintain_fact_index(self) -> dict:
         """Prune vectors for unavailable or changed facts without requesting embeddings."""
         async with self._fact_index_lock:
+            if self.engine_version.engine == "v3":
+                from .v3 import vectors
+                return await asyncio.to_thread(vectors.prune, self)
             return await self._prune_fact_index()
 
     async def _prune_fact_index(self) -> dict:
@@ -973,6 +1024,8 @@ class MemoryManager:
 
     async def reembed_fact(self, fact_id: str, emotion_context: Optional[Dict] = None) -> bool:
         """Refresh a fact's unique vector, or drop it when the fact is no longer recallable."""
+        if self.engine_version.engine == "v3":
+            return bool(await self.sync_facts_to_vectors())
         if not (self.vectors and self.vectors.is_available()):
             if self.fact_index:
                 try:

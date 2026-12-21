@@ -7,6 +7,7 @@ already bound to this run and check tool enablement/revision before dispatch.
 """
 import asyncio
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta
 import inspect
 import json
@@ -17,6 +18,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from src.memory.engine import EngineRegistry, StaleEngine
 from src.memory.source_policy import SourcePolicy
 
 
@@ -121,6 +123,9 @@ class MemorySearchArgs(_SearchArgs):
     end_date: DateText = ""
     cursor: Query = ""
     limit: MemoryLimit = 5
+    timeline: bool = False
+    history: bool = False
+    kind: Query = ""
 
 
 class WeatherQueryArgs(_Arguments):
@@ -131,9 +136,14 @@ def _error(code: str, message: str) -> dict:
     return {"ok": False, "error": {"code": code, "message": message}}
 
 
+def _manager(app, session):
+    return getattr(getattr(app, "state", None), "memory_managers", {}).get(session.profile_id)
+
+
 @contextmanager
-def _history_db(session, purpose="task"):
+def _history_db(session, purpose="task", manager=None):
     from src.usage.context import current
+    from src.memory.v3.host import is_v3
 
     # Autonomous passes can use the same tools as a user-requested lookup.
     if current.get()[1] in {"reflection", "tools_reflection", "proactive", "tools_proactive"}:
@@ -142,8 +152,24 @@ def _history_db(session, purpose="task"):
     store = getattr(session, "_store", None)
     path = Path(store._db_path) if store is not None else Path(session.storage_root) / "chat_records.db"
     policy = SourcePolicy.for_session(session) or SourcePolicy(path.parent)
+    v3 = is_v3(manager)
+    if v3:
+        from src.memory.source_policy import V3Extraction
+        from src.memory.v3.queries import history_filter
+        policy = SourcePolicy(path.parent, manager.engine_version.profile_instance, profile_id=session.profile_id)
+        purpose = V3Extraction()  # preserve offsets when a rule masks one part of a message
+        redact = history_filter(manager)
     with policy.messages(path, "single", purpose) as db:
         db.row_factory = sqlite3.Row
+        if v3:
+            db.create_function("fact_text", 2, redact)
+            columns = [r[1] for r in db.execute("PRAGMA table_info(messages)")]
+            fields = ", ".join("fact_text(id,content) AS content" if c == "content"
+                               else '"' + c.replace('"', '""') + '"' for c in columns)
+            db.execute(f"CREATE TEMP VIEW tool_messages AS SELECT {fields} FROM messages "
+                       "WHERE fact_text(id,content) IS NOT NULL")
+        elif purpose != "task":
+            db.execute("CREATE TEMP VIEW tool_messages AS SELECT * FROM messages")
         yield db
 
 
@@ -260,7 +286,7 @@ def _recent_phrases(db, terms):
     Only for unbounded topical search. A phrase can break ties or boost a hit,
     never introduce unrelated messages. Read a bounded prefix, not whole files.
     """
-    rows = db.execute("SELECT substr(content, 1, 800), id FROM messages WHERE role='user' "
+    rows = db.execute("SELECT substr(content, 1, 800), id FROM tool_messages WHERE role='user' "
                       "ORDER BY timestamp DESC, id DESC LIMIT 3")
     known = {term.lower() for term in terms}
     phrases = {}
@@ -296,7 +322,7 @@ def _ranked_history(db, args, clauses, values):
         hits AS (
             SELECT id, source_id IS NULL AS requested, instr(lower(content), lower(term)) AS position,
                    count(*) OVER (PARTITION BY term) AS frequency
-            FROM clues CROSS JOIN messages
+            FROM clues CROSS JOIN tool_messages
             WHERE {where} AND id IS NOT source_id AND instr(lower(content), lower(term)) > 0
         ),
         ranked AS (
@@ -308,13 +334,13 @@ def _ranked_history(db, args, clauses, values):
             FROM hits
         )
         SELECT {_projection(db, 'max(1, anchor - 200)')}
-        FROM ranked JOIN messages USING (id) WHERE pick=1 AND direct_hit=1
+        FROM ranked JOIN tool_messages USING (id) WHERE pick=1 AND direct_hit=1
         ORDER BY score DESC, (role='user') DESC, timestamp DESC, id DESC
         LIMIT :limit OFFSET :offset
     """, values).fetchall()
 
 
-def _history_search(session, args: HistorySearchArgs) -> dict:
+def _history_search(session, args: HistorySearchArgs, manager=None) -> dict:
     start, end = history_date_bounds(args.start_date, args.end_date)
     clauses, values = [], {"excerpt_query": args.query, "limit": args.limit + 1}
     if args.query and args.order != "relevance":
@@ -328,7 +354,7 @@ def _history_search(session, args: HistorySearchArgs) -> dict:
     if end is not None:
         clauses.append("timestamp < :end")
         values["end"] = end
-    with _history_db(session, "explicit") as db:
+    with _history_db(session, "explicit", manager) as db:
         values["offset"] = args.offset
         if args.order == "relevance":
             rows = _ranked_history(db, args, clauses, values)
@@ -337,7 +363,7 @@ def _history_search(session, args: HistorySearchArgs) -> dict:
             content_start = "max(1,instr(lower(content),lower(:excerpt_query))-200)" if args.query else "1"
             direction = "ASC" if args.order == "oldest" else "DESC"
             rows = db.execute(
-                f"SELECT {_projection(db, content_start)} FROM messages WHERE {' AND '.join(clauses) or '1=1'} "
+                f"SELECT {_projection(db, content_start)} FROM tool_messages WHERE {' AND '.join(clauses) or '1=1'} "
                 f"ORDER BY timestamp {direction}, id {direction} LIMIT :limit OFFSET :offset", values,
             ).fetchall()
     messages = [_message(row) for row in rows[:args.limit]]
@@ -350,19 +376,19 @@ def _history_search(session, args: HistorySearchArgs) -> dict:
             "pagination_limit_reached": page_limit}
 
 
-def _history_context(session, args: HistoryContextArgs) -> dict:
-    with _history_db(session, "explicit") as db:
+def _history_context(session, args: HistoryContextArgs, manager=None) -> dict:
+    with _history_db(session, "explicit", manager) as db:
         projection = _projection(db)
-        anchor = db.execute(f"SELECT {projection} FROM messages WHERE id=?", (args.message_id,)).fetchone()
+        anchor = db.execute(f"SELECT {projection} FROM tool_messages WHERE id=?", (args.message_id,)).fetchone()
         if anchor is None:
             return _error("not_found", "Message was not found in this profile's history")
         key = (anchor["timestamp"], anchor["id"])
         before = db.execute(
-            f"SELECT {projection} FROM messages WHERE (timestamp,id) < (?,?) "
+            f"SELECT {projection} FROM tool_messages WHERE (timestamp,id) < (?,?) "
             "ORDER BY timestamp DESC,id DESC LIMIT ?", (*key, args.before),
         ).fetchall()
         after = db.execute(
-            f"SELECT {projection} FROM messages WHERE (timestamp,id) > (?,?) "
+            f"SELECT {projection} FROM tool_messages WHERE (timestamp,id) > (?,?) "
             "ORDER BY timestamp,id LIMIT ?", (*key, args.after),
         ).fetchall()
     return {"ok": True, "source": "conversation_store", "message_id": args.message_id,
@@ -402,15 +428,75 @@ async def _web_search(args: WebSearchArgs) -> dict:
         return _error("search_failed", "Web search failed; no reliable search results are available")
 
 
+_archive_scope = ContextVar("v3_archive_scope", default=None)
+
+
+def _archive_key(manager, session, args):
+    from src.usage.context import current
+
+    owner, feature, turn = current.get()
+    if owner != session.profile_id or feature not in ("chat", "tools_user") or not turn:
+        raise ValueError("Archive reads require a bound user turn")
+    return (owner, turn, id(session), manager.engine_version, args.query.strip(),
+            args.start_date, args.end_date, args.kind, args.activity)
+
+
+@contextmanager
+def approved_history(app, session, *, query, start_date="", end_date="", kind="", activity=""):
+    """Host only. Supply independently approved filters, never copy a tool request."""
+    manager = app.state.memory_managers[session.profile_id]
+    args = MemorySearchArgs(query=query, start_date=start_date, end_date=end_date,
+                            kind=kind, activity=activity)
+    grant = {"key": _archive_key(manager, session, args), "manager": manager}
+    token = _archive_scope.set(grant)
+    try:
+        yield
+    finally:
+        grant.clear()  # Also invalidate contexts inherited by unfinished tasks.
+        _archive_scope.reset(token)
+
+
+def _v3_search(manager, args):
+    from src.memory.v3 import queries, recall
+
+    query = args.query.strip()
+    if (args.timeline or args.activity or args.kind or args.start_date
+            or args.end_date or args.cursor or args.history):
+        try:
+            page = queries.timeline(manager, query, start=args.start_date, end=args.end_date,
+                                    cursor=args.cursor, limit=args.limit, history=args.history,
+                                    activity=args.activity, kind=args.kind)
+        except ValueError:
+            return _error("timeline_invalid", "Invalid range or stale cursor; restart query")
+        # Preserve the original activity response. Timeline evidence is read-only.
+        events = [dict(event_id=r["event_id"], day=r["date"], details=[r]) for r in page["items"]]
+        return dict(page, ok=True, source="event_timeline", facts=[], events=events,
+                    next_cursor=page["cursor"])
+    facts = recall.select(manager, query, limit=args.limit)
+    return dict(ok=True, source="fact_memory", facts=[queries.item(f) for f in facts])
+
+
 async def _memory_search(app, session, args: MemorySearchArgs) -> dict:
     from src.memory.recall import RecallCandidates, search_vectors
+    from src.memory.v3.host import is_v3
 
     # The chat/reflection pipeline owns initialization. This tool only reads the
     # existing manager for the profile already bound and authorized by runtime.
-    managers = getattr(getattr(app, "state", None), "memory_managers", {})
-    manager = managers.get(session.profile_id)
+    manager = _manager(app, session)
     if manager is None or not manager._cfg.get("enabled"):
         return _error("memory_unavailable", "Fact memory is unavailable for this character")
+    if is_v3(manager):
+        if not args.history:
+            return await asyncio.to_thread(_v3_search, manager, args)
+        grant = _archive_scope.get()
+        if not grant or grant.get("manager") is not manager or grant.get("key") != _archive_key(manager, session, args):
+            return _error("history_denied", "No host approval for this archive query")
+        result = await asyncio.to_thread(_v3_search, manager, args)
+        if grant.get("key") != _archive_key(manager, session, args):
+            return _error("history_denied", "Archive approval expired")
+        return result
+    if args.timeline or args.history or args.kind:
+        return _error("timeline_disabled", "These filters require V3 memory")
 
     query = args.query.strip()
     if args.activity:
@@ -501,6 +587,33 @@ async def _weather_query(session, args: WeatherQueryArgs) -> dict:
     return {"ok": True, "source": "wttr.in", "cached": False, "weather": result}
 
 
+def _read_grant(app, session, manager, capability, history):
+    """Recheck the host binding and capabilities on both sides of an async read."""
+    from src.memory.v3.queries import read_stamp
+    from src.usage.context import current
+
+    pid = session.profile_id
+    runtime = getattr(app.state, "agent_runtime", None)
+    if (getattr(session, "retired", False) or session.id != pid or manager._profile_id != pid
+            or app.state.memory_managers.get(pid) is not manager
+            or Path(session.storage_root).resolve() != Path(manager._storage_root).resolve()
+            or pid in getattr(app.state, "deleting_profiles", ())
+            or runtime is None or not runtime.tools_allowed(pid)):
+        raise ValueError("Invalid tool binding")
+    store = getattr(session, "_store", None)
+    if store and Path(store._db_path).resolve() != Path(session.storage_root, "chat_records.db").absolute():
+        raise ValueError("Mismatched source")
+    access = runtime.access_for(pid)
+    if not access.get(capability) or (capability == "memory_enabled" and not manager._cfg.get("enabled")):
+        raise ValueError("Tool disabled")
+    owner = current.get()[0]
+    if owner not in ("unknown", pid):
+        raise ValueError("Mismatched tool profile")
+    if history and not access.get("history_enabled"):
+        raise ValueError("Explicit history unavailable")
+    return read_stamp(manager)
+
+
 async def call_business_tool(app, session, name: str, args: dict) -> dict:
     """Validate and dispatch a registered business tool under the bound session."""
     from src.agent.tool_registry import get_business_tool
@@ -515,8 +628,21 @@ async def call_business_tool(app, session, name: str, args: dict) -> dict:
     if not getattr(session, "profile_id", None) or getattr(session, "id", None) != session.profile_id:
         return _error("invalid_session", "Tool requires a host-bound profile session")
     try:
+        if spec.capability in ("memory_enabled", "history_enabled"):
+            from src.memory.v3.host import is_v3
+            manager = _manager(app, session)
+            if is_v3(manager):
+                binding = (app, session, manager, spec.capability, getattr(parsed, "history", False))
+                stamp = _read_grant(*binding)
+                result = await spec.handler(app, session, parsed)
+                if stamp != _read_grant(*binding):
+                    raise ValueError("Read invalidated")
+                return result
+            root = getattr(session, "storage_root", None)
+            if root and EngineRegistry(root, session.profile_id).inspect().engine == "v3":
+                raise ValueError("Missing current V3 manager")
         return await spec.handler(app, session, parsed)
-    except (sqlite3.Error, OSError, ValueError, AttributeError):
+    except (sqlite3.Error, OSError, ValueError, AttributeError, StaleEngine):
         return _error(spec.error_code, spec.error_message)
 
 
@@ -578,19 +704,24 @@ def _memory_search_wrapper(call_tool):
 
     async def memory_search(query: SearchQuery, ctx: Context, limit: MemoryLimit = 5,
                             activity: Query = "", start_date: DateText = "", end_date: DateText = "",
-                            cursor: Query = "") -> dict[str, Any]:
+                            cursor: Query = "", timeline: bool = False, kind: Query = "",
+                            history: bool = False) -> dict[str, Any]:
         """Find remembered facts and experiences in this character's memory by topic.
 
         Use a short query, or try another term if needed. Results are stored notes,
         not verbatim messages or current instructions. Use history_context with a
         returned ID from source_message_ids when available and original wording matters.
         Empty results do not mean nothing was ever said or remembered.
-        For a timeline supply exact topic as query and activity from a prior result.
-        Counts cover recorded completed events only. Optional YYYY-MM-DD end_date is exclusive.
-        Use next_cursor for the following page.
+        Supply exact topic and activity to count recorded completed user events.
+        V3 timeline=true also accepts topic alias/ID, date prefix, event ID or literal
+        content, and optional kind. total counts recorded matches, completed excludes
+        plans and inferences. history=true requires host approval for this exact
+        query in this turn. Keep query and filters unchanged with next_cursor.
+        YYYY-MM-DD start_date is inclusive and end_date exclusive.
         """
         args = MemorySearchArgs(query=query, limit=limit, activity=activity,
-                                start_date=start_date, end_date=end_date, cursor=cursor)
+                                start_date=start_date, end_date=end_date, cursor=cursor,
+                                timeline=timeline, kind=kind, history=history)
         return await call_tool("memory_search", args.model_dump(), ctx.request_id)
 
     return memory_search
@@ -633,14 +764,14 @@ from src.agent.tool_registry import BusinessToolSpec, register_business_tool  # 
 
 register_business_tool(BusinessToolSpec(
     name="history_search", args_model=HistorySearchArgs,
-    handler=lambda app, session, args: asyncio.to_thread(_history_search, session, args),
+    handler=lambda app, session, args: asyncio.to_thread(_history_search, session, args, _manager(app, session)),
     capability="history_enabled", wrapper_factory=_history_search_wrapper,
     error_code="history_unavailable",
     error_message="The bound profile's original history is unavailable",
 ))
 register_business_tool(BusinessToolSpec(
     name="history_context", args_model=HistoryContextArgs,
-    handler=lambda app, session, args: asyncio.to_thread(_history_context, session, args),
+    handler=lambda app, session, args: asyncio.to_thread(_history_context, session, args, _manager(app, session)),
     capability="history_enabled", wrapper_factory=_history_context_wrapper,
     error_code="history_unavailable",
     error_message="The bound profile's original history is unavailable",

@@ -5,7 +5,6 @@ from pathlib import Path
 import time
 
 from src.memory.engine import StaleEngine
-from src.memory.long_term_store import fact_action_revision
 from src.memory.source_policy import SourcePolicy
 from src.memory.v3.budget import BudgetDenied, BudgetLedger, Limits
 
@@ -97,29 +96,26 @@ def memory_read(manager, session, request):
     if name == "history_search":
         # Deliberately do not call explicit user-history search. Automatic work
         # must not recover deliberately forgotten or excluded utterances.
-        store = session.conversation_store
-        policy = SourcePolicy.for_session(session)
-        with policy.messages(store._db_path, "single", "extract") as db:
+        from src.agent.business_tools import _history_db
+        with _history_db(session, purpose="extract", manager=manager) as db:
             rows = db.execute(
                 "SELECT role, timestamp, substr(content,max(instr(lower(content),lower(?))-150,1),400) "
-                "FROM messages WHERE instr(lower(content),lower(?))>0 "
+                "FROM tool_messages WHERE instr(lower(content),lower(?))>0 "
                 "AND (role='user' OR (role='assistant' AND generation_status='completed')) "
                 "ORDER BY id DESC LIMIT 6", (q, q)).fetchall()
         return {"items": [dict(role=r, timestamp=t, content=s) for r, t, s in rows], "visible_ids":[]}
     from . import topics
-    from .visibility import authorized
-    from src.memory.fact_operations import rank_related
-    facts = authorized(manager, active=name == "memory_search")
+    from .visibility import authorized, revision as fact_action_revision
     if name == "topic_read":
+        facts = authorized(manager)
         with manager.facts.transaction() as db:
             items = topics.candidates(db, q, limit=3, facts=facts)
         return {"items":items, "visible_ids":[]}
     if name == "timeline":
-        facts = [f for f in facts if f.event_date and
-                 (q.casefold() in f.timeline.get("topic","").casefold() or q in f.event_date)]
-        facts.sort(key=lambda fact: (fact.event_date, fact.id), reverse=True)
-    else:
-        facts = rank_related(facts, q, limit=8)
+        from .queries import timeline
+        return timeline(manager, q, limit=8, history=False)
+    from .recall import select
+    facts = select(manager, q, limit=8)
     items = [dict(id=f.id, content=f.contextual_content()[:600], revision=fact_action_revision(f),
                   date=f.event_date, subject=f.subject) for f in facts[:8]]
     return {"items":items, "visible_ids":[x["id"] for x in items]}
@@ -136,7 +132,13 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
         if work is None:
             work = capture(m, session, app, profile, reason=reason, now=now)
         if not work:
-            return {"status":"idle"}
+            result = {"status":"idle"}
+            if m._cfg.get("vector_enabled") and (
+                    reason == "daily" or time.monotonic() >= getattr(m,"v3_next_index_check",0)):
+                sync = await m.repair_v3_index()
+                result.update(index_pending=sync["status"] not in ("ready", "disabled"),
+                              vector_status=sync["status"], facts_indexed=sync["facts_indexed"])
+            return result
         config = options(m)
         version = m.engine_version
         # Supplementary reads and directory contents can cite older messages
@@ -171,6 +173,11 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
                 result["uncovered"] = scheduler.uncovered(db, work["window"])
             if result["uncovered"] and result["status"] == "completed":
                 result["status"] = "partial"
+            if (m._cfg.get("vector_enabled") and any(
+                    row.get("status") == "applied" for row in result.get("results", []))):
+                sync = await m.reconcile_v3_index()
+                result.update(index_pending=sync["status"] not in ("ready", "disabled"),
+                              vector_status=sync["status"], facts_indexed=sync["facts_indexed"])
         return result
     except StaleEngine:
         return {"status":"conflict"}

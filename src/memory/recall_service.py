@@ -53,10 +53,11 @@ def pack(trace, header, rows, *, reserve=0):
     return content
 
 
-def journal_rows(manager, query):
+def journal_rows(manager, query, *, permitted=None):
     qt = terms(query)
     blocked = manager.facts.excluded_diary_dates()
-    days = [row for row in manager.day_store.get_all() if row["date"] not in blocked]
+    days = [row for row in manager.day_store.get_all() if row["date"] not in blocked
+            and (permitted is None or permitted(row))]
     matches = []
     for pos, row in enumerate(days):
         day = row["date"]
@@ -82,6 +83,9 @@ def journal_rows(manager, query):
 
 
 def journal_context(ctx, manager):
+    from .v3.host import is_v3
+    if is_v3(manager):
+        return _private(ctx, manager, _journal)
     trace = trace_for(ctx, manager)
     header = (
         "[Diary · impressions, not evidence]" if get_locale() == "en" else "【日记·主观感受，不作事实依据】"
@@ -90,6 +94,9 @@ def journal_context(ctx, manager):
 
 
 def fact_context(ctx, manager, limit, emotion=""):
+    from .v3.host import is_v3
+    if is_v3(manager):
+        return _private(ctx, manager, _facts, limit)
     trace = trace_for(ctx, manager)
     cfg = manager._cfg
     query = ctx.user_msg.strip()
@@ -155,3 +162,158 @@ def fact_context(ctx, manager, limit, emotion=""):
         if first:
             reserve = min(trace["budget"] // 3, estimate(first[1]) + 24)
     return pack(trace, header, rows(), reserve=reserve)
+
+
+def _private(ctx, manager, build, *args):
+    from copy import deepcopy
+    from .v3.recall import guarded
+    group_keys = ("current_group_id", "current_group_gname", "group_reply_as_sender", "group_user_name")
+    if (any(ctx.extras.get(k) is not None for k in group_keys)
+            or ctx.extras.get("ase_grounded_topics") or ctx.session.profile_id != manager._profile_id):
+        return ""
+    trace = trace_for(ctx, manager)
+    if trace.get("invalidated"):
+        return ""
+    local = deepcopy(trace)
+    if local["estimated_tokens"]:
+        local["estimated_tokens"] += 2  # pipeline separator
+    text = guarded(manager, lambda: build(ctx, manager, local, *args),
+                   session=ctx.session, app=ctx.extras.get("app"))
+    if text is None:
+        trace["invalidated"] = True
+        return ""
+    if not text:
+        local["estimated_tokens"] = trace["estimated_tokens"]
+    trace.update(local)
+    return text
+
+
+def _journal(ctx, manager, trace):
+    from . import source_guard
+    from .v3.visibility import authorized
+    if not manager._cfg.get("day_summary_enabled") or not manager.day_store.count():
+        return ""
+    stamp = source_guard.epoch(manager._storage_root)
+    active = {f.id for f in authorized(manager, active=True)}
+
+    def permitted(row):
+        ids = row.get("experience_ids")
+        return (row.get("memory_generation", "") == stamp and ids and active.issuperset(ids))
+
+    rows = journal_rows(manager, ctx.user_msg, permitted=permitted)
+    header = "[Diary · impressions]" if get_locale() == "en" else "【日记·感受，非事实依据】"
+    return pack(trace, header, rows)
+
+
+def directory_context(ctx, manager):
+    return _private(ctx, manager, _directory)
+
+
+def _directory(ctx, manager, trace):
+    from .v3 import topics, visibility
+    allowed = visibility.authorized(manager)
+    with manager.facts._connection(write=False) as db:
+        entries = topics.directory(db, facts=allowed)
+    return _names([(e["id"], e["name"]) for e in entries], trace, get_locale(),
+                  ctx.extras["app"], ctx.session)
+
+
+def _names(entries, trace, locale, app, session):
+    from .v3 import host
+    active = host.get_mandates(app, session) if app and session else []
+    jobs = [m for m in active if m.get("status", "active") == "active"]
+    en = locale == "en"
+    marked = {m.get("topic_id") or m.get("topic") for m in jobs}
+    names = [("*" if tid in marked or name in marked else "") + name for tid, name in entries]
+    if not names and not jobs:
+        return ""
+    names.sort(key=lambda name: not name.startswith("*"))
+    title = "[Topics]" if en else "【主题】"
+    if jobs:
+        title += ("*Assignments " if en else "*委托") + str(len(jobs)) + " "
+    suffix = " …(partial)" if en else "…未全载"
+    free = trace["budget"] - trace["estimated_tokens"]
+    text = title
+    count = 0
+    for name in names:
+        line = text + (" / " if count else "") + name
+        if estimate(line + (suffix if count+1 < len(names) else "")) > free:
+            text += suffix
+            break
+        count += 1
+        text = line
+    if estimate(text) > free:
+        text, count = (suffix if estimate(suffix) <= free else ""), 0
+    trace["directory"] = dict(shown=count, total=len(names), commitments=len(jobs))
+    trace["estimated_tokens"] += estimate(text)
+    return text
+
+
+def _facts(ctx, manager, trace, limit):
+    from .v3.recall import ranked
+    store = getattr(ctx, "store", None)
+    turns = store.get_recent(3) if store and getattr(ctx, "n_history_turns", 0) else ()
+    recent = "\n".join(t["content"][:300] for t in turns if t["role"] == "user")
+    facts, summaries, info = ranked(
+        manager, ctx.user_msg, limit=limit, context=recent, details=True,
+        preview=ctx.extras.get("local_preview"), exclude=ctx.extras.get("current_address_fact_ids") or ())
+    trace.update(info)
+    return _render(trace, facts, summaries, get_locale(), reserve=trace["budget"] // 3)
+
+
+def _render(trace, facts, summaries, locale, reserve=0):
+    en = locale == "en"
+    title = "[Memories · plans are tentative]" if en else "【记忆·计划不等于完成】"
+    lines = []
+    for f in facts:
+        ref = next(iter(f.evidence), None)
+        source = f" [{ref['source']}:{ref['id']}]" if ref else ""
+        line = " ".join(filter(None, (f.event_date, f.contextual_content()))) + source
+        lines.append((f, line, trace["reasons"][f.id]))
+    digests = [(None, ("Summary " if en else "总结 ") + name + " · " + body, tid)
+               for tid, name, body in summaries[:2]]
+    rows = ([r for r in lines if r[2] == "exact"] + digests + [r for r in lines if r[2] != "exact"])
+    text = ""
+    seen = set()
+    for f, line, reason in rows:
+        if line in seen:
+            continue
+        candidate = (text or title) + "\n" + line
+        if estimate(candidate) + trace["estimated_tokens"] > trace["budget"] - reserve:
+            trace["skipped"].append({"id": f.id if f else reason, "reason": "budget"})
+            continue
+        seen.add(line)
+        if f:
+            trace["chosen"].append(dict(id=f.id, reason=reason, version=semantic_version(f)))
+        else:
+            trace["summaries"].append(reason)
+        text = candidate
+    trace["estimated_tokens"] += estimate(text)
+    return text
+
+
+def reflection_context(ctx, manager):
+    from .v3.recall import guarded, ranked
+    ctx.memory_trace = {}
+    if ctx.profile_id != manager._profile_id:
+        return ""
+
+    def read():
+        turns = [t["content"][:300] for t in ctx.recent_turns if t.get("role") == "user"]
+        directory = []
+        facts, summaries, trace = ranked(manager, turns[-1] if turns else "", context="\n".join(turns[-3:-1]),
+                                         limit=4, proactive=True, details=True, directory=directory)
+        if trace.get("invalidated"):
+            return "", trace
+        trace.update(chosen=[], budget=int(manager._cfg.get("recall_budget") or 384), estimated_tokens=0)
+        body = _render(trace, [f for f in facts if f.weight >= .6], summaries, ctx.locale,
+                       reserve=trace["budget"] // 3)
+        trace["estimated_tokens"] += int(bool(body))
+        names = _names(directory, trace, ctx.locale, ctx.app, ctx.session)
+        return "\n".join(filter(None, [names, body])), trace
+
+    result = guarded(manager, read, session=ctx.session, app=ctx.app)
+    if not result:
+        return ""
+    text, ctx.memory_trace = result
+    return text

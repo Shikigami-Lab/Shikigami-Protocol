@@ -1,8 +1,18 @@
+import json
+from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from src.memory.long_term_store import LongTermFact
-from src.memory.v3 import topics
+from src.memory.conversation_store import ConversationStore
+from src.memory.engine import EngineRegistry
+from src.memory.extraction_batches import message_hash
+from src.memory.long_term_store import LongTermFact, fact_action_revision
+from src.memory.source_policy import SourcePolicy
+from src.memory.v3 import operations, recall, topics, vectors, visibility
+from src.memory.v3.store import V3Store, save_facts
 
 
 def event(n):
@@ -87,6 +97,7 @@ class TopicTests(unittest.TestCase):
         self.assertEqual("combined", topics.directory(db, facts=[self.a, self.b])[0]["summary"])
         topics.undo_merge(db, a)
         self.assertFalse(any(t["summary"] for t in topics.directory(db)))
+
 
     def test_edges_evidence_cycle_and_undo(self):
         db = self.db
@@ -181,3 +192,97 @@ class TopicTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             topics.consolidate(db, facts, ["f1", "f2"], "invalid")
         self.assertFalse(any(t["summary"] for t in topics.directory(db)))
+
+
+class DigestAuthorityTests(unittest.TestCase):
+    def setUp(self):
+        base = Path(self.enterContext(TemporaryDirectory()))
+        root, folder = base / "profiles" / "unit", base / "groups" / "batch"
+        chat, group = ConversationStore(root), ConversationStore(folder)
+        self.addCleanup(chat.close)
+        self.addCleanup(group.close)
+        (folder / "group_config.json").write_text(json.dumps(
+            {"participants": [{"profile_id": "unit"}]}), encoding="utf-8")
+        registry = EngineRegistry(root, "unit")
+        version = registry.activate(registry.ensure(), "v3", "a" * 32)
+        self.store = V3Store(registry, version)
+        self.policy = SourcePolicy(root, version.profile_instance)
+        self.m = SimpleNamespace(_storage_root=root, _profile_id="unit", engine_version=version,
+                                 facts=self.store, _cfg=dict(enabled=True, group_chat_merge_into_history=True,
+                                 vector_enabled=True, embedding=dict(provider="local", local_model="sample")))
+        members = [event(1), event(2)]
+        for f in members:
+            mid = chat.append("user", f.content)
+            f.evidence = [dict(source="single", id=mid, timestamp=chat.get_all()[-1].timestamp,
+                               speaker_role="user", content_hash=message_hash(f.content))]
+        marker = "zircon"
+        mid = group.append("user", marker)
+        row = dict(group.get_memory_source_message(mid), source="group:batch",
+                   reference=f"group:batch:{mid}", content_hash=message_hash(marker))
+        op = dict(op="consolidate", evidence=["r"], quote=marker, content=marker,
+                  member_ids=[f.id for f in members],
+                  member_revisions={f.id: fact_action_revision(f) for f in members})
+        with self.store.transaction() as db:
+            for f in members:
+                self.tid = topics.assign(db, f, "tiles", [])
+            save_facts(db, members)
+            result, = operations.apply(db, [op], {"r": row})
+            self.assertEqual(result["status"], "applied", result)
+
+    def test_group_command_is_independent_of_single_members(self):
+        token = self.policy.snapshot("single")
+        with token.capture():
+            facts = visibility.authorized(self.m)
+            with self.store.transaction() as db:
+                self.assertEqual("zircon", topics.directory(db, facts=facts)[0]["summary"])
+        self.assertIn("group:batch", token.versions)
+        self.assertIn("@merge", token.versions)
+        self.m._cfg["group_chat_merge_into_history"] = False
+        current = visibility.authorized(self.m)
+        self.assertEqual(["f1", "f2"], [f.id for f in current])
+        with self.store.transaction() as db:
+            self.assertEqual("", topics.directory(db, facts=current)[0]["summary"])
+            self.assertEqual("", topics.candidates(db, "tiles", facts=facts)[0]["summary"])
+            self.assertEqual("", topics.directory(db)[0]["summary"])
+        self.assertFalse(recall.ranked(self.m, "tiles", limit=3, details=True, preview=True)[1])
+        self.m._cfg["group_chat_merge_into_history"] = True
+        self.assertIn("zircon", str(vectors._documents(self.m)))
+        self.policy.merge_changed()
+        self.assertFalse(token.current())
+
+    def test_summary_vector_stops_matching_before_cleanup(self):
+        with patch.object(vectors, "_local") as model:
+            model.return_value.embed.side_effect = lambda texts: [
+                [1, 0] if t == "zircon" else [0, 1] for t in texts]
+            self.assertEqual(2, vectors.sync(self.m)["indexed"])
+            self.assertEqual([self.tid], vectors.topic_hits(self.m, "zircon"))
+            self.m._cfg["group_chat_merge_into_history"] = False
+            self.assertEqual([], vectors.topic_hits(self.m, "zircon"))
+            self.assertEqual([self.tid], vectors.topic_hits(self.m, "tiles"))
+            self.assertEqual(1, vectors.sync(self.m)["removed"])
+
+    def test_bad_command_proof_suppresses_only_summary(self):
+        with self.store.transaction() as db:
+            db.execute("UPDATE v3_changes SET evidence='[{}]' WHERE action='consolidate'")
+        self.assertEqual(2, len(visibility.authorized(self.m)))
+        self.assertNotIn("zircon", str(vectors._documents(self.m)))
+
+    def test_deleted_receipt_cannot_turn_into_member_only_digest(self):
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM v3_changes WHERE action='consolidate'")
+        self.assertNotIn("zircon", str(vectors._documents(self.m)))
+        self.assertEqual(2, len(visibility.authorized(self.m)))
+
+    def test_merge_disabled_during_command_verification(self):
+        verify = visibility._verify_stream
+
+        def disable(manager, policy, stream, ids):
+            records = verify(manager, policy, stream, ids)
+            if stream == "group:batch":
+                manager._cfg["group_chat_merge_into_history"] = False
+            return records
+
+        with patch.object(visibility, "_verify_stream", side_effect=disable):
+            docs = vectors._documents(self.m)
+        self.assertIn(("topic", self.tid), docs)
+        self.assertNotIn(("summary", self.tid), docs)

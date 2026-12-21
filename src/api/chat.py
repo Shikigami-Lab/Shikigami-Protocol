@@ -168,8 +168,11 @@ async def chat_endpoint(request: Request, body: ChatRequest):
         policy = None
         policy_stamp = None
         source_version = None
+        memory_guard = None
         def stream_context_valid():
             nonlocal policy_stamp
+            if memory_guard and not memory_guard.current(chunk=True):
+                return False
             if chat_context(request.app, session) != context:
                 return False
             if policy is not None:
@@ -229,7 +232,12 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 plain_revision = agent_runtime.store.revision(session.profile_id)
             # 确保 MemoryManager 在 build_messages 之前存在（segments 需要它）
             from src.api.memory import get_or_create_manager as _ensure_mem_mgr
+            from src.memory.v3.host import current_manager, is_v3
+            from src.memory.v3.read_guard import ReadGuard
             _ensure_mem_mgr(request, session.profile_id)
+            current_mem = current_manager(request.app, session)
+            if is_v3(current_mem):
+                memory_guard = ReadGuard(request.app, session, current_mem)
 
             n_turns = get_effective_max_history_turns(request.app, session.profile_id)
             prompt_extras = {}

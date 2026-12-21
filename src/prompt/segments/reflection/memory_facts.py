@@ -31,6 +31,14 @@ class ReflectionMemoryFactsSegment(PromptSegment):
         if mm is None:
             return SegmentResult(messages=[])
 
+        from src.memory.v3.host import is_v3
+        if is_v3(mm):
+            from src.memory.recall_service import reflection_context
+            content = reflection_context(ctx, mm)
+            if not content:
+                return SegmentResult(fired=False)
+            return SegmentResult(messages=[{"role": "system", "content": content}])
+
         try:
             recent_user_text = [turn.get("content", "")[:300] for turn in ctx.recent_turns
                                 if turn.get("role") == "user"]

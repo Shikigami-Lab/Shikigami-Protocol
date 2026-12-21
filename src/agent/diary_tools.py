@@ -34,15 +34,32 @@ def manager_for(app, session):
 
 
 def _entries(manager, session, source):
+    from src.memory.source_guard import epoch
+    from src.memory.v3.host import is_v3
+    from src.memory.v3.visibility import authorized
+
+    v3 = is_v3(manager)
+    if v3:
+        stamp = epoch(session.storage_root)
+        if stamp is None:
+            return
     if source != "rolling":
         from src.memory.day_store import DaySummaryStore
+        if v3:
+            active = {f.id for f in authorized(manager, active=True)}
+            excluded = manager.facts.excluded_diary_dates()
         for row in DaySummaryStore(session.storage_root).get_all():
+            if v3 and (row["date"] in excluded or row.get("memory_generation", "") != stamp
+                       or not row.get("experience_ids") or not active.issuperset(row["experience_ids"])):
+                continue
             yield row["date"], row["date"], row["date"], row["summary"]
     if source == "daily":
         return
-    store = session.conversation_store
     data = manager.rolling.get()
-    if not data or data.get("source_revision", 0) != store.source_revision:
+    if not data or (v3 and data.get("memory_generation", "") != stamp):
+        return
+    store = session.conversation_store
+    if data.get("source_revision", 0) != store.source_revision:
         return
     for block in load_blocks(data):
         if block.get("dirty") or block.get("pending") or not block.get("text"):

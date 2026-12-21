@@ -212,6 +212,11 @@
 !src/memory/v3/store.py
 !src/memory/v3/topics.py
 !src/memory/v3/visibility.py
+!src/memory/v3/maintenance.py
+!src/memory/v3/queries.py
+!src/memory/v3/read_guard.py
+!src/memory/v3/recall.py
+!src/memory/v3/vectors.py
 !src/memory/source_policy.py
 !src/memory/v3/__init__.py
 !src/memory/v3/identity.py

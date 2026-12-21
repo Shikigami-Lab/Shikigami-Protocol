@@ -347,8 +347,22 @@ class Commands(unittest.TestCase):
         moved, = self.facts()
         self.assertEqual(moved.timeline["id"], fact.timeline["id"])
         self.assertEqual(moved.event_date, fact.event_date)
-        self.assertEqual(moved.evidence, fact.evidence)
+        # A later relabel must keep the original assertion and also depend
+        # on the message authorizing its new topic.
+        self.assertEqual(moved.evidence[:-1], fact.evidence)
+        self.assertEqual(moved.evidence[-1]["id"], 9)
+        self.assertEqual(moved.evidence[-1]["source"], "single")
         self.assertEqual(self.topics.for_fact(self.db, moved.id), ["版画"])
+
+    def test_summary_cannot_write_its_own_group_topic_onto_members(self):
+        a, b = self.pair()
+        before = self.topics.directory(self.db)
+        self.rows["g"] = row(6, "zircon", source="group:art", reference="g", speaker="author")
+        proposal = dict(op="consolidate", member_ids=[a.id, b.id], content="zircon", evidence=["g"],
+                        quote="zircon", member_revisions={a.id:revision(a), b.id:revision(b)})
+        for field in ({"topic":"zircon"}, {"related_topics":["zircon"]}):
+            self.assertEqual(self.apply(dict(proposal, **field)), ["invalid"])
+            self.assertEqual(before, self.topics.directory(self.db))
 
     def test_normalized_topic_activity_and_alias_noop_keeps_edges_and_revisions(self):
         self.add.update(topic="Press Line", related_topics=["Ink", "Paper"], activity="Stamp")

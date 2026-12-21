@@ -30,7 +30,16 @@ class UserLifeTopicSource(TopicSource):
         if mm is None:
             return []
         try:
-            return mm.get_reflection_context_facts(max_count=8, min_weight=0.5, user_life_only=True) or []
+            from src.memory.v3.host import is_v3
+            managed = is_v3(mm)
+            if managed and ctx.profile_id != mm._profile_id:
+                return []
+            facts = mm.get_reflection_context_facts(max_count=8, min_weight=0.5, user_life_only=True)
+            if managed and ((ctx.app and ctx.app.state.memory_managers.get(ctx.profile_id) is not mm)
+                            or (ctx.session and (ctx.session.profile_id != mm._profile_id
+                                                 or getattr(ctx.session, "retired", False)))):
+                return []
+            return facts or []
         except Exception as e:
             logger.debug("[topics.user_life] 读取事实失败: %s", e)
             return []
@@ -49,6 +58,9 @@ class UserLifeTopicSource(TopicSource):
         return out
 
     def resolve(self, item_id: str, ctx: TopicSourceContext) -> Optional[TopicMaterial]:
+        from src.memory.v3.host import is_v3
+        if is_v3(ctx.memory_manager) and f"user_life:{item_id}" in ctx.recently_used:
+            return None
         for f in self._facts(ctx):
             content = (f.get("content") or "").strip()
             if content and topic_id_hash(content) == item_id:
