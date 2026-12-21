@@ -1,0 +1,370 @@
+"""Owner-only Memory V3 center. Engine activation and configuration live elsewhere."""
+import asyncio
+import hmac
+import secrets
+import sqlite3
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+
+from src.api.agent import same_origin
+from src.api.memory import _memory_registry, _session_for
+from src.memory.engine import StaleEngine
+from src.memory.source_policy import SourcePolicy
+from src.memory.v3 import diary, host, management as mg, queries, visibility
+from src.memory.v3.api_guard import HEADER, admit_request, require_current
+from src.memory.v3.operations import Blocked
+from src.memory.v3.store import load_facts
+
+
+# Restarting invalidates confirmations. Committed receipts remain durable.
+_SIGNING_KEY = secrets.token_bytes(32)
+
+
+def _current(request):
+    state = request.state
+    m = state.manager
+    pid = m._profile_id
+    if (request.app.state.memory_managers.get(pid) is not m
+            or _session_for(request.app, pid) is not state.session
+            or require_current(_memory_registry(request, pid), state.key) != m.engine_version):
+        raise StaleEngine("Manager changed")
+
+
+def _authority(request):
+    m = request.state.manager
+    return mg.digest(request.state.key, request.state.policy.version(),
+                     m._cfg.get("enabled"), m._cfg.get("group_chat_merge_into_history"),
+                     m._cfg.get("reflection_history_enabled"))
+
+
+class CenterRoute(APIRoute):
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def guarded(request: Request):
+            pid = request.path_params["profile_id"]
+            headers = request.headers
+            keys = headers.getlist(HEADER)
+            try:
+                same_origin(request)
+                if len(headers.getlist("origin")) > 1 or headers.get("sec-fetch-site") in ("same-site", "cross-site"):
+                    raise HTTPException(403, "origin_denied")
+                if len(keys) != 1:
+                    raise StaleEngine("Missing version")
+                with admit_request(request.app, pid):
+                    version = require_current(_memory_registry(request, pid), keys[0])
+                    if version.engine != "v3" or not version.profile_instance:
+                        raise StaleEngine("Inactive engine")
+                    m = getattr(request.app.state, "memory_managers", {}).get(pid)
+                    if m is None:
+                        raise HTTPException(503, "manager_unavailable")
+                    if (m.engine_version != version or m._profile_id != pid or m.facts.version != version
+                            or m.engine_registry.root != m.facts.registry.root):
+                        raise StaleEngine("Wrong manager")
+                    state = request.state
+                    state.manager, state.key = m, keys[0]
+                    state.session = _session_for(request.app, pid)
+                    state.policy = SourcePolicy(m._storage_root, version.profile_instance, profile_id=pid)
+                    state.snapshot = state.policy.snapshot("single")
+                    state.authority = _authority(request)
+                    state.stamp = queries.read_stamp(m)
+                    with state.snapshot.capture():
+                        response = await handle(request)
+                    _current(request)
+                    if request.method == "GET" or request.url.path.endswith("/preview"):
+                        _check_read(request)
+                    response.headers[HEADER] = keys[0]
+                    response.headers["Cache-Control"] = "no-store"
+                    return response
+            except Blocked as exc:
+                reason = str(exc)
+                code = 403 if reason == "source_denied" else 409
+                if reason in ("unknown_change", "unknown_job", "not_found"):
+                    code = 404
+                raise HTTPException(code, reason) from exc
+            except StaleEngine as exc:
+                raise HTTPException(409, "refresh_memory") from exc
+            except PermissionError as exc:
+                raise HTTPException(403, "source_denied") from exc
+            except (ValueError, RequestValidationError) as exc:
+                raise HTTPException(422, "invalid_request") from exc
+            except (sqlite3.Error, OSError) as exc:
+                raise HTTPException(503, "memory_unavailable") from exc
+
+        return guarded
+
+
+def _check_read(request):
+    state = request.state
+    if (not state.snapshot.current() or state.authority != _authority(request)
+            or state.stamp != queries.read_stamp(state.manager)):
+        raise StaleEngine("Projection changed")
+
+
+router = APIRouter(prefix="/memory/{profile_id}/v3", tags=["memory"], route_class=CenterRoute)
+
+
+def _page(request, rows, offset, limit, snapshot, *filters):
+    token = mg.digest(request.state.stamp, request.url.path, filters, rows)
+    if offset or snapshot:
+        mg.expect(token, snapshot)
+    return dict(items=rows[offset:offset + limit], offset=offset, limit=limit, total=len(rows), snapshot=token)
+
+
+@router.get("/overview")
+def overview(request: Request):
+    m = request.state.manager
+    allowed = visibility.authorized(m, history=True)
+    with m.facts._connection(write=False) as db:
+        return mg.overview(m, request.state.session, db, allowed)
+
+
+@router.get("/topics")
+def topics(request: Request, q: str = Query("", max_length=256), offset: int = Query(0, ge=0),
+           limit: int = Query(20, ge=1, le=100), snapshot: str = ""):
+    m = request.state.manager
+    allowed = visibility.authorized(m, history=True)
+    with m.facts._connection(write=False) as db:
+        entries, _ = mg.catalog(db, allowed)
+    rows = [t for t in entries.values() if any(q.strip().casefold() in x.casefold()
+            for x in (t["name"], t["summary"], *t["aliases"]))]
+    rows.sort(key=lambda t: (t["name"].casefold(), t["id"]))
+    return _page(request, rows, offset, limit, snapshot, q)
+
+
+@router.get("/topics/merges")
+def merge_history(request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
+                  snapshot: str = ""):
+    m = request.state.manager
+    allowed = visibility.authorized(m, history=True)
+    with m.facts._connection(write=False) as db:
+        rows = list(mg.merge_history(db, allowed))
+    return _page(request, rows, offset, limit, snapshot)
+
+
+@router.get("/topics/{topic_id}/timeline")
+@router.get("/facts")
+def facts(request: Request, q: str = Query("", max_length=256), offset: int = Query(0, ge=0),
+          limit: int = Query(20, ge=1, le=100), snapshot: str = "",
+          state: Literal["all", "active", "consolidated", "archived", "pinned"] = "all"):
+    m = request.state.manager
+    allowed = visibility.authorized(m, history=True)
+    tid = request.path_params.get("topic_id")
+    if tid:
+        with m.facts._connection(write=False) as db:
+            entries, membership = mg.catalog(db, allowed)
+        if tid not in entries:
+            raise Blocked("not_found")
+    selected = {f.id: f for f in allowed if (not tid or f.id in membership[tid])
+                and q.strip().casefold() in f.content.casefold()
+                and (state == "all" or state == (f.archive_reason or "active") or state == "pinned" and f.pinned)}
+    rows = sorted(map(mg.fact_item, selected.values()), key=lambda r: (r["date"] or "", r["id"]), reverse=True)
+    page = _page(request, rows, offset, limit, snapshot, q, state)
+    for item in page["items"]:
+        item["sources"] = mg.sources(m, selected[item["id"]].evidence)
+    return page
+
+
+@router.get("/facts/{key}/versions")
+def versions(key: str, request: Request, offset: int = Query(0, ge=0),
+             limit: int = Query(20, ge=1, le=100), snapshot: str = ""):
+    m = request.state.manager
+    allowed = visibility.authorized(m, history=True)
+    visible = mg.find(allowed, key)
+    with m.facts._connection(write=False) as db:
+        f = mg.find(load_facts(db), key)
+    mg.expect(visibility.revision(f), visibility.revision(visible))
+    rows = [dict(index=i, content=v["content"], date=v["event_date"], sources=mg.sources(m, v["evidence"]))
+            for i, v in mg.previous(f, allowed)]
+    return _page(request, rows[::-1], offset, limit, snapshot)
+
+
+@router.get("/days")
+def days(request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
+         snapshot: str = ""):
+    m = request.state.manager
+    page = _page(request, mg.days(m), offset, limit, snapshot)
+    page["items"] = [mg.day_item(m, row) for row in page["items"]]
+    return page
+
+
+@router.get("/days/{date}")
+def day(date: str, request: Request):
+    m = request.state.manager
+    row = diary.get_day(m, date)
+    return mg.day_item(m, row or dict(date=date, status="pending", summary="", diary=None))
+
+
+@router.get("/jobs")
+def jobs(request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
+         snapshot: str = ""):
+    m = request.state.manager
+    with m.facts._connection(write=False) as db:
+        rows = mg.jobs(db)
+        page = _page(request, [mg.digest(dict(r)) for r in rows], offset, limit, snapshot)
+        page["items"] = [mg.job_item(m, request.state.session, db, r) for r in rows[offset:offset + limit]]
+        return page
+
+
+@router.get("/jobs/{key}")
+def job(key: str, request: Request):
+    m = request.state.manager
+    allowed = visibility.authorized(m, history=True)
+    with m.facts._connection(write=False) as db:
+        return mg.job_item(m, request.state.session, db, mg.job_row(db, key), detail=True, allowed=allowed)
+
+
+@router.get("/advanced")
+def advanced(request: Request):
+    m = request.state.manager
+    allowed = visibility.authorized(m, history=True)
+    with m.facts._connection(write=False) as db:
+        return mg.advanced(m, db, allowed)
+
+
+@router.get("/recovery")
+def recovery(request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
+             snapshot: str = ""):
+    m = request.state.manager
+    allowed = visibility.authorized(m, history=True)
+    with m.facts._connection(write=False) as db:
+        rows = list(mg.recovery(load_facts(db), allowed))
+    return _page(request, rows, offset, limit, snapshot)
+
+
+_CONFIRM = {"merge", "restore", "recover", "undo", "undo_job"}
+_PARAMS = {"correct": {"content": str}, "pin": {"pinned": bool}, "restore": {"index": int},
+           "merge": {"target_id": str, "target_revision": str}}
+
+
+def _validate(action, body, preview):
+    fields = {"expected_revision": str, **_PARAMS.get(action, {})}
+    if not preview:
+        fields["request_id"] = str
+        if action in _CONFIRM:
+            fields["signature"] = str
+    for key, kind in fields.items():
+        value = body.get(key)
+        if type(value) is not kind or kind is str and (not value.strip() or len(value) > (
+                8000 if key == "content" else 256)):
+            if key in ("expected_revision", "signature", "target_revision"):
+                raise Blocked("stale_revision")
+            raise ValueError("Invalid field")
+    if body.keys() != fields.keys() or body.get("index", 0) < 0:
+        raise ValueError("Unexpected parameters")
+
+
+def _signed(request, db, action, key, body, allowed, preview):
+    state = request.state
+    data = {k: v for k, v in body.items() if k not in ("signature", "request_id")}
+    plan = mg.preview(state.manager, state.session, db, allowed, action, key, data)
+    signature = None
+    if plan["can_apply"]:
+        fingerprint = mg.digest(state.authority, state.stamp, action, key, data, plan["changes"])
+        signature = hmac.digest(_SIGNING_KEY, fingerprint.encode(), "sha256").hex()
+    if preview:
+        return dict(plan, signature=signature)
+    if not signature:
+        raise Blocked(plan["conflicts"][0]["reason"] if plan["conflicts"] else "stale_revision")
+    if not hmac.compare_digest(signature.encode(), body["signature"].encode()):
+        raise Blocked("stale_revision")
+
+
+def _check_write(request):
+    _current(request)
+    if not request.state.manager._cfg.get("enabled"):
+        raise Blocked("source_denied")
+    _check_read(request)
+
+
+def change(request: Request, body: dict):
+    action = request.scope["route"].name
+    preview = action.endswith("_preview")
+    action = action.removesuffix("_preview")
+    _validate(action, body, preview)
+    state = request.state
+    m = state.manager
+    key = request.path_params["key"]
+    allowed = visibility.authorized(m, history=True)
+    if preview:
+        _check_write(request)
+        with m.facts._connection(write=False) as db:
+            return _signed(request, db, action, key, body, allowed, True)
+    with m.facts.transaction() as db:
+        _check_write(request)
+        prior = mg.begin(db, body["request_id"], mg.digest(action, key, body), state.authority)
+        if prior:
+            return prior
+        if action in _CONFIRM:
+            _signed(request, db, action, key, body, allowed, False)
+        receipt = mg.apply(db, allowed, action, key, body)
+        _check_write(request)
+        return mg.finish(db, body["request_id"], receipt)
+
+
+for action, path in (
+        ("correct", "/facts/{key}/correct"), ("pin", "/facts/{key}/pin"),
+        ("restore", "/facts/{key}/restore"), ("recover", "/recovery/{key}/restore"),
+        ("merge", "/topics/{key}/merge"), ("undo", "/changes/{key}/undo"),
+        ("undo_job", "/jobs/{key}/undo")):
+    router.add_api_route(path, change, methods=["POST"], name=action)
+    if action in _CONFIRM:
+        router.add_api_route(path + "/preview", change, methods=["POST"], name=action + "_preview")
+
+
+def _claim(request, body, action, key):
+    state = request.state
+    m = state.manager
+    allowed = visibility.authorized(m, history=True)
+    with m.facts.transaction() as db:
+        _check_write(request)
+        prior = mg.begin(db, body["request_id"], mg.digest(action, key, body), state.authority)
+        if prior:
+            return prior
+        if action == "resume":
+            target = mg.job_item(m, state.session, db, mg.job_row(db, key))
+            enabled = target["can_resume"]
+        elif action == "manual":
+            target = mg.overview(m, state.session, db, allowed)
+            enabled = target["can_manual"]
+        else:
+            target = mg.advanced(m, db, allowed)
+            enabled = target["can_repair"]
+        mg.expect(target["revision"], body["expected_revision"])
+        if not enabled:
+            raise Blocked("job_not_ready")
+        _check_write(request)
+
+
+@router.post("/manual", name="manual")
+@router.post("/jobs/{key}/resume", name="resume")
+@router.post("/advanced/repair", name="repair")
+async def dispatch(request: Request, body: dict):
+    action = request.scope["route"].name
+    key = request.path_params.get("key")
+    _validate(action, body, False)
+    state = request.state
+    m = state.manager
+    # Persist before dispatch. An unknown outcome must never be sent again.
+    prior = await asyncio.to_thread(_claim, request, body, action, key)
+    if prior:
+        if prior["status"] == "conflict":
+            raise Blocked("stale_revision")
+        return prior
+    _check_write(request)
+    if action == "repair":
+        result = await m.repair_v3_index()
+        status = "completed" if result["status"] == "ready" else result["status"]
+    else:
+        result = await host.process(request.app, state.session, reason="manual", expected_job=key)
+        status = result["status"]
+    _current(request)
+    receipt = dict(status=status, reason=result.get("reason", ""), job_id=key or result.get("job_id"))
+    with m.facts.transaction() as db:
+        mg.finish(db, body["request_id"], receipt)
+    if status == "conflict":
+        raise Blocked("stale_revision")
+    return receipt

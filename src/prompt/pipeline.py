@@ -134,6 +134,13 @@ def build_messages(
     if extra_context:
         extras.update(extra_context)
 
+    if app:
+        from src.memory.v3.host import current_manager, is_v3
+        manager = current_manager(app, session)
+        if is_v3(manager):
+            from src.memory.v3.cognition import effective
+            profile = effective(manager, profile)
+
     ctx = BuildContext(
         session=session,
         profile=profile,

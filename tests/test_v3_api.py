@@ -1,5 +1,7 @@
 """R11: two independent views of the real legacy router and a synthetic pointer."""
 import asyncio
+import json
+from uuid import uuid4
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -9,7 +11,13 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from src.api import memory
+from src.api import memory, memory_v3
+from src.core.session import Session
+from src.memory.extraction_batches import message_hash
+from src.memory.long_term_store import LongTermFact
+from src.memory.source_policy import SourcePolicy
+from src.memory.v3 import host, topics
+from src.memory.v3.store import load_facts, save_facts
 from src.memory.engine import EngineRegistry, StaleEngine
 from src.memory.memory_manager import MemoryManager
 
@@ -313,3 +321,427 @@ class MemoryBarrierTests(IsolatedAsyncioTestCase):
         with self.assertRaises(StaleEngine):
             require_current(self.registry, old)
         self.assertEqual(require_current(self.registry, await self.version(self.b)), self.registry.inspect())
+
+
+class CenterTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        root = Path(self.enterContext(TemporaryDirectory())) / "profiles" / "fixture"
+        self.session = Session("fixture", "fixture", "Fixture", str(root))
+        self.addCleanup(self.session.shutdown)
+        self.registry = EngineRegistry(root, "fixture")
+        self.version = self.registry.activate(self.registry.ensure(), "v3", "e" * 32)
+        self.enterContext(patch("src.memory.memory_manager.log_memory_startup"))
+        self.m = MemoryManager("fixture", str(root), dict(enabled=True, vector_enabled=False))
+        self.addCleanup(self.m.shutdown)
+        self.app = FastAPI()
+        self.app.state.memory_managers = {"fixture": self.m}
+        self.app.state.session_manager = SimpleNamespace(get_by_id=lambda _: self.session)
+        self.app.include_router(memory.router)
+        self.app.include_router(memory_v3.router)
+        self.client = await self.enterAsyncContext(AsyncClient(
+            transport=ASGITransport(app=self.app), base_url="http://localhost/memory/fixture/"))
+        self.key = (await self.client.get("version")).headers[HEADER]
+        self.client.headers[HEADER] = self.key
+        self.enterContext(patch.object(host, "budget_snapshot", create=True,
+            side_effect=lambda m, job_id=None: (dict(calls=1, cost=None, usage=[]) if job_id
+                                               else dict(daily_cost=920000, remaining_cost=None))))
+
+    def seed(self, label, text, *, forgotten=False):
+        chat = self.session.conversation_store
+        mid = chat.append("user", text)
+        ref = dict(source="single", id=mid, timestamp=chat.get_memory_source_message(mid)["timestamp"],
+                   speaker_role="user", content_hash=message_hash(text), start_char=0,
+                   end_char=len(text), quote_hash=message_hash(text))
+        f = LongTermFact(text, id=f"f_{mid}", source="auto", kind="stable", is_manual=False,
+                         evidence=[ref], timeline={"id": f"ev_{mid}", "topic": label})
+        if forgotten:
+            f.versions.append(f.snapshot())
+            f.archived, f.archive_reason = True, "forgotten"
+        with self.m.facts.transaction() as db:
+            topics.assign(db, f, label, [])
+            save_facts(db, [*load_facts(db), f])
+        return f
+
+    async def call(self, path, body=None, code=200, **kw):
+        if body is None:
+            r = await self.client.get("v3/" + path, **kw)
+        else:
+            r = await self.client.post("v3/" + path, json=body, **kw)
+        self.assertEqual(code, r.status_code, r.text)
+        if code == 200:
+            self.assertEqual(self.key, r.headers[HEADER])
+            self.assertEqual("no-store", r.headers["cache-control"])
+        return r.json()
+
+    def write(self, obj, **kw):
+        return dict(request_id=str(uuid4()), expected_revision=obj["revision"], **kw)
+
+    async def test_version_origin_and_same_generation_round_trip(self):
+        await self.call("overview", code=403, headers={"origin": "https://other.invalid"})
+        await self.call("overview", code=409, headers={HEADER: "wrong"})
+        self.client.headers.pop(HEADER)
+        await self.call("topics", code=409)
+        self.client.headers[HEADER] = self.key
+        old = self.registry.activate(self.version, "classic", "legacy")
+        self.registry.activate(old, "v3", self.version.generation)
+        await self.call("overview", code=409)
+
+    async def test_topic_pages_correction_replay_and_restriction(self):
+        f = self.seed("Glass", "Frosted pane")
+        self.seed("Stone", "Polished slab")
+        first = await self.call("topics?limit=1")
+        self.assertEqual(2, first["total"])
+        page = "topics?limit=1&offset=1&snapshot=" + first["snapshot"]
+        self.assertEqual("Stone", (await self.call(page))["items"][0]["name"])
+        await self.call(page + "&q=stone", code=409)
+        self.assertEqual(1, (await self.call("topics?q=glass"))["total"])
+        tid = first["items"][0]["id"]
+        item, = (await self.call("topics/" + tid + "/timeline"))["items"]
+        self.assertEqual(f.content, item["sources"][0]["quote"])
+        path = "facts/" + f.id
+        body = self.write(item, content="Etched pane")
+        receipt = await self.call(path + "/correct", body)
+        self.assertEqual("applied", receipt["status"])
+        self.assertEqual(receipt, await self.call(path + "/correct", body))
+        await self.call(path + "/correct", dict(body, content="Clear"), 409)
+        await self.call(path + "/pin", self.write(item, pinned=True), 409)
+        await self.call(page, code=409)
+        before, = (await self.call(path + "/versions"))["items"]
+        self.assertEqual(f.content, before["content"])
+        now, = (await self.call("facts?q=etched"))["items"]
+        await self.call(path + "/pin", self.write(now, pinned=True))
+        self.assertEqual(1, (await self.call("facts?state=pinned"))["total"])
+        SourcePolicy.for_session(self.session).restrict("single", f.evidence[0]["id"], "no_record")
+        self.assertNotIn("pane", json.dumps(await self.call("facts")))
+        await self.call(path + "/versions", code=404)
+        denied = await self.client.post("v3/" + path + "/correct", json=body)
+        self.assertIn(denied.status_code, (403, 404, 409))
+
+    async def test_signed_merge_and_reversal(self):
+        self.assertEqual(0, (await self.call("topics/merges"))["total"])
+        self.seed("Cloth", "sample A")
+        self.seed("Fabric", "sample B")
+        a, b = (await self.call("topics"))["items"]
+        path = "topics/" + a["id"] + "/merge"
+        data = dict(expected_revision=a["revision"], target_id=b["id"], target_revision=b["revision"])
+        preview = await self.call(path + "/preview", data)
+        self.assertTrue(preview["can_apply"])
+        self.assertEqual(2, (await self.call("topics"))["total"])
+        apply = dict(data, signature=preview["signature"], request_id=str(uuid4()))
+        await self.call(path, dict(apply, signature="invalid"), 409)
+        result = await self.call(path, apply)
+        self.assertEqual(1, (await self.call("topics"))["total"])
+        reopened = MemoryManager("fixture", str(self.registry.root), dict(enabled=True, vector_enabled=False))
+        self.addCleanup(reopened.shutdown)
+        self.app.state.memory_managers["fixture"] = reopened
+        entry, = (await self.call("topics/merges"))["items"]
+        self.assertEqual((result["change_id"], "Cloth", "Fabric", True),
+                         (entry["id"], entry["source_name"], entry["target_name"], entry["can_undo"]))
+        undo = "changes/" + entry["id"] + "/undo"
+        p = await self.call(undo + "/preview", {"expected_revision": entry["revision"]})
+        await self.call(undo, self.write(entry, signature=p["signature"]))
+        self.assertEqual(2, (await self.call("topics"))["total"])
+        done, = (await self.call("topics/merges"))["items"]
+        self.assertFalse(done["can_undo"])
+        self.assertEqual("undone", done["status"])
+
+    async def test_merge_history_pagination_conflict_and_withdrawal(self):
+        original = self.seed("Alpha", "Leaf")
+        for name in ("Beta", "Gamma", "Theta"):
+            self.seed(name, name)
+        a, b, c, d = (await self.call("topics"))["items"]
+        for source, target in ((a, b), (c, d)):
+            path = "topics/" + source["id"] + "/merge"
+            data = dict(expected_revision=source["revision"], target_id=target["id"],
+                        target_revision=target["revision"])
+            p = await self.call(path + "/preview", data)
+            await self.call(path, dict(data, signature=p["signature"], request_id=str(uuid4())))
+        first = await self.call("topics/merges?limit=1")
+        self.assertEqual("Gamma", first["items"][0]["source_name"])
+        next_page = "topics/merges?limit=1&offset=1&snapshot=" + first["snapshot"]
+        self.assertEqual("Alpha", (await self.call(next_page))["items"][0]["source_name"])
+        item, = (await self.call("facts?q=leaf"))["items"]
+        await self.call("facts/" + item["id"] + "/pin", self.write(item, pinned=True))
+        await self.call(next_page, code=409)
+        current, stale = (await self.call("topics/merges"))["items"]
+        self.assertTrue(current["can_undo"])
+        self.assertFalse(stale["can_undo"])
+        self.assertEqual("stale_revision", stale["reason"])
+        SourcePolicy.for_session(self.session).restrict("single", original.evidence[0]["id"], "no_record")
+        self.assertNotIn("Alpha", json.dumps(await self.call("topics/merges")))
+
+    async def test_recovery_and_advanced(self):
+        f = self.seed("Shapes", "Pentagon", forgotten=True)
+        self.assertEqual(0, (await self.call("facts"))["total"])
+        advanced = await self.call("advanced")
+        self.assertEqual(1, advanced["forgotten"])
+        self.assertFalse(advanced["can_repair"])
+        row, = (await self.call("recovery"))["items"]
+        path = "recovery/" + f.id + "/restore"
+        p = await self.call(path + "/preview", {"expected_revision": row["revision"]})
+        await self.call(path, self.write(row, signature=p["signature"]))
+        self.assertEqual("Pentagon", (await self.call("facts"))["items"][0]["content"])
+        self.assertEqual(0, (await self.call("recovery"))["total"])
+
+    def job(self, page, status="paused_budget"):
+        checkpoint = json.dumps(dict(results=[], unresolved=[], remaining=["never disclose"]))
+        with self.m.facts.transaction() as db:
+            db.execute("INSERT INTO runner_jobs(page,binding,status,checkpoint,reason) VALUES(?,?,?,?,?)",
+                       (page, "sealed", status, checkpoint, "request_limit"))
+            db.execute("INSERT INTO v3_windows(reason,bounds,pages,issued,created) VALUES(?,?,?,?,?)",
+                       ("manual", "{}", "[{}]", page, 100.0))
+
+    async def test_job_exact_resume_no_duplicate_dispatch_and_budget(self):
+        self.job("sealed")
+        overview = await self.call("overview")
+        self.assertEqual(920000, overview["budget"]["daily_cost"])
+        self.assertIsNone(overview["budget"]["remaining_cost"])
+        job, = (await self.call("jobs"))["items"]
+        self.assertTrue(job["can_resume"])
+        self.assertNotIn("never disclose", json.dumps(await self.call("jobs/sealed")))
+        body = self.write(job)
+        with patch.object(host, "process", return_value=dict(status="paused_budget")) as run:
+            await self.call("jobs/other/resume", body, 404)
+            for _ in range(2):
+                out = await self.call("jobs/sealed/resume", body)
+                self.assertEqual("paused_budget", out["status"])
+            run.assert_awaited_once()
+            self.assertEqual("sealed", run.await_args.kwargs["expected_job"])
+        with patch.object(host, "process", return_value=dict(status="conflict")):
+            await self.call("jobs/sealed/resume", self.write(job), 409)
+
+    async def test_older_version_requires_original_preview(self):
+        f = self.seed("Dyes", "Blue")
+        path = "facts/" + f.id
+        row, = (await self.call("facts"))["items"]
+        await self.call(path + "/correct", self.write(row, content="Indigo"))
+        changed, = (await self.call("facts"))["items"]
+        data = dict(index=0, expected_revision=changed["revision"])
+        p = await self.call(path + "/restore/preview", data)
+        await self.call(path + "/restore", dict(data, request_id=str(uuid4())), 409)
+        await self.call(path + "/restore", self.write(changed, index=0, signature=p["signature"]))
+        self.assertEqual("Blue", (await self.call("facts"))["items"][0]["content"])
+
+    async def test_disabled_manual_and_manual_replay(self):
+        overview = await self.call("overview")
+        body = self.write(overview)
+        with patch.object(host, "process", return_value=dict(status="partial", results=["hidden"])) as run:
+            for _ in range(2):
+                out = await self.call("manual", body)
+                self.assertEqual("partial", out["status"])
+                self.assertNotIn("hidden", json.dumps(out))
+            run.assert_awaited_once()
+            self.m._cfg["enabled"] = False
+            await self.call("manual", body, 403)
+            run.assert_awaited_once()
+
+    async def test_daily_summary_distinct_from_diary(self):
+        rows = [dict(date="2026-02-02", summary="A", diary=None, status="completed", sources=[]),
+                dict(date="2026-02-01", summary="B", diary="C", status="completed", sources=[])]
+        with patch("src.memory.v3.diary.list_days", side_effect=lambda m, offset=0, limit=20:
+                   dict(items=rows[offset:offset+limit], total=len(rows))):
+            page = await self.call("days?limit=1")
+            self.assertIsNone(page["items"][0]["diary"])
+            self.assertEqual(2, page["total"])
+            self.assertEqual(1, (await self.call("overview"))["counts"]["diaries"])
+
+    def completed_batch(self):
+        from src.memory.v3 import operations
+        rows, commands = {}, []
+        for text in ("Oak", "Willow"):
+            chat = self.session.conversation_store
+            mid = chat.append("user", text)
+            rows[str(mid)] = dict(source="single", id=mid, role="user", content=text,
+                                  reference=f"single:{mid}", content_hash=message_hash(text),
+                                  timestamp=chat.get_memory_source_message(mid)["timestamp"])
+            commands.append(dict(op="add", content=text, quote=text, evidence=[str(mid)], topic="Trees"))
+        with self.m.facts.transaction() as db:
+            results = operations.apply(db, commands, rows, job_id="batch")
+            self.assertEqual(["applied"] * 2, [r["status"] for r in results], results)
+            checkpoint = dict(results=[dict(r, operation_id=str(i)) for i, r in enumerate(results)],
+                              unresolved=[], reads=[{"body": "omitted"}])
+            db.execute("""INSERT INTO runner_jobs(page,binding,status,checkpoint)
+                          VALUES('batch','fixed','completed',?)""", (json.dumps(checkpoint),))
+
+    async def test_job_undo_and_replay(self):
+        self.completed_batch()
+        job = await self.call("jobs/batch")
+        self.assertNotIn("omitted", json.dumps(job))
+        self.assertEqual(2, len(job["changes"]))
+        path = "jobs/batch/undo"
+        p = await self.call(path + "/preview", dict(expected_revision=job["revision"]))
+        self.assertTrue(p["can_apply"], p)
+        body = self.write(job, signature=p["signature"])
+        self.assertEqual(2, len(self.m.facts.get_all()))
+        result = await self.call(path, body)
+        self.assertEqual(result, await self.call(path, body))
+        self.assertEqual([], self.m.facts.get_all())
+
+    async def test_conflicting_job_preserves_other_change_for_single_undo(self):
+        self.completed_batch()
+        job = await self.call("jobs/batch")
+        path = "jobs/batch/undo"
+        data = dict(expected_revision=job["revision"])
+        p = await self.call(path + "/preview", data)
+        item = (await self.call("facts?q=oak"))["items"][0]
+        await self.call("facts/" + item["id"] + "/pin", self.write(item, pinned=True))
+        await self.call(path, self.write(job, signature=p["signature"]), 409)
+        self.assertEqual(2, len(self.m.facts.get_all()))
+        job = await self.call("jobs/batch")
+        conflicts = await self.call(path + "/preview", dict(expected_revision=job["revision"]))
+        self.assertFalse(conflicts["can_apply"])
+        change, = [c for c in job["changes"] if c["can_undo"]]
+        path = "changes/" + change["id"] + "/undo"
+        p = await self.call(path + "/preview", dict(expected_revision=change["revision"]))
+        await self.call(path, self.write(change, signature=p["signature"]))
+        self.assertEqual(["Oak"], [f.content for f in self.m.facts.get_all()])
+
+    async def test_actual_host_rejects_different_page_even_on_replay(self):
+        self.job("requested")
+        job = await self.call("jobs/requested")
+        body = self.write(job)
+        with patch.object(host, "_profile", return_value={}), patch.object(
+                host, "capture", return_value={"key": "different"}) as capture, patch(
+                "src.memory.v3.runner.run", side_effect=AssertionError("wrong page")):
+            for _ in range(2):
+                await self.call("jobs/requested/resume", body, 409)
+            capture.assert_called_once()
+
+    async def test_day_source_revocation_hides_both_texts(self):
+        from src.memory.v3 import diary
+        diary.sync_settings(self.m)
+        fact = self.seed("Seed", "Kernel")
+        with self.m.facts.transaction() as db:
+            db.execute("""INSERT INTO v3_days(date,status,refs,parts)
+                          VALUES('2026-02-01','completed',?,?)""",
+                       (json.dumps(fact.evidence), json.dumps([dict(summary="Shell", diary="Sprout")])))
+        day = await self.call("days/2026-02-01")
+        self.assertEqual("Kernel", day["sources"][0]["quote"])
+        self.assertEqual("Sprout", day["diary"])
+        self.assertEqual("pending", (await self.call("days/2026-02-02"))["status"])
+        await self.call("days/2026-02-30", code=422)
+        SourcePolicy.for_session(self.session).restrict("single", fact.evidence[0]["id"], "deleted")
+        self.assertEqual(dict(date="2026-02-01", status="withdrawn", summary="", diary=None, sources=[]),
+                         await self.call("days/2026-02-01"))
+
+    async def test_unknown_price_and_pending_range(self):
+        with self.m.facts.transaction() as db:
+            db.execute("INSERT INTO v3_frontiers VALUES('single',?,12,8,'[]')",
+                       (self.version.profile_instance,))
+        with patch.object(host, "budget_snapshot", return_value=dict(pricing_configured=False,
+                spent_cost=0, pending_calls=None, remaining_cost=50, pending_cost=0, daily_cost=50)):
+            result = await self.call("overview")
+        self.assertEqual([None] * 4, [result["budget"][key] for key in (
+            "spent_cost", "remaining_cost", "pending_cost", "pending_calls")])
+        interval, = result["pending"]["ranges"]
+        self.assertEqual((9, 12), (interval["start"], interval["end"]))
+
+    async def test_cross_epoch_preview_and_malformed_input(self):
+        self.seed("Stain", "Yellow")
+        self.seed("Pigment", "Orange")
+        a, b = (await self.call("topics"))["items"]
+        path = "topics/" + a["id"] + "/merge"
+        data = dict(expected_revision=a["revision"], target_id=b["id"], target_revision=b["revision"])
+        preview = await self.call(path + "/preview", data)
+        old = self.registry.activate(self.version, "classic", "legacy")
+        self.registry.activate(old, "v3", self.version.generation)
+        m = MemoryManager("fixture", str(self.registry.root), dict(enabled=True, vector_enabled=False))
+        self.addCleanup(m.shutdown)
+        self.app.state.memory_managers["fixture"] = m
+        self.client.headers.pop(HEADER)
+        self.key = (await self.client.get("version")).headers[HEADER]
+        self.client.headers[HEADER] = self.key
+        await self.call(path, dict(data, request_id=str(uuid4()), signature=preview["signature"]), 409)
+        self.assertEqual(2, (await self.call("topics"))["total"])
+        await self.call("facts?limit=101", code=422)
+        await self.call("facts?offset=1", code=409)
+        item = (await self.call("facts"))["items"][0]
+        await self.call("facts/" + item["id"] + "/pin", self.write(item, pinned=1), 422)
+
+    async def test_no_resume_after_ambiguous_outcome(self):
+        self.job("timeout")
+        with self.m.facts.transaction() as db:
+            db.execute("UPDATE runner_jobs SET status='interrupted', reason='unknown_outcome'")
+        job = await self.call("jobs/timeout")
+        self.assertFalse(job["can_resume"])
+        with patch.object(host, "process") as run:
+            await self.call("jobs/timeout/resume", self.write(job), 409)
+            run.assert_not_awaited()
+
+    async def test_manual_to_paused_resume_to_undo_with_real_scheduler(self):
+        from src.memory.v3.turns import TurnLedger
+        text = "Slate specimen"
+        chat = self.session.conversation_store
+        turns = TurnLedger(chat)
+        attempt = turns.accept("single", [turns.instance], None, {"message": text})
+        chat.append("user", text, turn=attempt)
+        chat.append("assistant", "OK", turn=attempt, speaker="fixture", final_status="completed")
+        self.m._cfg["v3_max_requests"] = 1
+        sent = []
+
+        async def decide(work, context):
+            sent.append(work["key"])
+            if len(sent) == 1:
+                command = dict(op="add", content=text, topic="Minerals",
+                               evidence=[next(iter(work["rows"]))], quote=text)
+                return {"operations": [command], "continue": True}
+            return {"operations": []}
+
+        with patch.object(host, "_profile", return_value={}), patch.object(host, "_ledger", return_value=None), \
+                patch("src.memory.v3.decision.make_decider", return_value=decide):
+            summary = await self.call("overview")
+            body = self.write(summary)
+            paused = await self.call("manual", body)
+            self.assertEqual("paused_budget", paused["status"], paused)
+            self.assertEqual(paused, await self.call("manual", body))
+            job = (await self.call("overview"))["latest_job"]
+            self.assertTrue(job["can_resume"])
+            resumed = await self.call("jobs/" + job["id"] + "/resume", self.write(job))
+            self.assertEqual("completed", resumed["status"], resumed)
+            self.assertEqual([job["id"]] * 2, sent)
+        self.assertEqual(1, (await self.call("facts"))["total"])
+        path = "jobs/" + job["id"]
+        finished = await self.call(path)
+        preview = await self.call(path + "/undo/preview", dict(expected_revision=finished["revision"]))
+        self.assertTrue(preview["can_apply"], preview)
+        await self.call(path + "/undo", self.write(finished, signature=preview["signature"]))
+        self.assertEqual(0, (await self.call("facts"))["total"])
+
+    async def test_archive_only_topic_merge_does_not_duplicate_history(self):
+        archived = self.seed("Glaze", "Matte")
+        self.seed("Surface", "Smooth")
+        with self.m.facts.transaction() as db:
+            facts = load_facts(db)
+            fact = next(f for f in facts if f.id == archived.id)
+            fact.archived, fact.archive_reason = True, "archived"
+            save_facts(db, facts)
+        for src, dst in (("Glaze", "Surface"), ("Surface", "Glaze")):
+            with self.subTest(source=src):
+                entries = {item["name"]: item for item in (await self.call("topics"))["items"]}
+                source, target = entries[src], entries[dst]
+                data = dict(expected_revision=source["revision"], target_id=target["id"],
+                            target_revision=target["revision"])
+                path = "topics/" + source["id"] + "/merge"
+                p = await self.call(path + "/preview", data)
+                await self.call(path, dict(data, request_id=str(uuid4()), signature=p["signature"]))
+                only, = (await self.call("topics"))["items"]
+                self.assertEqual((dst, [src]), (only["name"], only["aliases"]))
+                timeline = await self.call("topics/" + target["id"] + "/timeline")
+                self.assertCountEqual(["Matte", "Smooth"], [f["content"] for f in timeline["items"]])
+                change = (await self.call("topics/merges"))["items"][0]
+                undo = "changes/" + change["id"] + "/undo"
+                plan = await self.call(undo + "/preview", dict(expected_revision=change["revision"]))
+                await self.call(undo, self.write(change, signature=plan["signature"]))
+                self.assertEqual(2, (await self.call("topics"))["total"])
+
+    async def test_local_repair_requires_projection_and_is_idempotent(self):
+        snapshot = await self.call("advanced")
+        with patch.object(self.m, "repair_v3_index", return_value={"status": "ready"}) as repair:
+            await self.call("advanced/repair", self.write(snapshot), 409)
+            repair.assert_not_awaited()
+            with patch("src.memory.v3.vectors.status", return_value=dict(
+                    vector_provider="local", vector_status="pending", vector_pending=1, vector_count=0)):
+                body = self.write(await self.call("advanced"))
+                for _ in range(2):
+                    self.assertEqual("completed", (await self.call("advanced/repair", body))["status"])
+            repair.assert_awaited_once()

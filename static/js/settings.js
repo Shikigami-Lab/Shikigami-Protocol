@@ -11,6 +11,12 @@ const EMOTION_KEYS_FALLBACK = [
 ];
 
 const MEMORY_PROMPT_KEYS = ['extraction_prompt', 'day_summary_prompt', 'review_prompt'];
+const MEMORY_SHARED_FIELDS = ['enabled', 'vector_enabled', 'day_summary_enabled',
+  'recall_budget', 'daily_run_at_hour', 'daily_run_at_minute'];
+
+function memorySharedValues(form) {
+  return Object.fromEntries(MEMORY_SHARED_FIELDS.map(key => [key, form[key]]));
+}
 
 const DEFAULT_CURATION_ACTIVE_LIMIT = 500;
 const DEFAULT_CURATION_BATCH_SIZE = 30;
@@ -365,6 +371,10 @@ const SettingsMixin = {
       memoryProfileId: '',
       memoryRequestSequences: {},
       memoryViewGeneration: 0,
+      memoryScope: null,
+      memoryProbe: null,
+      memoryScopeError: false,
+      memoryStart: '',
       // ── Chat History Sub-tab ──
       chatHistory: [],
       chatHistoryTotal: 0,
@@ -442,6 +452,8 @@ const SettingsMixin = {
       memoryPromptsRefreshQueued: false,
       memoryPromptsError: '',
       memoryTabProfileForm: {},
+      memorySettingsKey: '',
+      memorySettingsEngine: '',
       memoryTabProfileSavedReview: {},
       memoryTabFormProfileId: '',
       memoryTabProfileSaving: false,
@@ -450,6 +462,8 @@ const SettingsMixin = {
       memGlobalSaveState: null,
       memProfileSaveState: null,
       memoryGlobalFormLoaded: false,
+      memoryGlobalRevision: '',
+      memoryGlobalShared: null,
       _memGlobalSaveStateTimer: null,
       _memProfileSaveStateTimer: null,
       memGlobalAdvOpen: { ltm: false, vector: false, daySummary: false, rolling: false },
@@ -1081,7 +1095,11 @@ const SettingsMixin = {
     },
   },
 
+  mounted() {
+    window.addEventListener('memory-v3-invalidated', this.invalidateMemorySettings);
+  },
   beforeUnmount() {
+    window.removeEventListener('memory-v3-invalidated', this.invalidateMemorySettings);
     document.removeEventListener('keydown', this.handleSettingsDialogKeydown);
   },
 
@@ -3276,16 +3294,27 @@ const SettingsMixin = {
 
     async _doBackupMemory(profileId) {
       if (!profileId) { this.showToastKey('uiSelectProfile', 'error'); return; }
+      const current = this.beginMemoryRequest(profileId, 'backup');
+      if (!current || this.memoryScope?.version.engine === 'v3') return;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.sessionBackup(profileId), { method: 'POST' });
+        const res = await fetch(getBaseUrl() + API_PATHS.sessionBackup(profileId), {
+          method: 'POST', signal:this.memoryScope?.signal,
+        });
         const data = await res.json();
+        if (!current()) return;
         if (res.ok && data.ok) {
           const skipped = data.warnings?.length || 0;
+          if (skipped) {
+            this.showToast(this.locale === 'en'
+              ? 'Backup has warnings. Completeness is unverified.'
+              : '普通备份有警告，完整性尚未核实。', 'warning');
+            return;
+          }
           this.showToastKey('noticeBackup', 'success', '', { path: data.path, count: data.files.length, skipped });
         } else {
           this.showToastKey('uiBackupFailed', 'error', `: ${data.detail || data.error || this.t('uiUnknownError')}`);
         }
-      } catch (e) { this.showToastKey('uiBackupFailed', 'error', `: ${e.message}`); }
+      } catch { if (current()) this.showToastKey('uiBackupFailed', 'error'); }
     },
 
     async _doClearFacts(profileId) {
@@ -4046,7 +4075,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/address_forms/delete`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.legacyDraftHeaders('portrait', pid),
           body: JSON.stringify({ form }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -4068,6 +4097,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/recent_context/clear`, {
           method: 'POST',
+          headers: this.legacyDraftHeaders('portrait', pid),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
@@ -4086,7 +4116,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/contextual_details/delete`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.legacyDraftHeaders('portrait', pid),
           body: JSON.stringify({ summary }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -4099,16 +4129,27 @@ const SettingsMixin = {
       }
     },
 
+    legacyDraftHeaders(kind, pid) {
+      const scope = this['_legacy_' + kind];
+      const headers = {'Content-Type':'application/json'};
+      if (scope?.key && scope.pid === pid) headers['X-Memory-Version'] = scope.key;
+      return headers;
+    },
     async loadUserPortrait(profileId) {
       if (!profileId) return;
+      const scope = this._legacy_portrait = {pid:profileId};
       this._userPortraitFormLoaded = false;
       let data = null;
       try {
+        if (typeof MemoryV3 !== 'undefined' && (await MemoryV3.resolve(profileId)).version.engine === 'v3') return;
+        if (scope !== this._legacy_portrait) return;
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(profileId)}/user_portrait`);
+        scope.key = res.headers?.get?.('X-Memory-Version');
         if (res.ok) data = await res.json();
       } catch (e) {
         console.error('[settings] loadUserPortrait failed');
       }
+      if (scope !== this._legacy_portrait || this.selectedProfileId && profileId !== this.selectedProfileId) return;
       const loaded = !!data && data.ok !== false;
       // A failed load maps an empty payload, so every field below gets its default and nothing from
       // the previously selected profile stays on screen. Auto-save stays off until a load succeeds.
@@ -4150,7 +4191,7 @@ const SettingsMixin = {
         if (silent) this.setAutoSaveState('portraitContent', 'saving', pid);
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/edit`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.legacyDraftHeaders('portrait', pid),
           body: JSON.stringify({ content: this.userPortraitForm.content || '' }),
         });
         const data = await res.json();
@@ -4170,7 +4211,7 @@ const SettingsMixin = {
         const f = this.userPortraitForm;
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/config`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.legacyDraftHeaders('portrait', pid),
           body: JSON.stringify({
             enabled:                     !!f.enabled,
             auto_refresh_in_daily_job:   !!f.auto_refresh_in_daily_job,
@@ -4198,6 +4239,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/refresh`, {
           method: 'POST',
+          headers: this.legacyDraftHeaders('portrait', pid),
         });
         const data = await res.json();
         if (data.ok) {
@@ -4224,6 +4266,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/reset`, {
           method: 'POST',
+          headers: this.legacyDraftHeaders('portrait', pid),
         });
         const data = await res.json();
         if (data.ok) {
@@ -4265,7 +4308,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/rollback`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.legacyDraftHeaders('portrait', pid),
           body: JSON.stringify({ version }),
         });
         const data = await res.json();
@@ -4325,6 +4368,52 @@ const SettingsMixin = {
       form[key] = input.value === '' ? null : input.valueAsNumber;
     },
 
+    openMemoryV3Settings(profileId) {
+      if (!profileId || this.selectMemoryProfile(profileId) === false) return;
+      this.openSettingsSection('memory', 'memory-extraction-settings', 'settings');
+      return this.loadMemoryTabProfileConfig(profileId);
+    },
+
+    applyMemoryV3Global(data) {
+      if (!this.memoryGlobalFormLoaded || !data.shared_revision) return this.loadMemoryGlobalConfig();
+      this.beginSettingsRead('memory-global');
+      // Apply the confirmed values without firing the old form's synchronous autosave.
+      this.memoryGlobalFormLoaded = false;
+      this.memoryGlobalShared = memorySharedValues(data.effective);
+      Object.assign(this.memoryGlobalForm, this.memoryGlobalShared);
+      this.memoryGlobalRevision = data.shared_revision;
+      this.memoryGlobalFormLoaded = true;
+    },
+
+    applyMemoryV3Settings(data) {
+      if (data.version?.profile_id !== this.memoryTabFormProfileId || data.version.engine !== 'v3') return;
+      // Keep the auxiliary history controls in sync without triggering their autosave.
+      this.memoryTabProfileLoaded = false;
+      for (const key of ['enabled','vector_enabled','day_summary_enabled','extraction_llm_preset']) {
+        this.memoryTabProfileForm[key] = data.values[key] ?? null;
+      }
+      this.memoryTabProfileLoaded = true;
+    },
+
+    invalidateMemorySettings({detail}) {
+      const id = detail.profileId;
+      const key = `memory-tab:${id}`;
+      clearTimeout(this.settingsWriteTimers.get(key)?.timer);
+      this.settingsWriteTimers.delete(key);
+      if (this.memoryProfileId !== id) return;
+      this.memoryTabProfileLoadSequence++;
+      this.memoryTabProfileLoaded = false;
+      this.memoryTabFormProfileId = this.memorySettingsKey = '';
+      if (this.settingsOpen && this.activeTab === 'memory') {
+        this.$nextTick(() => this.loadMemoryTabProfileConfig(id));
+      }
+    },
+
+    setMemorySettingsScope(scope) {
+      if (scope === this.memorySettingsScope || this.$refs.v3Settings?.canLeave() === false) return;
+      this.memorySettingsScope = scope;
+    },
+
     async loadMemoryGlobalConfig() {
       try {
         const pending = this.flushSettingsWrite('memory-global');
@@ -4335,6 +4424,7 @@ const SettingsMixin = {
         const data = await res.json();
         if (!current()) return;
         this.memoryGlobalFormLoaded = false;
+        this.memoryGlobalRevision = res.headers?.get('X-Memory-Settings') || '';
         this.memoryGlobalSavedActiveLimit = data.curation_active_limit ?? DEFAULT_CURATION_ACTIVE_LIMIT;
         this.memoryGlobalSavedBatchSize = data.curation_batch_size ?? DEFAULT_CURATION_BATCH_SIZE;
         this.memoryGlobalForm = {
@@ -4374,6 +4464,7 @@ const SettingsMixin = {
           daily_consolidation_weight_below: data.daily_consolidation_weight_below ?? 0.3,
           daily_consolidation_batch_max: data.daily_consolidation_batch_max ?? 15,
         };
+        this.memoryGlobalShared = memorySharedValues(this.memoryGlobalForm);
         this.memoryGlobalFormLoaded = true;
       } catch (e) {
         console.error('[settings] loadMemoryGlobalConfig failed');
@@ -4423,10 +4514,21 @@ const SettingsMixin = {
         daily_consolidation_weight_below: Math.max(0, Math.min(1, number('daily_consolidation_weight_below', 0.3, parseFloat))),
         daily_consolidation_batch_max: Math.max(5, Math.min(30, parseInt(this.memoryGlobalForm.daily_consolidation_batch_max, 10) || 15)),
       };
+      const shared = this.memoryGlobalShared;
       return this.queueSettingsWrite('memory-global', async () => {
+        // A V3 receipt replaces the baseline. Preserve pending legacy-only edits
+        // without attaching the new revision to an older set of shared switches.
+        if (shared && (silent || debounce || this.memoryGlobalRevision)) {
+          for (const key of MEMORY_SHARED_FIELDS) {
+            if (shared !== this.memoryGlobalShared || cfg[key] === shared[key]) delete cfg[key];
+          }
+        }
         if (activeLimit !== this.memoryGlobalSavedActiveLimit) cfg.curation_active_limit = activeLimit;
         if (batchSize !== this.memoryGlobalSavedBatchSize) cfg.curation_batch_size = batchSize;
         if (await this.writeMemoryGlobalConfig(JSON.stringify(cfg), silent)) {
+          if (shared === this.memoryGlobalShared && shared) {
+            for (const key of MEMORY_SHARED_FIELDS) if (key in cfg) shared[key] = cfg[key];
+          }
           this.memoryGlobalSavedActiveLimit = activeLimit;
           this.memoryGlobalSavedBatchSize = batchSize;
         }
@@ -4434,23 +4536,36 @@ const SettingsMixin = {
     },
 
     async writeMemoryGlobalConfig(body, silent) {
+      const baseline = this.memoryGlobalShared;
       this.memoryGlobalSaving = true;
       clearTimeout(this._memGlobalSaveStateTimer);
       this.memGlobalSaveState = 'saving';
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.settingsMemory(), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(this.memoryGlobalRevision
+            ? {'X-Memory-Settings': this.memoryGlobalRevision} : {}) },
           body,
         });
         const data = await res.json();
+        if (baseline !== this.memoryGlobalShared) {
+          this.memGlobalSaveState = null;
+          return false;
+        }
         if (res.ok && data.ok) {
           if (!silent) this.showToastKey('toastMemoryGlobalSaved', 'success');
+          this.memoryGlobalRevision = res.headers?.get('X-Memory-Settings') || '';
           this.memGlobalSaveState = 'saved';
+          if (!this.$refs?.v3Settings?.dirty) this.$refs?.v3Settings?.load();
           this._memGlobalSaveStateTimer = setTimeout(() => { this.memGlobalSaveState = null; }, 2000);
           return true;
         } else {
           this.memGlobalSaveState = null;
+          if (res.status === 409) {
+            this.showToast(this.locale === 'en' ? 'Memory settings changed. Reload to review.' : '记忆设置已变化，请刷新核对。', 'error');
+            this.$nextTick(() => this.loadMemoryGlobalConfig());
+            return false;
+          }
           this.showToastKey('uiSaveFailed', 'error', `: ${data.error || ''}`);
         }
       } catch (e) {
@@ -4634,6 +4749,8 @@ const SettingsMixin = {
         if (sequence !== this.memoryTabProfileLoadSequence || generation !== this.memoryViewGeneration
             || profileId !== this.memoryProfileId) return;
         const cfg = data.memory_config || {};
+        this.memorySettingsKey = res.headers?.get('X-Memory-Version') || '';
+        this.memorySettingsEngine = res.headers?.get('X-Memory-Engine') || '';
         const review = {
           daily_curation_enabled: cfg.daily_curation_enabled ?? null,
           ...memoryCurationSchedule(cfg),
@@ -4724,18 +4841,23 @@ const SettingsMixin = {
         }
       }
       const generation = this.memoryViewGeneration;
+      const version = this.memorySettingsKey;
+      const v3 = this.memorySettingsEngine === 'v3';
       return this.queueSettingsWrite(`memory-tab:${profileId}`, async () => {
+        if (version && (generation !== this.memoryViewGeneration || version !== this.memorySettingsKey)) return;
         // Diff after earlier writes finish so an edit back to inherit is sent
         // if an override was saved while this snapshot was waiting.
         const changes = Object.fromEntries(Object.entries(review).filter(([key, value]) => savedReview[key] !== value));
-        const body = JSON.stringify({ ...cfg, ...changes });
-        if (await this.writeMemoryProfileConfig(profileId, body, silent, generation)) {
+        const extras = ['max_history_turns','rolling_summary_enabled','reflection_history_enabled',
+          'group_chat_merge_into_history','group_chat_self_recap_max_groups'];
+        const body = JSON.stringify(v3 ? Object.fromEntries(extras.map(k => [k,cfg[k]])) : { ...cfg, ...changes });
+        if (await this.writeMemoryProfileConfig(profileId, body, silent, generation, version)) {
           Object.assign(savedReview, changes);
         }
       }, debounce);
     },
 
-    async writeMemoryProfileConfig(profileId, body, silent, generation) {
+    async writeMemoryProfileConfig(profileId, body, silent, generation, version) {
       const current = () => profileId === this.memoryProfileId && generation === this.memoryViewGeneration;
       if (current()) {
         clearTimeout(this._memProfileSaveStateTimer);
@@ -4743,10 +4865,18 @@ const SettingsMixin = {
         this.memProfileSaveState = 'saving';
       }
       try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (version) headers['X-Memory-Version'] = version;
         const res = await fetch(getBaseUrl() + API_PATHS.profileMemoryConfig(profileId),
-          { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body }
+          { method: 'PUT', headers, body }
         );
         const data = await res.json();
+        if (!current()) return false;
+        if (version && res.headers?.get('X-Memory-Version') !== version) {
+          this.memProfileSaveState = null;
+          this.showToast(this.locale === 'en' ? 'Reload memory settings' : '请刷新记忆设置', 'error');
+          return false;
+        }
         if (!res.ok || !data.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
         if (!silent) this.showToastKey('toastMemoryProfileSaved', 'success');
         if (current()) {
@@ -4770,14 +4900,21 @@ const SettingsMixin = {
       const hasProfile = id => this.profiles.some(profile => profile.profile_id === id);
       const profileId = hasProfile(this.memoryProfileId) ? this.memoryProfileId
         : hasProfile(this.currentSessionId) ? this.currentSessionId : this.profiles[0]?.profile_id || '';
-      this.selectMemoryProfile(profileId);
+      if (this.selectMemoryProfile(profileId) === false) return;
       if (this.activeTab === 'memory') return this.loadMemoryTabProfileConfig(profileId);
       return this.loadMemoryData(profileId);
     },
 
-    selectMemoryProfile(profileId) {
+    selectMemoryProfile(profileId, reset = false) {
+      if (!reset && this.memoryContentProfileId !== profileId && !this.canLeaveMemory()) return false;
       this.memoryProfileId = profileId;
-      if (this.memoryContentProfileId === profileId) return;
+      if (!reset && this.memoryContentProfileId === profileId) return;
+      this.memoryProbe?.abort();
+      this.memoryProbe = this.memoryScope = null;
+      this.memoryScopeError = false;
+      this.memoryStart = '';
+      this.chatHistorySearch = '';
+      this.memoryRetrying = false;
       this.memoryViewGeneration++;
       this.topicEditing = this.topicDraft = '';
       this.topicPlan = null;
@@ -4825,9 +4962,62 @@ const SettingsMixin = {
       this.memoryChangelogLoading = this.memoryRollbackLoading = false;
       this.memChangelogExpanded = '';
       const action = this.confirmingAction;
-      if (action && (action.key.startsWith('clear') || action.key === 'backup') && action.data.profileId !== profileId) {
+      if (action && (action.key.startsWith('clear') || action.key === 'backup')) {
         this.confirmingAction = null;
       }
+    },
+
+    canLeaveMemory() {
+      const center = this.$refs?.memoryCenter;
+      const dirty = (!center?.scope?.signal?.aborted && center?.edit) || this.memoryEditingFact ||
+        this.memoryFactForm?.content?.trim() || this.topicEditing;
+      return !dirty || typeof window === 'undefined' || window.confirm(this.locale === 'en'
+        ? 'Discard unsaved memory edits?' : '放弃尚未保存的记忆修改？');
+    },
+
+    openMemoryAdvanced(profileId, start = 'advanced') {
+      if (!profileId || this.selectMemoryProfile(profileId) === false) return;
+      this.memoryStart = start;
+      if (!this.isMemoryBrowser) this.settingsTabBeforeMemory = this.activeTab;
+      this.activeTab = 'memory-content';
+      this.openSettings({memoryBrowser:true});
+    },
+
+    openMemoryMigrationPreview(profileId) {
+      this.openMemoryAdvanced(profileId, 'migration');
+    },
+
+    openMemoryIdentity(kind) {
+      if (!['portrait','evolution'].includes(kind) || !this.canLeaveMemory()) return;
+      const profileId = this.memoryProfileId;
+      if (this.selectedProfileId !== profileId) this.selectProfile(profileId);
+      this.profileSubTab = kind === 'portrait' ? 'behavior' : 'prompts';
+      this.activeTab = 'profiles';
+      return this.$nextTick(() => {
+        if (this.activeTab !== 'profiles' || this.selectedProfileId !== profileId) return;
+        const panel = this.$refs.settingsBodyScroll?.querySelector('.profile-subtab-panel');
+        if (!panel) return;
+        const target = panel.querySelector('[data-cognition="' + kind + '"]');
+        const heading = target?.closest('.section-collapsible-body')?.previousElementSibling ||
+          (!target && kind === 'evolution' && [...panel.querySelectorAll('.section-collapsible-header')]
+            .find(el => el.textContent.trim() === this.t('secPersonaEvolution')));
+        if (heading) {
+          if (heading?.getAttribute('aria-expanded') === 'false') heading.click();
+          this.focusPreference(heading);
+        } else this.focusPreference(target?.closest('.s-card') || target || panel.querySelector('textarea[rows="12"]'));
+      });
+    },
+
+    async memoryContentFetch(profileId, url, options = {}) {
+      if (typeof MemoryV3 === 'undefined') return fetch(url, options);
+      const scope = this.memoryScope;
+      if (!scope || scope.signal.aborted || scope.version.profile_id !== profileId || scope.version.engine === 'v3')
+        throw new Error('Memory view expired');
+      const res = await fetch(url, {...options, cache:'no-store', signal:scope.signal,
+        headers:{...options.headers, 'X-Memory-Version':scope.key}});
+      if (scope.signal.aborted || (res.ok && res.headers.get('X-Memory-Version') !== scope.key))
+        throw new Error('Memory view expired');
+      return res;
     },
 
     beginMemoryRequest(profileId, key) {
@@ -4849,7 +5039,7 @@ const SettingsMixin = {
         const body = event ? { event_id:event.event_id, revision:event.revision, name:undo ? '' : this.topicDraft.trim(), undo }
                            : { undo, revision };
         const path = API_PATHS.memoryTopics(pid) + (event ? '/edit' : '/index');
-        const res = await fetch(getBaseUrl() + path, {method:'POST',
+        const res = await this.memoryContentFetch(pid, getBaseUrl() + path, {method:'POST',
           headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
         if (!res.ok) throw new Error('stale topic');
         const result = await res.json();
@@ -4881,7 +5071,7 @@ const SettingsMixin = {
       this.recallResult = null;
       if (!preview) this.recallDirectory = null;
       try {
-        const res = await fetch(getBaseUrl() + (preview ? API_PATHS.memoryPreview(pid) : API_PATHS.memoryTopics(pid)),
+        const res = await this.memoryContentFetch(pid, getBaseUrl() + (preview ? API_PATHS.memoryPreview(pid) : API_PATHS.memoryTopics(pid)),
           preview ? { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:question}) } : {});
         if (!res.ok) throw new Error('recall unavailable');
         const json = await res.json();
@@ -4897,7 +5087,29 @@ const SettingsMixin = {
 
     async loadMemoryData(profileId = this.memoryProfileId) {
       if (!profileId || profileId !== this.memoryProfileId) return;
-      this.selectMemoryProfile(profileId);
+      if (typeof MemoryV3 !== 'undefined') {
+        if (!this.canLeaveMemory()) return;
+        const center = this.$refs?.memoryCenter;
+        const start = center?.scope === this.memoryScope && this.memoryScope?.version.engine === 'v3'
+          ? center.route.page : this.memoryStart;
+        const tab = this.memoryActiveSubTab;
+        this.selectMemoryProfile(profileId, true);
+        const probe = this.memoryProbe = new AbortController();
+        this.memoryPanelLoading = true;
+        try {
+          const scope = await MemoryV3.resolve(profileId, probe.signal);
+          if (probe.signal.aborted || this.memoryProfileId !== profileId) return;
+          this.memoryScope = scope;
+          this.memoryActiveSubTab = tab;
+          this.memoryStart = start || '';
+          if (scope.version.engine === 'v3') return;
+        } catch {
+          if (!probe.signal.aborted) this.memoryScopeError = true;
+          return;
+        } finally {
+          if (!probe.signal.aborted) this.memoryPanelLoading = false;
+        }
+      } else this.selectMemoryProfile(profileId);
       const current = this.beginMemoryRequest(profileId, 'panel');
       this.memoryPanelLoading = true;
       try {
@@ -4921,7 +5133,7 @@ const SettingsMixin = {
       if (!pid || pid !== this.memoryContentProfileId || this.memoryRetrying) return;
       this.memoryRetrying = true;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.retryMemoryExtraction(pid, key), { method: 'POST' });
+        const res = await this.memoryContentFetch(pid, getBaseUrl() + API_PATHS.retryMemoryExtraction(pid, key), { method: 'POST' });
         if (!res.ok) throw new Error('retry failed');
       } catch (_) {
         if (pid === this.memoryProfileId) this.showToastKey('memExtractionBlocked', 'error');
@@ -4935,7 +5147,7 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'status');
       if (!current) return;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryStatus(profileId));
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryStatus(profileId));
         if (!res.ok) return;
         const data = await res.json();
         if (current()) this.memoryStatus = data;
@@ -4946,7 +5158,7 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'facts');
       if (!current) return;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryFacts(profileId));
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryFacts(profileId));
         if (!res.ok) return;
         const data = await res.json();
         if (!current() || !Array.isArray(data.facts)) return;
@@ -4971,7 +5183,7 @@ const SettingsMixin = {
       const current = () => profileId === this.memoryProfileId && evidence === this.memoryFactEvidence;
       evidence.set(fact.id, { status: 'loading' });
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryFactEvidence(profileId, fact.id));
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryFactEvidence(profileId, fact.id));
         const data = res.ok ? await res.json() : null;
         if (!current()) return;
         if (data?.profile_id === profileId && data.fact_id === fact.id && Array.isArray(data.items)) {
@@ -4988,7 +5200,7 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'vectors');
       if (!current) return;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryVectors(profileId));
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryVectors(profileId));
         if (!res.ok) return;
         const data = await res.json();
         const vectors = data.vectors || data.items;
@@ -5001,7 +5213,7 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'summaries');
       if (!current) return;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memorySummariesDays(profileId, days));
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memorySummariesDays(profileId, days));
         if (!res.ok) return;
         const data = await res.json();
         if (!current() || !Array.isArray(data.summaries)) return;
@@ -5026,12 +5238,13 @@ const SettingsMixin = {
     },
 
     async loadDiaryPreview(profileId) {
+      if (typeof MemoryV3 !== 'undefined' && (!this.memoryScope || this.memoryScope.version.engine === 'v3')) return;
       const current = this.beginMemoryRequest(profileId, 'diaryPreview');
       if (!current) return;
       this.diaryPreviewLoading = true;
       try {
         const days = Math.max(1, Math.min(365, parseInt(this.diaryDays, 10) || 1));
-        const res = await fetch(
+        const res = await this.memoryContentFetch(profileId,
           getBaseUrl() + API_PATHS.memorySummariesPreview(profileId, this.diaryStartDate, days)
         );
         const data = await res.json();
@@ -5074,7 +5287,7 @@ const SettingsMixin = {
       this.diaryResultPerDate = [];
       this.diaryLoading = true;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memorySummariesGenerate(profileId), {
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memorySummariesGenerate(profileId), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -5251,7 +5464,7 @@ const SettingsMixin = {
       this.memoryCurationPending = 'factAction';
       this.memoryFactActionDraft = null;
       try {
-        const res = await fetch(getBaseUrl() + path(profileId, fact.id), {
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + path(profileId, fact.id), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...body, expected_revision: fact.action_revision }),
@@ -5346,7 +5559,7 @@ const SettingsMixin = {
       this.memoryRestoringFactId = fact.id;
       this.clearMemoryCurationPreview();
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryFactRestore(profileId, fact.id), {
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryFactRestore(profileId, fact.id), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ archive_revision: fact.archive_revision }),
@@ -5374,7 +5587,7 @@ const SettingsMixin = {
       const draft = this.memoryFactForm;
       const { content, category, weight } = draft;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryFacts(profileId), {
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryFacts(profileId), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -5413,7 +5626,7 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'factEdit');
       this.memoryCurationPending = 'factEdit';
       try {
-        const res = await fetch(
+        const res = await this.memoryContentFetch(profileId,
           getBaseUrl() + API_PATHS.memoryFactById(profileId, id),
           {
             method: 'PUT',
@@ -5447,7 +5660,7 @@ const SettingsMixin = {
       const profileId = this.memoryProfileId;
       if (!profileId) return;
       try {
-        const res = await fetch(
+        const res = await this.memoryContentFetch(profileId,
           getBaseUrl() + API_PATHS.memoryFactById(profileId, factId),
           { method: 'DELETE' }
         );
@@ -5468,7 +5681,7 @@ const SettingsMixin = {
       this.memoryCurationPending = 'factPin';
       const newPinned = !fact.pinned;
       try {
-        const res = await fetch(
+        const res = await this.memoryContentFetch(profileId,
           getBaseUrl() + API_PATHS.memoryFactById(profileId, fact.id),
           { method: 'PUT', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ pinned: newPinned, expected_revision: fact.action_revision }) }
@@ -5502,7 +5715,7 @@ const SettingsMixin = {
       this.syncFactsLoading = true;
       this.syncFactsResult = { text: this.t('uiSyncing'), ok: false };
       try {
-        const res = await fetch(
+        const res = await this.memoryContentFetch(profileId,
           getBaseUrl() + API_PATHS.memoryVectorsSyncFacts(profileId),
           { method: 'POST' }
         );
@@ -5529,7 +5742,7 @@ const SettingsMixin = {
       if (!current) return;
       this.forgettingPreviewLoading = true;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryForgettingPreview(profileId));
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryForgettingPreview(profileId));
         const data = await res.json();
         if (!current()) return;
         if (res.ok) {
@@ -5551,7 +5764,7 @@ const SettingsMixin = {
       if (!current) return;
       this.forgettingRunLoading = true;
       try {
-        const res = await fetch(
+        const res = await this.memoryContentFetch(profileId,
           getBaseUrl() + API_PATHS.memoryForgettingRun(profileId),
           { method: 'POST' }
         );
@@ -5612,7 +5825,7 @@ const SettingsMixin = {
       this.memoryCurationPending = 'preview';
       this.clearMemoryCurationPreview();
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryCurationPreview(profileId), { method: 'POST' });
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryCurationPreview(profileId), { method: 'POST' });
         const data = await res.json();
         if (!current()) return;
         if (!res.ok || !this.acceptMemoryCurationPreview(data, profileId)) {
@@ -5642,7 +5855,7 @@ const SettingsMixin = {
       this.memoryBulkCurationPending = true;
       this.memoryBulkCurationError = false;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryCurationBulkPreview(profileId), {
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryCurationBulkPreview(profileId), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(reviewing ? { cursor, fact_id: factId } : { cursor }),
@@ -5681,7 +5894,7 @@ const SettingsMixin = {
       const current = this.beginMemoryRequest(profileId, 'curation');
       this.memoryCurationPending = 'promote';
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryCurationBulkPromote(profileId), {
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryCurationBulkPromote(profileId), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ page_token: page.page_token, fact_id: item.fact_id }),
@@ -5715,7 +5928,7 @@ const SettingsMixin = {
       if (!current) return;
       this.memoryCurationPending = 'apply';
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryCurationApply(profileId), {
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryCurationApply(profileId), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ preview_id: preview.preview_id, fact_ids: factIds }),
@@ -5754,7 +5967,7 @@ const SettingsMixin = {
       if (!current) return;
       this.memoryChangelogLoading = true;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryChangelog(profileId));
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryChangelog(profileId));
         const data = await res.json();
         if (current() && res.ok) this.memoryChangelog = data.changelog || [];
       } catch (e) {
@@ -5771,7 +5984,7 @@ const SettingsMixin = {
       if (!confirm(this.t('confirmMemoryRollback'))) return;
       this.memoryRollbackLoading = true;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.memoryChangelogRollback(profileId), {
+        const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryChangelogRollback(profileId), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ run_id: runId }),
@@ -5805,7 +6018,7 @@ const SettingsMixin = {
       const profileId = this.memoryProfileId;
       if (!profileId) return;
       try {
-        const res = await fetch(
+        const res = await this.memoryContentFetch(profileId,
           getBaseUrl() + API_PATHS.memorySummaryByDate(profileId, dateStr),
           { method: 'DELETE' }
         );
@@ -5916,11 +6129,14 @@ const SettingsMixin = {
       this.loadUserPortrait(profileId);
     },
     onMemoryContentProfileChange(profileId) {
-      this.selectMemoryProfile(profileId);
+      if (this.selectMemoryProfile(profileId) === false) return;
       return this.loadMemoryData(profileId);
     },
-    onMemorySettingsProfileChange(profileId) {
-      this.selectMemoryProfile(profileId);
+    onMemorySettingsProfileChange(profileId, input) {
+      if (this.$refs?.v3Settings?.canLeave() === false || this.selectMemoryProfile(profileId) === false) {
+        if (input) input.value = this.memoryProfileId;
+        return;
+      }
       return this.loadMemoryTabProfileConfig(profileId);
     },
     settingsSaveState(scope, profileId = '') {
@@ -6112,11 +6328,16 @@ const SettingsMixin = {
 
     async loadPersonaEvolution(profileId) {
       if (!profileId) return;
+      const scope = this._legacy_evolution = {pid:profileId};
       this._personaEvolutionFormLoaded = false;
       try {
+        if (typeof MemoryV3 !== 'undefined' && (await MemoryV3.resolve(profileId)).version.engine === 'v3') return;
+        if (scope !== this._legacy_evolution) return;
         const res = await fetch(getBaseUrl() + API_PATHS.profilePersonaEvolution(profileId));
         if (!res.ok) return;
         const data = await res.json();
+        if (scope !== this._legacy_evolution || this.selectedProfileId && profileId !== this.selectedProfileId) return;
+        scope.key = res.headers?.get?.('X-Memory-Version');
         const ev = data.persona_evolved || {};
         this.personaEvolutionForm = {
           base_prompt_original: data.base_prompt_original || '',
@@ -6159,7 +6380,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.profilePersonaEvolution(profileId), {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.legacyDraftHeaders('evolution', profileId),
           body: JSON.stringify({
             core_anchor: this.personaEvolutionForm.core_anchor || '',
             base_prompt: this.personaEvolutionForm.base_prompt_evolved || '',
@@ -6189,7 +6410,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.profilePersonaEvolutionAnchor(profileId), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.legacyDraftHeaders('evolution', profileId),
           body: JSON.stringify({}),
         });
         const data = res.ok ? await res.json().catch(() => null) : null;
@@ -6213,7 +6434,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.profilePersonaEvolutionRollback(profileId), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.legacyDraftHeaders('evolution', profileId),
           body: JSON.stringify({ version }),
         });
         const data = res.ok ? await res.json().catch(() => null) : null;
@@ -6235,7 +6456,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.profilePersonaEvolutionTrigger(profileId), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.legacyDraftHeaders('evolution', profileId),
           body: JSON.stringify({}),
         });
         const data = res.ok ? await res.json().catch(() => null) : null;

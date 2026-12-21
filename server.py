@@ -108,7 +108,7 @@ if not _SKIP_EMBEDDING_BOOTSTRAP_FOR_UNINSTALL:
 
 import uvicorn
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -216,6 +216,9 @@ async def lifespan(app: FastAPI):
 
     # ── P6 记忆管理器注册表（懒创建，key=profile_id）──────────────────────────
     app.state.memory_managers = {}
+    from src.memory.v3.specialist import price, pricing_ready
+    app.state.memory_rate_policy = price
+    app.state.memory_v3_pricing_ready = pricing_ready
 
     # ── 群组管理（方案 B：群聊会话实体）──────────────────────────────────────
     from src.core.group_manager import GroupManager
@@ -451,7 +454,9 @@ from src.api.workspace import router as workspace_router
 app.include_router(workspace_router)
 app.include_router(sessions_router)
 app.include_router(settings_router)
-app.include_router(settings_ext_router)
+from src.api import cognition as cognition_api
+app.include_router(settings_ext_router, dependencies=[Depends(cognition_api.legacy_access)])
+app.include_router(cognition_api.router)
 app.include_router(ws_tts_router)
 app.include_router(history_router)
 app.include_router(events_router)
@@ -459,6 +464,8 @@ app.include_router(status_router)
 app.include_router(memory_router)
 from src.api.commitments import router as commitment_router
 app.include_router(commitment_router)
+from src.api import memory_v3
+app.include_router(memory_v3.router)
 app.include_router(timers_router)
 app.include_router(todos_router)
 app.include_router(vlm_router)

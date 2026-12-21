@@ -675,6 +675,17 @@ class ReflectionEngine:
         except Exception:
             pass
 
+        from src.memory.v3.host import is_v3
+        if is_v3(_mm):
+            from src.memory.v3.cognition import effective
+            from src.prompt.macros import build_macro_table, expand_macros
+            from src.utils.persona_context import persona_prompt_parts, resolve_user_name
+            pdata = effective(_mm, pdata)
+            macros = build_macro_table(persona_name, resolve_user_name(pdata, self._app),
+                                       (pdata.get("user_persona") or {}).get("introduction"))
+            persona_brief = expand_macros("\n\n".join(
+                filter(None, [*persona_prompt_parts(pdata), persona_brief])), macros)
+
         # Global reflection config for recent_dialogue max_turns etc.
         _ref_cfg = {}
         try:

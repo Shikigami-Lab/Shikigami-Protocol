@@ -46,10 +46,11 @@ class MidTermMemorySegment(PromptSegment):
             return SegmentResult(fired=False)
 
         mgr = _get_manager(app, ctx)
-        if not mgr or not mgr._cfg.get("day_summary_enabled"):
+        from src.memory.v3.host import is_v3
+        if not mgr or not (mgr._cfg.get("day_summary_enabled") or
+                           (is_v3(mgr) and mgr._cfg.get("v3_diary_enabled"))):
             return SegmentResult(fired=False)
 
-        from src.memory.v3.host import is_v3
         if is_v3(mgr):
             from src.memory.recall_service import journal_context
             content = journal_context(ctx, mgr)

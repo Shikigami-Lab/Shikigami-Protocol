@@ -37,8 +37,10 @@ class HostDelivery(IsolatedAsyncioTestCase):
         app.state.session_manager = NS(get_by_id=lambda pid: self.s if pid=="lab" else None,
                                        get_current=lambda: self.s)
         app.state.memory_managers = {"lab":self.m}
-        app.state.config = NS(get_active_llm_preset=lambda:dict(
-            model="fixture",base_url="https://unit.invalid/v1",api_key="test"))
+        from src.config.app_config import AppConfig
+        app.state.config = AppConfig(default_llm="fixture",llm_presets={"fixture":dict(
+            model="fixture",base_url="https://unit.invalid/v1",api_key="test")})
+        app.state.config.memory["enabled"] = True
         host_root = self.home / "data" / "agent"
         self.workspace = WorkspaceStore(host_root / "workspaces", profiles_root=self.home/"profiles")
         app.state.memory_commitments = Commitments(host_root, self.workspace)
@@ -55,6 +57,52 @@ class HostDelivery(IsolatedAsyncioTestCase):
         attempt = self.turns.accept("single",[self.turns.instance],None,{"message":text})
         self.s.conversation_store.append("user",text,turn=attempt)
         self.s.conversation_store.append("assistant","OK",turn=attempt,speaker="lab",final_status="completed")
+
+    async def test_journal_uses_separate_objective_and_subjective_fields(self):
+        from src.memory.recall_service import journal_context
+        from src.memory.v3.read_guard import ReadGuard
+        self.m._cfg.update(day_summary_enabled=True,v3_diary_enabled=True)
+        ctx = NS(session=self.s,user_msg="tile",extras={"app":self.app,
+                   "read_guard":ReadGuard(self.app,self.s,self.m)})
+        rows = [dict(date="2026-01-03",summary="Finished a tile.",diary="The tile feels cozy.")]
+        with patch("src.memory.v3.diary.prompt_rows",return_value=rows):
+            result = journal_context(ctx,self.m)
+        self.assertIn("Finished a tile",result)
+        self.assertIn("feels cozy",result)
+
+    async def test_reply_uses_current_portrait_without_saving_it_back_to_card(self):
+        from src.prompt.pipeline import build_messages
+        from src.memory.v3 import cognition
+        profile = dict(profile_id="lab",display_name="Lab",base_prompt="Keep a field journal.")
+        self.app.state.config.user_name = "Visitor"
+        current = cognition.history(self.m,profile,"portrait")
+        result = cognition.manual_edit(self.m,profile,"portrait",dict(content="Prefers ultramarine ink."),
+                                       expected_revision=current["revision"])
+        self.assertEqual(result["status"],"applied")
+        with patch("src.prompt.pipeline._profile_loader.load", return_value=profile):
+            messages = build_messages(self.s,"Hello",self.s.conversation_store,app=self.app)
+        self.assertIn("ultramarine ink",json.dumps(messages))
+        self.assertNotIn("user_portrait",profile)
+
+    async def test_host_only_starts_requested_specialist_on_the_same_ledger(self):
+        import sys
+        from unittest.mock import AsyncMock
+        self.turn("Please remember my preference.")
+        hook = AsyncMock(return_value=dict(status="completed",requests=1))
+        def respond(request):
+            decision = dict(operations=[],cognition=["portrait"])
+            return httpx.Response(200,json={"usage":{"prompt_tokens":400,"completion_tokens":20,
+                                                       "total_tokens":420},
+                "choices":[{"message":{"content":json.dumps(decision)}}]})
+        fake = NS(process=hook, effective=lambda m,p:p)
+        with patch.dict(sys.modules,{"src.memory.v3.cognition":fake}):
+            result = await host.process(self.app,self.s,reason="manual",ledger=self.budget,
+                                        transport=httpx.MockTransport(respond))
+        self.assertEqual(result["status"],"completed",result)
+        self.assertEqual(result["requests"],2)
+        hook.assert_awaited_once()
+        self.assertEqual(hook.await_args.args[4],["portrait"])
+        self.assertIs(hook.await_args.kwargs["ledger"],self.budget)
 
     async def test_one_update_across_chat_reflection_and_periodic_check(self):
         req = dict(title="Catalog readings",topic="Firing",instruction="Record confirmed readings.",

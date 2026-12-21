@@ -31,7 +31,7 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         control = EngineRegistry(root, "synthetic")
         version = control.activate(control.ensure(), "v3", "a" * 32)
         self.store = store.V3Store(control, version)
-        manager = SimpleNamespace(engine_version=version, facts=self.store, _cfg={"enabled": True},
+        manager = SimpleNamespace(engine_version=version, engine_registry=control, facts=self.store, _cfg={"enabled": True},
                                   _global_memory_cfg={}, _storage_root=root, _profile_id="synthetic")
         self.manager = manager
         cfg = SimpleNamespace(user_name="Tester", get_active_llm_preset=lambda: dict(
@@ -39,7 +39,7 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         self.inputs = []
         self.hidden = set()
         self.reply = {}
-        self.profile = dict(display_name="Fixture")
+        self.profile = dict(profile_id="synthetic",display_name="Fixture")
 
         def capture(request):
             messages = json.loads(request.content)["messages"]

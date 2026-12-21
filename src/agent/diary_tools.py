@@ -46,9 +46,22 @@ def _entries(manager, session, source):
     if source != "rolling":
         from src.memory.day_store import DaySummaryStore
         if v3:
+            from src.config.prompt_loader import get_locale
+            from src.memory.v3.diary import prompt_rows
+
+            labels = ("Summary", "Diary (subjective)") if get_locale() == "en" else ("摘要", "随记（主观感受）")
+            for row in prompt_rows(manager):
+                text = "\n".join(f"{label}: {row[key]}" for label, key in zip(labels, ("summary", "diary"))
+                                 if row[key])
+                yield row["date"], row["date"], row["date"], text
             active = {f.id for f in authorized(manager, active=True)}
             excluded = manager.facts.excluded_diary_dates()
-        for row in DaySummaryStore(session.storage_root).get_all():
+        # Full V3 managers bind the legacy projection to their generation. Older
+        # tool adapters only expose a session store and still require linked facts.
+        store = getattr(manager, "day_store", None) if v3 else None
+        if store is None:
+            store = DaySummaryStore(session.storage_root)
+        for row in store.get_all():
             if v3 and (row["date"] in excluded or row.get("memory_generation", "") != stamp
                        or not row.get("experience_ids") or not active.issuperset(row["experience_ids"])):
                 continue

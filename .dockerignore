@@ -38,6 +38,8 @@
 !config/prompts/health_mode.yaml
 !config/prompts/memory.yaml
 !config/prompts/memory_v3.yaml
+!config/prompts/memory_cognition.yaml
+!config/prompts/memory_day.yaml
 !config/prompts/persona_evolution.yaml
 !config/prompts/reflection.yaml
 !config/prompts/time_context.yaml
@@ -143,6 +145,9 @@
 !src/api/vlm.py
 !src/api/workspace.py
 !src/api/commitments.py
+!src/api/cognition.py
+!src/api/memory_v3.py
+!src/api/memory_v3_settings.py
 !src/api/ws_tts.py
 !src/commands/__init__.py
 !src/commands/base.py
@@ -155,6 +160,7 @@
 !src/config/emotion_keys.py
 !src/config/memory_prompts.py
 !src/config/profile_loader.py
+!src/config/memory_v3.py
 !src/config/prompt_loader.py
 !src/context/__init__.py
 !src/context/cadence_tracker.py
@@ -211,6 +217,11 @@
 !src/memory/v3/transport.py
 !src/memory/v3/decision.py
 !src/memory/v3/host.py
+!src/memory/v3/cognition.py
+!src/memory/v3/diary.py
+!src/memory/v3/management.py
+!src/memory/v3/specialist.py
+!src/memory/v3/undo.py
 !src/memory/v3/operations.py
 !src/memory/v3/runner.py
 !src/memory/v3/scheduler.py
@@ -352,6 +363,7 @@
 !static/avatars/assistant.svg
 !static/avatars/default.png
 !static/css/settings.css
+!static/css/memory-v3.css
 !static/css/styles.css
 !static/css/conversation.css
 !static/css/preferences.css
@@ -370,6 +382,9 @@
 !static/js/i18n.js
 !static/js/icons.js
 !static/js/settings.js
+!static/js/memory-cognition.js
+!static/js/memory-v3.js
+!static/js/memory-v3-settings.js
 !static/js/setup_wizard.js
 !static/js/voice-pcm.js
 !static/js/voice-setup.js

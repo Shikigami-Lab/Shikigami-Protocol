@@ -29,6 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from src.api import memory_v3_settings as v3_settings
 from src.config.app_config import DEFAULT_CURATION_ACTIVE_LIMIT, DEFAULT_CURATION_BATCH_SIZE, MAX_CURATION_BATCH_SIZE
 from src.config.emotion_keys import emotion_keys_csv_for_wizard
 from src.config.memory_prompts import memory_prompt_settings, profile_memory_settings
@@ -2968,12 +2969,19 @@ async def save_profile_reflection_config(profile_id: str, body: ProfileReflectio
 # Memory config (P6)
 # ─────────────────────────────────────────────────────────────────────────────
 
+for _settings_path in ("/settings/memory/v3", "/profiles/{profile_id}/memory_config/v3"):
+    router.get(_settings_path)(v3_settings.read_settings)
+    router.patch(_settings_path)(v3_settings.patch_settings)
+
+
 @router.get("/settings/memory")
 async def get_memory_config(request: Request):
     """返回全局记忆配置。"""
     config = request.app.state.config
     memory = config.get_memory_config()
-    return {**memory, "embedding": _public_embedding_fields(memory.get("embedding", {}))}
+    return JSONResponse({**memory, "embedding": _public_embedding_fields(memory.get("embedding", {}))},
+                        headers={"X-Memory-Settings": v3_settings.shared_revision(config.memory),
+                                 "Cache-Control": "no-store"})
 
 
 class MemoryPromptsPatch(BaseModel):
@@ -3058,6 +3066,9 @@ class MemoryConfigBody(BaseModel):
 async def save_memory_config(request: Request, body: MemoryConfigBody):
     """持久化全局记忆配置到 app.yaml 并热重载。"""
     config = request.app.state.config
+    revision = request.headers.getlist("X-Memory-Settings")
+    if revision and revision != [v3_settings.shared_revision(config.memory)]:
+        raise HTTPException(409, "Refresh memory settings")
 
     y, data = _load_yaml()
     if not isinstance(data.get("memory"), dict):
@@ -3089,18 +3100,8 @@ async def save_memory_config(request: Request, body: MemoryConfigBody):
             low, high = bounds[key]
             value = max(low, min(high, value))
         m[key] = value
-    _save_yaml(y, data)
-
-    # Hot-reload
-    config.memory = dict(m)
-
-    # Invalidate all cached MemoryManagers so they pick up the new config on next request
-    managers = getattr(request.app.state, "memory_managers", None)
-    if managers:
-        managers.clear()
-        logger.info("[settings] 全局记忆配置已更新，MemoryManagers 全部失效")
-
-    return {"ok": True}
+    v3_settings.save_global(request, y, data)
+    return JSONResponse({"ok": True}, headers={"X-Memory-Settings": v3_settings.shared_revision(m)})
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -3655,31 +3656,35 @@ async def save_reflection_config(request: Request, body: ReflectionConfigBody):
 
 
 @router.get("/profiles/{profile_id}/memory_config")
-async def get_profile_memory_config(profile_id: str):
+async def get_profile_memory_config(profile_id: str, request: Request):
     """返回 profile 级别的记忆配置覆盖项。"""
-    path = os.path.join(_PROFILES_DIR, f"{profile_id}.json")
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
-    with open(path, "r", encoding="utf-8") as f:
-        card = json.load(f)
-    memory = profile_memory_settings(card.get("memory_config"))
-    if isinstance(memory.get("embedding"), dict):
-        memory["embedding"] = _public_embedding_fields(memory["embedding"])
-    return {"memory_config": memory}
+    with v3_settings.profile_guard(request, profile_id) as (version, card, _):
+        memory = profile_memory_settings(card.get("memory_config"))
+        if isinstance(memory.get("embedding"), dict):
+            memory["embedding"] = _public_embedding_fields(memory["embedding"])
+        return JSONResponse({"memory_config": memory}, headers={
+            "Cache-Control": "no-store", "X-Memory-Engine": version.engine,
+            **({v3_settings.HEADER: v3_settings.version_key(version)} if version.profile_instance else {}),
+        })
 
 
 @router.put("/profiles/{profile_id}/memory_config")
 async def save_profile_memory_config(profile_id: str, body: ProfileMemoryConfigBody,
                                      request: Request):
     """更新 profile 级别记忆配置，触发 MemoryManager 热重建。"""
-    path = os.path.join(_PROFILES_DIR, f"{profile_id}.json")
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
+    with v3_settings.profile_guard(request, profile_id, write=True) as (version, card, _):
+        if version.engine == "v3" and body.model_fields_set.intersection(
+                {*v3_settings.DEFAULTS, "memory_v2_enabled"}):
+            raise HTTPException(409, "Use versioned memory settings")
+        if not version.profile_instance:
+            card["memory_config"] = profile_memory_settings(card.get("memory_config"))
+        _save_profile_memory_fields(profile_id, card, body, request)
+        return JSONResponse({"ok": True}, headers={v3_settings.HEADER: v3_settings.version_key(version)})
 
-    with open(path, "r", encoding="utf-8") as f:
-        card = json.load(f)
 
-    mc = card["memory_config"] = profile_memory_settings(card.get("memory_config"))
+def _save_profile_memory_fields(profile_id, card, body, request):
+    path = Path(_PROFILES_DIR) / f"{profile_id}.json"
+    mc = card.setdefault("memory_config", {})
     merged_before = mc.get("group_chat_merge_into_history") is not False
     updates = body.model_dump(exclude_unset=True)
     if "embedding_provider" in updates:
@@ -3715,8 +3720,7 @@ async def save_profile_memory_config(profile_id: str, body: ProfileMemoryConfigB
         from src.memory.source_policy import SourcePolicy
         SourcePolicy(os.path.join(_PROFILES_DIR, profile_id)).merge_changed()
 
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(card, f, ensure_ascii=False, indent=2)
+    v3_settings._write_card(path, card)
 
     # 热重建：销毁旧 MemoryManager，下次 /chat 会懒创建新的
     managers = getattr(request.app.state, "memory_managers", {})

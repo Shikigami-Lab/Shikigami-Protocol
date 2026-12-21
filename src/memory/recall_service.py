@@ -53,10 +53,11 @@ def pack(trace, header, rows, *, reserve=0):
     return content
 
 
-def journal_rows(manager, query, *, permitted=None):
+def journal_rows(manager, query, *, permitted=None, entries=None):
     qt = terms(query)
     blocked = manager.facts.excluded_diary_dates()
-    days = [row for row in manager.day_store.get_all() if row["date"] not in blocked
+    source = manager.day_store.get_all() if entries is None else entries
+    days = [row for row in source if row["date"] not in blocked
             and (permitted is None or permitted(row))]
     matches = []
     for pos, row in enumerate(days):
@@ -191,6 +192,22 @@ def _private(ctx, manager, build, *args):
 def _journal(ctx, manager, trace):
     from . import source_guard
     from .v3.visibility import authorized
+    from .v3.diary import prompt_rows
+    if manager._cfg.get("day_summary_enabled") or manager._cfg.get("v3_diary_enabled"):
+        days = prompt_rows(manager)
+        parts = []
+        for field, title in (("summary", ("Daily summary","当日摘要")),
+                             ("diary", ("Impressions only","随记 · 主观感受"))):
+            selected = [dict(date=d["date"],summary=d[field]) for d in days if d.get(field)]
+            if not selected:
+                continue
+            header = "[" + title[0] + "]" if get_locale()=="en" else "【" + title[1] + "】"
+            rows = journal_rows(manager, ctx.user_msg, entries=selected)
+            text = pack(trace, ("\n" if parts else "") + header, rows)
+            if text:
+                parts.append(text)
+        if parts:
+            return "".join(parts)
     if not manager._cfg.get("day_summary_enabled") or not manager.day_store.count():
         return ""
     stamp = source_guard.epoch(manager._storage_root)

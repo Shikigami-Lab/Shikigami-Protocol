@@ -31,7 +31,7 @@ class Store:
             yield db
 
 
-def apply(db, operations, rows, *, allow_forget):
+def apply(db, operations, rows, *, allow_forget, job_id=None):
     receipts = []
     for op in operations:
         target = op.get('id', op.get('content'))
@@ -86,6 +86,18 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
     async def execute(self, decide, limit=1, **options):
         return await runner.run(self.m, self.work, decide=decide, read=self.read,
                                 validate=lambda: self.valid, max_requests=limit, **options)
+
+    async def test_resume_specialty_without_repeating_primary_decision(self):
+        decide = AsyncMock(return_value={'operations':[A], 'cognition':['portrait']})
+        special = AsyncMock(return_value={'status':'completed','requests':1,'results':{'portrait':'applied'}})
+        self.assertEqual((await self.execute(decide,specialize=special))['status'],'paused_budget')
+        self.assertEqual(self.effects(), ['red'])
+        special.assert_not_called()
+        self.assertEqual((await self.execute(decide,specialize=special))['status'],'completed')
+        self.assertEqual((await self.execute(decide,specialize=special))['requests'],0)
+        decide.assert_awaited_once()
+        special.assert_awaited_once()
+        self.assertEqual(self.effects(), ['red','ack:page'])
 
     async def test_one_decision_batch_ack_and_restart(self):
         decide = AsyncMock(return_value={'operations': [A, B, A]})

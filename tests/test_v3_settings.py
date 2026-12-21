@@ -1,0 +1,179 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
+from src.api import settings_ext as settings
+from src.config.app_config import AppConfig
+from src.memory.engine import EngineRegistry
+from src.memory.v3.api_guard import HEADER, version_key
+
+GLOBAL = "/settings/memory/v3"
+OLD = "/profiles/unit/memory_config"
+PROFILE = OLD + "/v3"
+
+
+class SettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(settings, "_PROFILES_DIR", str(self.root)))
+        self.enterContext(patch.object(settings, "_YAML_PATH", str(self.root / "options.yaml")))
+        self.card = self.root / "unit.json"
+        self.original = {"memory_config": {"extension": 31, "extraction_prompt": "archived",
+                                          "v3_prompts": {"day": "Calendar"}},
+                         "user_portrait_config": {"enabled": False}}
+        self.card.write_text(json.dumps(self.original), encoding="utf8")
+        self.reg = EngineRegistry(self.root / "unit", "unit")
+        self.version = self.reg.activate(self.reg.ensure(), "v3", uuid4().hex)
+        self.app = FastAPI()
+        self.app.include_router(settings.router)
+        self.state = self.app.state
+        self.state.memory_managers = {}
+        self.state.config = AppConfig(default_llm="t", llm_presets={"t": {"model": "clock", "api_key": "hidden"}})
+        self.client = await self.enterAsyncContext(AsyncClient(transport=ASGITransport(app=self.app),
+                                                              base_url="http://test"))
+
+    async def read(self, url):
+        res = await self.client.get(url)
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertNotIn("hidden", res.text)
+        if url == PROFILE:
+            self.assertEqual(res.headers[HEADER], version_key(self.version))
+        return res.json()
+
+    async def save(self, url, changes, status=200):
+        before = await self.read(url)
+        body = dict(changes=changes, revision=before["revision"], request_id=str(uuid4()))
+        headers = {HEADER: version_key(self.version)} if url == PROFILE else {}
+        res = await self.client.patch(url, json=body, headers=headers)
+        self.assertEqual(res.status_code, status, res.text)
+        return res.json()
+
+    def test_runtime_resolution(self):
+        from src.config.memory_v3 import resolve_settings
+        cfg = resolve_settings({"v3_prompts": {"day": "A", "write": "B"}}, self.original)
+        self.assertEqual(cfg["v3_prompts"], {"day": "Calendar", "write": "B"})
+        self.assertFalse(cfg["v3_portrait_enabled"])
+        self.assertTrue(cfg["v3_evolution_enabled"])
+        self.assertFalse(cfg["v3_diary_enabled"])
+        self.assertIsNone(cfg["v3_daily_cost"])
+
+    async def test_inheritance_reset_and_raw_card(self):
+        await self.save(GLOBAL, {"enabled": True, "v3_auto_enabled": False,
+                                 "v3_prompts": {"write": "List", "day": "Date"}})
+        self.state.memory_managers["other"] = object()
+        result = await self.save(PROFILE, {"v3_auto_enabled": True, "v3_daily_cost": 1,
+                                          "v3_prompts": {"write": "Row", "day": "  "}})
+        self.assertTrue(result["effective"]["v3_auto_enabled"])
+        self.assertEqual(result["effective"]["v3_prompts"], {"write": "Row", "day": "Date"})
+        self.assertEqual(result["prompts"]["day"]["source"], "global")
+        self.assertEqual(result["paused_reason"], "pricing_unknown")
+        self.assertIn("other", self.state.memory_managers)
+        self.assertEqual(self.reg.inspect(), self.version)
+        await self.save(PROFILE, {"v3_auto_enabled": None, "v3_daily_cost": None, "v3_prompts": {"write": None}})
+        saved = json.loads(self.card.read_text(encoding="utf8"))
+        self.original["memory_config"].pop("v3_prompts")
+        self.assertEqual(saved, self.original)
+        self.assertFalse((await self.read(PROFILE))["effective"]["v3_auto_enabled"])
+
+    async def test_effective_bounds_and_strict_types(self):
+        await self.save(PROFILE, {"v3_force_turns": 12})
+        await self.save(GLOBAL, {"v3_min_turns": 13}, 422)
+        for changes in ({"v3_min_turns": 13}, {"engine": "v3"}, {"memory_v2_enabled": True},
+                        {"v3_daily_cost": 0}, {"v3_daily_cost": 1.1}, {"v3_daily_cost": True},
+                        {"v3_auto_enabled": 1}, {"v3_prompts": {"protocol": "bad"}},
+                        {"v3_total_cost": 1}, {"recall_budget": 95}):
+            await self.save(PROFILE, changes, 422)
+        self.assertEqual(self.reg.inspect(), self.version)
+
+    async def test_budget_model_and_global_reload(self):
+        await self.save(GLOBAL, {"enabled": True})
+        self.assertIsNone((await self.read(PROFILE))["paused_reason"])
+        await self.save(GLOBAL, {"v3_total_cost": 123456789})
+        self.assertEqual((await self.read(PROFILE))["paused_reason"], "pricing_unknown")
+        self.state.memory_v3_pricing_ready = lambda preset: preset["model"] == "clock"
+        self.assertIsNone((await self.read(PROFILE))["paused_reason"])
+        self.assertEqual(settings.load_yaml()[1]["memory"]["v3_total_cost"], 123456789)
+        self.assertEqual((await self.save(PROFILE, {"extraction_llm_preset": "absent"}))["paused_reason"], "model_missing")
+        self.assertEqual((await self.save(PROFILE, {"extraction_llm_preset": "__none__"}))["paused_reason"], "generation_disabled")
+
+    async def test_diary_boundaries_survive_cache_eviction_and_legacy_global_form(self):
+        from src.memory.v3.store import V3Store
+        from types import SimpleNamespace
+        facts = V3Store(self.reg, self.version)
+        self.state.memory_managers["unit"] = SimpleNamespace(
+            engine_registry=self.reg, engine_version=self.version, facts=facts)
+
+        def window():
+            with facts.transaction() as db:
+                return tuple(db.execute("SELECT day_since,diary_since FROM v3_day_settings").fetchone())
+
+        await self.save(GLOBAL, {"enabled": True, "v3_diary_enabled": True})
+        self.assertNotIn("unit", self.state.memory_managers)
+        first = window()[1]
+        self.assertIsNotNone(first)
+        await self.save(PROFILE, {"v3_diary_enabled": False})
+        self.assertEqual(window(), (None, None))
+        await self.save(PROFILE, {"v3_diary_enabled": None})
+        self.assertGreater(window()[1], first)
+        res = await self.client.post("/settings/memory", json={"enabled": False})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(window(), (None, None))
+
+    async def test_chinese_and_english_preview_and_reset_only_one_prompt(self):
+        view = await self.read(PROFILE)
+        english = await self.read(PROFILE + "?locale=en")
+        self.assertEqual(len(view["prompts"]), 10)
+        for key, item in view["prompts"].items():
+            self.assertTrue(item["default"])
+            self.assertNotEqual(item["default"], english["prompts"][key]["default"])
+        await self.save(PROFILE, {"v3_prompts": {"anchor": "Keep shape", "portrait": "Use only evidence"}})
+        result = await self.save(PROFILE, {"v3_prompts": {"anchor": None}})
+        self.assertEqual(result["prompts"]["anchor"]["source"], "default")
+        self.assertEqual(result["prompts"]["portrait"]["source"], "profile")
+        self.assertEqual(result["prompts"]["day"]["effective"], "Calendar")
+
+    async def test_old_global_autosave_cannot_undo_intervening_switch_change(self):
+        old = await self.client.get("/settings/memory")
+        saved = await self.save(GLOBAL, {"enabled": True})
+        current = await self.client.get("/settings/memory")
+        self.assertEqual(current.headers["X-Memory-Settings"], saved["shared_revision"])
+        response = await self.client.post("/settings/memory", json={"enabled": False},
+            headers={"X-Memory-Settings": old.headers["X-Memory-Settings"]})
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue((await self.read(GLOBAL))["effective"]["enabled"])
+
+    async def test_failed_save_does_not_start_diary_coverage(self):
+        from src.memory.v3.store import V3Store
+        from src.memory.v3 import diary
+        from types import SimpleNamespace
+        facts = V3Store(self.reg, self.version)
+        manager = SimpleNamespace(engine_version=self.version, facts=facts)
+        diary.sync_settings(manager, settings={"enabled": False})
+        with patch("src.api.memory_v3_settings._write_card", side_effect=OSError):
+            with self.assertRaises(OSError):
+                await self.save(PROFILE, {"enabled": True, "v3_diary_enabled": True})
+        with facts.transaction() as db:
+            self.assertIsNone(db.execute("SELECT diary_since FROM v3_day_settings").fetchone()[0])
+
+    async def test_epoch_revision_and_replay(self):
+        prior = await self.read(PROFILE)
+        headers = {HEADER: version_key(self.version)}
+        body = dict(changes={"v3_idle_minutes": 18}, revision=prior["revision"], request_id=str(uuid4()))
+        self.assertEqual((await self.client.patch(PROFILE, json=body)).status_code, 409)
+        for _ in range(2):
+            self.assertEqual((await self.client.patch(PROFILE, json=body, headers=headers)).status_code, 200)
+        body["changes"]["v3_idle_minutes"] = 20
+        self.assertEqual((await self.client.patch(PROFILE, json=body, headers=headers)).status_code, 409)
+        body["request_id"] = str(uuid4())
+        self.assertEqual((await self.client.patch(PROFILE, json=body, headers=headers)).status_code, 409)
+        self.reg.activate(self.version, "classic", "legacy")
+        self.assertEqual((await self.client.patch(PROFILE, json=body, headers=headers)).status_code, 409)
+        for h in ({}, headers):
+            self.assertEqual((await self.client.put(OLD, headers=h, json={"enabled": True})).status_code, 409)
+        self.assertNotIn("enabled", json.loads(self.card.read_text(encoding="utf8"))["memory_config"])

@@ -1,0 +1,86 @@
+"""Profile editors are bound to the engine and the exact draft the user saw."""
+from contextlib import contextmanager
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from src.api.agent import same_origin
+from src.api.memory import _memory_registry, get_or_create_manager
+from src.memory.engine import StaleEngine
+from src.memory.v3 import cognition, host
+from src.memory.v3.api_guard import HEADER, admit_request, require_current, inspect_version, version_key
+
+router = APIRouter(prefix="/memory/{profile_id}/v3/cognition", tags=["memory"])
+Kind = Literal["portrait", "evolution"]
+
+
+async def legacy_access(request: Request, response: Response):
+    """Prevent a late legacy form or background refresh crossing a trial switch."""
+    route = request.scope["route"].path
+    if not route.startswith(("/profiles/{profile_id}/user_portrait",
+                             "/profiles/{profile_id}/persona_evolution")):
+        yield
+        return
+    pid = request.path_params["profile_id"]
+    try:
+        with admit_request(request.app, pid):
+            version = inspect_version(_memory_registry(request,pid))
+            key = version_key(version)
+            supplied = request.headers.getlist(HEADER)
+            if version.engine == "v3" or (supplied or (version.profile_instance and request.method != "GET")) and supplied != [key]:
+                raise StaleEngine()
+            response.headers[HEADER] = key
+            response.headers["Cache-Control"] = "no-store"
+            yield
+    except StaleEngine:
+        raise HTTPException(409, "Refresh memory settings") from None
+
+
+@contextmanager
+def _scope(pid, request, response):
+    same_origin(request)
+    keys = request.headers.getlist(HEADER)
+    if len(keys) != 1:
+        raise HTTPException(409,"Refresh memory")
+    try:
+        with admit_request(request.app,pid):
+            registry = _memory_registry(request,pid)
+            version = require_current(registry,keys[0])
+            if version.engine != "v3":
+                raise StaleEngine()
+            m = get_or_create_manager(request,pid)
+            if not m or m.engine_version != version:
+                raise StaleEngine()
+            session = request.app.state.session_manager.get_by_id(pid)
+            if not session or session.profile_id != pid:
+                raise StaleEngine()
+            yield m, host._profile(session)
+            require_current(registry,keys[0])
+            response.headers[HEADER] = keys[0]
+            response.headers["Cache-Control"] = "no-store"
+    except StaleEngine:
+        raise HTTPException(409,"Refresh memory") from None
+    except ValueError:
+        raise HTTPException(422,"Invalid edit") from None
+
+
+@router.get("/{kind}")
+def read(profile_id: str, kind: Kind, request: Request, response: Response):
+    with _scope(profile_id,request,response) as (m,card):
+        return cognition.history(m,card,kind)
+
+
+@router.post("/{kind}")
+def save(profile_id: str, kind: Kind, request: Request, response: Response, body: dict):
+    with _scope(profile_id,request,response) as (m,card):
+        revision = body.get("expected_revision")
+        if not isinstance(revision,str):
+            raise StaleEngine()
+        if set(body) == {"expected_revision","changes"}:
+            result = cognition.manual_edit(m,card,kind,body["changes"],expected_revision=revision)
+        elif set(body) == {"expected_revision","version"}:
+            result = cognition.rollback(m,card,kind,body["version"],expected_revision=revision)
+        else:
+            raise ValueError()
+        if result["status"] != "applied":
+            raise StaleEngine()
+        return result

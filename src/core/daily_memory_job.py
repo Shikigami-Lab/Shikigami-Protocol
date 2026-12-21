@@ -333,8 +333,13 @@ def _curation_is_due(state, cfg, now: datetime) -> bool:
 async def _run_scheduled_curation(session, app, *, now: Optional[datetime] = None) -> None:
     try:
         from src.memory.v3.host import is_v3, process
-        if is_v3(_get_manager_for_session(session, app)):
-            await process(app, session, reason="auto", now=now.timestamp() if now else None)
+        manager = _get_manager_for_session(session, app)
+        if is_v3(manager):
+            stamp = now.timestamp() if now else None
+            try:
+                await process(app, session, reason="auto", now=stamp)
+            finally:
+                await _run_v3_day(app, session, manager, now=stamp)
             return
         await _run_daily_curation(session, None, app, now=now)
     except Exception:
@@ -465,6 +470,17 @@ async def _run_daily_curation(session, today: Optional[str], app, *, now: Option
         logger.warning("Daily curation unavailable for profile %s", session.profile_id)
 
 
+async def _run_v3_day(app, session, manager, *, now=None):
+    if getattr(asyncio.current_task(), "cancelling", lambda: False)():
+        return
+    try:
+        from src.memory.v3 import diary
+        await diary.process(app, session, manager, now=now)
+    except Exception:
+        # Never include provider text or dialogue in a scheduler diagnostic.
+        logger.warning("V3 daily summary check unavailable")
+
+
 async def run_daily_for_profile(profile_id: str, yesterday: str, app) -> None:
     """分别运行日摘要、画像和事实索引维护。同一天的启动补跑和定时运行共用标记。"""
     sm = getattr(app.state, "session_manager", None)
@@ -483,10 +499,13 @@ async def run_daily_for_profile(profile_id: str, yesterday: str, app) -> None:
     if manager is None and os.path.isfile(os.path.join(session.storage_root, "memory_control.sqlite3")):
         manager = _get_manager_for_session(session, app)
     if is_v3(manager):
-        await manager.maintain_fact_index()
-        result = await process(app, session, reason="daily")
-        if result["status"] in ("idle", "completed", "disabled"):
-            _save_last_daily_run(session.storage_root, date.today().isoformat())
+        try:
+            await manager.maintain_fact_index()
+            result = await process(app, session, reason="daily")
+            if result["status"] in ("idle", "completed", "disabled"):
+                _save_last_daily_run(session.storage_root, date.today().isoformat())
+        finally:
+            await _run_v3_day(app, session, manager)
         return
 
     today_str = date.today().strftime("%Y-%m-%d")
@@ -536,6 +555,10 @@ async def _catch_up_missed_runs(app) -> None:
         try:
             if _load_last_daily_run(s.storage_root) == today_str:
                 await run_fact_index_maintenance(s.profile_id, app)
+                from src.memory.v3.host import current_manager, is_v3
+                manager = current_manager(app, s)
+                if is_v3(manager):
+                    await _run_v3_day(app, s, manager)
             else:
                 logger.info("[daily_memory_job] 启动补跑每日任务 profile=%s", s.profile_id)
                 await run_daily_for_profile(s.profile_id, yesterday, app)

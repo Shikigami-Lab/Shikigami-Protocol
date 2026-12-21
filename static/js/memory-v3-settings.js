@@ -1,0 +1,255 @@
+/* Independent explicit-save form. No migration or model requests. */
+(function () {
+  'use strict';
+  const labels = {
+    title: ['记忆 V3', 'Memory V3'], basics: ['基础设置', 'Basic settings'],
+    preview: ['切换预览', 'Preview switch'], advanced: ['高级管理', 'Advanced'],
+    hint: ['保存只更新设置。关闭聊天工具不会关闭后台记忆，自主工具单独控制。', 'Saving only updates settings. Chat tools, autonomous tools and memory run independently.'],
+    shared: ['总开关、记忆模型、向量、召回预算、摘要和每日时间与原有记忆设置共用。', 'Memory, model, vectors, recall budget, summary and daily time are shared with existing settings.'],
+    schedule: ['每日时间沿用全局设置', 'Daily time follows global settings'],
+    automation: ['自动整理', 'Automatic maintenance'], budget: ['请求与费用', 'Requests and cost'],
+    cognition: ['认知与日结', 'Cognition and daily writing'], prompts: ['专项提示词', 'Task prompts'],
+    enabled: ['记忆总开关', 'Memory'], vector_enabled: ['向量检索', 'Vector search'],
+    recall_budget: ['召回预算（令牌）', 'Recall budget (tokens)'],
+    extraction_llm_preset: ['记忆模型', 'Memory model'], active: ['当前模型', 'Active model'],
+    v3_auto_enabled: ['自动整理', 'Automatic maintenance'], v3_min_turns: ['最低轮数', 'Minimum turns'],
+    v3_idle_minutes: ['空闲分钟', 'Idle minutes'], v3_force_turns: ['强制整理轮数', 'Force after turns'],
+    v3_max_requests: ['每任务最多请求数', 'Requests per task'], v3_page_chars: ['每页字符上限', 'Characters per page'],
+    v3_mandate_page_size: ['每页委托上限', 'Mandates per page'], v3_daily_calls: ['人格每日请求上限', 'Daily requests per profile'],
+    v3_total_calls: ['全局每日请求上限', 'Daily requests across profiles'],
+    v3_daily_cost: ['人格每日费用上限（元）', 'Daily cost per profile (CNY)'],
+    v3_total_cost: ['全局每日费用上限（元）', 'Daily cost across profiles (CNY)'],
+    v3_allow_forget: ['允许自主遗忘', 'Allow autonomous forgetting'],
+    v3_portrait_enabled: ['用户画像', 'User portrait'], v3_evolution_enabled: ['人格演化', 'Persona evolution'],
+    day_summary_enabled: ['每日客观摘要', 'Daily summary'], v3_diary_enabled: ['每日主观随记', 'Daily diary'],
+    daily_run_at_hour: ['每日执行小时（0–23）', 'Daily hour (0–23)'],
+    daily_run_at_minute: ['每日执行分钟（0–59）', 'Daily minute (0–59)'],
+    management: ['整理规则', 'Management'], write: ['写入与更新', 'Writing'], topics: ['主题', 'Topics'],
+    maintenance: ['归纳与遗忘', 'Consolidation and forgetting'], mandates: ['长期委托', 'Mandates'],
+    portrait: ['画像', 'Portrait'], evolution: ['演化', 'Evolution'], anchor: ['核心锚点', 'Core anchor'],
+    day: ['客观摘要', 'Summary'], diary: ['主观随记', 'Diary'],
+    profile: ['人格覆盖', 'Profile override'], global: ['全局', 'Global'], original: ['原卡', 'Original card'],
+    default: ['默认', 'Default'], inherit: ['继承', 'Inherit'], on: ['开启', 'On'], off: ['关闭', 'Off'],
+    reset: ['恢复继承', 'Inherit again'], resetDefault: ['恢复默认', 'Restore default'],
+    effective: ['已生效', 'Effective'], edit: ['覆盖内容，留空继承', 'Override, leave blank to inherit'],
+    unlimited: ['未设上限', 'No limit'], unknown: ['未知', 'Unknown'],
+    cost: ['未设金额上限时只计请求次数。金额最多九位小数，留空恢复上级设置。', 'Without a cost limit, only requests count. Use up to nine decimal places. Clear to inherit.'],
+    count: ['仅计数', 'Count only'], strict: ['严格预算', 'Strict budget'],
+    pricing: ['费率', 'Pricing'], ready: ['已配置', 'Configured'],
+    pricing_unknown: ['费率未知，严格预算已暂停生成', 'Generation paused until pricing is known'],
+    disabled: ['记忆已关闭', 'Memory is off'], generation_disabled: ['已停用生成', 'Generation is off'],
+    model_missing: ['找不到指定模型，已暂停生成', 'Selected model unavailable. Generation paused.'],
+    conflict: ['版本已变化，请刷新后重新确认。', 'Version changed. Reload and review your edits.'],
+    invalid: ['请检查数字范围及继承值。最低轮数不能超过强制轮数。', 'Check numbers and inherited limits. Minimum turns cannot exceed forced turns.'],
+    failed: ['请求失败，请刷新后核对。', 'Request failed. Reload to verify.'],
+    discard: ['放弃尚未保存的记忆设置？', 'Discard unsaved memory settings?'],
+    save: ['保存设置', 'Save settings'], saved: ['设置已保存', 'Settings saved'],
+    loading: ['加载中…', 'Loading…'], saving: ['保存中…', 'Saving…'], reload: ['刷新', 'Reload']
+  };
+  const strings = {};
+  ['zh','en'].forEach((lang,i) => {
+    strings[lang] = Object.fromEntries(Object.entries(labels).map(([k,v]) => [k,v[i]]));
+  });
+
+  function fromYuan(value) {
+    const s = String(value).trim();
+    if (!s) return null;
+    if (!/^\d+(?:\.\d{1,9})?$/.test(s)) throw Error('invalid');
+    const [whole, part = ''] = s.split('.');
+    const n = Number(whole + part.padEnd(9,'0'));
+    if (!Number.isSafeInteger(n) || n < 1) throw Error('invalid');
+    return n;
+  }
+  function toYuan(n) {
+    if (n == null) return '';
+    if (!Number.isSafeInteger(n) || n < 1) throw Error('invalid');
+    const digits = String(n).padStart(10,'0');
+    return (digits.slice(0,-9) + '.' + digits.slice(-9)).replace(/0+$/, '').replace(/\.$/, '');
+  }
+  const preset = 'extraction_llm_preset';
+  const cost = k => k.endsWith('_cost');
+  const header = 'X-Memory-Version';
+  function fields(values) {
+    const draft = {};
+    for (const [key, value] of Object.entries(values)) {
+      if (key === 'v3_prompts') continue;
+      draft[key] = cost(key) ? toYuan(value) : typeof value === 'number' ? String(value) : value;
+    }
+    return draft;
+  }
+  function diff(snapshot, draft, prompts) {
+    const updates = {}, before = fields(snapshot.values);
+    for (const [k,v] of Object.entries(draft)) {
+      if (v === before[k] || (v == null && before[k] == null)) continue;
+      if (v == null || (v === '' && k !== preset)) updates[k] = null;
+      else if (cost(k)) updates[k] = fromYuan(v);
+      else if (k === preset || typeof v === 'boolean') updates[k] = v;
+      else {
+        if (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v))) throw Error('invalid');
+        updates[k] = Number(v);
+      }
+    }
+    for (const [key,value] of Object.entries(prompts)) {
+      const text = value.trim();
+      if (text !== (snapshot.values.v3_prompts?.[key] || '')) (updates.v3_prompts ||= {})[key] = text || null;
+    }
+    return updates;
+  }
+
+  const component = {
+    props: {pid: String, locale: String, generation: Number, expectedKey: String},
+    emits: ['advanced','preview','saved','invalidated'],
+    data: () => ({snapshot:null, draft:{}, prompts:{}, status:'', serial:0, key:'', controller:null}),
+    computed: {
+      l() { return strings[this.locale === 'en' ? 'en' : 'zh']; },
+      url() {
+        const base = typeof getBaseUrl === 'function' ? getBaseUrl() : '';
+        return base + (this.pid ? '/profiles/' + encodeURIComponent(this.pid) + '/memory_config/v3' : '/settings/memory/v3')
+          + '?locale=' + (this.locale === 'en' ? 'en' : 'zh');
+      },
+      groups() {
+        return {
+          basics:['enabled',preset,'vector_enabled','recall_budget'],
+          automation:['v3_auto_enabled','v3_min_turns','v3_idle_minutes','v3_force_turns','v3_allow_forget'],
+          budget:['v3_max_requests','v3_page_chars','v3_mandate_page_size','v3_daily_calls','v3_daily_cost',
+            ...this.pid ? [] : ['v3_total_calls','v3_total_cost']],
+          cognition:['v3_portrait_enabled','v3_evolution_enabled','day_summary_enabled','v3_diary_enabled',
+            ...this.pid ? [] : ['daily_run_at_hour','daily_run_at_minute']]
+        };
+      },
+      dirty() {
+        if (!this.snapshot) return false;
+        try { return !!Object.keys(diff(this.snapshot,this.draft,this.prompts)).length; }
+        catch { return true; }
+      }
+    },
+    mounted() {
+      window.addEventListener('memory-v3-invalidated',this.invalidate);
+      this.load();
+    },
+    beforeUnmount() {
+      window.removeEventListener('memory-v3-invalidated',this.invalidate);
+      this.serial++;
+      this.controller?.abort();
+    },
+    watch: {
+      locale() { if (!this.dirty) this.load(); },
+      pid() { this.load(); }, generation() { this.load(); }, expectedKey() { this.load(); }
+    },
+    methods: {
+      invalidate(e) {
+        if (!this.pid || this.pid !== e.detail?.profileId) return;
+        this.serial++;
+        this.controller?.abort();
+        this.snapshot = null;
+        this.draft = this.prompts = {};
+        this.status = 'conflict';
+        this.$emit('invalidated');
+      },
+      canLeave() { return !this.dirty || window.confirm(this.l.discard); },
+      load() { return this.request(); },
+      save() {
+        if (!this.snapshot || ['saving','conflict'].includes(this.status)) return;
+        let changes;
+        try { changes = diff(this.snapshot,this.draft,this.prompts); }
+        catch { this.status = 'invalid'; return; }
+        if (Object.keys(changes).length) return this.request(changes);
+      },
+      async request(changes) {
+        const serial = ++this.serial, pid = this.pid, generation = this.generation;
+        const current = () => serial === this.serial && pid === this.pid && generation === this.generation;
+        this.controller?.abort();
+        this.controller = new AbortController();
+        const options = {cache:'no-store', signal:this.controller.signal, headers:{}};
+        this.status = changes ? 'saving' : 'loading';
+        if (!changes) this.snapshot = null;
+        try {
+          const expected = changes ? this.key : this.expectedKey;
+          if (pid && expected) options.headers[header] = expected;
+          if (changes) {
+            options.method = 'PATCH';
+            options.headers['Content-Type'] = 'application/json';
+            options.body = JSON.stringify({revision:this.snapshot.revision, request_id:crypto.randomUUID(), changes});
+          }
+          const res = await fetch(this.url,options);
+          if (!current()) return;
+          if (!res.ok) {
+            this.status = res.status === 409 ? 'conflict' : res.status === 422 ? 'invalid' : 'failed';
+            return;
+          }
+          const key = res.headers.get(header), data = await res.json();
+          if (!current()) return;
+          if ((pid && (!key || data.version?.profile_id !== pid || (expected && key !== expected))) ||
+              !data.revision || (changes && (data.status !== 'applied' || data.request_id !== JSON.parse(options.body).request_id))) {
+            this.status = 'conflict';
+            return;
+          }
+          this.draft = { ...Object.fromEntries(Object.keys(data.effective).map(k => [k,null])), ...fields(data.values) };
+          this.prompts = {...data.values.v3_prompts};
+          this.key = key;
+          this.snapshot = data;
+          this.status = changes ? 'saved' : '';
+          if (changes) this.$emit('saved',data);
+        } catch {
+          if (current()) this.status = 'failed';
+        }
+      },
+      cost,
+      format(k) {
+        const value = this.snapshot.effective[k];
+        if (value == null) return this.l.unlimited;
+        if (typeof value === 'boolean') return value ? this.l.on : this.l.off;
+        if (k === preset) return value === '__none__' ? this.l.off : value || this.l.active;
+        return cost(k) ? '¥' + toYuan(value) : value;
+      }
+    },
+    template: `
+      <section class="s-card" tabindex="-1" :id="pid ? 'memory-v3-persona' : 'memory-v3-global'" style="min-width:0;overflow-wrap:anywhere">
+        <div class="s-card-title" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          {{ l.title }} <span v-if="pid && snapshot">{{ snapshot.version.engine }}</span>
+          <button type="button" class="s-btn s-btn-secondary" :disabled="status==='saving'" @click="canLeave() && load()">{{ l.reload }}</button>
+          <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot" @click="canLeave() && $emit('advanced')">{{ l.advanced }}</button>
+          <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot" @click="canLeave() && $emit('preview')">{{ l.preview }}</button>
+        </div>
+        <p class="form-hint">{{ l.hint }}</p>
+        <p role="status" v-if="status">{{ l[status] }}</p>
+        <fieldset v-if="snapshot && (!pid || snapshot.version.engine === 'v3')" :disabled="status==='saving'" style="min-width:0;border:0;padding:0;margin:0">
+          <p class="form-hint" v-if="!pid">{{ l.shared }}</p>
+          <p>{{ l.extraction_llm_preset }} · {{ snapshot.model.model || l.unknown }} · {{ snapshot.model.strict ? l.strict : l.count }} · {{ l.pricing }} {{ snapshot.model.pricing_configured ? l.ready : l.unknown }}</p>
+          <p class="form-hint" role="status" v-if="snapshot.paused_reason">{{ l[snapshot.paused_reason] }}</p>
+          <template v-for="(keys,group) in groups" :key="group">
+            <div class="block-header" style="margin-top:14px">{{ l[group] }}</div>
+            <p v-if="group==='budget'" class="form-hint">{{ l.cost }}</p>
+            <p v-if="group==='cognition' && pid" class="form-hint">{{ l.schedule }} · {{ String(snapshot.effective.daily_run_at_hour).padStart(2,'0') }}:{{ String(snapshot.effective.daily_run_at_minute).padStart(2,'0') }}</p>
+            <label v-for="k in keys" :key="k" class="param-row" style="flex-wrap:wrap;gap:6px;margin-top:8px">
+              <span style="flex:1 1 180px;min-width:0">{{ l[k] }}<br>
+                <small class="form-hint">{{ l.effective }} · {{ format(k) }} · {{ l[snapshot.sources[k]] }}</small>
+              </span>
+              <select v-if="k==='extraction_llm_preset'" class="form-select" :name="k" style="width:160px;max-width:100%" v-model="draft[k]">
+                <option :value="null">{{ pid ? l.inherit : l.default }}</option>
+                <option value="">{{ l.active }}</option><option value="__none__">{{ l.off }}</option>
+                <option v-if="draft[k] && draft[k]!=='__none__' && !snapshot.presets.includes(draft[k])" :value="draft[k]" disabled>{{ draft[k] }}</option>
+                <option v-for="p in snapshot.presets" :key="p" :value="p">{{ p }}</option>
+              </select>
+              <select v-else-if="typeof snapshot.effective[k]==='boolean'" class="form-select" :name="k" style="width:130px;max-width:100%" v-model="draft[k]">
+                <option :value="null">{{ pid ? l.inherit : l.default }}</option>
+                <option :value="true">{{ l.on }}</option><option :value="false">{{ l.off }}</option>
+              </select>
+              <input v-else class="form-input" style="width:130px;max-width:100%" :name="k" :inputmode="cost(k)?'decimal':'numeric'" v-model="draft[k]" :placeholder="pid ? l.inherit : l.default">
+            </label>
+          </template>
+          <div class="block-header" style="margin-top:16px">{{ l.prompts }}</div>
+          <details v-for="(p,k) in snapshot.prompts" :key="k" style="margin-top:8px">
+            <summary>{{ l[k] }} · {{ l[p.source] }}</summary>
+            <p class="form-hint" style="white-space:pre-wrap">{{ l.effective }} · {{ p.effective || l.unknown }}</p>
+            <label>{{ l.edit }}<textarea class="form-input" rows="4" :name="'v3_prompts.'+k" v-model="prompts[k]" :placeholder="p.inherited"></textarea></label>
+            <button type="button" class="s-btn s-btn-secondary" @click="prompts[k]=''">{{ pid ? l.reset : l.resetDefault }}</button>
+          </details>
+          <button type="button" class="s-btn s-btn-primary" style="margin-top:14px" :disabled="!dirty || status==='conflict'" @click="save">{{ l.save }}</button>
+          <span role="status" v-if="status"> {{ l[status] }}</span>
+        </fieldset>
+      </section>`
+  };
+  if (typeof window !== 'undefined') (window.SK_COMPONENTS ||= {})['memory-v3-settings'] = component;
+  if (typeof module !== 'undefined') module.exports = {fromYuan,toYuan,component,strings,diff};
+})();

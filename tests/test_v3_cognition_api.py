@@ -1,0 +1,63 @@
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
+from types import SimpleNamespace as NS
+from pathlib import Path
+import tempfile
+from fastapi import FastAPI, APIRouter, Depends
+import httpx
+
+from src.api import cognition, memory
+from src.core.session import Session
+from src.memory.engine import EngineRegistry
+from src.memory.memory_manager import MemoryManager
+
+
+class Editor(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = home / "demo"
+        self.session = Session("demo","demo","Demo",str(root))
+        self.addCleanup(self.session.shutdown)
+        reg = EngineRegistry(root,"demo")
+        reg.activate(reg.ensure(),"v3","d"*32)
+        m = MemoryManager("demo",str(root),{"enabled":True})
+        self.addCleanup(m.shutdown)
+        self.m = m
+        app = FastAPI()
+        app.include_router(memory.router)
+        app.include_router(cognition.router)
+        old = APIRouter()
+        old.post("/profiles/{profile_id}/user_portrait/edit")(lambda profile_id: {"status":"unexpected"})
+        app.include_router(old, dependencies=[Depends(cognition.legacy_access)])
+        app.state.session_manager = NS(get_by_id=lambda pid:self.session,get_current=lambda:self.session)
+        app.state.memory_managers = {"demo":m}
+        self.enterContext(patch("src.memory.v3.host._profile",return_value=dict(profile_id="demo",base_prompt="Guest")))
+        self.http = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test"))
+        version = await self.http.get("/memory/demo/version")
+        self.token = version.headers["X-Memory-Version"]
+
+    async def test_memory_off_preserves_existing_draft(self):
+        path = "/memory/demo/v3/cognition/portrait"
+        self.http.headers["X-Memory-Version"]=self.token
+        self.m._cfg['enabled']=False
+        info = (await self.http.get(path)).json()
+        self.assertFalse(info["editable"])
+        result = await self.http.post(path,json=dict(expected_revision=info["revision"],changes={"content":"Changed"}))
+        self.assertEqual(result.status_code,409)
+
+    async def test_stale_forms_and_legacy_edits_cannot_overwrite_current(self):
+        path = "/memory/demo/v3/cognition/portrait"
+        self.assertEqual((await self.http.get(path)).status_code,409)
+        self.http.headers["X-Memory-Version"]=self.token
+        info = (await self.http.get(path)).json()
+        edit = dict(expected_revision=info["revision"],changes={"content":"Likes ink."})
+        result = await self.http.post(path,json=edit)
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual((await self.http.post(path,json=edit)).status_code,409)
+        self.assertEqual((await self.http.post("/profiles/demo/user_portrait/edit",json={})).status_code,409)
+        data = (await self.http.get(path)).json()
+        self.assertEqual(data["current"]["content"],"Likes ink.")
+        self.assertEqual(len(data["entries"]),1)
+        restore = dict(expected_revision=data["revision"],version=data["entries"][0]["version"])
+        self.assertEqual((await self.http.post(path,json=restore)).status_code,200)
+        self.assertFalse((await self.http.get(path)).json()["current"].get("content"))

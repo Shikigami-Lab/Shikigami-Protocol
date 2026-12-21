@@ -13,7 +13,8 @@ from src.utils.persona_context import persona_prompt_parts, resolve_user_name
 from ..fact_operations import _protected, extraction_candidate_query, rank_related
 from .visibility import revision as fact_action_revision
 from . import maintenance
-from .budget import BudgetDenied, Call, Rates
+from .budget import BudgetDenied, Call
+from .specialist import quote
 from .cost_report import InputMeter
 from .transport import BudgetTransport
 
@@ -202,7 +203,7 @@ def _parse(text):
         _json(result).encode()  # Reject non-finite numbers and unpaired surrogates.
     except (ValueError, RecursionError):
         raise ValueError('invalid memory JSON') from None
-    if (not isinstance(result, dict) or set(result) - {'operations', 'reads', 'continue', 'remaining'}
+    if (not isinstance(result, dict) or set(result) - {'operations', 'reads', 'continue', 'remaining', 'cognition'}
             or not isinstance(result.get('operations'), list)
             or not all(isinstance(op, dict) for op in result['operations'])
             or not isinstance(result.get('reads', []), list)
@@ -311,27 +312,22 @@ def make_decider(m, profile, app, ledger, *, transport=None):
         model, output, route = _route(app.state.config, m._cfg.get('extraction_llm_preset'))
         zone = work.get('timezone') or m._cfg.get('timezone')
         now = _local_time(time.time(), zone)
-        persona, rules = _system(m, profile, app, work, now)
+        active_profile = profile
+        if getattr(m.facts, 'version', None) is not None:
+            from .cognition import effective
+            active_profile = effective(m, profile)
+        persona, rules = _system(m, active_profile, app, work, now)
         service = getattr(app.state, 'memory_commitments', None)
-        data = _materials(m, profile, work, context, now, zone, service)
+        data = _materials(m, active_profile, work, context, now, zone, service)
+        data["cognition_enabled"] = [kind for kind in ("portrait","evolution")
+                                     if m._cfg.get("v3_"+kind+"_enabled", True)]
         system = '\n\n'.join((persona, rules)).strip()
         prompt = _json(data)
         measured = meter.measure(dict(
             persona=persona, catalog=_json([data['topics'], data['candidates'], data['maintenance']]),
             mandates=_json(data['mandates']), source=_json(data['rows']),
             tools=rules + _json(data['context'])))
-        policy = getattr(app.state, 'memory_rate_policy', None)
-        if policy is not None:
-            try:
-                rates, bound = policy(model=model, provider=route['provider'], url=route['url'],
-                                      system=system, prompt=prompt, output_bound=output)
-            except Exception:
-                raise BudgetDenied('memory rate policy unavailable') from None
-            if not isinstance(rates, Rates) or type(bound) is not int or bound <= 0:
-                raise BudgetDenied('missing trusted rates or input bound')
-        else:
-            # Only count-only ledgers accept unpriced calls. Never price this estimate.
-            rates, bound = None, len(system.encode()) + len(prompt.encode()) + 256
+        rates, bound = quote(app, ledger, model, route, system, prompt, output)
         call = Call(m.engine_version.profile_id, work['key'], 'memory_v3', model,
                     bound, output, rates=rates,
                     parts={**measured['sections'], 'repeated': measured['repeated']})

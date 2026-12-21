@@ -44,8 +44,12 @@ def _digest(data):
 
 
 def _decision(reply, work, reads):
-    if not isinstance(reply, dict) or reply.keys() - {'operations', 'reads', 'remaining', 'continue'}:
+    if not isinstance(reply, dict) or reply.keys() - {'operations', 'reads', 'remaining', 'continue', 'cognition'}:
         raise ValueError('Invalid decision')
+    requested = reply.get('cognition', [])
+    if (not isinstance(requested, list) or len(requested) > 2
+            or any(item not in ('portrait', 'evolution') for item in requested)):
+        raise ValueError('Invalid cognitive task')
     ops = reply.get('operations')
     queries = reply.get('reads', [])
     remaining = reply.get('remaining', [])
@@ -72,7 +76,7 @@ def _decision(reply, work, reads):
             if not isinstance(ids, list) or not all(isinstance(i, str) and i for i in ids):
                 raise ValueError('Invalid visibility scope')
             visible = (visible or set()).union(ids)
-    return dict(operations=ops, reads=queries, remaining=remaining,
+    return dict(operations=ops, reads=queries, remaining=remaining, cognition=requested,
                 more=more, visible=None if visible is None else sorted(visible),
                 entry_targets=work.get('_entry_targets'),
                 next_pages=[q['query'] for q in queries if q['name'] == 'entry_page'
@@ -209,7 +213,7 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
         issues[oid] = dict(operation_id=oid, target=_target(op, work['rows']),
                            op=op['op'], status='blocked', reason='ambiguous_entry')
 
-    receipts = operations.apply(db, list(accepted.values()), work['rows'],
+    receipts = operations.apply(db, list(accepted.values()), work['rows'], job_id=work['key'],
                                 allow_forget=allow_forget is True and batch.get('allow_forget') is True)
     for oid, receipt in zip(accepted, receipts, strict=True):
         row = dict(receipt, operation_id=oid)
@@ -240,6 +244,7 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     pages = set(state.get('visited_pages', ()))
     new_pages = set(batch.get('next_pages', ())) - pages
     updated = dict(results=list(results.values()), unresolved=list(issues.values()),
+                   cognition=sorted(set(state.get('cognition', [])) | set(batch.get('cognition', []))),
                    visited_pages=sorted(pages | new_pages),
                    reads=batch['reads'], remaining=batch['remaining'],
                    progress_count=state.get('progress_count', 0) + applied, no_progress_count=0)
@@ -262,7 +267,7 @@ class _StalePage(Exception):
 
 
 async def run(m, work, *, decide, read, validate, allow_forget=False, max_requests=1,
-              automatic=False, commitments=None):
+              automatic=False, commitments=None, specialize=None):
     """Resume a frozen page. requests counts decide calls in this invocation."""
     store, version = m.facts, m.engine_version
     key = work['key']
@@ -365,6 +370,30 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 return report('interrupted', 'unknown_outcome')
 
         while True:
+            if state.get('specializing') and pending is None:
+                if requests >= max_requests:
+                    return report('paused_budget', 'request_limit')
+                if not specialize:
+                    return report('failed', 'specialist_unavailable')
+                with store.transaction() as db:
+                    verify(db)
+                result = await specialize(dict(work, requests_left=max_requests-requests,
+                                               _admit_send=admit_send), state['cognition'])
+                requests += result.get('requests', 0)
+                if result['status'] != 'completed':
+                    return report(result['status'], result.get('reason') or 'specialist_pending')
+                # Store disposition codes only. Generated drafts have separate source grants.
+                state.update(specializing=False, cognition_completed=list(state['cognition']))
+                state['cognition_results'] = {k:v for k,v in result.get('results',{}).items()
+                    if k in ('portrait','evolution','anchor') and v in ('applied','unchanged','disabled')}
+                with store.transaction() as db:
+                    verify(db)
+                    from . import scheduler
+                    if scheduler.ack(db, work) is False:
+                        raise _StalePage()
+                    db.execute("""UPDATE runner_jobs SET checkpoint=?,status='completed',
+                               reason='completed',finished_at=? WHERE page=?""", (_json(state),time(),key))
+                return report('completed')
             if pending is None:
                 if requests >= max_requests:
                     return report('paused_budget', 'request_limit')
@@ -435,10 +464,14 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                     status = 'delivering' if deliveries else 'running'
                 if not (deliveries or batch['more'] or updated['unresolved']
                         or updated['reads'] or updated['remaining']):
-                    from . import scheduler
-                    if scheduler.ack(db, work) is False:
-                        raise _StalePage()
-                    status = 'completed'
+                    if updated.get('cognition'):
+                        updated['specializing'] = True
+                        status = 'running'
+                    else:
+                        from . import scheduler
+                        if scheduler.ack(db, work) is False:
+                            raise _StalePage()
+                        status = 'completed'
                 pending = _json(dict(deliveries=deliveries, more=batch['more'],
                                      entry_targets=batch.get('entry_targets'),
                                      authorization=authorization)) if deliveries else None

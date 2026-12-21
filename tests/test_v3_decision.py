@@ -359,6 +359,9 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [])
 
     async def test_versioned_store_filters_topics_candidates_and_stale_read_results(self):
+        # This store stub has no generation DB. Real effective cards are
+        # exercised by the host/prompt integration suite.
+        self.enterContext(patch('src.memory.v3.cognition.effective', side_effect=lambda m, p:p))
         self.m.facts.version = self.m.engine_version
         self.work['_admit_send'] = lambda: True
         hidden = LongTermFact('Ceramic restricted detail', id='f_hidden')

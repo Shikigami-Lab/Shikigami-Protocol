@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="css/settings.css?v=voiceguide2" />
   <link rel="stylesheet" href="css/conversation.css?v=layout1" />
   <link rel="stylesheet" href="css/preferences.css?v=layout1" />
+  <link rel="stylesheet" href="css/memory-v3.css?v=1" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
 
   <!-- P3: local libs (offline-capable, required for Electron) -->
@@ -2771,6 +2772,7 @@
 
                 <!-- 人格演化 -->
                 <collapsible-section :title="t('secPersonaEvolution')">
+                  <memory-cognition kind="evolution" :pid="selectedProfileId" :locale="locale">
                   <settings-save-status :state="settingsSaveState('evolution', selectedProfileId)"></settings-save-status>
                     <p class="form-hint" style="margin-bottom:12px;">{{ t('hintPersonaEvolution') }}</p>
 
@@ -2864,6 +2866,7 @@
                         <div v-if="entry.reason" style="color:var(--text-secondary);">{{ entry.reason }}</div>
                       </div>
                     </div>
+                  </memory-cognition>
                 </collapsible-section>
 
                 <!-- 情绪 Prompt 覆盖 -->
@@ -3088,6 +3091,7 @@
                 </div>
 
                 <!-- AI 对你的画像（自动维护） -->
+                <memory-cognition kind="portrait" :pid="selectedProfileId" :locale="locale">
                 <div class="s-card">
                   <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'AI portrait of you (auto-maintained)' : 'AI 对你的画像（自动维护）' }} <settings-save-status :state="settingsSaveState('portraitConfig', selectedProfileId)"></settings-save-status></div>
                   <p class="form-hint" style="margin-bottom:12px;">{{ locale === 'en' ? 'A long-running portrait this AI maintains based on your conversations, day summaries, and memory facts. Independent of memory settings.' : '此 AI 基于对话、日记和记忆事实滚动维护的整体画像。独立于记忆系统设置。' }}</p>
@@ -3226,6 +3230,7 @@
                   </div>
                 </div>
 
+                </memory-cognition>
                 <!-- 自省引擎 + ASE -->
                 <div id="persona-reflection-settings" tabindex="-1" class="s-card">
                   <div class="s-card-title"><pref-fold></pref-fold>{{ t('lblReflectionEngine') }} <settings-save-status :state="settingsSaveState('profileReflection', selectedProfileId)"></settings-save-status></div>
@@ -5030,6 +5035,11 @@
       </div>
       <div v-if="isMemoryBrowser" class="memory-panel-content">
         <p v-if="memoryPanelLoading" class="form-hint" role="status">{{ t('loading') }}</p>
+        <p v-if="memoryScopeError" role="alert">{{ locale === 'en' ? 'Cannot verify the memory version. Refresh to continue.' : '无法核实记忆版本，请刷新后继续。' }}</p>
+        <memory-v3-center v-if="memoryScope" ref="memoryCenter" :key="memoryViewGeneration"
+          :scope="memoryScope" :locale="locale" :start="memoryStart || memoryActiveSubTab"
+          @identity="openMemoryIdentity" @refresh="loadMemoryData(memoryProfileId)"></memory-v3-center>
+        <template v-if="memoryScope && memoryScope.version.engine !== 'v3'">
         <div v-if="memoryStatus" class="mem-status-row">
           <span class="mem-stat-badge" data-memory-count="facts">{{ t('memStatFacts') }} {{ memoryStatus.counts?.facts ?? memoryStatus.facts_count }}</span>
           <template v-if="memoryStatus.counts">
@@ -5712,26 +5722,30 @@
             </div>
           </template>
         </div>
+        </template>
       </div>
       <div v-else class="memory-panel-settings">
         <div class="memory-settings-form" style="max-width:100%;">
           <div class="memory-panel-tabs" style="margin-bottom:12px;padding:0;">
             <button type="button" :aria-pressed="memorySettingsScope === 'global'" :class="{ active: memorySettingsScope === 'global' }"
-                    @click="memorySettingsScope = 'global'">{{ t('memoryScopeGlobal') }}</button>
+                    @click="setMemorySettingsScope('global')">{{ t('memoryScopeGlobal') }}</button>
             <button type="button" :aria-pressed="memorySettingsScope === 'persona'" :class="{ active: memorySettingsScope === 'persona' }"
-                    @click="memorySettingsScope = 'persona'">{{ t('memoryScopePersona') }}</button>
+                    @click="setMemorySettingsScope('persona')">{{ t('memoryScopePersona') }}</button>
           </div>
           <div v-show="memorySettingsScope === 'global'">
+            <memory-v3-settings v-if="memorySettingsScope === 'global'" ref="v3Settings" :locale="locale"
+                                @saved="applyMemoryV3Global"></memory-v3-settings>
 
           <!-- ── Memory and extraction ── -->
           <div class="s-card">
             <div class="s-card-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span>{{ t('memSectLtm') }}</span>
+              <span>{{ locale === 'en' ? 'Legacy ' : '旧版' }}{{ t('memSectLtm') }}</span>
               <button id="memory-prompts-jump" type="button" class="s-btn s-btn-secondary" style="font-size:12px;margin-left:auto;"
                       @click="memPromptExpanded = true; openSettingsSection('profiles', 'global-memory-prompts', 'prompts')">
                 {{ t('secMemoryExtractPrompts') }}
               </button>
             </div>
+            <p class="form-hint">{{ locale === 'en' ? 'The memory, vector search and daily summary switches, recall budget and daily time also apply to V3.' : '记忆总开关、向量检索和日摘要开关、召回预算及每日时刻与 V3 共用。' }}</p>
             <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEnableLtm') }}</p>
 
             <toggle-row :label="t('lblEnableLtm')" v-model="memoryGlobalForm.enabled"></toggle-row>
@@ -5755,7 +5769,7 @@
             <div class="form-hint">{{ t('hintMaxHistoryTurns') }}</div>
 
             <div class="settings-param-block" :class="{ disabled: !memoryGlobalForm.enabled }">
-              <div class="block-header">{{ t('memSectExtractLimits') }}</div>
+              <div class="block-header">{{ locale === 'en' ? 'Legacy' : '旧版' }} · {{ t('memSectExtractLimits') }}</div>
               <div class="param-row">
                 <span class="param-label">{{ t('lblExtractionFreq') }}</span>
                 <input type="number" class="seg-num-input" min="1" max="50"
@@ -5833,7 +5847,7 @@
 
           <!-- ── Card 2: 每日摘要 ── -->
           <div class="s-card">
-            <div class="s-card-title"><pref-fold></pref-fold>{{ t('memSectDaySummary') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('memSectDaySummary') }}{{ locale === 'en' ? ' (legacy parameters)' : '（旧版参数）' }}</div>
             <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEnableDaySummary') }}</p>
             <toggle-row :label="t('lblEnableDaySummary')" v-model="memoryGlobalForm.day_summary_enabled"
                         :disabled="!memoryGlobalForm.enabled"></toggle-row>
@@ -5917,7 +5931,7 @@
 
           <fieldset id="memory-forgetting-global" class="s-card" aria-labelledby="memory-forgetting-global-title"
                     :disabled="!memoryGlobalFormLoaded || !memoryGlobalForm.enabled" style="min-width:0;margin-inline:0;">
-            <div id="memory-forgetting-global-title" class="s-card-title">{{ t('memSectDailyForgetting') }}</div>
+            <div id="memory-forgetting-global-title" class="s-card-title">{{ locale === 'en' ? 'Legacy' : '旧版' }} · {{ t('memSectDailyForgetting') }}</div>
             <div class="param-row" style="margin-top:10px;">
               <span class="param-label">{{ t('lblEnableDailyCuration') }}</span>
               <label class="toggle-switch">
@@ -5979,8 +5993,8 @@
             <div class="mem-zone-header mem-zone-header--profile">
               <span class="mem-zone-icon"><app-icon name="brain" :size="14"></app-icon></span>
               <span>{{ t('memSectProfileOverride') }}</span>
-              <select class="form-select mem-zone-profile-select" v-model="memoryProfileId"
-                      @change="onMemorySettingsProfileChange(memoryProfileId)">
+              <select class="form-select mem-zone-profile-select" :value="memoryProfileId"
+                      @change="onMemorySettingsProfileChange($event.target.value, $event.target)">
                 <option disabled value="">{{ t('memProfileNotSelected') }}</option>
                 <option v-for="p in profiles" :key="p.profile_id" :value="p.profile_id">
                   {{ p.display_name || p.profile_id }}
@@ -5988,14 +6002,21 @@
               </select>
               <button class="s-btn s-btn-secondary mem-zone-refresh-btn"
                       :disabled="!memoryProfileId" :aria-label="t('btnRefresh')"
-                      @click="loadMemoryTabProfileConfig(memoryProfileId)"><app-icon name="refresh-cw" :size="14"></app-icon></button>
+                      @click="onMemorySettingsProfileChange(memoryProfileId)"><app-icon name="refresh-cw" :size="14"></app-icon></button>
             </div>
             <p class="mem-cfg-hint" style="margin-bottom:14px;">{{ t('hintProfileOverrideDesc') }}</p>
+            <memory-v3-settings v-if="memorySettingsScope === 'persona' && memoryTabProfileLoaded"
+                                ref="v3Settings" :pid="memoryProfileId" :locale="locale"
+                                :generation="memoryViewGeneration" :expected-key="memorySettingsKey"
+                                @advanced="openMemoryAdvanced(memoryProfileId)"
+                                @preview="openMemoryMigrationPreview(memoryProfileId)"
+                                @saved="applyMemoryV3Settings"></memory-v3-settings>
 
             <fieldset :disabled="!memoryTabProfileLoaded" style="border:0;margin:0;padding:0;min-width:0;">
             <p v-if="memoryProfileId && !memoryTabProfileLoaded" class="form-hint" role="status">{{ t('memoryProfileNotLoaded') }}</p>
 
             <!-- Memory switch (inherit / on / off) -->
+            <template v-if="memorySettingsEngine !== 'v3'">
             <div class="block-header" style="margin-bottom:8px;">{{ t('memSectProfileMasterSwitch') }}</div>
             <div class="mem-cfg-item">
               <div class="param-row">
@@ -6042,6 +6063,7 @@
                 </select>
               </div>
             </div>
+            </template>
             <div class="mem-cfg-item">
               <div class="param-row">
                 <span class="param-label">{{ t('lblReflectionHistory') }}</span>
@@ -6053,7 +6075,7 @@
               </div>
               <p class="mem-cfg-hint">{{ t('hintReflectionHistory') }}</p>
             </div>
-            <div class="mem-cfg-item">
+            <div v-if="memorySettingsEngine !== 'v3'" class="mem-cfg-item">
               <div class="param-row">
                 <span class="param-label">{{ t('lblProfileDaySummary') }}</span>
                 <select class="form-select" v-model="memoryTabProfileForm.day_summary_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
@@ -6082,6 +6104,7 @@
                      v-model="memoryTabProfileForm.max_history_turns" :placeholder="memoryGlobalForm.max_history_turns ?? 20" style="width:64px;" />
             </div>
             <div class="form-hint">{{ t('hintProfileMaxHistoryTurns') }}</div>
+            <template v-if="memorySettingsEngine !== 'v3'">
             <div class="settings-param-block" style="margin-top:14px;" :class="{ disabled: !memoryProfileEffectiveEnabled }">
               <div class="block-header">{{ t('memSectProfileExtract') }}</div>
               <p v-if="!memoryProfileEffectiveEnabled" class="mem-cfg-hint mem-cfg-block-hint">{{ t('hintProfileLtmDisabled') }}</p>
@@ -6213,6 +6236,7 @@
               </p>
             </fieldset>
 
+            </template>
             <!-- Group Recap -->
             <div style="margin-top:14px;">
               <div class="block-header" style="margin-bottom:8px;">{{ t('memSectGroupRecap') }}</div>
@@ -6239,7 +6263,7 @@
             </div>
 
             <!-- Budget breakdown -->
-            <div class="mem-cfg-item" style="margin-top:12px;padding:8px 10px;background:var(--bg-app);border-radius:6px;border:1px solid var(--border);">
+            <div v-if="memorySettingsEngine !== 'v3'" class="mem-cfg-item" style="margin-top:12px;padding:8px 10px;background:var(--bg-app);border-radius:6px;border:1px solid var(--border);">
               <p class="mem-cfg-hint" style="margin:0;"><app-icon name="chart-no-axes-column" :size="14"></app-icon> {{ memoryV2Active ? t('memV2Budget') : memoryBudgetBreakdown }}</p>
             </div>
 
@@ -6538,7 +6562,9 @@
 <script src="js/components.js?v=layout1"></script>
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
-<script src="js/settings.js?v=voiceguide2"></script>
+<script src="js/memory-v3-settings.js?v=2"></script>
+<script src="js/settings.js?v=memorysettings4"></script>
+<script src="js/memory-v3.js?v=1"></script>
 <script src="js/agent-ui.js?v=20261218status"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>
@@ -6547,6 +6573,7 @@
 <script src="js/pet-settings.js?v=20261218appearance"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
 <script src="js/preferences.js?v=voiceguide2"></script>
+<script src="js/memory-cognition.js?v=1"></script>
 <script src="js/app.js?v=group2"></script>
 </body>
 </html>

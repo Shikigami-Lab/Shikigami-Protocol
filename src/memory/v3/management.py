@@ -1,0 +1,423 @@
+"""Owner projections and short, generation-local changes for Memory V3."""
+from collections import defaultdict
+from hashlib import sha256
+import json
+import time
+from uuid import uuid4
+
+from ..long_term_store import EXPERIENCE_CONTENT_LIMIT, _restore_fields
+from ..source_policy import SourcePolicy, intersects_mask
+from . import host, operations, outbox, topics, vectors, visibility
+from .operations import Blocked
+from .store import load_facts, save_facts
+
+
+def digest(*parts):
+    return sha256(json.dumps(parts, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+def expect(actual, expected):
+    if not actual or actual != expected:
+        raise Blocked("stale_revision")
+
+
+def sources(m, refs, *, diary=False):
+    """Return only the cited interval. A coordinate alone never authorizes a chat lookup."""
+    policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
+    streams = defaultdict(set)
+    for r in refs:
+        if visibility._valid_ref(r):
+            streams[r["source"]].add(r["id"])
+    matches = {s: visibility._verify_stream(m, policy, s, ids) for s, ids in streams.items()}
+    result = []
+    for r in refs:
+        if not visibility._valid_ref(r):
+            continue
+        row = matches[r["source"]].get(r["id"])
+        if not row or row[0] != r.get("timestamp") or row[1] != r.get("speaker_role", r.get("role")):
+            continue
+        if not diary and not visibility._permitted(r, matches, m._profile_id):
+            continue
+        text = row[4]
+        start, end = r.get("start_char", 0), r.get("end_char", len(text))
+        if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(text)
+                or intersects_mask(row[3], start, end)):
+            continue
+        result.append(dict(source=r["source"], id=r["id"], timestamp=row[0],
+                           speaker_role=row[1], allowed=True, quote=text[start:min(end, start + 1000)]))
+    return result
+
+
+def days(m):
+    from . import diary
+    rows = []
+    while True:
+        page = diary.list_days(m, offset=len(rows), limit=100)
+        rows.extend(page["items"])
+        if len(rows) >= page["total"]:
+            return rows
+        if not page["items"]:
+            raise Blocked("stale_revision")
+
+
+def day_item(m, row):
+    item = {key: row[key] for key in ("date", "summary", "diary", "status")}
+    if row["status"] != "completed":
+        return dict(item, summary="", diary=None, sources=[])
+    return dict(item, sources=sources(m, row["sources"], diary=True))
+
+
+def catalog(db, allowed):
+    revisions = {f.id: visibility.revision(f) for f in allowed}
+    entries, _, membership = topics._catalog(db, allowed)
+    # Automatic topic summaries exclude archived facts. Resolve redirects again
+    # over the authorized history, without making a denied destination visible.
+    if any(f.archive_reason == "archived" for f in allowed):
+        raw = defaultdict(set)
+        for tid, fid in db.execute("SELECT topic_id,fact_id FROM topic_member"):
+            if fid in revisions:
+                raw[tid].add(fid)
+        roots = topics._roots(db)
+        membership = defaultdict(set)
+        for tid, members in raw.items():
+            root = roots[tid] if roots[tid] in raw else tid
+            membership[root].update(members)
+        for tid, name, version in db.execute("SELECT id,name,version FROM topic ORDER BY id"):
+            if tid in membership and tid not in entries:
+                entries[tid] = dict(id=tid, name=name, version=version, aliases=[], summary="")
+        entries = {tid: item for tid, item in entries.items() if tid in membership}
+        for label, tid in db.execute("SELECT label,topic_id FROM topic_name ORDER BY key"):
+            if tid in raw:
+                item = entries[roots[tid] if roots[tid] in raw else tid]
+                if label != item["name"] and label not in item["aliases"]:
+                    item["aliases"].append(label)
+    by_fact = defaultdict(set)
+    for tid, ids in membership.items():
+        for fid in ids:
+            by_fact[fid].add(tid)
+    result = {}
+    for key, item in entries.items():
+        members = membership[key]
+        others = {tid for fid in members for tid in by_fact[fid] if tid != key}
+        related = [dict(id=k, name=entries[k]["name"]) for k in sorted(others)]
+        revision = digest(item, sorted((fid, revisions[fid]) for fid in members))
+        result[key] = dict(id=key, name=item["name"], aliases=item["aliases"],
+                           summary=item["summary"], related=related, revision=revision)
+    return result, membership
+
+
+def fact_item(f):
+    state = f.archive_reason or "active"
+    return dict(id=f.id, revision=visibility.revision(f), content=f.content,
+                date=f.event_date, event_id=topics._event(f) or f.id, subject=f.subject,
+                kind=f.kind, pinned=f.pinned, related_ids=f.related_ids, state=state,
+                reason=state if state != "active" else "pinned" if f.pinned else "eligible")
+
+
+def _verified(allowed, evidence, manual):
+    return bool((manual or evidence) and hasattr(allowed, "verify")
+                and "f" in allowed.verify({"f": evidence}))
+
+
+def previous(f, allowed):
+    for index, row in enumerate(f.versions):
+        fields = _restore_fields(row, f)
+        if (not fields or row.get("archived") or row.get("merged_into")
+                or row.get("timeline", {}).get("hidden")
+                or fields["expires_at"] is not None and fields["expires_at"] <= time.time()):
+            continue
+        if _verified(allowed, fields["evidence"], row.get("is_manual") and row.get("source") == "manual"):
+            yield index, fields
+
+
+def recovery(facts, allowed):
+    for f in facts:
+        if (f.archive_reason == "forgotten" and f.archived and not f.merged_into
+                and not f.timeline.get("hidden") and (f.expires_at is None or f.expires_at > time.time())
+                and _verified(allowed, f.evidence, f.is_manual and f.source == "manual")):
+            yield dict(id=f.id, revision=visibility.revision(f), content=f.content, date=f.event_date,
+                       can_restore=any(i == len(f.versions) - 1 for i, _ in previous(f, allowed)))
+
+
+def advanced(m, db, allowed):
+    facts = load_facts(db)
+    info = vectors.status(m)
+    active = sum(f.is_active() for f in allowed)
+    expired = sum(not f.archived and f.expires_at is not None and f.expires_at <= time.time() for f in facts)
+    forgotten = sum(1 for _ in recovery(facts, allowed))
+    return dict(**info, active=active, expired=expired, forgotten=forgotten,
+                revision=digest(m.engine_version.token(), info, active, expired, forgotten,
+                                db.execute("SELECT revision FROM v3_fact_state").fetchone()[0]),
+                can_repair=info["vector_provider"] == "local" and info["vector_status"] in ("pending", "degraded"))
+
+
+def _can_run(m, session):
+    return bool(session and host._enabled(m, session))
+
+
+def jobs(db):
+    return db.execute("SELECT * FROM runner_jobs ORDER BY started_at DESC,page").fetchall()
+
+
+def job_row(db, key):
+    row = db.execute("SELECT * FROM runner_jobs WHERE page=?", (key,)).fetchone()
+    if row is None:
+        raise Blocked("unknown_job")
+    return row
+
+
+def job_item(m, session, db, row, *, detail=False, allowed=None):
+    key = row["page"]
+    usage = host.budget_snapshot(m, job_id=key)
+    current = db.execute("SELECT issued FROM v3_windows WHERE pages IS NOT NULL ORDER BY id LIMIT 1").fetchone()
+    resumable = (row["status"] in ("paused_budget", "paused_no_progress", "failed", "interrupted")
+                 and row["reason"] not in ("timeout", "unknown_outcome", "revoked", "scope_changed")
+                 and current is not None and current[0] == key and _can_run(m, session))
+    result = dict(id=key, revision=digest(m.engine_version.token(), dict(row)), status=row["status"],
+                  reason=row["reason"], started_at=row["started_at"], finished_at=row["finished_at"],
+                  can_resume=resumable, calls=usage["calls"], cost=usage["cost"])
+    if not detail:
+        return result
+    from . import undo
+    state = json.loads(row["checkpoint"])
+    result.update(decisions=[], receipts=[], rejections=[], changes=[], usage=usage["usage"])
+    # Model-provided payloads and query text must not escape through history.
+    for column, records in (("decisions", state.get("results", [])), ("rejections", state.get("unresolved", []))):
+        for r in records:
+            op = r.get("op")
+            if op not in (*outbox.ACTIONS, "skip_tracking", "check_mandate", "add", "update",
+                          "link", "keep", "merge", "consolidate", "archive", "forget", "reinforce"):
+                op = "unknown"
+            result[column].append(dict(op=op, status=r.get("status"), reason=r.get("reason", "")))
+            if column != "decisions":
+                continue
+            if op in outbox.ACTIONS:
+                result["receipts"].append({k: r.get(k) for k in ("id", "version", "op", "status")})
+            elif r.get("change_id") and r["status"] == "applied":
+                try:
+                    change = undo.preview(db, r["change_id"], allowed=allowed)
+                except Blocked:
+                    change = dict(id=r["change_id"], op=op, status="blocked", revision=None,
+                                  reason="incomplete_receipt", can_undo=False)
+                result["changes"].append(change)
+    return result
+
+
+def _ranges(m, db):
+    for source, committed, sealed in db.execute(
+            "SELECT source,committed,sealed FROM v3_frontiers WHERE committed<sealed ORDER BY source"):
+        try:
+            if visibility._path(m, source) is not None:
+                yield dict(source=source, committed=committed, sealed=sealed, start=committed + 1, end=sealed)
+        except (OSError, ValueError):
+            continue
+
+
+def overview(m, session, db, allowed):
+    entries, _ = catalog(db, allowed)
+    latest = db.execute("SELECT * FROM runner_jobs ORDER BY started_at DESC,page LIMIT 1").fetchone()
+    job = job_item(m, session, db, latest) if latest else None
+    windows, oldest = db.execute("SELECT count(*),min(created) FROM v3_windows WHERE pages IS NOT NULL").fetchone()
+    pending = dict(windows=windows, oldest_at=oldest, ranges=list(_ranges(m, db)))
+    counts = dict(topics=len(entries), events=len({topics._event(f) or f.id for f in allowed}),
+                  pinned=sum(f.pinned for f in allowed),
+                  diaries=sum(bool(d["diary"]) and d["status"] == "completed" for d in days(m)))
+    budget = dict(host.budget_snapshot(m))
+    if not budget.get("pricing_configured"):
+        budget.update(spent_cost=None, pending_cost=None, remaining_cost=None)
+    can_manual = _can_run(m, session)
+    pause = job["reason"] if job and job["status"] not in ("completed", "running") else ""
+    version = digest(m.engine_version.token(), counts, pending, job, can_manual, budget,
+                     getattr(getattr(session, "conversation_store", None), "source_revision", None))
+    return dict(engine="v3", enabled=bool(m._cfg.get("enabled")), revision=version, counts=counts,
+                latest_job=job, pending=pending, budget=budget, pause_reason=pause, can_manual=can_manual)
+
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS v3_owner_requests(
+        id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, authority TEXT NOT NULL, receipt TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS v3_topic_merges(
+        id TEXT PRIMARY KEY, src TEXT, dst TEXT, revision TEXT, undone INTEGER DEFAULT 0)""")
+
+
+def begin(db, request_id, fingerprint, authority):
+    init(db)
+    prior = db.execute("SELECT * FROM v3_owner_requests WHERE id=?", (request_id,)).fetchone()
+    if prior:
+        expect(prior["fingerprint"], fingerprint)
+        expect(prior["authority"], authority)
+        if prior["receipt"] is None:
+            raise Blocked("in_progress")
+        return json.loads(prior["receipt"])
+    db.execute("INSERT INTO v3_owner_requests VALUES(?,?,?,NULL)", (request_id, fingerprint, authority))
+    return None
+
+
+def finish(db, request_id, receipt):
+    if not db.execute("UPDATE v3_owner_requests SET receipt=? WHERE id=? AND receipt IS NULL",
+                      (json.dumps(receipt), request_id)).rowcount:
+        raise Blocked("stale_revision")
+    return receipt
+
+
+def find(items, key):
+    for item in items:
+        if item.id == key:
+            return item
+    raise Blocked("not_found")
+
+
+def _fact_target(db, allowed, action, key, data):
+    facts = load_facts(db)
+    f = find(facts, key)
+    if action == "recover":
+        item = next((r for r in recovery([f], allowed) if r["can_restore"]), None)
+        if not item:
+            raise Blocked("not_found")
+    else:
+        expect(visibility.revision(find(allowed, key)), visibility.revision(f))
+    expect(visibility.revision(f), data["expected_revision"])
+    fields = None
+    if action in ("restore", "recover"):
+        index = data.get("index", len(f.versions) - 1)
+        fields = dict(previous(f, allowed)).get(index)
+        if fields is None:
+            raise Blocked("source_denied")
+    return facts, f, fields
+
+
+def edit(db, allowed, action, key, data):
+    facts, f, fields = _fact_target(db, allowed, action, key, data)
+    if action == "pin":
+        if f.pinned == data["pinned"]:
+            return []
+        f.pinned = data["pinned"]
+    else:
+        f.versions.append(f.snapshot())
+        if action == "correct":
+            text = data["content"].strip()
+            if not text or f.kind == "experience" and len(text) > EXPERIENCE_CONTENT_LIMIT:
+                raise ValueError("Invalid content")
+            if text == f.content:
+                return []
+            f.content = text
+            f.timeline = {k: v for k, v in f.timeline.items() if k in ("id", "event_id", "topic")}
+        else:
+            for name, value in fields.items():
+                setattr(f, name, value)
+        f.updated_at = time.time()
+        f.curation_protected = True
+        f.review_note = ""
+    if f.archive_reason == "consolidated" or action in ("recover", "restore"):
+        f.archived, f.archive_reason, f.archive_revision = False, "", ""
+    topics.invalidate(db, key)
+    save_facts(db, facts)
+    return [key]
+
+
+def _merge_members(db, allowed):
+    visible = {f.id: visibility.revision(f) for f in allowed}
+    roots = topics._roots(db)
+    groups = defaultdict(list)
+    for tid, fid in db.execute("SELECT topic_id,fact_id FROM topic_member ORDER BY topic_id,fact_id"):
+        if tid in roots and fid in visible:
+            groups[roots[tid]].append((tid, fid, visible[fid]))
+    return groups
+
+
+def _merge_stamp(db, groups, src, dst):
+    members = {src: [], dst: []}
+    for member in groups.get(dst, ()):
+        members[src if member[0] == src else dst].append(member)
+    if not all(members.values()):
+        raise Blocked("source_denied")
+    versions = list(map(tuple, db.execute(
+        "SELECT id,version,redirect FROM topic WHERE id IN (?,?) ORDER BY id", (src, dst))))
+    return digest(versions, members)
+
+
+def merge_history(db, allowed, key=None):
+    """Historical names require live evidence on both sides, even after undo."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_topic_merges'").fetchone():
+        return
+    groups = _merge_members(db, allowed)
+    visible = {tid for members in groups.values() for tid, _, _ in members}
+    names = {tid: name for tid, name in db.execute("SELECT id,name FROM topic") if tid in visible}
+    for row in db.execute("SELECT * FROM v3_topic_merges WHERE ? IS NULL OR id=? ORDER BY rowid DESC",
+                          (key, key)):
+        if row["src"] not in names or row["dst"] not in names:
+            continue
+        yield _merge_change(db, row, groups, names)
+
+
+def _merge_change(db, row, groups, names):
+    reason = ""
+    if row["undone"]:
+        reason = "already_undone"
+    elif (row["dst"] not in groups
+          or not any(tid == row["src"] for tid, _, _ in groups[row["dst"]])
+          or row["revision"] != _merge_stamp(db, groups, row["src"], row["dst"])):
+        reason = "stale_revision"
+    return dict(id=row["id"], op="topic_merge", status="undone" if row["undone"] else "applied",
+                source_name=names[row["src"]], target_name=names[row["dst"]],
+                revision=row["revision"], reason=reason, can_undo=not reason)
+
+
+def preview(m, session, db, allowed, action, key, data):
+    from . import undo
+    expected = data["expected_revision"]
+    if action == "undo_job":
+        job = job_item(m, session, db, job_row(db, key))
+        expect(job["revision"], expected)
+        return undo.preview_job(db, key, allowed=allowed)
+    if action == "undo":
+        item = (next(merge_history(db, allowed, key), None) if key.startswith("tm_")
+                else undo.preview(db, key, allowed=allowed))
+        if item is None:
+            raise Blocked("unknown_change")
+        expect(item["revision"], expected)
+        conflicts = [] if item["can_undo"] else [dict(id=key, reason=item["reason"])]
+        return dict(can_apply=not conflicts, conflicts=conflicts, changes=[item])
+    change = dict(id=key, op=action, revision=expected)
+    if action == "merge":
+        target = data["target_id"]
+        entries, _ = catalog(db, allowed)
+        if key not in entries or target not in entries:
+            raise Blocked("not_found")
+        if key == target:
+            raise ValueError("Same topic")
+        expect(entries[key]["revision"], expected)
+        expect(entries[target]["revision"], data["target_revision"])
+        change.update(target_id=target, target_revision=data["target_revision"])
+    else:
+        _fact_target(db, allowed, action, key, data)
+    return dict(can_apply=True, conflicts=[], changes=[change])
+
+
+def apply(db, allowed, action, key, data):
+    from . import undo
+    result = dict(status="applied", reason="")
+    if action == "merge":
+        dst = data["target_id"]
+        topics.merge(db, key, dst)
+        revision = _merge_stamp(db, _merge_members(db, allowed), key, dst)
+        cid = "tm_" + uuid4().hex
+        db.execute("INSERT INTO v3_topic_merges VALUES(?,?,?,?,0)", (cid, key, dst, revision))
+        result.update(change_id=cid, revision=revision)
+        ids = [key, dst]
+    elif action == "undo" and key.startswith("tm_"):
+        src, dst = db.execute("SELECT src,dst FROM v3_topic_merges WHERE id=?", (key,)).fetchone()
+        topics.undo_merge(db, src)
+        db.execute("UPDATE v3_topic_merges SET undone=1 WHERE id=?", (key,))
+        ids = [src, dst]
+    elif action == "undo":
+        ids = operations.undo(db, key, allowed=allowed)
+    elif action == "undo_job":
+        ids = undo.undo_job(db, key, allowed=allowed)
+    else:
+        ids = edit(db, allowed, action, key, data)
+    if action == "merge" or key.startswith("tm_") and action == "undo":
+        db.execute("UPDATE v3_fact_state SET revision=revision+1 WHERE singleton=1")
+        db.execute("INSERT OR IGNORE INTO projection_changed VALUES(1)")
+    return dict(result, changed_ids=ids)

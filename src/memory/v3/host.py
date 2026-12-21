@@ -32,16 +32,24 @@ def options(manager):
         ("max_requests", 8), ("allow_forget", cfg.get("allow_forget", False)))}
 
 
-def _ledger(manager):
+def _ledger(manager, *, create=True):
     from src.utils.paths import get_project_root
+    from .api_guard import version_key
     g = manager._global_memory_cfg
     cfg = manager._cfg
     root = Path(get_project_root()) / "data" / "memory"
-    root.mkdir(parents=True, exist_ok=True)
+    if create:
+        root.mkdir(parents=True, exist_ok=True)
     limits = Limits(profile_calls=cfg.get("v3_daily_calls"), global_calls=g.get("v3_total_calls"),
                     profile_cost=cfg.get("v3_daily_cost"), global_cost=g.get("v3_total_cost"))
-    return BudgetLedger(root / "usage.sqlite3", limits,
+    return BudgetLedger(root / "usage.sqlite3", limits, create=create,
+                        namespace=version_key(manager.engine_version)+":",
                         strict=limits.profile_cost is not None or limits.global_cost is not None)
+
+
+def budget_snapshot(manager, job_id=None):
+    from .specialist import snapshot
+    return snapshot(manager, job_id)
 
 
 def _enabled(manager, session):
@@ -129,7 +137,8 @@ def memory_read(manager, session, request, *, work=None):
     return {"items":items, "visible_ids":[x["id"] for x in items]}
 
 
-async def process(app, session, *, reason="auto", work=None, decide=None, now=None, ledger=None, transport=None):
+async def process(app, session, *, reason="auto", work=None, decide=None, now=None, ledger=None,
+                  transport=None, expected_job=None):
     """Process a sealed page. A minute tick can pick up the next page after restart."""
     from . import runner, scheduler
     m = current_manager(app, session)
@@ -139,6 +148,8 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
         profile = _profile(session)
         if work is None:
             work = capture(m, session, app, profile, reason=reason, now=now)
+        if expected_job is not None and (not work or work.get("key") != expected_job):
+            return {"status":"conflict","reason":"stale_page"}
         if not work:
             result = {"status":"idle"}
             if m._cfg.get("vector_enabled") and (
@@ -173,6 +184,11 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
 
         if not valid():
             return {"status":"conflict"}
+        async def specialize(page, requested):
+            from .cognition import process as update_cognition
+            return await update_cognition(app, session, m, page, requested,
+                                          ledger=ledger or _ledger(m), transport=transport)
+
         if decide is None:
             from .decision import make_decider
             decide = make_decider(m, profile, app, ledger or _ledger(m), transport=transport)
@@ -184,7 +200,7 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
                 page["state"] = {**page.get("state", {}), "activities": activities}
                 return await original(page, context)
         result = await runner.run(m, work, decide=decide, read=lambda q: memory_read(m, session, q, work=work),
-                                  validate=valid, allow_forget=config["allow_forget"],
+                                  validate=valid, allow_forget=config["allow_forget"], specialize=specialize,
                                   commitments=getattr(app.state, "memory_commitments", None),
                                   max_requests=config["max_requests"], automatic=reason != "manual")
         result["page_status"] = result["status"]

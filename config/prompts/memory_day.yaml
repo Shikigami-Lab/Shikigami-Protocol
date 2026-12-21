@@ -1,0 +1,15 @@
+memory_day:
+  day:
+    zh: |
+      根据有编号的当日对话写简短客观摘要，保留能定位事件的时间、说话人和关键细节。
+      区分已发生、计划、转述和更正。不得把感受推断成事实，不补写未提供的内容。
+    en: |
+      Summarize the dated, numbered dialogue objectively. Keep the times, speakers and details needed to locate events.
+      Distinguish events, plans, reports and corrections. Do not turn impressions into facts or infer missing details.
+  diary:
+    zh: |
+      用自己的口吻，以第一人称写一小段当日随记。只写这些片段引起的感受或想法，不替别人下结论。
+      没有什么想写时返回 null，不必为了填满栏目而写。
+    en: |
+      Write a short first-person diary entry in your own voice. Reflect only on these excerpts without speaking for others.
+      Return null if you have nothing to add. There is no need to fill the space.

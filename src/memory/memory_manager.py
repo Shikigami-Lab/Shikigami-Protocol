@@ -180,9 +180,10 @@ class MemoryManager:
         vec_count = self.vectors.count() if vec_ok else 0
         vec_provider = getattr(self.vectors, "_actual_provider_name",
                                self.vectors._embed_config.get("provider", "none")) if self.vectors else "none"
+        summaries = self._summary_count()
         logger.info(
             "[MemoryManager] 初始化完成 profile=%s facts=%d vectors=%d(%s) summaries=%d",
-            profile_id, self.facts.count(), vec_count, vec_provider, self.day_store.count()
+            profile_id, self.facts.count(), vec_count, vec_provider, summaries
         )
         log_memory_startup(
             profile_id=profile_id,
@@ -190,7 +191,7 @@ class MemoryManager:
             vector_ok=vec_ok,
             vector_count=vec_count,
             vector_provider=vec_provider,
-            summary_count=self.day_store.count(),
+            summary_count=summaries,
         )
 
     # ── 公共 API ──────────────────────────────────────────────────────────────
@@ -210,6 +211,14 @@ class MemoryManager:
             persona=introduction,
         ))
 
+    def _summary_count(self):
+        if self.engine_version.engine != "v3":
+            return self.day_store.count()
+        from .v3.diary import prompt_rows
+        dates = {d.get("date") for d in self.day_store.get_all() if d.get("summary")}
+        dates.update(d["date"] for d in prompt_rows(self) if d.get("summary"))
+        return len(dates)
+
     def status(self) -> Dict[str, Any]:
         vec_ok = bool(self.vectors and self.vectors.is_available())
         vec_count = len(self.current_vector_rows(self.vectors.get_all())) if vec_ok else 0
@@ -224,7 +233,7 @@ class MemoryManager:
             "vector_ok": vec_ok,
             "vector_count": vec_count,
             "vector_provider": vec_provider,
-            "summary_count": self.day_store.count(),
+            "summary_count": self._summary_count(),
             "day_summary_enabled": bool(self._cfg.get("enabled") and self._cfg.get("day_summary_enabled")),
         }
         if self.engine_version.engine == "v3":

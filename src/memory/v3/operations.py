@@ -41,6 +41,8 @@ _FIELDS = {
 
 
 def init(db):
+    from . import undo as reversals
+    reversals.init(db)
     EventMap(db)
     maintenance.init(db)
     db.execute("""CREATE TABLE IF NOT EXISTS v3_metadata(
@@ -498,7 +500,8 @@ def _write(db, op, facts, targets, evidence, anchor):
     return fact.id, True
 
 
-def _one(db, op, rows, allow_forget, facts):
+def _one(db, op, rows, allow_forget, facts, job_id):
+    from . import undo as reversals
     op = dict(op)
     review = op.pop("_review", None)
     action = op.get("op")
@@ -545,63 +548,34 @@ def _one(db, op, rows, allow_forget, facts):
         if previous[0] != digest:
             raise Blocked("operation_conflict")
         return dict(op=action, id=previous[1], status="unchanged", reason="replay")
+    before = reversals.capture(db, op, targets)
     result, changed = _write(db, op, facts, targets, evidence, anchor)
     if changed:
         db.execute("INSERT INTO v3_changes VALUES(?,?,?,?,?,?)",
                    (key, digest, result, action, json.dumps(targets), json.dumps(evidence)))
         ids = [fid for fid, _ in targets] or [result]
+        after = {f.id: fact_action_revision(f) for f in facts if f.id in ids}
         if review is not None:
-            after = {f.id: fact_action_revision(f) for f in facts if f.id in ids}
             db.execute("INSERT INTO v3_review_undo VALUES(?,?)", (key, json.dumps(after)))
+        reversals.record(db, job_id, key, before, after)
         return dict(op=action, id=result, status="applied", reason="", change_id=key, changed_ids=ids)
     return dict(op=action, id=result, status="unchanged", reason="no_change")
 
 
 def undo(db, change_id, *, allowed):
-    """Explicit user reversal only. Supply fresh authorized(history=True) in this generation."""
-    from . import topics, visibility
-    from .store import load_facts, save_facts
-    if not db.in_transaction:
-        raise RuntimeError("Undo requires a transaction")
-    row = db.execute("""SELECT action,result_id,revisions FROM v3_review_undo
-                        JOIN v3_changes ON operation_id=change_id WHERE change_id=?""", (change_id,)).fetchone()
-    if not row:
-        raise Blocked("unknown_review")
-    action, result, revisions = row
-    expected = json.loads(revisions)
-    facts = load_facts(db)
-    current = {f.id: f for f in facts}
-    permitted = {f.id: visibility.revision(f) for f in allowed}
-    for key, rev in expected.items():
-        f = current.get(key)
-        if not f or fact_action_revision(f) != rev or not f.versions or f.versions[-1].get("source_changed"):
-            raise Blocked("stale_revision")
-        # Merged aliases are hidden. The authorized survivor must still carry
-        # every original citation before either record can be separated.
-        if action == "merge":
-            if permitted.get(result) != expected[result] or any(
-                    ref not in current[result].evidence for ref in f.versions[-1]["evidence"]):
-                raise Blocked("source_denied")
-        elif permitted.get(key) != rev:
-            raise Blocked("source_denied")
-    for key in expected:
-        f = current[key]
-        restored = LongTermFact.from_dict(f.versions[-1])
-        restored.versions = [*f.versions, f.snapshot()]
-        restored.curation_protected = True
-        restored.updated_at = time.time()
-        current[key] = restored
-        topics.invalidate(db, key)
-    save_facts(db, list(current.values()))
-    return list(expected)
+    """Explicit user reversal only. Supply fresh authorized(history=True)."""
+    from .undo import undo_change
+    return undo_change(db, change_id, allowed=allowed)
 
 
 def apply(db: sqlite3.Connection, operations: list[dict], rows: dict[str, dict],
-          *, allow_forget: bool = False) -> list[dict]:
+          *, allow_forget: bool = False, job_id: str | None = None) -> list[dict]:
     """One savepoint per independent item or explicit atomic group. Never commit."""
     from .store import load_facts, save_facts
     if not db.in_transaction:
         raise RuntimeError("Fact operations require a transaction")
+    if job_id is not None and not _text(job_id):
+        raise ValueError("invalid_job_id")
     # Slices cannot prove withdrawal outside their bounds. The scheduler checks
     # the entire authorized message before repaging it via revalidate_source.
     sources = {_source_key(r): r for r in rows.values()
@@ -626,7 +600,7 @@ def apply(db: sqlite3.Connection, operations: list[dict], rows: dict[str, dict],
             for index, op in group:
                 facts = load_facts(db)
                 try:
-                    result = _one(db, op, rows, allow_forget, facts)
+                    result = _one(db, op, rows, allow_forget, facts, job_id)
                 except Blocked:
                     raise
                 except ValueError as exc:

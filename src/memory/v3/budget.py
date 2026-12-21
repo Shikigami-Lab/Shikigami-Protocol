@@ -73,12 +73,16 @@ def _id(value):
 class BudgetLedger:
     """Keep the SQLite file and its .initialized marker together outside engine generations."""
 
-    def __init__(self, path, limits: Limits, *, day=lambda: date.today().isoformat(), strict=True):
+    def __init__(self, path, limits: Limits, *, day=lambda: date.today().isoformat(), strict=True,
+                 create=True, namespace=''):
+        self.namespace = namespace
         self.path = Path(path).absolute()
         self.marker = self.path.with_name(self.path.name + '.initialized')
         self.day, self.limits, self.strict = day, limits, strict
         _check(*(n for n in asdict(limits).values() if n is not None))
         fresh = not self.path.exists() and not self.marker.exists()
+        if fresh and not create:
+            raise FileNotFoundError(self.path)
         try:
             if fresh:
                 # Only a new pair may create storage. Interrupted initialization fails closed.
@@ -167,6 +171,9 @@ class BudgetLedger:
                 raise BudgetDenied('daily amount unavailable')
 
     def reserve(self, call: Call, provider: str, *, vector=False):
+        if self.namespace:
+            from dataclasses import replace
+            call = replace(call, job_id=self.namespace + call.job_id)
         for value in (call.attempt_id, call.profile_id, call.job_id, call.model, call.purpose, provider):
             _id(value)
         if set(call.parts) - {'persona', 'catalog', 'mandates', 'source', 'tools', 'repeated'}:

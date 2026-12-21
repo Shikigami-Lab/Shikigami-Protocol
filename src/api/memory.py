@@ -191,6 +191,22 @@ def get_or_create_manager_for_session(app, session):
             profile_memory_cfg=profile_mem_cfg,
             app_memory_cfg=app_mem_cfg,
         )
+        manager = managers[profile_id]
+        if getattr(getattr(manager, "engine_version", None), "engine", "") == "v3":
+            from src.config.memory_v3 import resolve_settings
+            from src.memory.v3.host import _profile
+            from src.memory.v3.specialist import pricing_ready
+            try:
+                manager._cfg.update(resolve_settings(app_mem_cfg, _profile(session)))
+                name = manager._cfg.get("extraction_llm_preset")
+                preset = config.get_llm_preset(name) if name else config.get_active_llm_preset()
+                manager.v3_pricing_ready = pricing_ready(preset)
+                from src.memory.v3 import diary
+                diary.sync_settings(manager)
+            except Exception:
+                managers.pop(profile_id, None)
+                manager.shutdown()
+                raise
         logger.info("[memory API] 创建 MemoryManager profile=%s", profile_id)
     return managers[profile_id]
 
@@ -297,7 +313,8 @@ async def preview_recall(profile_id: str, body: RecallQuery, request: Request):
         ctx = SimpleNamespace(extras={"local_preview":True}, user_msg=query,
                               session=SimpleNamespace(profile_id=profile_id))
         facts = fact_context(ctx,manager,manager._cfg.get("max_facts_in_prompt",8))
-        diary = journal_context(ctx,manager) if manager._cfg.get("day_summary_enabled") else ""
+        diary = journal_context(ctx,manager) if (
+            manager._cfg.get("day_summary_enabled") or manager._cfg.get("v3_diary_enabled")) else ""
         trace = ctx.extras["memory_trace"]
         return {"text":"\n".join(part for part in (facts,diary) if part),
                 "trace":trace, "vector_query":False}

@@ -1,5 +1,6 @@
 """One V3 host dispatch per authorization. No provider SDK, redirect or retry layer."""
 import time
+from urllib.parse import urlsplit
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -104,6 +105,9 @@ class BudgetTransport:
         elif provider == 'openai':
             payload = {'model': call.model, 'messages': [{'role': 'user', 'content': prompt}],
                        'max_completion_tokens': call.output_bound, 'stream': False, 'n': 1}
+            if urlsplit(url).hostname == 'api.deepseek.com':
+                payload['max_tokens'] = payload.pop('max_completion_tokens')
+                payload.pop('n')
             if system:
                 payload['messages'].insert(0, {'role': 'system', 'content': system})
         else:
