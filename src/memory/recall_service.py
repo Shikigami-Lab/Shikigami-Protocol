@@ -194,7 +194,7 @@ def _journal(ctx, manager, trace):
     from . import source_guard
     from .v3.visibility import authorized
     from .v3.diary import prompt_rows
-    if manager._cfg.get("day_summary_enabled") or manager._cfg.get("v3_diary_enabled"):
+    if manager._cfg.get("day_summary_enabled"):
         days = prompt_rows(manager)
         parts = []
         for field, title in (("summary", ("Daily summary","当日摘要")),

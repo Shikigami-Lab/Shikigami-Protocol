@@ -134,6 +134,241 @@ class RoundTrip(IsolatedAsyncioTestCase):
                                             source_cursors={"single":1})))
         self.initial=self.facts.read_bytes()
 
+    async def test_upgrade_quote_unknown_and_changed_preset(self):
+        cfg = self.app.state.config
+        cfg.memory.update(extraction_llm_preset="sample")
+        cfg.llm_presets["sample"] = dict(type="openai_compat", model="sample",
+                                        base_url="https://sample.invalid/v1", api_key="placeholder")
+        preview = await self.op("migration/preview", mode="migrate")
+        plan = preview["upgrade"]
+        self.assertEqual(plan["pages"], 1)
+        self.assertIsNone(plan["topic_cost"])
+        self.assertNotIn("placeholder", json.dumps(preview))
+        cfg.llm_presets["sample"]["model"] = "changed"
+        await self.op("migration/upgrade", code=409, confirm=True, review=plan["review"])
+        self.assertFalse(self.reg.inspect().profile_instance)
+
+    async def test_upgrade_review_binds_same_length_prompt_change(self):
+        cfg = self.app.state.config
+        cfg.memory.update(extraction_llm_preset="sample")
+        cfg.llm_presets["sample"] = dict(type="openai_compat", model="sample",
+                                        base_url="https://sample.invalid/v1", api_key="placeholder")
+        rules = {"organize":"Sort by label."}
+        profile = dict(profile_id="demo", memory_config=dict(v3_prompts=rules))
+        with patch("src.config.profile_loader.ProfileLoader.load", return_value=profile):
+            preview = await self.op("migration/preview", mode="migrate")
+            rules["organize"] = "Sort by color."
+            await self.op("migration/upgrade", code=409, confirm=True, review=preview["upgrade"]["review"])
+        self.assertFalse(self.reg.inspect().profile_instance)
+
+    async def test_upgrade_checks_review_and_rehearses(self):
+        plan = await self.op("migration/preview", mode="migrate")
+        self.assertEqual(plan["counts"]["facts"], 1)
+        self.assertFalse(plan["upgrade"]["vectors"])
+        self.assertFalse(self.reg.inspect().profile_instance)
+        await self.op("migration/upgrade", code=409, confirm=True, review="stale")
+        self.assertFalse(self.reg.inspect().profile_instance)
+        done = await self.op("migration/upgrade", confirm=True, review=plan["upgrade"]["review"])
+        self.assertTrue(done["restore_point"]["verified"])
+        self.assertEqual(done["version"]["engine"], "v3")
+        await self.op("migration/upgrade", code=409, confirm=True, review=plan["upgrade"]["review"])
+        self.assertEqual(self.initial, self.facts.read_bytes())
+
+    async def test_upgrade_drill_failure_stays_legacy_and_can_retry(self):
+        from src.memory.v3 import snapshot
+        plan = await self.op("migration/preview", mode="migrate")
+        with patch.object(snapshot, "rehearse", side_effect=ValueError("failed drill")):
+            await self.op("migration/upgrade", code=409, confirm=True, review=plan["upgrade"]["review"])
+        self.assertNotEqual(self.reg.inspect().engine, "v3")
+        self.token = (await self.http.get("/memory/demo/version")).headers["X-Memory-Version"]
+        plan = await self.op("migration/preview", mode="migrate")
+        result = await self.op("migration/upgrade", confirm=True, review=plan["upgrade"]["review"])
+        self.assertEqual(result["version"]["engine"], "v3")
+
+    async def test_upgrade_browser_real_routes(self):
+        await self.browser_upgrade(1)
+
+    async def test_upgrade_pauses_then_resumes_in_advanced(self):
+        await self.browser_upgrade(41)
+
+    async def test_fence_persona_after_switch(self):
+        await self.browser_upgrade(1, change="persona")
+
+    async def test_fence_introduction_after_switch(self):
+        await self.browser_upgrade(1, change="introduction")
+
+    async def test_fence_introduction_at_send_guard(self):
+        await self.browser_upgrade(1, change="send")
+
+    async def test_fence_new_fact_after_switch(self):
+        await self.browser_upgrade(1, change="upgrade")
+
+    async def test_fence_changed_fact_after_organization(self):
+        await self.browser_upgrade(1, change="organize")
+
+    async def test_fence_vector_limit_and_resume(self):
+        await self.browser_upgrade(65)
+
+    async def test_fence_rollback_no_legacy_probe(self):
+        with patch("src.memory.memory_manager.VectorMemoryStore") as provider:
+            await self.flip("migrate")
+            self.app.state.config.memory["vector_enabled"] = True
+            old = await self.flip("rollback")
+            provider.assert_not_called()
+            self.assertIsNotNone(old.vectors)
+            provider.assert_called_once()
+
+    async def browser_upgrade(self, count, change=None):
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError:
+            self.skipTest("requires local Playwright")
+        import os
+        from test_v3_trialui import HTML, STATIC, HEADER
+        from src.api import memory_v3
+        from src.memory.v3 import host
+        from src.memory.v3.budget import Rates
+
+        pw = await self.enterAsyncContext(async_playwright())
+        if not Path(pw.chromium.executable_path).exists():
+            self.skipTest("requires local Chromium")
+        browser = await pw.chromium.launch()
+        self.addAsyncCleanup(browser.close)
+        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("network blocked")))
+        self.enterContext(patch("socket.getaddrinfo", side_effect=AssertionError("DNS blocked")))
+        self.enterContext(patch("src.memory.memory_manager.VectorMemoryStore",
+                                side_effect=AssertionError("legacy embedding probe")))
+        profile = dict(profile_id="demo", display_name="Fixture", base_prompt="Sort samples. {{persona}}",
+                       user_persona={"introduction":"Sample catalog."})
+        if change in ("persona", "introduction", "send"):
+            self.enterContext(patch("src.config.profile_loader.ProfileLoader.load", return_value=profile))
+        self.app.include_router(memory_v3.router)
+        cfg = self.app.state.config
+        if count > 1:
+            from src.memory.long_term_store import LongTermFact
+            rows = [LongTermFact(f"Pigment {i}", id=f"sample{i}").to_dict() for i in range(count)]
+            self.facts.write_text(json.dumps(dict(facts=rows, source_cursors={"single":1})))
+            self.initial = self.facts.read_bytes()
+        cfg.memory.update(v3_max_requests=1, extraction_llm_preset="fixture", vector_enabled=True,
+                          embedding=dict(provider="gemini", gemini_model="gemini-embedding-001"))
+        cfg.llm_presets["fixture"] = dict(type="openai_compat", model="fixture",
+                                         base_url="https://fixture.invalid/v1", api_key="sample")
+        def quote(**kwargs):
+            if change == "send" and self.reg.inspect().engine == "v3":
+                profile["user_persona"]["introduction"] = "New notes during reservation."
+            return Rates(2, 3), 32000
+
+        self.app.state.memory_rate_policy = quote
+        self.enterContext(patch.dict(os.environ, {"GEMINI_API_KEY":"sample", "EMBEDDING_API_KEY":""}))
+        sent, calls, errors = [], [], []
+
+        def reply(req):
+            body = json.loads(req.content)
+            if "input" in body:
+                sent.append("index")
+                return httpx.Response(200, json={"data":[dict(index=i, embedding=[3.,4.])
+                                                         for i in range(len(body["input"]))]})
+            sent.append("topics")
+            ids = [row["id"] for row in json.loads(body["messages"][-1]["content"])["facts"]]
+            answer = dict(items=[dict(id=i, primary="Pigment", related=[]) for i in ids],
+                          summaries=[dict(topic="Pigment", members=ids, summary="Pigment samples")])
+            return httpx.Response(200, json={"id":req.headers["x-attempt-id"], "model":"fixture",
+                "choices":[{"message":{"content":json.dumps(answer)}}],
+                "usage":{"prompt_tokens":30, "completion_tokens":10, "total_tokens":40}})
+
+        self.enterContext(patch("httpx.HTTPTransport", return_value=httpx.MockTransport(reply)))
+
+        async def serve(route):
+            req = route.request
+            path = req.url.split(".invalid/")[-1].split("#")[0]
+            if not path:
+                return await route.fulfill(content_type="text/html", body=HTML.replace("'p'", "'demo'"))
+            if path in ("libs/vue.global.prod.js","js/settings.js","js/memory-v3.js","css/memory-v3.css"):
+                return await route.fulfill(path=STATIC / path)
+            if not path.startswith("memory/demo/"):
+                return await route.abort()
+            headers = {k:v for k,v in req.headers.items() if k in (HEADER.lower(),"content-type")}
+            try:
+                resp = await self.http.request(req.method, "/"+path, headers=headers, content=req.post_data)
+            except Exception as exc:
+                errors.append(str(exc))
+                return await route.abort()
+            if path.endswith("/organize") and resp.is_success and not change and count == 1:
+                replay = await self.http.request(req.method, "/"+path, headers=headers, content=req.post_data)
+                if replay.status_code != resp.status_code or replay.json() != resp.json():
+                    errors.append("Organization receipt did not replay")
+            if path.endswith("/upgrade") and resp.is_success:
+                if change == "persona":
+                    profile["base_prompt"] = "New lab instructions."
+                if change == "introduction":
+                    profile["user_persona"]["introduction"] = "Added catalog notes."
+            if change in ("upgrade","organize") and path.endswith("/"+change) and resp.is_success:
+                from src.memory.v3.store import save_facts, load_facts
+                from src.memory.long_term_store import LongTermFact
+                with self.app.state.memory_managers["demo"].facts.transaction() as db:
+                    facts = load_facts(db)
+                    if change == "upgrade":
+                        facts.append(LongTermFact("Late sample", id="late"))
+                    else:
+                        facts[0].content = "Revised sample"
+                    save_facts(db, facts)
+            calls.append((path,resp.status_code,resp.json().get("status")))
+            await route.fulfill(status=resp.status_code, headers=dict(resp.headers), body=resp.content)
+
+        page = await browser.new_page()
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        await page.route("**/*", serve)
+        await page.goto("https://trial.invalid/#en")
+        await page.locator('[data-v3-action="upgrade"]').wait_for(timeout=5000)
+        plan = await page.evaluate("host.$refs.memoryCenter.migration.data.upgrade")
+        self.assertTrue(plan["organize"] and plan["remote"], plan)
+        self.assertEqual((plan["pages"],plan["batches"]), ((count+39)//40,(count+63)//64))
+        self.assertGreater(plan["topic_cost"], 0)
+        self.assertNotIn("Sample catalog.", json.dumps(plan))
+        self.assertNotIn("Sort samples.", json.dumps(plan))
+        self.assertGreater(plan["vector_cost"], 0)
+        self.assertEqual(sent, [])
+        self.assertEqual(await page.locator("input:checked").count(), 0)
+        for option in (("index",) if count == 65 else ("organize","index")):
+            await page.locator(f'[data-v3-option="{option}"]').check(timeout=3000)
+        await page.locator('[data-v3-action="upgrade"]').click()
+        await page.wait_for_function("!!window.lastToast", timeout=10000)
+        message = await page.evaluate("window.lastToast")
+        if change:
+            self.assertFalse(errors)
+            self.assertEqual(sent, ["topics"] if change=="organize" else [], (calls, message))
+            self.assertIn(409, [status for _,status,_ in calls])
+            self.assertNotIn("Selected steps completed", message)
+            return
+        if count == 65:
+            self.assertIn("request limit", message, (calls, errors, message))
+            self.assertEqual(sent, ["index"])
+            page.set_default_timeout(5000)
+            await page.wait_for_function("host.$refs.memoryCenter.result?.vector_pending===1")
+            self.assertNotIn("Check your budget", await page.locator("body").inner_text())
+            for action in ("repair", "confirm-repair"):
+                await page.locator(f'[data-v3-action="{action}"]').click()
+            await page.wait_for_function("host.$refs.memoryCenter.result?.vector_status==='ready'")
+            self.assertEqual(sent, ["index","index"])
+            return
+        if count == 1:
+            self.assertIn("Selected steps completed", message, (calls, errors, sent, message))
+            self.assertEqual(sent, ["topics","index"])
+        else:
+            self.assertIn("request limit", message, (calls, errors, sent, message))
+            self.assertEqual(sent, ["topics"])
+            page.set_default_timeout(4000)
+            for action in ("organize", "confirm-organize", "repair", "confirm-repair"):
+                await page.locator(f'[data-v3-action="{action}"]').click()
+            await page.wait_for_function("host.$refs.memoryCenter.result?.vector_status==='ready'")
+            self.assertEqual(sent, ["topics","topics","index"])
+        await page.wait_for_function("host.$refs.memoryCenter.result?.overview?.organization?.pending===0")
+        self.assertEqual(await page.locator('[data-v3-action="organize"]').count(), 0)
+        self.assertFalse(errors)
+        manager = self.app.state.memory_managers["demo"]
+        self.assertEqual(len(host._ledger(manager).rows(profile_id="demo")), len(sent))
+        self.assertEqual(self.facts.read_bytes(), self.initial)
+
     async def flip(self,mode):
         preview=await self.op("migration/preview",mode=mode)
         result=await self.op("recovery-points/create")

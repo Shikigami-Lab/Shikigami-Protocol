@@ -181,6 +181,7 @@ class HostLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay["status"],"failed")
 
     async def test_remaining_work_and_revocation_during_send(self):
+        self.app.state.agent_runtime = NS(tools_allowed=lambda _: True)
         self.manager._cfg.update(v3_min_turns=1, v3_force_turns=1, v3_mandate_page_size=1)
         current = [{"id":str(i), "version":1} for i in range(3)]
         self.enterContext(patch("src.memory.v3.host.get_mandates",

@@ -31,6 +31,12 @@ def init(db):
         id INTEGER PRIMARY KEY AUTOINCREMENT, reason TEXT, bounds TEXT, pages TEXT,
         issued TEXT, created REAL)""")
     db.execute("CREATE TABLE IF NOT EXISTS v3_daily(day TEXT PRIMARY KEY)")
+    db.execute("CREATE TABLE IF NOT EXISTS v3_tracking(id INTEGER PRIMARY KEY, since REAL)")
+
+
+def pause_tracking(db, since):
+    db.execute("INSERT INTO v3_tracking VALUES(1,?) ON CONFLICT(id) DO UPDATE "
+               "SET since=excluded.since WHERE since<excluded.since", (since,))
 
 
 def _day(ts, config):
@@ -119,6 +125,8 @@ def _pages(messages, config, tokens):
     pages = []
     for msg in messages:
         day = _day(msg["timestamp"], config)
+        tracking = (config.get("tracking_enabled", True)
+                    and msg["timestamp"] > config.get("tracking_since", float("-inf")))
         text = msg["content"]
         digest = message_hash(text)
         for start in range(0, len(text), limit):
@@ -128,8 +136,10 @@ def _pages(messages, config, tokens):
             # Keep a short user turn with its replies. Oversized turns get
             # their own first page before falling back to source offsets.
             needed = sizes[msg["turn_id"]] if msg["role"] == "user" else end - start
-            if not pages or pages[-1]["day"] != day or pages[-1]["space"] < needed or start:
-                pages.append(dict(day=day, space=limit, refs=[], pending=tokens, done=[], revoked=[]))
+            if (not pages or pages[-1]["day"] != day or pages[-1]["space"] < needed or start
+                    or pages[-1]["tracking"] != tracking):
+                pages.append(dict(day=day, space=limit, refs=[], tracking=tracking,
+                                  pending=tokens if tracking else [], done=[], revoked=[]))
             ref = f"{msg['source']}:{msg['id']}"
             meta = {k: v for k, v in msg.items() if k != "content"}
             if start or end < len(text):
@@ -163,6 +173,9 @@ def _seal(db, readers, profile_id, config, reason, now):
     if not batch:
         return
     last = max(m["timestamp"] for rows, _ in batch for m in rows)
+    if not config.get("tracking_enabled", True):
+        # Keep the boundary even when the extraction threshold is not reached.
+        pause_tracking(db, max(last, config.get("tracking_since", 0)))
     if not due(db, now=now, count=len(batch), last_at=last, config=config, reason=reason):
         if reason != "auto":
             return
@@ -249,6 +262,9 @@ def _key(window, rows, mandates, state):
 def valid(work, session, app, profile, *, config):
     if not _enabled(config, work["reason"]):
         return False
+    if work.get("tracking_enabled") and (not config.get("tracking_enabled", True)
+            or config.get("tracking_since", 0) > work.get("tracking_since", 0)):
+        return False
     active = _active(config)
     if any(m != active.get(m["id"]) for m in work["mandates"]):
         return False
@@ -296,6 +312,9 @@ def prepare(db, session, app, profile, *, config, reason, now):
     if not _enabled(config, reason):
         return None
     readers = _readers(session, app, profile)
+    boundary = db.execute("SELECT since FROM v3_tracking WHERE id=1").fetchone()
+    if boundary:
+        config = dict(config, tracking_since=max(config.get("tracking_since", 0), boundary[0]))
     _seal(db, readers, session.profile_id, config, reason, now)
     active = _active(config)
     skip = config.get("skip_pages", ()) if reason != "manual" else ()
@@ -308,10 +327,13 @@ def prepare(db, session, app, profile, *, config, reason, now):
             continue
         pages = json.loads(data)
         for p in pages:
+            if not config.get("tracking_enabled", True) or any(
+                    r["timestamp"] <= config.get("tracking_since", float("-inf")) for r in p["refs"]):
+                p["tracking"] = False
             pending = []
             for token in p["pending"]:
                 item = active.get(token[0])
-                if item and item["version"] == token[1]:
+                if p.get("tracking", True) and item and item["version"] == token[1]:
                     pending.append(token)
                 else:
                     p["revoked"].append(token)
@@ -350,6 +372,8 @@ def prepare(db, session, app, profile, *, config, reason, now):
         key = _key(number, rows, mandates, state)
         _save(db, number, pages, key)
         return dict(window=number, key=key, rows=rows, mandates=mandates,
+                    tracking_enabled=page.get("tracking", True),
+                    tracking_since=config.get("tracking_since", 0),
                     reason=trigger, day=page["day"], state=state, _previous=previous if state else [],
                     remaining=_remaining(pages))
     return None

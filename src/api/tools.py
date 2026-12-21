@@ -110,9 +110,15 @@ async def patch_tool_config(profile_id: str, body: ToolConfigPatch, request: Req
     tool_cfgs[tool_id] = merged_cfg
     data["tool_configs"] = tool_cfgs
 
+    runtime = getattr(request.app.state, 'agent_runtime', None)
+    from src.memory.v3 import host
+    manager = getattr(request.app.state, "memory_managers", {}).get(profile_id)
+    watch = tool_id == "agent" and "enabled" in cfg and host.is_v3(manager)
+    before = watch and host.chat_tools_allowed(runtime, profile_id)
     _save_profile(profile_id, data)
+    if watch and before != host.chat_tools_allowed(runtime, profile_id):
+        host.tracking_changed(manager)
     if tool_id == 'agent' or (tool_id == 'todo' and cfg.get('enabled') is False):
-        runtime = getattr(request.app.state, 'agent_runtime', None)
         if runtime:
             for run in list(runtime._runs.values()):
                 if run.profile_id == profile_id and not run.terminal and not runtime.permissions_valid(run):

@@ -71,7 +71,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                                           "v3_prompts": {"write": "Row", "day": "  "}})
         self.assertTrue(result["effective"]["v3_auto_enabled"])
         self.assertEqual(result["effective"]["v3_prompts"], {"write": "Row", "day": "Date"})
-        self.assertEqual(result["prompts"]["day"]["source"], "global")
+        self.assertNotIn("day", result["prompts"])
         self.assertEqual(result["paused_reason"], "pricing_unknown")
         self.assertIn("other", self.state.memory_managers)
         self.assertEqual(self.reg.inspect(), self.version)
@@ -115,12 +115,13 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
 
         await self.save(GLOBAL, {"enabled": True, "v3_diary_enabled": True})
         self.assertNotIn("unit", self.state.memory_managers)
-        first = window()[1]
+        first = window()[0]
+        self.assertIsNone(window()[1])
         self.assertIsNotNone(first)
         await self.save(PROFILE, {"v3_diary_enabled": False})
         self.assertEqual(window(), (None, None))
         await self.save(PROFILE, {"v3_diary_enabled": None})
-        self.assertGreater(window()[1], first)
+        self.assertGreater(window()[0], first)
         res = await self.client.post("/settings/memory", json={"enabled": False})
         self.assertEqual(res.status_code, 200)
         self.assertEqual(window(), (None, None))
@@ -129,15 +130,89 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         view = await self.read(PROFILE)
         english = await self.read(PROFILE + "?locale=en")
         self.assertIn("organize", view["prompts"])
-        self.assertEqual(len(view["prompts"]), 11)
+        self.assertEqual(set(view["prompts"]), {"management", "mandates", "organize"})
         for key, item in view["prompts"].items():
             self.assertTrue(item["default"])
             self.assertNotEqual(item["default"], english["prompts"][key]["default"])
         await self.save(PROFILE, {"v3_prompts": {"anchor": "Keep shape", "portrait": "Use only evidence"}})
         result = await self.save(PROFILE, {"v3_prompts": {"anchor": None}})
-        self.assertEqual(result["prompts"]["anchor"]["source"], "default")
-        self.assertEqual(result["prompts"]["portrait"]["source"], "profile")
-        self.assertEqual(result["prompts"]["day"]["effective"], "Calendar")
+        self.assertEqual(result["values"]["v3_prompts"], {"portrait": "Use only evidence", "day": "Calendar"})
+
+    async def test_localized_merge_preview_and_sparse_reset(self):
+        from src.config.memory_v3 import v3_override
+        await self.save(GLOBAL, {"v3_prompts": {"management": "Base", "topics": "Group",
+                                                "mandates": "Both"}})
+        old = await self.save(PROFILE, {"v3_prompts": {"write": "Record", "maintenance": "Review"}})
+        merged = "Base\n\nRecord\n\nGroup\n\nReview"
+        self.assertEqual(old["prompts"]["management"]["merged"], merged)
+        result = await self.save(PROFILE, {"v3_prompts": {"management": {"zh": "新规则"},
+                                                        "mandates": {"en": "English"}}})
+        cfg = result["effective"]
+        self.assertEqual(v3_override(cfg, "management", "zh"), "新规则")
+        self.assertEqual(v3_override(cfg, "management", "en"), merged)
+        self.assertEqual(v3_override(cfg, "mandates", "zh"), "Both")
+        self.assertEqual(v3_override(cfg, "mandates", "en"), "English")
+        self.assertEqual((await self.read(PROFILE+"?locale=en"))["prompts"]["management"]["effective"], merged)
+        reset = await self.save(PROFILE, {"v3_prompts": {"management": {"zh": None}}})
+        self.assertEqual(reset["prompts"]["management"]["effective"], merged)
+        self.assertEqual(reset["values"]["v3_prompts"]["write"], "Record")
+        for bad in ({"de": "x"}, {"zh": 3}):
+            await self.save(PROFILE, {"v3_prompts": {"management": bad}}, 422)
+
+    async def test_profile_parts_extend_only_the_inherited_complete_language(self):
+        from src.config.memory_v3 import v3_override
+        await self.save(GLOBAL, {"v3_prompts": {"management": {"zh": "全局"},
+                                                "topics": "Global topics"}})
+        view = await self.save(PROFILE, {"v3_prompts": {"write": "Record", "maintenance": "Review"}})
+        zh = "全局\n\nRecord\n\nReview"
+        en = view["prompts_by_locale"]["en"]["management"]["default"] + "\n\nRecord\n\nGlobal topics\n\nReview"
+        for lang, expected in (("zh", zh), ("en", en)):
+            item = view["prompts_by_locale"][lang]["management"]
+            self.assertEqual(v3_override(view["effective"], "management", lang), expected)
+            self.assertEqual(item["effective"], expected)
+            self.assertEqual(item["merged"], expected)
+            self.assertEqual(item["source"], "profile")
+        self.assertEqual(view["prompts"]["management"]["inherited"], "全局")
+        explicit = await self.save(PROFILE, {"v3_prompts": {"management": {"zh": "本地"}}})
+        self.assertEqual(explicit["prompts"]["management"]["effective"], "本地")
+        self.assertEqual(explicit["prompts"]["management"]["merged"], zh)
+        self.assertEqual(v3_override(explicit["effective"], "management", "en"), en)
+        reset = await self.save(PROFILE, {"v3_prompts": {"management": {"zh": None}}})
+        self.assertEqual(reset["prompts"]["management"]["effective"], zh)
+
+    async def test_legacy_string_conversion_keeps_other_language_and_preview(self):
+        from src.config.memory_v3 import v3_override
+        self.assertEqual(v3_override({}, "management", "zh"), "")
+        old = await self.save(GLOBAL, {"v3_prompts": {"write": "Append"}})
+        item = old["prompts"]["management"]
+        self.assertEqual(item["merged"], item["default"] + "\n\nAppend")
+        await self.save(GLOBAL, {"v3_prompts": {"management": "Old", "mandates": "Both"}})
+        new = await self.save(GLOBAL, {"v3_prompts": {"management": {"en": "New"}, "mandates": {"zh": "新"}}})
+        self.assertEqual(new["prompts"]["management"]["effective"], "Old\n\nAppend")
+        english = new["prompts_by_locale"]["en"]
+        self.assertEqual(english["management"]["effective"], "New")
+        self.assertEqual(english["management"]["merged"], "Old\n\nAppend")
+        self.assertEqual(english["mandates"]["effective"], "Both")
+        self.assertEqual(new["revision"], (await self.read(GLOBAL+"?locale=en"))["revision"])
+        reset = await self.save(GLOBAL, {"v3_prompts": {"management": {"en": None}}})
+        self.assertEqual(reset["prompts_by_locale"]["en"]["management"]["effective"], "Old\n\nAppend")
+        self.assertEqual(reset["prompts"]["management"]["effective"], "Old\n\nAppend")
+
+    async def test_legacy_day_and_explicit_off(self):
+        await self.save(GLOBAL, {"day_summary_enabled": False})
+        old = await self.save(GLOBAL, {"v3_diary_enabled": True})
+        self.assertTrue(old["values"]["day_summary_enabled"])
+        self.original["memory_config"]["day_summary_enabled"] = False
+        self.card.write_text(json.dumps(self.original), encoding="utf8")
+        # The inherited diary still runs. The selector must allow switching it off.
+        self.assertTrue((await self.read(PROFILE))["values"]["day_summary_enabled"])
+        off = await self.save(PROFILE, {"day_summary_enabled": False})
+        self.assertFalse(off["effective"]["day_summary_enabled"])
+        self.assertFalse(off["effective"]["v3_diary_enabled"])
+        again = await self.save(PROFILE, {"day_summary_enabled": None})
+        self.assertTrue(again["effective"]["day_summary_enabled"])
+        off = await self.save(GLOBAL, {"day_summary_enabled": False})
+        self.assertFalse(off["effective"]["day_summary_enabled"])
 
     async def test_old_global_autosave_cannot_undo_intervening_switch_change(self):
         old = await self.client.get("/settings/memory")

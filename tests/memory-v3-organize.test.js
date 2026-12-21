@@ -66,7 +66,7 @@ for (const locale of ['zh','en']) {
   });
   test(locale+' separates organization and index outcomes and explains vector settings',async()=>{
     const {view,loaded}=setup(locale,{status:'completed',vector_status:'degraded',organization:{pending:0}});
-    await view.go('topics');
+    await view.go('advanced');
     await loaded();
     screen(view).actions.organize();
     const guidance=zh?/本地.*自动重建.*远程.*高级管理/:/local.*automatically.*remote.*Advanced/i;
@@ -81,7 +81,7 @@ for (const locale of ['zh','en']) {
   });
   test(locale+' only offers local legacy index recovery with a verifiable baseline',async()=>{
     const {view,posts,loaded}=setup(locale,{status:'completed'});
-    await view.go('topics');
+    await view.go('advanced');
     await loaded();
     const info=view.result.overview;
     info.can_manual=false;
@@ -113,9 +113,22 @@ for (const locale of ['zh','en']) {
     assert.equal(actions.organize,undefined);
     assert.equal(posts.length,0);
   });
-  test(locale+' confirms each batch, refreshes revision and stops at zero',async()=>{
+  test(locale+' keeps migration out of daily topics and empty stores',async()=>{
     const {view,posts,loaded}=setup(locale);
     await view.go('topics');
+    await loaded();
+    assert.equal(view.result.overview,undefined);
+    assert.equal(screen(view).actions.organize,undefined);
+    await view.go('advanced');
+    await loaded();
+    view.result.overview.organization={total:0,pending:0,legacy_index_missing:true,can_backfill:false};
+    assert.equal(screen(view).actions.organize,undefined);
+    assert.doesNotMatch(screen(view).text,/旧记忆主题|Old memory topics/);
+    assert.equal(posts.length,0);
+  });
+  test(locale+' confirms each batch, refreshes revision and stops at zero',async()=>{
+    const {view,posts,loaded}=setup(locale);
+    await view.go('advanced');
     await loaded();
     assert.equal(strings[locale].organize,zh?'整理旧记忆主题':'Organize old memories');
     assert.match(screen(view).text,zh?/需模型整理\D*2/:/Need model review\D*2/);
@@ -162,7 +175,7 @@ for (const locale of ['zh','en']) {
 test('missing index result is unverified, a paused index warns and a verified index shows reported usage',async()=>{
   for (const [index,message] of [[null,'Not reported'],['remote_pending','Rebuild it in Advanced'],['paused_budget','Budget paused'],['ready','Ready']]) {
     const {view,loaded}=setup('en',{status:'completed',vector_status:index,usage:{calls:2,cost:250000000}});
-    await view.go('topics');
+    await view.go('advanced');
     await loaded();
     screen(view).actions.organize();
     await screen(view).actions['confirm-organize']();
@@ -183,7 +196,7 @@ test('late overview cannot authorize a different page',async()=>{
   const request=view.request.bind(view);
   let release;
   view.request=(path,...args)=>path==='overview'?new Promise(resolve=>release=resolve):request(path,...args);
-  await view.go('topics');
+  await view.go('advanced');
   const pending=loaded();
   await view.go('jobs');
   release({revision:'old',organization:{pending:1}});

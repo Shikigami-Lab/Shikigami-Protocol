@@ -203,6 +203,26 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.ledger.rows(), [])
 
+    async def test_two_behavior_templates_and_fixed_record_contract(self):
+        from src.memory.v3.decision import _system
+        from datetime import datetime
+        self.profile["memory_config"]={"v3_prompts":{
+            "management":{"zh":"仅中文管理","en":"English management"},
+            "mandates":{"zh":"中文委托","en":"English tracking"}}}
+        for lang,own,tracking,other in (("zh","仅中文管理","中文委托","English management"),
+                                       ("en","English management","English tracking","仅中文管理")):
+            for enabled,records in [(True,[]),(False,[{"id":"x"}]),(True,[{"id":"x"}])]:
+                work=dict(locale=lang,tracking_enabled=enabled,mandates=records)
+                _,s=_system(self.m,self.profile,self.app,work,datetime.now())
+                self.assertIn(own,s)
+                self.assertNotIn(other,s)
+                self.assertIn("expected_revision",s)
+                self.assertIn("maintenance.compare_ids",s)
+                for needle in (tracking,"skip_tracking","entry_page","expected_version"):
+                    self.assertEqual(needle in s,bool(enabled and records))
+                if not enabled:
+                    self.assertNotIn("propose_tracking",s)
+
     async def test_management_frames_and_runner_roundtrip(self):
         reads = [dict(name=name, query='tile') for name in
                  ('history_search', 'memory_search', 'topic_read', 'timeline')]
@@ -259,7 +279,7 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         for piece in ('全局规则', '角色写入', '证据', 'operations', 'quote', 'history_search'):
             self.assertIn(piece, systems[0])
         self.assertNotIn('全局写入', systems[0])
-        self.assertNotIn('专项整理', systems[0])
+        self.assertIn('专项整理', systems[0])
         self.assertIn('专项整理', systems[1])
         self.assertIn('清单', bodies[1]['contents'][0]['parts'][0]['text'])
         self.assertNotIn('hidden-path', str(bodies))

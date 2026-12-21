@@ -24,9 +24,32 @@ function view() {
   return vm;
 }
 
+test('language edits and reset patch only the edited language', () => {
+  const {diff} = require('../static/js/memory-v3-settings.js');
+  const snapshot={values:{v3_prompts:{management:'Base',mandates:{en:'M'}}}};
+  assert.deepEqual(diff(snapshot,{}, {management:{zh:'Base',en:'New'},mandates:{en:'',zh:''}}),
+    {v3_prompts:{management:{en:'New'},mandates:{en:null}}});
+});
+
+test('switching languages retains drafts and selects the matching preview', () => {
+  const ctx = view();
+  ctx.snapshot = {prompts_by_locale:{en:{management:{effective:'EN'}},zh:{management:{effective:'ZH'}}}};
+  assert.equal(ctx.dailyPrompts.management.effective,'EN');
+  ctx.prompts.management.en = 'Edited';
+  ctx.promptLang = 'zh';
+  assert.equal(ctx.dailyPrompts.management.effective,'ZH');
+  ctx.prompts.management.zh = '修改';
+  component.watch.locale.call(ctx);
+  assert.equal(ctx.language,'en');
+  assert.deepEqual(ctx.prompts.management,{en:'Edited',zh:'修改'});
+  ctx.locale = 'zh';
+  ctx.snapshot.prompts_by_locale.zh.organize = {default:'迁移'};
+  assert.equal(ctx.migrationPrompt.default,'迁移');
+});
+
 test('Chinese and English labels cover controls and pause reasons', () => {
   assert.deepEqual(Object.keys(strings.en).sort(), Object.keys(strings.zh).sort());
-  for (const key of ['pricing_unknown', 'v3_daily_cost', 'anchor', 'day', 'diary', 'model_missing']) {
+  for (const key of ['pricing_unknown', 'v3_daily_cost', 'management', 'mandates', 'day_summary_enabled', 'model_missing']) {
     assert.ok(strings.en[key] && strings.zh[key] && strings.en[key] !== strings.zh[key]);
   }
 });
@@ -78,13 +101,17 @@ test('shipping Vue compiles the settings panel and renders both locales', () => 
     const ctx = view();
     ctx.locale = locale;
     ctx.snapshot = {model:{strict:true},paused_reason:'pricing_unknown',sources:{},
-      version:{engine:'v3'},presets:['fake'],prompts:{anchor:{default:'A',source:'default'}},
+      version:{engine:'v3'},presets:['fake'],prompts:{anchor:{},management:{merged:'Merged',source:'default'},mandates:{},organize:{}},
       effective:{v3_auto_enabled:false,v3_daily_cost:1,daily_run_at_hour:0,daily_run_at_minute:5},
       values:{v3_daily_cost:1}};
     const walk = n => typeof n === 'string' ? n : Array.isArray(n) ? n.map(walk).join(' ') : n?.children ? walk(n.children) : '';
     const text = walk(render(ctx, []));
     assert.ok(text.includes(strings[locale].pricing_unknown));
-    assert.ok(text.includes(strings[locale].anchor));
+    assert.deepEqual(Object.keys(ctx.dailyPrompts), ['management','mandates']);
+    assert.ok(text.includes(strings[locale].management));
+    assert.ok(text.includes('Merged'));
+    assert.ok(text.includes(strings[locale].legacy));
+    assert.ok(!ctx.groups.cognition.includes('v3_diary_enabled'));
     assert.ok(text.includes('¥0.000000001'));
     assert.ok(text.includes('00:05'));
   }
@@ -119,13 +146,13 @@ test('sparse PATCH preserves an explicit false, active model and one-nanoyuan bu
   const ctx = view();
   const snapshot = {revision:'r1',version:{profile_id:'unit',engine:'v3'},
     effective:{enabled:true,v3_daily_cost:null,extraction_llm_preset:'chosen'},
-    values:{v3_prompts:{day:'Local',topics:'Keep'}}};
+    values:{v3_prompts:{management:{en:'Local'},topics:'Keep'}}};
   let saved;
   ctx.$emit = (name, data) => { if (name === 'saved') saved = data; };
   t.mock.method(globalThis,'fetch',async (_,opts) => {
     const body = opts.body && JSON.parse(opts.body);
     if (body) {
-      assert.deepEqual(body.changes,{enabled:false,extraction_llm_preset:'',v3_daily_cost:1,v3_prompts:{day:null}});
+      assert.deepEqual(body.changes,{enabled:false,extraction_llm_preset:'',v3_daily_cost:1,v3_prompts:{management:{en:null}}});
       assert.equal(opts.headers['X-Memory-Version'],'current');
     }
     return {ok:true,headers:{get:()=> 'current'},json:async()=>body ? {...snapshot,
@@ -134,7 +161,7 @@ test('sparse PATCH preserves an explicit false, active model and one-nanoyuan bu
   await ctx.load();
   assert.equal(ctx.dirty,false);
   Object.assign(ctx.draft,{enabled:false,extraction_llm_preset:'',v3_daily_cost:'0.000000001'});
-  ctx.prompts.day = '';
+  ctx.prompts.management.en = '';
   await ctx.save();
   assert.equal(ctx.status,'saved');
   assert.equal(saved.revision,'r2');

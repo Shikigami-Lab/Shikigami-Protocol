@@ -104,19 +104,25 @@ def _view(state, card, version, locale):
     cfg = resolve_settings(memory, card)
     values = {k: raw[k] for k in DEFAULTS if raw.get(k) is not None and not (version and k in GLOBAL_ONLY)}
     values["v3_prompts"] = overrides(raw)
+    if "day_summary_enabled" in values or "v3_diary_enabled" in values:
+        values["day_summary_enabled"] = cfg["day_summary_enabled"]
     sources = {k: "profile" if version and k in values else "global" if memory.get(k) is not None
                else "default" for k in DEFAULTS}
+    if cfg["v3_diary_enabled"] and not local.get("day_summary_enabled"):
+        sources["day_summary_enabled"] = "profile" if local.get("v3_diary_enabled") else "global"
     for key, old in (("v3_portrait_enabled", "user_portrait_config"),
                      ("v3_evolution_enabled", "persona_evolved")):
         if sources[key] == "default" and "enabled" in (card.get(old) or {}):
             sources[key] = "original"
     model, reason = _model(state, cfg)
     token = version.token() if version else None
+    previews = {lang: prompt_preview(memory, local, lang, profile=bool(version)) for lang in ("zh", "en")}
     return dict(values=values, effective=cfg, sources=sources, version=token, model=model,
                 shared_revision=shared_revision(memory),
                 presets=list(state.config.llm_presets), paused_reason=reason,
-                prompts=prompt_preview(memory, local, locale),
-                revision=_hash([token, values, cfg, sources, model]))
+                prompts=previews[locale], prompts_by_locale=previews,
+                revision=_hash([token, values, cfg, sources, model, raw.get("day_summary_enabled"),
+                                memory.get("v3_prompts")]))
 
 
 def _write_card(path, card):

@@ -11,7 +11,7 @@ from src.prompt.macros import build_macro_table, expand_macros
 from src.utils.persona_context import persona_prompt_parts, resolve_user_name
 from ..engine import StaleEngine
 from ..extraction_batches import message_hash
-from . import cognition, host, specialist, topics, visibility
+from . import cognition, host, specialist, topics, vectors, visibility
 from .budget import BudgetDenied, BudgetLedger
 from .decision import _route
 from .queries import read_stamp
@@ -46,9 +46,14 @@ def _settings(app, session, m):
     profile = cognition.effective(m, host._profile(session))
     locale = get_locale()
     configs = (profile.get("memory_config") or {}, m._global_memory_cfg)
-    rules = next((v.strip() for cfg in configs
-                  if isinstance(v := (cfg.get("v3_prompts") or {}).get("organize"), str) and v.strip()),
-                 get_prompt("memory_organize.organize", locale=locale))
+    rules = get_prompt("memory_organize.organize", locale=locale)
+    for cfg in configs:
+        value = (cfg.get("v3_prompts") or {}).get("organize")
+        if isinstance(value, dict):
+            value = value.get(locale)
+        if isinstance(value, str) and value.strip():
+            rules = value.strip()
+            break
     protocol = get_prompt("memory_organize.protocol", locale=locale)
     if not rules or not protocol:
         raise ValueError("Missing organization template")
@@ -62,7 +67,7 @@ def _settings(app, session, m):
 edges[]: {"from":"ID","to":"OTHER_ID","relation":"related_to|continues","quote":"..."}"""
     preset = m._cfg.get("extraction_llm_preset")
     try:
-        model, output, route = _route(app.state.config, preset)
+        model, output, route = _route(getattr(app.state, "config", None), preset)
         endpoint = (model, output, route["provider"], route["url"])
     except BudgetDenied:
         endpoint = None  # Overview must still work before a model is configured.
@@ -79,9 +84,19 @@ def _digest(settings, counts, todo, names, stamp, facts):
                          sorted(f.id for f in facts)])
 
 
-def fingerprint(app, session, m):
-    """Bind the confirmation to unrendered inputs, never the clock or API key."""
-    return _digest(_settings(app, session, m), *_view(m))
+def _prompt_key(settings):
+    # Template, macro inputs (including user introduction), protocol and locale.
+    # Engine enablement differs before migration. Never include the live clock.
+    return topics._hash(settings[:4])
+
+
+def fingerprint(app, session, m, *, expected_prompt=None):
+    """Read effective cognition before the caller takes the write transaction."""
+    settings = _settings(app, session, m)
+    if expected_prompt is not None and _prompt_key(settings) != expected_prompt:
+        raise StaleEngine("Organization inputs changed")
+    # The send guard re-reads these same inputs as part of the full fingerprint.
+    return _digest(settings, *_view(m))
 
 
 def _page(todo, names, limit):
@@ -99,6 +114,92 @@ def _page(todo, names, limit):
         page[f.id] = f
         payload = prompt
     return page, payload
+
+
+def upgrade_config(app, m):
+    """Public capabilities plus an opaque comparison key for the reviewed routes."""
+    from . import remote_vectors, vectors
+    cfg = m._cfg
+    preset = cfg.get("extraction_llm_preset")
+    endpoint = vector = binding = None
+    if cfg.get("enabled"):
+        try:
+            model, output, route = _route(getattr(app.state, "config", None), preset)
+            endpoint = (model, output, route["provider"], route["url"])
+        except BudgetDenied:
+            pass
+        if cfg.get("vector_enabled"):
+            try:
+                candidate = vectors._route(m)
+                if candidate[0] != "local" and not cfg["embedding"].get("offline"):
+                    binding = remote_vectors._binding(cfg["embedding"])
+                if candidate[1] and (candidate[0] == "local" or binding):
+                    vector = candidate
+            except (KeyError, ValueError, TypeError, AttributeError):
+                pass
+    options = host.options(m)
+    global_cfg = getattr(m, "_global_memory_cfg", {})
+    key = topics._hash([preset, endpoint, vector, binding, options["max_requests"],
+                        options["page_chars"], cfg.get("v3_daily_calls"), cfg.get("v3_daily_cost"),
+                        global_cfg.get("v3_total_calls"), global_cfg.get("v3_total_cost"),
+                        (cfg.get("v3_prompts") or {}).get("organize"), get_locale()])
+    return dict(config=key, limit=options["max_requests"], organize=bool(endpoint),
+                model=endpoint[0] if endpoint else None, vectors=bool(vector),
+                remote=bool(vector and vector[0] != "local"), embedding=vector[1] if vector else None)
+
+
+def estimate(app, session, m, todo, names):
+    """Estimate against today's catalog. Generated topics can change later pages."""
+    from types import SimpleNamespace
+    from . import remote_vectors
+    result = upgrade_config(app, m)
+    n = len(todo) + len(names)
+    result.update(pages=None, topic_cost=None, batches=0, vector_cost=None)
+    if not todo:
+        result.update(organize=False, vectors=False, remote=False, pages=0)
+        return result
+    if result["remote"]:
+        result["batches"] = (n + 63) // 64
+        # Use an isolated policy holder. Only quote known fixed-window rates.
+        holder = SimpleNamespace(_cfg=m._cfg, _profile_id=m._profile_id)
+        remote_vectors.bind(holder)
+        try:
+            from .vectors import _route as vector_route
+            _, model, base = vector_route(m)
+            rates, bound = holder.v3_vector_policy(profile_id=m._profile_id, purpose="index",
+                                                   model=model, url=base+"embeddings", texts=[""])
+            if rates:
+                result["vector_cost"] = rates.input * bound * n
+        except (BudgetDenied, TypeError, ValueError):
+            pass
+    if not result["organize"]:
+        return result
+    try:
+        settings = _settings(app, session, m)
+        result["prompt_key"] = _prompt_key(settings)
+        template, inputs, protocol = settings[:3]
+        system = expand_macros(template, build_macro_table(*inputs, now=datetime.now())) + "\n" + protocol
+        model, output, route = _route(app.state.config, m._cfg.get("extraction_llm_preset"))
+        offset = pages = cost = 0
+        while offset < len(todo):
+            page, prompt = _page(todo[offset:offset+40], names, host.options(m)["page_chars"])
+            pages += 1
+            offset += len(page)
+            if cost is not None:
+                try:
+                    rates, bound = specialist.quote(app, SimpleNamespace(strict=False), model, route,
+                                                    system, prompt, output)
+                    if rates:
+                        i, o, cached, reasoning = rates.prices()
+                        cost += max(i, cached)*bound + max(o, reasoning)*output
+                    else:
+                        cost = None
+                except BudgetDenied:
+                    cost = None
+        result.update(pages=pages, topic_cost=cost)
+    except (BudgetDenied, ValueError, AttributeError, KeyError, TypeError):
+        result["organize"] = False
+    return result
 
 
 def _apply(db, page, raw):
@@ -156,7 +257,7 @@ def _owns(db, job):
                            (job, time.time())).fetchone())
 
 
-async def process(app, session, m, *, ledger=None, transport=None, expected_fingerprint=None):
+async def process(app, session, m, *, ledger=None, transport=None, expected_fingerprint=None, expected_scope=None):
     """One explicit click. Only committed pages survive an interruption."""
     job = "organize:" + uuid4().hex
     calls = 0
@@ -168,7 +269,10 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                 and Path(session.storage_root).absolute() == m.engine_registry.root)
 
     def result(state, reason=""):
-        return dict(status=state, reason=reason, requests=calls, job_id=job, **counts)
+        receipt = dict(status=state, reason=reason, requests=calls, job_id=job, **counts)
+        if expected_scope and state == "completed":
+            receipt["upgrade_scope"] = expected_scope
+        return receipt
 
     if not bound():
         return result("conflict", "scope_changed") if expected_fingerprint is not None else result("disabled")
@@ -180,7 +284,8 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
             counts, todo, names, stamp, facts = view
             settings = _settings(app, session, m)
             current = _digest(settings, *view)
-            if not bound() or (expected is not None and current != expected):
+            if (not bound() or (expected is not None and current != expected)
+                    or (expected_scope and vectors.upgrade_scope(m) != expected_scope)):
                 return result("conflict", "scope_changed")
             if counts["legacy_index_missing"]:
                 return result("disabled", "legacy_index_missing")
@@ -205,7 +310,8 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                 if not bound() or fingerprint(app, session, m) != current:
                     return False
                 with m.facts._connection(write=False) as db:
-                    return _owns(db, job)
+                    return _owns(db, job) and (not expected_scope or
+                                               vectors.upgrade_scope(m, db=db) == expected_scope)
 
             if ledger is None:
                 ledger = host._ledger(m)
@@ -223,7 +329,11 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
             with m.facts.transaction() as db:
                 if not _owns(db, job) or read_stamp(m) != stamp:
                     return result("conflict", "scope_changed")
+                if expected_scope and vectors.upgrade_scope(m, db=db) != expected_scope:
+                    return result("conflict", "scope_changed")
                 _apply(db, page, raw)
+                if expected_scope:
+                    expected_scope = vectors.upgrade_scope(m, db=db)
                 # Advance only our own page and its catalog changes. Never adopt
                 # a fresh configuration or a new source scope between requests.
                 catalog = [t["name"] for t in topics.directory(db, facts=facts)]

@@ -1,5 +1,6 @@
 """Rebuildable V3 projections. SQLite stores fingerprints and vectors, never source text."""
 from array import array
+from contextlib import nullcontext
 from functools import lru_cache
 from hashlib import sha256
 import json
@@ -138,19 +139,29 @@ def _facts(facts):
             for f in facts if f.is_active() and f.content.strip()}
 
 
-def _documents(m, allowed=None, *, include_topics=True):
+def _documents(m, allowed=None, *, include_topics=True, catalog_db=None):
     facts = visibility.authorized(m, active=not include_topics)
     current = _facts(facts)
     docs = current if allowed is None else {k: v for k, v in _facts(allowed).items() if current.get(k) == v}
     if not include_topics:
         return docs
-    with m.facts._connection(write=False) as db:
+    with (nullcontext(catalog_db) if catalog_db is not None else m.facts._connection(write=False)) as db:
         for row in topics.directory(db, facts=facts):
             title = " ".join([row["name"], *row["aliases"], row["scope"]]).strip()
             docs["topic", row["id"]] = (row["version"], title)
             if row["summary"]:
                 docs["summary", row["id"]] = (row["version"], row["summary"])
     return docs
+
+
+def upgrade_scope(m, *, db=None, docs=None):
+    """Bind the generation, source permissions and actual outbound documents.
+    A topic writer passes its own transaction so only its changes advance the scope.
+    """
+    stamp = read_stamp(m)
+    if docs is None:
+        docs = _documents(m, catalog_db=db)
+    return topics._hash([stamp, sorted(docs.items())])
 
 
 def _stamp(route, key, doc, value):
@@ -231,7 +242,7 @@ def prune(manager):
     return _maintenance(manager, True)
 
 
-def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=None):
+def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=None, expected_scope=None):
     """Remote only: None selects full repair, an empty ID set sends nothing.
 
     max_requests is the remaining allowance for this invocation.
@@ -240,7 +251,9 @@ def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=N
     state = "disabled"
     try:
         if host.is_v3(m):
-            scope, _, missing, result["removed"], size = _inventory(m, True)
+            scope, docs, missing, result["removed"], size = _inventory(m, True)
+            if expected_scope and upgrade_scope(m, docs=docs) != expected_scope:
+                return dict(result, status="conflict", reason="scope_changed")
             route = scope[-1]
             if _enabled(m):
                 if not _permitted(m, route, allow_remote):
@@ -251,18 +264,21 @@ def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=N
                         ids = {changed_ids} if isinstance(changed_ids, str) else set(changed_ids)
                         selected = {k: doc for k, doc in missing.items() if k[0] == "fact" and k[1] in ids}
                     state = "degraded" if route[0] == "local" else "pending"
-                    _project(m, scope, selected, size, result, max_requests, job_id)
-                    state = "ready" if result["indexed"] == len(missing) else "pending"
+                    _project(m, scope, selected, size, result, max_requests, job_id, expected_scope)
+                    state = result.get("reason") or ("ready" if result["indexed"] == len(missing) else "pending")
     except BudgetDenied:
         state = "paused_budget"
     except Exception:
         if state != "pending":
             state = "degraded"
+    if expected_scope and (result.get("reason") == "scope_changed" or upgrade_scope(m) != expected_scope):
+        m.v3_vector_status = "pending"
+        return dict(result, status="conflict", reason="scope_changed")
     m.v3_vector_status = state
     return dict(result, status=state)
 
 
-def _project(m, scope, missing, size, result, max_requests, job_id):
+def _project(m, scope, missing, size, result, max_requests, job_id, expected_scope):
     route = scope[-1]
     items = list(missing.items())
     # SentenceTransformer.encode already batches locally. Revalidate once per
@@ -271,13 +287,19 @@ def _project(m, scope, missing, size, result, max_requests, job_id):
     for i in range(0, len(items), step):
         if route[0] != "local" and max_requests is not None:
             if type(max_requests) is not int or result["requests"] >= max_requests:
-                raise BudgetDenied("embedding request limit")
+                result["reason"] = "max_requests"
+                return
         batch = items[i:i + step]
 
         def valid():
             if not _enabled(m) or _scope(m) != scope:
+                if expected_scope:
+                    result["reason"] = "scope_changed"
                 return False
             current = _documents(m)
+            if expected_scope and upgrade_scope(m, docs=current) != expected_scope:
+                result["reason"] = "scope_changed"
+                return False
             return all(current.get(k) == doc for k, doc in batch)
 
         values = _embed(m, route, [doc[1] for _, doc in batch], "index", valid,

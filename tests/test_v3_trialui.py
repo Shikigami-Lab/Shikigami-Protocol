@@ -117,11 +117,30 @@ class TrialUI(unittest.TestCase):
         p = self.ctx.new_page()
         p.on("pageerror", lambda error: self.errors.append(str(error)))
         p.goto("https://trial.invalid/#" + locale)
+        if self.plan.get("upgrade"):
+            p.locator('[data-v3-action="upgrade"]').wait_for()
+            p.locator(".mv3-upgrade-details summary").click()
         p.get_by_text("8 records", exact=True).wait_for()
         return p
 
     def click(self, p, action):
         p.locator(f'[data-v3-action="{action}"]').first.press("Enter")
+
+    def test_upgrade_defaults_and_empty(self):
+        self.plan.update(counts=dict(facts=8,eligible=7,topic_direct=5,topic_pending=2),
+                         upgrade=dict(review="r",organize=True,vectors=True,remote=True,
+                                      pages=1,batches=1,limit=1))
+        page = self.tab()
+        self.assertEqual(page.locator('[data-v3-action="upgrade"]').count(), 1)
+        self.assertEqual(page.locator('input:checked').count(), 0)
+        page.locator('[data-v3-option="organize"]').check()
+        page.locator('[data-v3-option="index"]').check()
+        self.assertIn("2 / Unknown", page.locator("body").inner_text())
+        self.assertEqual(self.calls, ["migration/preview"])
+        self.assertFalse(self.errors)
+        self.plan["counts"]["facts"] = 0
+        empty = self.tab("zh")
+        self.assertEqual(empty.locator('[data-v3-option]').count(), 0)
 
     def test_binding_trial_return_and_real_broadcast(self):
         a, b = self.tab(), self.tab("zh")

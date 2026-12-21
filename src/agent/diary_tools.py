@@ -54,7 +54,7 @@ def _entries(manager, session, source):
             from src.config.prompt_loader import get_locale
             from src.memory.v3.diary import prompt_rows
 
-            labels = ("Summary", "Diary (subjective)") if get_locale() == "en" else ("摘要", "随记（主观感受）")
+            labels = ("Summary", "First-person diary") if get_locale() == "en" else ("摘要", "第一人称随记")
             for row in prompt_rows(manager):
                 text = "\n".join(f"{label}: {row[key]}" for label, key in zip(labels, ("summary", "diary"))
                                  if row[key])

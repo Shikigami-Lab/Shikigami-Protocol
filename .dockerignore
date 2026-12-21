@@ -240,6 +240,7 @@
 !src/memory/v3/remote_vectors.py
 !src/memory/v3/legacy_topics.py
 !src/memory/v3/organize.py
+!src/memory/v3/tracking.py
 !src/memory/v3/vectors.py
 !src/memory/v3/activity.py
 !src/memory/v3/commitments.py

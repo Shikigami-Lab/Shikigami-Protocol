@@ -60,6 +60,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         if (this.memoryProfileId !== detail.profileId) return;
         const reviewing = !!this.$refs?.memoryCenter?.migration;
         this.selectMemoryProfile(detail.profileId,true);
+        if (reviewing && detail.receipt?.upgrade) this.memoryStart='advanced';
         if (reviewing && detail.receipt?.binding)
           this.memoryStart = detail.receipt.vectorStart || 'migration';
         if (detail.receipt?.message) this.showToast(detail.receipt.message,detail.receipt.type);
@@ -129,7 +130,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
     page_failed:['本页整理失败，请核对记忆模型设置后重试','Page failed. Check the memory model settings and retry.'],
     pin:['珍藏','Pin'],unpin:['取消珍藏','Unpin'],correct:['纠正','Correct'],versions:['旧版','Versions'],
     timeline:['事件时间线','Timeline'],recovery:['恢复区','Recovery'],history:['聊天历史','Chat history'],
-    summary:['客观摘要','Summary'],diary:['主观随记','Diary entry'],user:['用户','User'],assistant:['助手','Assistant'],
+    summary:['旧版客观摘要','Earlier objective summary'],diary:['日摘要 · 随记','Daily diary'],user:['用户','User'],assistant:['助手','Assistant'],
     ready:['就绪','Ready'],unavailable_index:['索引不可用','Index unavailable'],enabled:['已启用','Enabled'],
     degraded:['索引不完整','Index degraded'],untrusted_remote:['远程索引未获信任','Untrusted remote index'],
     local:['本地','Local'],none:['无','None'],single:['单聊','Direct chat'],blocked:['已阻止','Blocked'],
@@ -184,12 +185,12 @@ const MemoryV3 = window.MemoryV3 = (() => {
     data() {
       return {pages,route:{page:'overview'},result:null,notice:null,error:'',busy:false,saving:false,
         controller:null,confirmation:null,migration:null,edit:null,mergeSource:null,mergeUndo:null,
-        query:'',state:'all',date:'',dayField:'diary',backstack:[],focusOrigin:null};
+        query:'',state:'all',date:'',backstack:[],focusOrigin:null};
     },
     watch:{
-      // Topic search and pagination remain usable while the budget and coverage load.
+      // Load migration progress only on demand in Advanced.
       async result(page) {
-        if (!page || this.route.kind!=='topics') return;
+        if (!page || !this.controller || this.route.kind!=='advanced') return;
         const signal=this.controller.signal;
         try {
           const overview=await this.request('overview',signal);
@@ -314,8 +315,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
         }
         this.focus('alert');
       },
-      async request(path,signal,body) {
-        const {version,key}=this.scope;
+      async request(path,signal,body,scope=this.scope) {
+        const {version,key}=scope;
         if (!this.current(signal) || version.engine!=='v3') throw Error('stale');
         const headers={[header]:key};
         const options={signal,headers,cache:'no-store'};
@@ -467,6 +468,71 @@ const MemoryV3 = window.MemoryV3 = (() => {
           !!this.pointId(point) && point.verified===true && !!point.verified_at &&
           typeof d.signature==='string' && !!d.signature.trim();
       },
+      upgradeBlockers(data) {
+        return data.upgrade ? data.blockers.filter(k=>!['unbound_profile','rehearsal_required'].includes(k)) : data.blockers;
+      },
+      async upgrade(item) {
+        const plan=item?.data?.upgrade;
+        if (!plan?.review || this.busy || this.saving || item!==this.migration ||
+            item.key!==this.scope.key || this.scope.signal.aborted || item.data.simulation!==false ||
+            item.mode!=='migrate' || item.data.legacy_vector_authoritative!==item.vectors ||
+            (item.refine && !plan.organize) || (item.index && !plan.vectors) ||
+            this.upgradeBlockers(item.data).length) return;
+        const {profile_id:pid,profile_instance:instance,epoch}=this.scope.version;
+        const signal=this.begin();
+        this.saving=true;
+        this.migration={mode:'migrate',loading:true,step:this.lang('创建完整恢复点、演练、复核并切换','Creating restore point, rehearsing, reviewing and switching')};
+        let switched=false, outcome='unavailable';
+        try {
+          const data=await this.trialRequest('migration/upgrade',{request_id:crypto.randomUUID(),
+            legacy_vector_authoritative:item.vectors,review:plan.review,confirm:true},signal);
+          const fresh=await resolve(pid,signal);
+          if (!this.current(signal) || data?.ok!==true || data.switched!==true || data.simulation!==false ||
+              data.restore_point?.verified!==true || !data.restore_point.verified_at ||
+              fresh.key!==data.version_key || fresh.key===this.scope.key || fresh.version.engine!=='v3' ||
+              fresh.version.epoch<=epoch || (instance && instance!==fresh.version.profile_instance) ||
+              data.version?.profile_instance!==fresh.version.profile_instance) throw Error('stale');
+          switched=true;
+          let reviewedScope=data.upgrade_scope;
+          const stages=[];
+          if (item.refine && plan.organize) stages.push(['overview','organize',this.label('organize')]);
+          if (item.index && plan.vectors) stages.push(['advanced','advanced/repair',this.lang('重建索引','Rebuilding index')]);
+          for (const [read,path,title] of stages) {
+            this.migration.step=title;
+            const info=await this.request(read,signal,null,fresh);
+            if (!this.current(signal) || !reviewedScope || !info.revision || !plan.config || info.upgrade?.config!==plan.config) throw Error('stale');
+            if (path==='advanced/repair' && info.vector_status==='ready' && info.vector_pending===0) continue;
+            const receipt=await this.request(path,signal,{expected_revision:info.revision,
+              request_id:crypto.randomUUID(),upgrade_config:plan.config,upgrade_scope:reviewedScope,
+              ...(path==='organize'?{upgrade_prompt:plan.prompt_key}:{})},fresh);
+            if (!this.current(signal)) throw Error('stale');
+            if (path==='organize') reviewedScope=receipt.upgrade_scope;
+            if (receipt.status!=='completed' || receipt.warnings?.length ||
+                (path==='organize' && receipt.organization?.pending!==0)) {
+              outcome=receipt.reason || (receipt.status==='completed'?'unavailable':receipt.status || 'unavailable');
+              return;
+            }
+          }
+          if (item.index) {
+            const final=await this.request('advanced',signal,null,fresh);
+            if (final.vector_status!=='ready' || final.vector_pending!==0 ||
+                final.upgrade?.config!==plan.config) throw Error('stale');
+          }
+          outcome='completed';
+        } catch(e) {
+          outcome=['stale','denied','invalid'].includes(e.message)?e.message:'unavailable';
+        } finally {
+          this.saving=this.busy=false;
+          const ok=switched && outcome==='completed';
+          const message=ok ? this.lang('已切换至 V3，所选步骤已完成。','Switched to V3. Selected steps completed.') :
+            (switched ? this.lang('已切换至 V3，未完成的步骤请在高级管理继续。','Switched to V3. Continue unfinished steps in Advanced.'):
+              this.lang('升级未确认，请刷新并核对引擎和恢复点。','Upgrade unconfirmed. Refresh and check the engine and restore point.'))+' '+this.label(outcome);
+          invalidate(pid,{upgrade:true,message,type:ok?'success':'warning'});
+        }
+      },
+      estimateCost(value) {
+        return Number.isFinite(value)?'¥'+(value/1e9).toFixed(9).replace(/\.?0+$/,''):this.label('unknown');
+      },
       async trialRequest(path,body,signal) {
         const {key,version}=this.scope;
         // Once sent, a switch may finish even after the drawer closes. Still notify other tabs.
@@ -477,6 +543,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         if (!res.ok) throw Error(({403:'denied',409:'stale',422:'invalid'})[res.status] || 'unavailable');
         if (res.headers.get(header)!==key) throw Error('stale');
         const data=await res.json();
+        if (path==='migration/upgrade') return data;
         if (data.switched===true) {
           const next=data.version;
           const valid=next?.profile_id===version.profile_id && next.profile_instance &&
@@ -579,7 +646,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
   <section class="mv3-review" v-if="migration" ref="migration" data-v3-review="migration" tabindex="-1" @keydown.esc.stop="cancel()">
     <h3>{{ label(migration.mode) }} · {{ scope.version.engine }}</h3>
     <p>{{ lang('仅对当前人格生效，不会自动升级。普通备份不能用于切换。','Only this profile changes. No automatic upgrade. An ordinary backup cannot authorize a switch.') }}</p>
-    <div v-if="migration.mode==='migrate'" class="mv3-trial">
+    <div v-if="migration.mode==='migrate' && !migration.step && migration.data?.counts?.facts!==0" class="mv3-trial">
       <label class="mv3-vectors">
         <input type="checkbox" :checked="migration.vectors" :disabled="saving"
           @change="migrate('migrate',null,$event.target.checked)">
@@ -591,14 +658,55 @@ const MemoryV3 = window.MemoryV3 = (() => {
       {{ label(migration.receipt.action) }} · {{ label(migration.receipt.status) }}
       <p v-for="warning in migration.receipt.warnings">{{ label(warning) }}</p>
     </div>
-    <p v-if="migration.loading" role="status">{{ saving ? lang('正在提交…','Submitting…') : lang('正在读取…','Loading…') }}</p>
+    <p v-if="migration.loading" role="status">{{ migration.step || (saving ? lang('正在提交…','Submitting…') : lang('正在读取…','Loading…')) }}</p>
     <template v-else-if="migration.data">
       <p class="mv3-progress" v-if="migration.mode==='migrate' && migration.data.counts?.pending_topics!=null && !migration.data.scope?.length">
         <span>{{ lang('继承主题','Inherited topics') }} · {{ migration.data.counts.topics }}</span>
         <span>{{ label('covered') }} · {{ migration.data.counts.topic_members }}</span>
         <span>{{ label('needsReview') }} · {{ migration.data.counts.pending_topics }}</span>
       </p>
-      <div v-if="migration.key" class="mv3-trial">
+      <div v-if="migration.key && migration.data.upgrade && migration.data.simulation===false" class="mv3-trial">
+        <h3>{{ lang('升级到 Memory V3','Upgrade to Memory V3') }}</h3>
+        <p>{{ lang('完整恢复点 → 隔离演练 → 复核 → 切换。任一步失败即停止。','Full restore point → isolated drill → review → switch. Stops on failure.') }}</p>
+        <template v-if="migration.data.counts.facts">
+          <p class="mv3-progress">
+            <span>{{ lang('原有记忆','Original records') }} · {{ migration.data.counts.facts }}</span>
+            <span>{{ lang('直接继承主题','With inherited topics') }} · {{ migration.data.counts.topic_direct }}</span>
+            <span>{{ lang('待归类','Unclassified') }} · {{ migration.data.counts.topic_pending }}</span>
+          </p>
+          <template v-for="plan in [migration.data.upgrade]">
+            <label class="mv3-vectors">
+              <input type="checkbox" data-v3-option="organize" v-model="migration.refine" :disabled="!plan.organize || !migration.data.counts.eligible">
+              {{ lang('精细整理全部有效记忆','Refine topics for all eligible memories') }} ({{ migration.data.counts.eligible }}) · {{ plan.model || label('disabled') }}
+            </label>
+            <p v-if="plan.organize">{{ lang('将向记忆模型发送记忆、主题和人格提示词，可能外发并收费。预计请求','Memories, topics and persona prompts go to the memory model. Data may leave this device and incur charges. Estimated requests') }} · {{ plan.pages ?? label('unknown') }} · {{ estimateCost(plan.topic_cost) }}</p>
+            <p v-else>{{ lang('请检查记忆开关、模型预设和分页容量。','Check memory settings, model preset and page capacity.') }}</p>
+            <label class="mv3-vectors">
+              <input type="checkbox" data-v3-option="index" v-model="migration.index" :disabled="!plan.vectors || !migration.data.counts.eligible">
+              {{ lang('重建向量索引','Rebuild vector index') }} · {{ plan.embedding || label('disabled') }}
+            </label>
+            <p v-if="plan.remote" class="mv3-warn">{{ lang('有效记忆、主题和总结将发往远程嵌入服务，可能收费。预计请求','Active memories, topics and summaries will go to the remote embedding service. Charges may apply. Estimated requests') }} · {{ plan.batches }} · {{ estimateCost(plan.vector_cost) }}</p>
+            <p v-else-if="plan.vectors">{{ lang('本地计算，无远程请求或费用。','Local processing. No remote calls or charges.') }}</p>
+            <p v-else>{{ lang('请检查向量开关、模型和服务配置。','Check vector settings, model and service configuration.') }}</p>
+            <small>{{ lang('按当前主题和预设预留量估算，新增主题可能改变用量。每项任务最多请求','Estimates use current topics and preset reservations. New topics can change usage. Request limit per task') }} · {{ plan.limit }} · {{ lang('暂停后在高级管理继续。','Resume in Advanced if paused.') }}</small>
+          </template>
+        </template>
+        <p v-else>{{ lang('没有旧记忆。','No old memories.') }}</p>
+        <p v-if="migration.refine || migration.index">
+          {{ lang('所选步骤预计请求 / 费用','Selected steps · estimated requests / cost') }} ·
+          {{ (migration.refine ? migration.data.upgrade.pages : 0) + (migration.index ? migration.data.upgrade.batches : 0) }} /
+          {{ estimateCost((migration.refine ? migration.data.upgrade.topic_cost ?? NaN : 0) +
+                          (migration.index && migration.data.upgrade.remote ? migration.data.upgrade.vector_cost ?? NaN : 0)) }}
+        </p>
+        <p v-else>{{ lang('仅切换，模型请求 0 次，费用 ¥0。','Switch only. 0 model calls, ¥0.') }}</p>
+        <button type="button" class="mv3-primary" data-v3-action="upgrade" @click="upgrade(migration)"
+          :disabled="busy || !migration.data.upgrade.review || upgradeBlockers(migration.data).length">
+          {{ lang('开始升级','Start upgrade') }}
+        </button>
+      </div>
+      <details v-if="migration.key" :open="!migration.data.upgrade">
+        <summary>{{ lang('手动备份与演练','Manual backup and drill') }}</summary>
+        <div class="mv3-trial">
         <strong>{{ lang('完整恢复点','Full restore point') }}</strong>
         <p v-if="migration.data.restore_point?.verified===true && migration.data.restore_point.verified_at">
           {{ label('verified') }} · {{ when(migration.data.restore_point.verified_at) }}
@@ -610,13 +718,20 @@ const MemoryV3 = window.MemoryV3 = (() => {
             :disabled="busy || (action==='verify' && !pointId(migration.data.restore_point))"
             @click="trialAction(migration,action)">{{ label(action) }}</button>
         </div>
-      </div>
-      <div v-for="k in (migration.mode==='restore'?['scope']:['scope','consequences','warnings','blockers'])" :key="k" :class="{'mv3-warn': k==='blockers' && migration.data[k]?.length}">
+        </div>
+      </details>
+      <details v-if="migration.data.upgrade" class="mv3-upgrade-details">
+        <summary>{{ lang('查看完整迁移清单','View full inventory') }}</summary>
+        <p v-for="line in migration.data.scope">{{ diagnostic('scope',line) }}</p>
+      </details>
+      <div v-for="k in (migration.data.upgrade ? ['consequences','warnings','blockers'].filter(key=>migration.data[key]?.length) :
+          migration.mode==='restore'?['scope']:['scope','consequences','warnings','blockers'])"
+        v-show="k!=='blockers' || !migration.data.upgrade || upgradeBlockers(migration.data).length" :key="k" :class="{'mv3-warn': k==='blockers' && migration.data[k]?.length}">
         <strong>{{ label(k) }}</strong>
-        <p v-for="line in migration.data[k]">{{ diagnostic(k,line) }}</p>
+        <p v-for="line in (k==='blockers'?upgradeBlockers(migration.data):migration.data[k])">{{ diagnostic(k,line) }}</p>
         <p v-if="!migration.data[k]?.length">—</p>
       </div>
-      <div v-if="canSwitch(migration)" class="mv3-trial">
+      <div v-if="!migration.data.upgrade && canSwitch(migration)" class="mv3-trial">
         <button v-if="!migration.confirming" type="button" data-v3-action="switch"
           @click="migration.confirming=true;focus('switchConfirm')">{{ label(migration.mode==='rollback'?'returnEngine':'trial') }}…</button>
         <template v-else>
@@ -648,7 +763,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         · {{ lang('用量','Usage') }} · {{ notice.calls==null?label('unknown'):notice.calls+' '+lang('次','calls') }}
         · {{ lang('费用','Cost') }} · {{ money(notice.cost) }}
       </span>
-      <span v-if="notice.reason"> · {{ label(notice.reason) }}</span>
+      <span v-if="notice.reason && notice.reason!==notice.index"> · {{ label(notice.reason) }}</span>
       <span v-if="notice.requests!=null"> · {{ lang('本次请求','Requests this run') }} · {{ notice.requests }}</span>
       <span v-if="notice.organization"> · {{ label('needsReview') }} · {{ notice.organization.pending }}</span>
       <span v-if="notice.status==='paused_budget' && !notice.reason"> · {{ lang('请在总览检查剩余额度和计价设置。','Check remaining limits and pricing in Overview.') }}</span>
@@ -752,30 +867,6 @@ const MemoryV3 = window.MemoryV3 = (() => {
           <button data-v3-action="search" type="submit">{{ lang('搜索','Search') }}</button>
         </form>
         <template v-if="route.kind==='topics'">
-          <p v-if="result.overviewError" class="mv3-warn">{{ label('unavailable') }}</p>
-          <article v-if="result.overview?.organization">
-            <h3>{{ lang('旧记忆主题','Old memory topics') }}</h3>
-            <template v-if="result.overview.organization.legacy_index_missing">
-              <p class="mv3-warn">{{ lang('旧库索引缺失，暂时无法核对整理进度。','The legacy index is missing. Organization progress is unavailable.') }}</p>
-              <template v-if="canBackfill(result.overview)">
-                <p>{{ lang('仅在本机核验并恢复索引，不调用模型，不外发数据。','Verification and recovery run locally. No model calls and no data sent externally.') }}</p>
-                <button type="button" data-v3-action="backfill" :disabled="!result.overview.revision" @click="backfill">{{ label('backfill') }}</button>
-              </template>
-              <p v-else>{{ lang('无可验证基线，无法恢复旧库索引。','No verifiable baseline is available to restore the legacy index.') }}</p>
-            </template>
-            <p v-else class="mv3-progress">
-              <span v-if="result.overview.organization.inherited_topics!=null">{{ lang('继承主题','Inherited topics') }} · {{ result.overview.organization.inherited_topics }}</span>
-              <span v-else>{{ lang('当前主题（含继承主题）','Current topics including inherited topics') }} · {{ result.overview.organization.topics }}</span>
-              <span>{{ lang('模型已整理','Reviewed by model') }} · {{ result.overview.organization.covered }} / {{ result.overview.organization.total }}</span>
-              <span>{{ label('needsReview') }} · {{ result.overview.organization.pending }}</span>
-            </p>
-            <template v-if="!result.overview.organization.legacy_index_missing && result.overview.organization.pending>0">
-              <button type="button" data-v3-action="organize" :disabled="!result.overview.revision || result.overview.can_manual===false" @click="reviewOrganization">
-                {{ notice?.organization ? lang('继续整理旧记忆主题','Continue organizing old memories') : label('organize') }}…
-              </button>
-              <small v-if="result.overview.can_manual===false">{{ lang('请检查记忆开关和记忆模型设置。','Check that memory and its model are enabled.') }}</small>
-            </template>
-          </article>
           <div class="mv3-row" v-if="mergeSource">
             <strong>{{ lang('将此主题并入所选目标','Merge into a destination') }} · {{ mergeSource.name }}</strong>
             <button type="button" @click="mergeSource=null">{{ lang('取消','Cancel') }}</button>
@@ -820,7 +911,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
 
         <template v-if="route.page==='days'">
           <div class="mv3-row">
-            <button v-for="field in ['diary','summary']" :data-v3-action="field" type="button" :aria-pressed="route.kind!=='history' && dayField===field" @click="dayField=field; if(route.kind==='history') go('days')">{{ label(field) }}</button>
+            <button data-v3-action="diary" type="button" :aria-pressed="route.kind!=='history'" @click="go('days')">{{ label('diary') }}</button>
             <button data-v3-action="history" type="button" :aria-pressed="route.kind==='history'" @click="go('days','history')">{{ label('history') }}</button>
           </div>
           <template v-if="route.kind==='history'">
@@ -837,7 +928,11 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <article v-for="day in route.kind==='day'?[result]:result.items" :key="day.date">
               <h3>{{ day.date }} <small>{{ label(day.status) }}</small></h3>
               <template v-if="day.status==='completed'">
-                <p>{{ day[dayField] || lang('没有写入','No entry') }}</p>
+                <p v-if="day.diary || !day.summary">{{ day.diary || lang('没有写入','No entry') }}</p>
+                <details v-if="day.summary" :open="!day.diary">
+                  <summary>{{ label('summary') }}</summary>
+                  <p>{{ day.summary }}</p>
+                </details>
                 <memory-v3-sources :sources="day.sources" :locale="locale"></memory-v3-sources>
               </template>
             </article>
@@ -878,6 +973,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
               <dt>{{ lang('向量数','Vectors') }}</dt><dd>{{ result.vector_count ?? '—' }}</dd>
               <dt>{{ lang('待处理','Pending') }}</dt><dd>{{ result.vector_pending ?? '—' }}</dd>
             </dl>
+            <p v-if="result.vector_status==='max_requests'">{{ lang('确认继续重建，只处理剩余索引。','Confirm another rebuild to process only the remaining entries.') }}</p>
             <p class="mv3-warn" v-if="['degraded','unavailable_index','untrusted_remote','paused_budget'].includes(result.vector_status)">
               {{ lang('语义搜索可能漏掉记忆，仍可用关键词搜索。','Semantic search may miss memories. Keyword search remains available.') }}
               {{ result.vector_status==='paused_budget' ? lang('请检查预算。','Check your budget.') : result.vector_provider==='local' ? lang('请检查本地模型并重建索引。','Check the local model and rebuild the index.') : lang('请检查远程向量服务配置和授权。','Check the remote embedding service settings and permissions.') }}
@@ -886,6 +982,30 @@ const MemoryV3 = window.MemoryV3 = (() => {
               <button data-v3-action="repair" type="button" :disabled="!result.can_repair || !result.revision || !result.vector_provider || result.vector_provider==='none'" @click="reviewRepair">{{ repairLabel(result.vector_provider) }}</button>
               <button data-v3-action="recovery" type="button" @click="drill('recovery','recovery')">{{ label('recovery') }}</button>
             </div>
+          </article>
+          <p v-if="result.overviewError" class="mv3-warn">{{ label('unavailable') }}</p>
+          <article v-if="result.overview?.organization?.pending || result.overview?.organization?.can_backfill || (result.overview?.organization?.legacy_index_missing && result.overview.organization.total)">
+            <h3>{{ lang('旧记忆主题','Old memory topics') }}</h3>
+            <template v-if="result.overview.organization.legacy_index_missing">
+              <p class="mv3-warn">{{ lang('旧库索引缺失，暂时无法核对整理进度。','The legacy index is missing. Organization progress is unavailable.') }}</p>
+              <template v-if="canBackfill(result.overview)">
+                <p>{{ lang('仅在本机核验并恢复索引，不调用模型，不外发数据。','Verification and recovery run locally. No model calls and no data sent externally.') }}</p>
+                <button type="button" data-v3-action="backfill" :disabled="!result.overview.revision" @click="backfill">{{ label('backfill') }}</button>
+              </template>
+              <p v-else>{{ lang('无可验证基线，无法恢复旧库索引。','No verifiable baseline is available to restore the legacy index.') }}</p>
+            </template>
+            <p v-else class="mv3-progress">
+              <span v-if="result.overview.organization.inherited_topics!=null">{{ lang('继承主题','Inherited topics') }} · {{ result.overview.organization.inherited_topics }}</span>
+              <span v-else>{{ lang('当前主题（含继承主题）','Current topics including inherited topics') }} · {{ result.overview.organization.topics }}</span>
+              <span>{{ lang('模型已整理','Reviewed by model') }} · {{ result.overview.organization.covered }} / {{ result.overview.organization.total }}</span>
+              <span>{{ label('needsReview') }} · {{ result.overview.organization.pending }}</span>
+            </p>
+            <template v-if="!result.overview.organization.legacy_index_missing && result.overview.organization.pending>0">
+              <button type="button" data-v3-action="organize" :disabled="!result.overview.revision || result.overview.can_manual===false" @click="reviewOrganization">
+                {{ notice?.organization ? lang('继续整理旧记忆主题','Continue organizing old memories') : label('organize') }}…
+              </button>
+              <small v-if="result.overview.can_manual===false">{{ lang('请检查记忆开关和记忆模型设置。','Check that memory and its model are enabled.') }}</small>
+            </template>
           </article>
           <article>
             <h3>{{ lang('引擎与恢复','Engine and recovery') }} · {{ scope.version.engine }}</h3>

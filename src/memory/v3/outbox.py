@@ -61,6 +61,13 @@ def check_statement(manager, work, intent):
     start, end = ref['start_char'], ref['end_char']
     if message_hash(text) != ref['content_hash'] or text[start:end] != intent['quote']:
         raise ValueError('changed_quote')
+    # A later measurement cannot override an explicit refusal elsewhere
+    # in the same turn, even if a model cites only the measurement.
+    whole = normalize("NFKC", text).casefold()
+    if any(mark in whole for mark in ("不要记录", "不要记", "不许记", "别记录", "别记", "不用记",
+            "不要帮我记", "do not record", "don't record", "don’t record", "don't log",
+            "don’t log", "do not log", "do not track", "don't track", "don’t track")):
+        raise ValueError("declined_tracking")
     left = 0
     for match in _BOUNDARY.finditer(text, 0, start):
         left = match.end()

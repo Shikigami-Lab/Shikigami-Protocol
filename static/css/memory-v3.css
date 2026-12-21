@@ -81,6 +81,19 @@
 .mv3 .mv3-vectors { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
 .mv3 .mv3-vectors input { flex: none; margin: 0; accent-color: var(--highlight); }
 .mv3 .mv3-trial { border-block-start: 1px solid var(--line); padding-block: 10px; margin-top: 8px; }
+.mv3 .mv3-upgrade-details { margin: 10px 0; }
+.mv3 .mv3-review .mv3-progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 12px;
+}
+.mv3 .mv3-review .mv3-progress span {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 10px;
+}
+.mv3 .mv3-review [data-v3-action="upgrade"] { padding-inline: 22px; margin: 4px 0 8px; }
 .mv3 .mv3-trial :focus-visible { outline: 2px solid var(--highlight); outline-offset: 2px; }
 .mv3 .mv3-pages { justify-content: center; }
 .mv3 .mv3-warn { color: color-mix(in srgb, var(--text-primary) 50%, #da8a0a); }

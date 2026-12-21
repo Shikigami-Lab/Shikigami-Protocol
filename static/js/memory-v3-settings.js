@@ -4,7 +4,7 @@
   const labels = {
     title: ['记忆 V3', 'Memory V3'], basics: ['基础设置', 'Basic settings'],
     preview: ['切换预览', 'Preview switch'], advanced: ['高级管理', 'Advanced'],
-    hint: ['保存只更新设置。关闭聊天工具不会关闭后台记忆，自主工具单独控制。', 'Saving only updates settings. Chat tools, autonomous tools and memory run independently.'],
+    hint: ['关闭聊天工具会暂停长期委托，普通记忆照常整理。自主工具单独控制。', 'Turning off chat tools pauses managed logs. Ordinary memory continues. Autonomous tools have their own setting.'],
     shared: ['总开关、记忆模型、向量、召回预算、摘要和每日时间与原有记忆设置共用。', 'Memory, model, vectors, recall budget, summary and daily time are shared with existing settings.'],
     schedule: ['每日时间沿用全局设置', 'Daily time follows global settings'],
     automation: ['自动整理', 'Automatic maintenance'], budget: ['请求与费用', 'Requests and cost'],
@@ -22,14 +22,18 @@
     v3_total_cost: ['全局每日费用上限（元）', 'Daily cost across profiles (CNY)'],
     v3_allow_forget: ['允许自主遗忘', 'Allow autonomous forgetting'],
     v3_portrait_enabled: ['用户画像', 'User portrait'], v3_evolution_enabled: ['人格演化', 'Persona evolution'],
-    day_summary_enabled: ['每日客观摘要', 'Daily summary'], v3_diary_enabled: ['每日主观随记', 'Daily diary'],
+    day_summary_enabled: ['每日摘要（第一人称，每天一篇）', 'Daily summary (one first-person entry per day)'],
     daily_run_at_hour: ['每日执行小时（0–23）', 'Daily hour (0–23)'],
     daily_run_at_minute: ['每日执行分钟（0–59）', 'Daily minute (0–59)'],
-    management: ['整理规则', 'Management'], write: ['写入与更新', 'Writing'], topics: ['主题', 'Topics'],
+    management: ['记忆管理', 'Memory management'], mandates: ['长期委托', 'Long-term mandates'],
+    language: ['提示词语言', 'Prompt language'],
+    merged: ['旧分项合并预览', 'Preview merged legacy rules'],
+    useMerged: ['将合并结果填入编辑框', 'Copy merged rules into editor'],
+    restoreLegacy: ['恢复旧版规则', 'Restore legacy rules'],
+    mergeHint: ['保存本语言覆盖后将忽略旧分项，原文保留。', 'Saving an override for this language replaces the separate rules and keeps their originals.'],
+    mandateHint: ['仅在聊天工具已开启且有正式委托时使用。', 'Used only when chat tools are enabled and an active mandate exists.'],
+    legacy: ['高级 · 旧记忆迁移', 'Advanced · Legacy migration'],
     organize: ['整理旧记忆主题', 'Organize old memories'],
-    maintenance: ['归纳与遗忘', 'Consolidation and forgetting'], mandates: ['长期委托', 'Mandates'],
-    portrait: ['画像', 'Portrait'], evolution: ['演化', 'Evolution'], anchor: ['核心锚点', 'Core anchor'],
-    day: ['客观摘要', 'Summary'], diary: ['主观随记', 'Diary'],
     profile: ['人格覆盖', 'Profile override'], global: ['全局', 'Global'], original: ['原卡', 'Original card'],
     default: ['默认', 'Default'], inherit: ['继承', 'Inherit'], on: ['开启', 'On'], off: ['关闭', 'Off'],
     reset: ['恢复继承', 'Inherit again'], resetDefault: ['恢复默认', 'Restore default'],
@@ -79,6 +83,12 @@
     }
     return draft;
   }
+  const daily = ['management','mandates'];
+  function original(values, key, lang) {
+    const value = values?.[key];
+    return typeof value === 'string' ? value : value?.[lang] ||
+      (key === 'management' && values?.legacy_management?.[lang]) || '';
+  }
   function diff(snapshot, draft, prompts) {
     const updates = {}, before = fields(snapshot.values);
     for (const [k,v] of Object.entries(draft)) {
@@ -92,6 +102,14 @@
       }
     }
     for (const [key,value] of Object.entries(prompts)) {
+      if (daily.includes(key)) {
+        for (const [lang,entry] of Object.entries(value)) {
+          const text = entry.trim();
+          if (text !== original(snapshot.values.v3_prompts,key,lang))
+            ((updates.v3_prompts ||= {})[key] ||= {})[lang] = text || null;
+        }
+        continue;
+      }
       const text = value.trim();
       if (text !== (snapshot.values.v3_prompts?.[key] || '')) (updates.v3_prompts ||= {})[key] = text || null;
     }
@@ -101,7 +119,7 @@
   const component = {
     props: {pid: String, locale: String, generation: Number, expectedKey: String},
     emits: ['advanced','preview','saved','invalidated'],
-    data: () => ({snapshot:null, draft:{}, prompts:{}, status:'', serial:0, key:'', controller:null}),
+    data: () => ({snapshot:null, draft:{}, prompts:{management:{},mandates:{}}, promptLang:null, status:'', serial:0, key:'', controller:null}),
     computed: {
       l() { return strings[this.locale === 'en' ? 'en' : 'zh']; },
       url() {
@@ -109,13 +127,25 @@
         return base + (this.pid ? '/profiles/' + encodeURIComponent(this.pid) + '/memory_config/v3' : '/settings/memory/v3')
           + '?locale=' + (this.locale === 'en' ? 'en' : 'zh');
       },
+      language() { return this.promptLang || (this.locale === 'en' ? 'en' : 'zh'); },
+      migrationPrompt() {
+        return (this.snapshot.prompts_by_locale?.[this.locale] || this.snapshot.prompts).organize;
+      },
+      restoreManagement() {
+        const raw = this.snapshot.values.v3_prompts;
+        return raw?.legacy_management?.[this.language] && raw?.management?.[this.language];
+      },
+      dailyPrompts() {
+        const items = this.snapshot.prompts_by_locale?.[this.language] || this.snapshot.prompts;
+        return Object.fromEntries(daily.filter(k => items[k]).map(k => [k,items[k]]));
+      },
       groups() {
         return {
           basics:['enabled',preset,'vector_enabled','recall_budget'],
           automation:['v3_auto_enabled','v3_min_turns','v3_idle_minutes','v3_force_turns','v3_allow_forget'],
           budget:['v3_max_requests','v3_page_chars','v3_mandate_page_size','v3_daily_calls','v3_daily_cost',
             ...this.pid ? [] : ['v3_total_calls','v3_total_cost']],
-          cognition:['v3_portrait_enabled','v3_evolution_enabled','day_summary_enabled','v3_diary_enabled',
+          cognition:['v3_portrait_enabled','v3_evolution_enabled','day_summary_enabled',
             ...this.pid ? [] : ['daily_run_at_hour','daily_run_at_minute']]
         };
       },
@@ -135,7 +165,7 @@
       this.controller?.abort();
     },
     watch: {
-      locale() { if (!this.dirty) this.load(); },
+      locale() { this.promptLang = null; },
       pid() { this.load(); }, generation() { this.load(); }, expectedKey() { this.load(); }
     },
     methods: {
@@ -187,7 +217,9 @@
             return;
           }
           this.draft = { ...Object.fromEntries(Object.keys(data.effective).map(k => [k,null])), ...fields(data.values) };
-          this.prompts = {...data.values.v3_prompts};
+          const raw = data.values.v3_prompts;
+          this.prompts = {organize:raw?.organize || ''};
+          for (const k of daily) this.prompts[k] = {zh:original(raw,k,'zh'),en:original(raw,k,'en')};
           this.key = key;
           this.snapshot = data;
           this.status = changes ? 'saved' : '';
@@ -242,11 +274,32 @@
             </label>
           </template>
           <div class="block-header" style="margin-top:16px">{{ l.prompts }}</div>
-          <details v-for="(p,k) in snapshot.prompts" :key="k" style="margin-top:8px">
+          <label>{{ l.language }}
+            <select class="form-select" :value="language" @change="promptLang=$event.target.value">
+              <option value="zh">中文</option><option value="en">English</option>
+            </select>
+          </label>
+          <details v-for="(p,k) in dailyPrompts" :key="k" style="margin-top:8px">
             <summary>{{ l[k] }} · {{ l[p.source] }}</summary>
+            <p v-if="k==='mandates'" class="form-hint">{{ l.mandateHint }}</p>
             <p class="form-hint" style="white-space:pre-wrap">{{ l.effective }} · {{ p.effective || l.unknown }}</p>
-            <label>{{ l.edit }}<textarea class="form-input" rows="4" :name="'v3_prompts.'+k" v-model="prompts[k]" :placeholder="p.inherited"></textarea></label>
-            <button type="button" class="s-btn s-btn-secondary" @click="prompts[k]=''">{{ pid ? l.reset : l.resetDefault }}</button>
+            <details v-if="p.merged">
+              <summary>{{ l.merged }}</summary>
+              <p v-if="p.merged!==p.effective" style="white-space:pre-wrap">{{ p.merged }}</p>
+              <button type="button" class="s-btn s-btn-secondary" @click="prompts[k][language]=p.merged">{{ l.useMerged }}</button>
+            </details>
+            <p v-if="p.merged" class="form-hint">{{ l.mergeHint }}</p>
+            <label>{{ l.edit }}<textarea class="form-input" rows="6" :name="'v3_prompts.'+k+'.'+language" v-model="prompts[k][language]" :placeholder="p.inherited"></textarea></label>
+            <button type="button" class="s-btn s-btn-secondary" @click="prompts[k][language]=''">{{ k==='management' && restoreManagement ? l.restoreLegacy : pid ? l.reset : l.resetDefault }}</button>
+          </details>
+          <details v-if="migrationPrompt" style="margin-top:12px">
+            <summary>{{ l.legacy }}</summary>
+            <template v-for="p in [migrationPrompt]">
+              <p>{{ l.organize }} · {{ l[p.source] }}</p>
+              <p class="form-hint" style="white-space:pre-wrap">{{ l.effective }} · {{ p.effective || l.unknown }}</p>
+              <label>{{ l.edit }}<textarea class="form-input" rows="4" name="v3_prompts.organize" v-model="prompts.organize" :placeholder="p.inherited"></textarea></label>
+              <button type="button" class="s-btn s-btn-secondary" @click="prompts.organize=''">{{ pid ? l.reset : l.resetDefault }}</button>
+            </template>
           </details>
           <button type="button" class="s-btn s-btn-primary" style="margin-top:14px" :disabled="!dirty || status==='conflict'" @click="save">{{ l.save }}</button>
           <span role="status" v-if="status"> {{ l[status] }}</span>

@@ -88,7 +88,12 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.fact("Lattice folds use cobalt ink.")
         jobs = [dict(id="j", topic="Paper")]
         self.app.state.memory_commitments = NS(active=lambda *_: jobs)
+        self.assertNotIn("委托", self.prompt("你好")[0])
+        self.assertNotIn("委托", self.reflect("Paper"))
+        self.app.state.agent_runtime = NS(tools_allowed=lambda _: True)
         self.assertIn("委托", self.prompt("你好")[0])
+        self.assertIn("委托", self.reflect("Paper"))
+        self.app.state.agent_runtime = None
         self.assertNotIn("cobalt", self.prompt("你好")[0])
         self.assertEqual("", self.prompt("lattice", current_group_id="synthetic")[0])
         with SourcePolicy.for_session(self.session).snapshot("group:synthetic").capture():
@@ -111,6 +116,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(captured, frames)
         self.assertIn("cobalt", str(captured))
         self.assertIn("Paper", str(captured))
+        self.app.state.agent_runtime = NS(tools_allowed=lambda _: True)
         jobs[0]["status"] = "revoked"
         self.assertNotIn("委托", self.prompt("你好")[0])
 

@@ -53,33 +53,27 @@ def _route(config, name):
 
 def _system(m, profile, app, work, now):
     locale = work.get('locale') or get_locale()
-    local = (profile.get('memory_config') or {}).get('v3_prompts') or {}
-    default = getattr(m, '_global_memory_cfg', {}).get('v3_prompts') or {}
-    sections = ['management', 'write', 'topics']
-    if (getattr(m.facts, 'version', None) is not None
-            or work.get('reason') in ('manual', 'forget') or work.get('allow_forget')
-            or 'maintenance' in work.get('sections', ())):
-        sections.append('maintenance')
-    if work.get('mandates'):
-        sections.append('mandates')
-
+    from src.config.memory_v3 import resolve_settings, v3_override
+    cfg = resolve_settings(getattr(m, '_global_memory_cfg', {}), profile)
     macros = build_macro_table(profile.get('display_name'), resolve_user_name(profile, app),
                                (profile.get('user_persona') or {}).get('introduction'), now)
     persona = expand_macros('\n'.join(persona_prompt_parts(profile)), macros)
+    tracking = work.get('tracking_enabled', True) is True
+    sections = ['management']
+    if tracking:
+        sections.append('proposal_protocol')
+        if work.get('mandates'):
+            sections.extend(['mandates', 'mandate_protocol'])
     rules = []
     for key in [*sections, 'tools', 'protocol']:
-        text = get_prompt('memory_v3.' + key, locale=locale).strip()
+        text = v3_override(cfg, key, locale) if key in ('management', 'mandates') else ''
+        if not text:
+            text = get_prompt('memory_v3.' + key, locale=locale).strip()
         if not text:
             raise ValueError('missing memory template')
-        if key in sections:
-            for source in (local, default):
-                value = source.get(key)
-                if isinstance(value, str) and value.strip():
-                    text = value.strip()
-                    break
         rules.append(text)
-        if key == 'maintenance':
-            work['_review_rules'] = sha256('\n'.join(rules).encode()).hexdigest()
+    # A different page of logs should not invalidate every prior review.
+    work['_review_rules'] = sha256((rules[0] + '\n' + rules[-1]).encode()).hexdigest()
     template = '\n\n'.join(rules)
     work['template_version'] = sha256(template.encode()).hexdigest()
     return persona, expand_macros(template, macros)

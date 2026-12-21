@@ -47,6 +47,7 @@ _FIRST = "".join(f"Trial {n} completed.\n" for n in range(200)) + "Test batch: b
 
 class HostCoverageTests(unittest.IsolatedAsyncioTestCase):
     def attach_log(self, app, session):
+        app.state.agent_runtime = NS(tools_allowed=lambda _: True)
         tasks = host.get_mandates(app, session)
         if not tasks:
             return

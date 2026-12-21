@@ -294,11 +294,25 @@ def _scan(app, session, m):
     report = dict(version=v.token(), digest=digest, counts=counts, fact_count=len(facts),
                   warnings=warnings, blockers=blockers, ready=not blockers,
                   legacy_vector_authoritative=authoritative)
+    # Enrollment changes the engine token and removes the unbound blocker.
+    # Compare the inventory independently, never substitute this for the signed digest.
+    # Opening a previously unused turn ledger allocates an identity at seq 0.
+    frontiers = [(s, identity if high else None, high, tail) for s, identity, high, tail in bounds]
+    report["inventory"] = _digest([info["digest"], log, original_notes, card, marker, rules,
+                                   permissions, frontiers, sorted(valid), counts, inventory[:2],
+                                   original_data, plan, inherited])
     return report, facts, state, notes, bounds, inherited, plan
 
 
 def preview(app, session, m):
-    return _scan(app, session, m)[0]
+    report, facts, *_, plan = _scan(app, session, m)
+    if getattr(m, "estimate_upgrade", False):
+        from .organize import estimate
+        active = {row[0] for row in plan}
+        names = {row[3].casefold(): row[3] for row in plan if row[3]}
+        report["upgrade"] = estimate(app, session, m, [f for f in facts if f.id in active],
+                                     list(names.values()))
+    return report
 
 
 def _write(folder, version, facts, state, notes, bounds, inherited, plan):

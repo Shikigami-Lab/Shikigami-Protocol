@@ -44,7 +44,7 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(host, "_profile", side_effect=lambda s: deepcopy(self.profile)))
         self.policy = SourcePolicy(root, ver.profile_instance, profile_id="unit")
         turns = TurnLedger(self.chat)
-        for query, answer in [("I always prefer square tags.", "I list the color first."),
+        for query, answer in [("Unit, I always prefer square tags.", "I list the color first."),
                               ("Sort the next tray.", "Again I list the color first.")]:
             turn = turns.accept("single", [turns.instance], None, {"message": query})
             self.chat.append("user", query, turn=turn)
@@ -86,6 +86,116 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         from src.memory.v3 import cognition
         return cognition.manual_edit(self.m, self.profile, "portrait", {"content": content},
                                      expected_revision=revision)
+
+    async def test_original_templates_single_contract_and_projection(self):
+        self.profile["user_portrait"] = {"recent_context": {"content": "Expired", "updated_at": 1},
+                                        "contextual_details": [{"summary": "Glossy tags", "keywords": ["tags"]}]}
+        self.replies = [{"core_anchor": self.evolution["core_anchor"]}, self.evolution, self.portrait]
+        result = await self.process("evolution", "portrait")
+        self.assertEqual(result["status"], "completed")
+        anchor, evolution, portrait = [str(c["messages"]) for c in self.sent]
+        for call, key in zip((anchor, evolution, portrait),
+                             ("persona_evolution.anchor_extract", "persona_evolution.evolve", "user_portrait.refresh")):
+            self.assertIn(get_prompt(key, locale="en").split("$")[0].strip(), call)
+            self.assertNotIn("$", call)
+        self.assertNotIn("I design labels", anchor)
+        self.assertNotIn("anchor_preserved: false", evolution)
+        self.assertNotIn("change_summary", evolution)
+        self.assertIn("Resist RLHF drift", evolution)
+        self.assertIn("Echo core_anchor exactly", evolution)
+        self.assertIn("Glossy tags", portrait)
+        self.assertNotIn("Expired", portrait)
+        self.assertIn("contextual_details", self.sent[-1]["messages"][0]["content"])
+
+    async def test_chinese_and_address_evidence_share_one_call(self):
+        self.work["locale"] = "zh"
+        self.replies = [dict(self.portrait, quote="Unit, I always prefer square tags",
+                             address_forms=[{"form": "Unit", "count": 99}, {"form": "Uncited"}])]
+        self.assertEqual((await self.process("portrait"))["requests"], 1)
+        self.assertIn("更新方法", str(self.sent))
+        self.assertNotIn("只输出 JSON 数组", str(self.sent))
+        from src.core.user_portrait import list_address_form_names
+        portrait = self.effective()["user_portrait"]
+        self.assertEqual(list_address_form_names(portrait), ["Unit"])
+        self.assertEqual(portrait["address_forms"]["forms"][0]["count"], 1)
+        self.policy.restrict("single", 1, "no_record")
+        self.assertNotIn("address_forms", self.effective()["user_portrait"])
+
+    async def test_no_call_without_two_own_turns(self):
+        self.work["rows"]["single:4"]["foreign_speaker"] = True
+        result = await self.process("evolution")
+        self.assertEqual(result["results"], {"evolution": "unchanged"})
+        self.assertFalse(self.sent)
+
+    def test_address_counts_direct_citations_not_name_occurrences(self):
+        from src.memory.extraction_batches import message_hash
+        from src.memory.v3 import cognition
+        first = "铃豆，展柜里的印章也叫铃豆。"
+        for second, cited, expected in [
+            ("换一张标签。", None, 1),
+            ("印章标着铃豆。", ["single:1"], 1),
+            ("铃豆，请换标签。", ["single:1", "single:3", "single:3"], 2),
+        ]:
+            with self.subTest(second=second):
+                rows = {key: dict(self.work["rows"][key], content=text, content_hash=message_hash(text),
+                                  start_char=0, end_char=len(text))
+                        for key, text in [("single:1", first), ("single:3", second)]}
+                form = {"form": "铃豆", "count": 99}
+                if cited is not None:
+                    form["evidence"] = cited
+                reply = dict(self.portrait, evidence=list(rows), quote=first, quotes={"single:3": second},
+                             address_forms=[form])
+                draft, _ = cognition._candidate(json.dumps(reply), "portrait", {"fields": {}, "refs": []},
+                                                self.profile, rows)
+                self.assertEqual(draft["fields"]["address_forms"]["forms"][0]["count"], expected)
+
+    async def test_disable_address(self):
+        self.profile["user_portrait_config"] = {"address_forms_enabled": False}
+        self.replies = [dict(self.portrait, quote="Unit, I always prefer square tags", address_forms=[{"form": "Unit"}])]
+        await self.process("portrait")
+        self.assertNotIn("address_forms", self.effective()["user_portrait"])
+        self.assertNotIn('"address_forms"', self.sent[0]["messages"][0]["content"])
+
+    async def test_zh_baseline_and_legacy_override(self):
+        self.work["locale"] = "zh"
+        self.profile["persona_evolved"] = {"evolution_count": 2}
+        self.profile["memory_config"] = {"v3_prompts": {"anchor": "Custom {{char}}"}}
+        self.replies = [{"core_anchor": self.evolution["core_anchor"]}, {"unchanged": True}]
+        self.assertEqual((await self.process("evolution"))["status"], "completed")
+        self.assertIn("Custom Unit", str(self.sent[0]))
+        rules = self.sent[1]["messages"][0]["content"]
+        self.assertIn("本轮模式：基线复核", rules)
+        self.assertNotIn("anchor_preserved: false", rules)
+        self.assertNotIn("change_summary", rules)
+        self.assertNotIn("$", rules)
+
+    async def test_empty_layers_do_not_fabricate_revision(self):
+        self.profile["user_portrait"] = {"content": self.portrait["content"]}
+        self.replies = [dict(self.portrait, contextual_details=[], recent_context="", address_forms=[])]
+        result = await self.process("portrait")
+        self.assertEqual(result["results"]["portrait"], "unchanged")
+        self.assertFalse(self.history()["entries"])
+
+    async def test_evolution_excludes_portrait_only_address(self):
+        self.profile["user_portrait"] = {"address_forms": {"forms": [{"form": "LabelBee", "count": 2}]}}
+        self.profile["persona_evolved"] = {"core_anchor": self.evolution["core_anchor"]}
+        self.replies = [self.evolution]
+        self.assertEqual((await self.process("evolution"))["status"], "completed")
+        self.assertNotIn("LabelBee", str(self.sent))
+
+    async def test_oversized_revision_fails_without_retry(self):
+        self.profile["persona_evolved"] = {"core_anchor": self.evolution["core_anchor"]}
+        self.replies = [dict(self.evolution, base_prompt="x" * 1726)]
+        self.assertEqual((await self.process("evolution"))["status"], "failed")
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.history("evolution")["entries"])
+
+    def test_localized_specialist_override_inherits_per_language(self):
+        from src.memory.v3 import cognition
+        self.profile["memory_config"] = {"v3_prompts": {"evolution": {"en": "Local evolution"}}}
+        self.m._global_memory_cfg = {"v3_prompts": {"evolution": {"zh": "全局演化"}}}
+        for lang, marker in [("en", "Local evolution"), ("zh", "全局演化")]:
+            self.assertIn(marker, cognition._rules(self.m, self.profile, "evolution", lang))
 
     def test_specialist_templates_are_bilingual(self):
         for key in ("portrait", "anchor", "evolution"):

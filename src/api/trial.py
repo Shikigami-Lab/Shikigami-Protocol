@@ -110,20 +110,21 @@ def _public_point(point):
                 verified_at=point.get("verified_at"))
 
 
-def _for_inventory(m, authoritative):
-    return SimpleNamespace(engine_registry=m.engine_registry,engine_version=m.engine_version,
+def _for_inventory(m, authoritative, estimate=False):
+    return SimpleNamespace(estimate_upgrade=estimate, _global_memory_cfg=m._global_memory_cfg,
+                           engine_registry=m.engine_registry,engine_version=m.engine_version,
                            _storage_root=m._storage_root,_profile_id=m._profile_id,
                            _cfg={**m._cfg,"legacy_vector_authoritative":authoritative})
 
 
-def _plan(app,session,m,mode,locale,authoritative=False):
+def _plan(app,session,m,mode,locale,authoritative=False,estimate=False):
     snapshot, importer, returning=modules()
     v=m.engine_version
     if mode != ("rollback" if v.engine=="v3" else "migrate"):
         raise StaleEngine()
     point=snapshot.latest(app,session,m) if v.profile_instance and hasattr(app.state,"memory_snapshot_key") else None
     report=(returning.preview(app,session,m) if mode=="rollback" else
-            importer.preview(app,session,_for_inventory(m,authoritative)))
+            importer.preview(app,session,_for_inventory(m,authoritative,estimate)))
     blockers=list(report.get("blockers",[]))
     if not point or not point.get("verified"):
         blockers.append("rehearsal_required")
@@ -155,7 +156,22 @@ def _plan(app,session,m,mode,locale,authoritative=False):
               restore_point=_public_point(point),scope=scope,
               consequences=[effect],warnings=report.get("warnings",[]),blockers=blockers,
               can_apply=bool(signature),signature=signature)
+    if "upgrade" in report:
+        upgrade = report["upgrade"]
+        upgrade["review"] = hashlib.sha256(json.dumps(
+            [report["inventory"], upgrade], sort_keys=True).encode()).hexdigest()
+        view.update(counts=counts, upgrade=upgrade)
     return view,point,report
+
+
+def _legacy_reader(app, session):
+    # A recovery operation must never start a legacy embedding provider.
+    # Read existing index files directly, without opening or caching a vector client.
+    from src.api.memory import _profile_memory_config
+    from src.memory.memory_manager import MemoryManager
+    return MemoryManager(session.profile_id, session.storage_root,
+                         _profile_memory_config(session.profile_id),
+                         app.state.config.get_memory_config(), open_legacy_vectors=False)
 
 
 def _reset(app,session):
@@ -207,6 +223,7 @@ def _switch(app,session,m,body,mode):
         owner=(version.profile_id,version.profile_instance)
         paused=[]
         updated=None
+        scope=None
         try:
             if target!="v3" and service:
                 for task in service.active(*owner):
@@ -216,6 +233,9 @@ def _switch(app,session,m,body,mode):
             manager=get_or_create_manager_for_session(app,session)
             if manager.engine_version!=updated:
                 raise StaleEngine()
+            if target == "v3" and body.get("review"):
+                from src.memory.v3.vectors import upgrade_scope
+                scope = upgrade_scope(manager)
         except Exception:
             if updated:
                 registry.activate(updated,version.engine,version.generation,restoring_epoch=original_epoch)
@@ -223,7 +243,10 @@ def _switch(app,session,m,body,mode):
             for task in paused:
                 service.transition(*owner,task["id"],"resume",task["version"])
             raise
-    return dict(ok=True,switched=True,simulation=False,warnings=result.get("warnings",[]))
+    receipt = dict(ok=True,switched=True,simulation=False,warnings=result.get("warnings",[]))
+    if scope:
+        receipt["upgrade_scope"] = scope
+    return receipt
 
 
 @router.post("/recovery-points/{action}")
@@ -233,6 +256,8 @@ async def transition(profile_id:str,action:str,body:dict,request:Request,respons
     if request.headers.get("sec-fetch-site") in {"cross-site","same-site"}:
         raise HTTPException(403,"Local access only")
     keys=request.headers.getlist(HEADER)
+    if len(request.headers.getlist("origin")) > 1:
+        raise HTTPException(403,"Local access only")
     if len(keys)!=1:
         raise HTTPException(409,"Refresh memory")
     key=keys[0]
@@ -241,11 +266,11 @@ async def transition(profile_id:str,action:str,body:dict,request:Request,respons
     if not session or session.profile_id!=profile_id:
         raise HTTPException(404,"Profile not loaded")
     migration="/migration/" in request.scope["route"].path
-    if action not in ({"preview","apply","rollback"} if migration else {"create","verify","backup"}):
+    if action not in ({"preview","apply","rollback","upgrade"} if migration else {"create","verify","backup"}):
         raise HTTPException(404,"Unknown action")
     uid=body.get("request_id")
     authoritative=body.get("legacy_vector_authoritative",False)
-    if type(authoritative) is not bool or (authoritative and action not in ("preview","apply")):
+    if type(authoritative) is not bool or (authoritative and action not in ("preview","apply","upgrade")):
         raise HTTPException(422,"Invalid migration option")
     if action!="preview" and (not isinstance(uid,str) or not 1<=len(uid)<=128):
         raise HTTPException(422,"Operation ID required")
@@ -263,18 +288,48 @@ async def transition(profile_id:str,action:str,body:dict,request:Request,respons
             if action=="create" and not version.profile_instance:
                 version=registry.ensure()
                 _reset(app,session)
-            if action=="preview" and version.engine!="v3":
+            if action in ("preview","upgrade") and version.engine!="v3":
                 from src.api.memory import _profile_memory_config
+                from src.config.memory_v3 import resolve_settings
+                global_cfg = app.state.config.get_memory_config()
+                local = _profile_memory_config(profile_id)
+                cfg = {**global_cfg, **{k:v for k,v in local.items() if v is not None}}
+                cfg.update(resolve_settings(global_cfg, {"memory_config":local}))
+                cfg["embedding"] = {**(global_cfg.get("embedding") or {}), **(local.get("embedding") or {})}
                 m=SimpleNamespace(engine_version=version,engine_registry=registry,
                     _profile_id=profile_id,_storage_root=str(registry.root),
-                    _cfg={**app.state.config.get_memory_config(),**_profile_memory_config(profile_id)})
+                    _global_memory_cfg=global_cfg, _cfg=cfg)
+            elif version.engine != "v3" and profile_id not in getattr(app.state, "memory_managers", {}):
+                m = _legacy_reader(app, session)
             else:
                 m=get_or_create_manager_for_session(app,session)
             if m.engine_version!=version:
                 raise StaleEngine()
             snapshot,_,_=modules()
             if action=="preview":
-                data,_,_=_plan(app,session,m,body.get("mode"),body.get("locale"),authoritative)
+                data,_,_=_plan(app,session,m,body.get("mode"),body.get("locale"),authoritative,estimate=True)
+            elif action=="upgrade":
+                view,_,report = _plan(app,session,m,"migrate","en",authoritative,estimate=True)
+                if (body.get("confirm") is not True or not body.get("review")
+                        or body["review"] != view.get("upgrade",{}).get("review")
+                        or set(view["blockers"]) - {"unbound_profile", "rehearsal_required"}):
+                    raise StaleEngine()
+                _vault(app.state,True)
+                if not version.profile_instance:
+                    version=registry.ensure()
+                    _reset(app,session)
+                m = _legacy_reader(app, session)
+                if m.engine_version != version:
+                    raise StaleEngine()
+                point=snapshot.create(app,session,m)
+                verified=snapshot.rehearse(app,session,m,point)
+                checked,latest,fresh=_plan(app,session,m,"migrate","en",authoritative)
+                if (not verified.get("verified") or not checked["can_apply"]
+                        or latest["point_id"] != point["point_id"]
+                        or fresh["inventory"] != report["inventory"]):
+                    raise StaleEngine()
+                data=_switch(app,session,m,dict(body,signature=checked["signature"]),"migrate")
+                data["restore_point"]=_public_point(verified)
             elif action in {"create","verify"}:
                 if action=="create":
                     point=snapshot.create(app,session,m)

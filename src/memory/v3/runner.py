@@ -76,6 +76,11 @@ def _decision(reply, work, reads):
             if not isinstance(ids, list) or not all(isinstance(i, str) and i for i in ids):
                 raise ValueError('Invalid visibility scope')
             visible = (visible or set()).union(ids)
+    if not work.get('tracking_enabled', True):
+        blocked = outbox.ACTIONS | {'skip_tracking'}
+        groups = {op['group'] for op in ops if op['op'] in blocked and op.get('group')}
+        ops = [op for op in ops if op['op'] not in blocked and op.get('group') not in groups]
+        queries = [q for q in queries if q['name'] != 'entry_page']
     return dict(operations=ops, reads=queries, remaining=remaining, cognition=requested,
                 more=more, visible=None if visible is None else sorted(visible),
                 entry_targets=work.get('_entry_targets'),

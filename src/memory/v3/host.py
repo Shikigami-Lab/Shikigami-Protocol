@@ -59,16 +59,49 @@ def _enabled(manager, session):
                 and not getattr(session, "retired", False))
 
 
+def tracking_enabled(app, session):
+    """Effective chat permission, independent of autonomous tools and extraction."""
+    manager = current_manager(app, session)
+    runtime = getattr(app.state, "agent_runtime", None)
+    return (is_v3(manager) and manager._profile_id == session.profile_id
+            and getattr(manager, "_cfg", {}).get("enabled") is True
+            and not getattr(session, "retired", False)
+            and chat_tools_allowed(runtime, session.profile_id))
+
+
+def chat_tools_allowed(runtime, pid):
+    if not callable(getattr(runtime, "tools_allowed", None)):
+        return False
+    try:
+        return runtime.tools_allowed(pid) is True
+    except Exception as exc:
+        log.warning("Tracking permission unavailable (%s)", type(exc).__name__)
+        return False
+
+
+def tracking_changed(manager):
+    from . import scheduler
+    manager.v3_tracking_since = time.time()
+    try:
+        with manager.facts.transaction() as db:
+            scheduler.pause_tracking(db, manager.v3_tracking_since)
+    except Exception as exc:
+        log.warning("Tracking boundary retained in memory only (%s)", type(exc).__name__)
+
+
 def get_mandates(app, session):
     commitments = getattr(app.state, "memory_commitments", None)
-    if commitments is None:
+    if commitments is None or not tracking_enabled(app, session):
         return []
     manager = current_manager(app, session)
     return commitments.active(session.profile_id, manager.engine_version.profile_instance)
 
 
 def _live_options(app, session, manager):
-    return {**options(manager), "mandates": get_mandates(app, session)}
+    enabled = tracking_enabled(app, session)
+    return {**options(manager), "tracking_enabled": enabled,
+            "tracking_since": getattr(manager, "v3_tracking_since", 0),
+            "mandates": get_mandates(app, session) if enabled else []}
 
 
 def capture(manager, session, app, profile, *, reason="auto", now=None, boundary=None):
@@ -170,7 +203,10 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
                      if isinstance(ref, dict) and isinstance(ref.get("source"), str))
         rights = policy.stream_versions(scope)
         history_revision = session.conversation_store.source_revision
+        tracking = work.get("tracking_enabled", False)
+        since = work.get("tracking_since", 0)
         work["authorization"] = {"sources": rights, "history": history_revision,
+                                 "tracking": tracking, "tracking_since": since if tracking else 0,
                                  "epoch": version.epoch, "allow_forget": config["allow_forget"],
                                  "activities": [item["notification_id"] for item in activities]}
 
@@ -201,7 +237,7 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
                 return await original(page, context)
         result = await runner.run(m, work, decide=decide, read=lambda q: memory_read(m, session, q, work=work),
                                   validate=valid, allow_forget=config["allow_forget"], specialize=specialize,
-                                  commitments=getattr(app.state, "memory_commitments", None),
+                                  commitments=getattr(app.state, "memory_commitments", None) if tracking else None,
                                   max_requests=config["max_requests"], automatic=reason != "manual")
         result["page_status"] = result["status"]
         if result["status"] not in ("cancelled", "conflict"):
@@ -228,6 +264,9 @@ def schedule(app, session, reason, *, boundary=None):
     m = current_manager(app, session)
     if not _enabled(m, session):
         return
+    if not tracking_enabled(app, session):
+        # Observe even a coalesced wake-up before yielding to the event loop.
+        m.v3_tracking_since = time.time()
     if not hasattr(app.state, "memory_v3_tasks"):
         app.state.memory_v3_tasks = {}
     tasks = app.state.memory_v3_tasks

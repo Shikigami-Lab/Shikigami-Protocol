@@ -771,7 +771,10 @@ class CommitmentApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.get(base)).json(), {"tasks": []})
             task = (await client.post(base, json=SPEC)).json()
             self.assertIs(task["has_file"], True)
+            manager._cfg = {"enabled": True}
+            app.state.agent_runtime = SimpleNamespace(tools_allowed=lambda pid: pid == "sample")
             self.assertEqual(host.get_mandates(app, SimpleNamespace(profile_id="sample")), [task])
+            app.state.agent_runtime = None
             url = base + "/" + task["id"]
             app.state.memory_commitments.apply("sample", version.profile_instance, record(task))
             preview = (await client.get(url + "/preview")).json()

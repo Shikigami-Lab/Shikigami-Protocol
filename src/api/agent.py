@@ -140,8 +140,17 @@ async def patch_settings(request: Request, body: SettingsPatch):
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
     with runtime._state_lock:
+        from src.memory.v3 import host
+        gates = {}
+        if value["enabled"] != runtime.settings.get("enabled", False):
+            gates = {pid: (m, host.chat_tools_allowed(runtime, pid))
+                     for pid, m in getattr(request.app.state, "memory_managers", {}).items()
+                     if host.is_v3(m)}
         save_settings(runtime.root / "config" / "app.yaml", value)
         request.app.state.config.agent = value
+        for pid, (manager, before) in gates.items():
+            if before != host.chat_tools_allowed(runtime, pid):
+                host.tracking_changed(manager)
         revoked = [run for run in runtime._runs.values()
                    if not run.terminal and not runtime.permissions_valid(run)]
         for run in revoked:

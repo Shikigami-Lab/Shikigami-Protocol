@@ -16,6 +16,8 @@ from src.agent.workspace import (
 )
 from src.agent.workspace_catalog import WorkspaceCatalog
 from src.agent.workspace_policy import FileGrant, _encode
+from ..extraction_batches import message_hash
+from ..source_policy import SourcePolicy, V3Extraction
 
 
 _SPEC = {"title", "topic", "instruction", "fields"}
@@ -75,7 +77,11 @@ def _spec(data):
 
 
 def _task(row):
-    return dict(json.loads(row["spec"]), id=row["id"], version=row["version"],
+    spec = json.loads(row["spec"])
+    if (row["operation_id"] or "").startswith("chat:"):
+        # Older chat-created tasks may still contain the entire user message.
+        spec["instruction"] = spec["topic"] = spec["title"]
+    return dict(spec, id=row["id"], version=row["version"],
                 status=row["status"], has_file=bool(row["file_id"]), imported=row["import_rows"] is not None)
 
 
@@ -290,11 +296,41 @@ class Commitments:
         with self.store._database() as db:
             if not self.policy._registered(db):
                 return []
-            return [_task(row) for row in db.execute("""SELECT c.* FROM commitments c
+            rows = db.execute("""SELECT c.* FROM commitments c
                 JOIN managed_files f ON f.file_id=c.file_id AND f.commitment=c.id
                 AND f.profile=c.profile AND f.instance=c.instance AND f.epoch=c.epoch
                 WHERE c.profile=? AND c.instance=? AND c.status='active' AND f.revoked=0
-                ORDER BY c.rowid""", (profile_id, profile_instance))]
+                ORDER BY c.rowid""", (profile_id, profile_instance)).fetchall()
+        chats = {r["id"]: r for r in rows if (r["operation_id"] or "").startswith("chat:")}
+        visible = self._visible_creations(profile_id, profile_instance, chats.values())
+        return [_task(r) for r in rows if r["id"] not in chats or r["id"] in visible]
+
+    def _visible_creations(self, profile_id, instance, chats):
+        """Verify original user turns in one policy snapshot, outside the workspace DB."""
+        if not chats or not self.store.profiles_root:
+            return set()
+        root = self.store.profiles_root / validate_profile_id(profile_id)
+        path = root / "chat_records.db"
+        visible = set()
+        try:
+            if not path.is_file() or path.resolve() != path:
+                return set()
+            policy = SourcePolicy(root, instance, profile_id=profile_id)
+            view = V3Extraction()
+            with policy.messages(path, "single", view) as db:
+                for row in chats:
+                    source = db.execute("""SELECT m.id, m.content FROM v3_turns t
+                        JOIN v3_audience a USING(turn_id) JOIN messages m ON m.id=t.user_id
+                        JOIN v3_identity i ON i.instance=a.instance AND i.singleton=1
+                        WHERE t.turn_id=? AND a.instance=? AND t.source='single'
+                        AND m.role='user' AND m.generation_status='completed'""",
+                        (row["operation_id"].removeprefix("chat:"), instance)).fetchone()
+                    if source and source[1] and source[0] not in view.masks:
+                        if row["source_id"] == _json(["single", source[0], message_hash(source[1])]):
+                            visible.add(row["id"])
+        except (sqlite3.Error, OSError, ValueError):
+            return set()
+        return visible
 
     def _new_file(self, profile_id, instance, task_id, spec):
         columns = dict.fromkeys(spec["fields"], "{}")
@@ -302,19 +338,36 @@ class Commitments:
         return self.policy.create(profile_id, instance, task_id, columns,
                                   read_fields=list(columns), write_fields=list(columns))
 
-    def create(self, profile_id, profile_instance, definition):
+    def create(self, profile_id, profile_instance, definition, *, chat_turn=None, recheck=None):
         """Explicit user action. No model-defined destinations or file adoption."""
         spec = _spec(definition)
+        operation = source = None
+        if chat_turn is not None:
+            turn_id, message_id, fingerprint = chat_turn
+            operation = "chat:" + _text(turn_id)
+            source = _json(["single", message_id, fingerprint])
+            with self.store._database() as db:
+                prior = db.execute("""SELECT * FROM commitments WHERE profile=? AND instance=?
+                    AND operation_id=?""", (profile_id, profile_instance, operation)).fetchone()
+                if prior:
+                    if prior["source_id"] != source or prior["spec"] != _json(spec):
+                        raise WorkspaceChangedError("Conflicting request")
+                    if prior["status"] != "active":
+                        raise PermissionError("Inactive commitment")
+                    return _task(prior)
         task_id = uuid.uuid4().hex
         grant = self._new_file(profile_id, profile_instance, task_id, spec)
         try:
+            if recheck:
+                recheck()
             with self.store._database() as db:
                 db.execute("BEGIN IMMEDIATE")
                 self.policy._active(db, grant)
                 db.execute("""INSERT INTO commitments
-                    (id,profile,instance,spec,status,version,file_id,epoch,approved_at)
-                    VALUES(?,?,?,?,'active',1,?,?,?)""",
-                    (task_id, profile_id, profile_instance, _json(spec), grant.file_id, grant.epoch, time.time()))
+                    (id,profile,instance,spec,status,version,file_id,epoch,approved_at,operation_id,source_id)
+                    VALUES(?,?,?,?,'active',1,?,?,?,?,?)""",
+                    (task_id, profile_id, profile_instance, _json(spec), grant.file_id, grant.epoch,
+                     time.time(), operation, source))
         except Exception:
             self.policy.revoke(grant)
             raise
@@ -631,12 +684,12 @@ class Commitments:
         except (ValueError, OSError, KeyError, TypeError) as exc:
             raise WorkspaceChangedError("Cannot verify managed log") from exc
 
-    def preview(self, profile_id, profile_instance, task_id):
-        """User view, including after revocation. Never expose as an unrestricted tool."""
-        task, _, _, _, rows = self._load((profile_id, profile_instance), task_id)
+    def preview(self, profile_id, profile_instance, task_id, *, active_version=None):
+        """Owner view by default. Chat must supply the active grant version."""
+        task, _, _, _, rows = self._load((profile_id, profile_instance), task_id, active_version)
         return dict(task=task, rows=list(rows.values()))
 
-    def apply(self, profile_id, profile_instance, intent):
+    def apply(self, profile_id, profile_instance, intent, *, recheck=None):
         """Trusted outbox only. Host authenticates original evidence and event IDs."""
         owner = validate_profile_id(profile_id), validate_profile_id(profile_instance)
         if type(intent) is not dict or intent.get("op") not in ("record", "propose_tracking"):
@@ -680,13 +733,13 @@ class Commitments:
             _text(intent.get("entry_id"))
             _version(intent.get("expected_version"))
         try:
-            return self._record(owner, intent)
+            return self._record(owner, intent, recheck)
         except WorkspaceChangedError:
             # A competing publisher may already have recorded this event.
             # Re-read once, including the grant and target row revision.
-            return self._record(owner, intent)
+            return self._record(owner, intent, recheck)
 
-    def _record(self, owner, intent):
+    def _record(self, owner, intent, recheck=None):
         task, grant, events, columns, rows = self._load(
             owner, intent.get("commitment_id"), intent["version"], intent["source_refs"])
         raw = intent.get("values")
@@ -726,6 +779,8 @@ class Commitments:
             for name, value in values.items():
                 columns[name][operation] = value
                 changes[name] = _json(columns[name])
+            if recheck:
+                recheck()
             try:
                 self.policy.update(grant, changes)
             except (PermissionError, WorkspaceLimitError):

@@ -318,8 +318,7 @@ async def preview_recall(profile_id: str, body: RecallQuery, request: Request):
         ctx = SimpleNamespace(extras={"local_preview":True}, user_msg=query,
                               session=SimpleNamespace(profile_id=profile_id))
         facts = fact_context(ctx,manager,manager._cfg.get("max_facts_in_prompt",8))
-        diary = journal_context(ctx,manager) if (
-            manager._cfg.get("day_summary_enabled") or manager._cfg.get("v3_diary_enabled")) else ""
+        diary = journal_context(ctx,manager) if manager._cfg.get("day_summary_enabled") else ""
         trace = ctx.extras["memory_trace"]
         return {"text":"\n".join(part for part in (facts,diary) if part),
                 "trace":trace, "vector_query":False}

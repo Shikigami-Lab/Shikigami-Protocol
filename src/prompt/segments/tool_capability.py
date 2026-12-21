@@ -93,6 +93,7 @@ class ToolCapabilitySegment(PromptSegment):
             text += "\n\n" + dispatch_instruction(
                 access.get("history_enabled"), web_enabled=access.get("web_enabled"))
             ctx.extras["workspace_handoff"] = bool(access.get("workspace_enabled"))
+            ctx.extras["allow_tracking_handoff"] = True
 
         return SegmentResult(messages=[{"role": "system", "content": text}])
 

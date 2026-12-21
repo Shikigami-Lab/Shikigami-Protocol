@@ -104,7 +104,124 @@ class HostDelivery(IsolatedAsyncioTestCase):
         self.assertEqual(hook.await_args.args[4],["portrait"])
         self.assertIs(hook.await_args.kwargs["ledger"],self.budget)
 
+    async def test_tracking_gate_and_late_delivery(self):
+        self.app.state.agent_runtime = NS(tools_allowed=lambda pid: pid == "lab")
+        task = (await self.http.post(self.base,json=dict(
+            title="Samples", topic="Samples", instruction="Log sizes.", fields=["size"]))).json()
+        rt = self.app.state.agent_runtime
+        self.assertTrue(host.tracking_enabled(self.app, self.s))
+        self.m._cfg["enabled"] = False
+        self.assertFalse(host.get_mandates(self.app, self.s))
+        self.m._cfg["enabled"] = True
+        self.turn("Size 13")
+        async def decide(page, context):
+            rt.tools_allowed = lambda _: False
+            rt.autonomy_allowed = lambda _: True
+            return dict(operations=[dict(op="record", commitment_id=task["id"], version=task["version"],
+                evidence=[next(iter(page["rows"]))], quote="Size 13", values={"size":13})])
+        result = await host.process(self.app,self.s,decide=decide)
+        self.assertEqual(result["status"], "conflict")
+        self.assertFalse(host.get_mandates(self.app,self.s))
+        self.assertEqual((await self.http.get(self.base+"/"+task["id"]+"/preview")).json()["rows"], [])
+        self.app.state.agent_runtime = None
+        self.assertFalse(host.tracking_enabled(self.app, self.s))
+
+    async def test_profile_override_changes_only_effective_gate(self):
+        import threading
+        from src.api import agent, tools
+        from src.agent.capabilities import resolve_setting
+        state = self.app.state
+        state.config.agent = {"enabled":True}
+        request = NS(app=self.app, headers={})
+        self.enterContext(patch.object(tools, "_PROFILES_DIR", str(self.home)))
+        tools._save_profile("lab", {"tool_configs":{"agent":{"enabled":False}}})
+        rt = state.agent_runtime = NS(root=self.home, settings=state.config.agent,
+            tools_allowed=lambda pid: resolve_setting(state.config.agent,tools._load_profile(pid),"enabled"),
+            _runs={}, _state_lock=threading.RLock())
+        async def override(**cfg):
+            await tools.patch_tool_config("lab", tools.ToolConfigPatch(tool_id="agent",config=cfg),request)
+        for enabled in (False, True):
+            await agent.patch_settings(request, agent.SettingsPatch(enabled=enabled))
+            rt.settings = state.config.agent
+        await override(autonomy_independent=True, autonomy_enabled=True)
+        self.assertFalse(host.tracking_enabled(self.app,self.s))
+        self.assertFalse(hasattr(self.m,"v3_tracking_since"))
+        self.turn("Size 51")
+        await override(enabled=None)
+        self.assertTrue(host.tracking_enabled(self.app,self.s))
+        page = host.capture(self.m,self.s,self.app,{},reason="manual")
+        self.assertFalse(page["tracking_enabled"])
+        before = self.m.v3_tracking_since
+        await override(enabled=True)
+        self.assertEqual(before,self.m.v3_tracking_since)
+        await override(enabled=False)
+        self.assertGreater(self.m.v3_tracking_since,before)
+        self.assertFalse(host.tracking_enabled(self.app,self.s))
+
+    async def test_global_toggle_during_decision_invalidates_proposal(self):
+        import threading
+        from src.api import agent
+        state = self.app.state
+        state.config.agent = {"enabled":True}
+        rt = state.agent_runtime = NS(root=self.home, settings=state.config.agent,
+            tools_allowed=lambda _: state.config.agent["enabled"], _runs={}, _state_lock=threading.RLock())
+        self.turn("Track sample counts")
+        async def decide(page, context):
+            for enabled in (False, True):
+                await agent.patch_settings(NS(app=self.app), agent.SettingsPatch(enabled=enabled))
+                rt.settings = state.config.agent
+            return dict(operations=[dict(op="propose_tracking",title="Samples",topic="Counts",
+                instruction="Keep counts",fields=["count"],evidence=[next(iter(page["rows"]))],
+                quote="Track sample counts")])
+        result = await host.process(self.app,self.s,reason="manual",decide=decide)
+        self.assertEqual(result["status"],"conflict",result)
+        self.assertEqual((await self.http.get(self.base)).json()["tasks"],[])
+
+    async def test_reflection_with_autonomy_only_sends_no_tracking_material(self):
+        self.app.state.agent_runtime = NS(tools_allowed=lambda _: False, autonomy_allowed=lambda _: True)
+        task = (await self.http.post(self.base,json=dict(
+            title="Samples", topic="Samples", instruction="Log sizes.", fields=["size"]))).json()
+        self.turn("Size 48")
+        sent = []
+        def respond(request):
+            sent.extend(json.loads(request.content)["messages"])
+            return httpx.Response(200,json={"usage":{"prompt_tokens":400,"completion_tokens":20,
+                                                      "total_tokens":420},
+                "choices":[{"message":{"content":'{"operations":[]}'}}]})
+        result = await host.process(self.app,self.s,reason="reflection",ledger=self.budget,
+                                    transport=httpx.MockTransport(respond))
+        self.assertEqual(result["status"],"completed",result)
+        self.assertNotIn("propose_tracking",sent[0]["content"])
+        self.assertNotIn(task["id"],str(sent))
+        self.assertIn("Size 48",sent[-1]["content"])
+        self.assertEqual(json.loads(sent[-1]["content"])["mandates"],[])
+
+    async def test_disabled_tail_is_memory_only_after_reopening(self):
+        await self.http.post(self.base,json=dict(
+            title="Samples", topic="Samples", instruction="Log sizes.", fields=["size"]))
+        self.m._cfg.update(v3_force_turns=10,v3_min_turns=10)
+        rt = self.app.state.agent_runtime = NS(tools_allowed=lambda _: False)
+        self.turn("Size 27")
+        self.assertIsNone(host.capture(self.m,self.s,self.app,{}))
+        rt.tools_allowed = lambda _: True
+        self.turn("Size 29")
+        async def decide(page, context):
+            self.assertFalse(page["mandates"])
+            self.assertFalse(page["tracking_enabled"])
+            ref = next(iter(page["rows"]))
+            return dict(operations=[dict(op="add",content="Size 27",topic="Samples",
+                evidence=[ref],quote="Size 27"),dict(op="propose_tracking",title="Trial",
+                topic="Samples",instruction="Log sizes.",fields=["size"],evidence=[ref],quote="Size 27")])
+        result = await host.process(self.app,self.s,reason="manual",decide=decide)
+        self.assertEqual(result["page_status"], "completed",result)
+        self.assertEqual(len(self.m.facts.get_all()),1)
+        self.assertEqual(len((await self.http.get(self.base)).json()["tasks"]),1)
+        page = host.capture(self.m,self.s,self.app,{},reason="manual")
+        self.assertEqual(len(page["mandates"]),1)
+        self.assertNotIn("27",str([r["content"] for r in page["rows"].values()]))
+
     async def test_one_update_across_chat_reflection_and_periodic_check(self):
+        self.app.state.agent_runtime = NS(tools_allowed=lambda _: True)
         req = dict(title="Catalog readings",topic="Firing",instruction="Record confirmed readings.",
                    fields=["value"])
         res = await self.http.post(self.base,json=req)
@@ -180,6 +297,7 @@ class HostDelivery(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.budget.rows()),0)
 
     async def test_unverified_already_recorded_does_not_close_empty_log(self):
+        self.app.state.agent_runtime = NS(tools_allowed=lambda _: True)
         task = (await self.http.post(self.base,json=dict(
             title="Trial log",topic="Trial",instruction="Keep sizes",fields=["size"]))).json()
         self.turn("The size was 31.")
@@ -191,7 +309,8 @@ class HostDelivery(IsolatedAsyncioTestCase):
 
     async def test_correct_import_after_two_older_pages(self):
         import threading
-        self.app.state.agent_runtime = NS(workspaces=self.workspace,_state_lock=threading.RLock(),_runs={})
+        self.app.state.agent_runtime = NS(workspaces=self.workspace,_state_lock=threading.RLock(),_runs={},
+                                          tools_allowed=lambda _: True)
         self.workspace.write_file("lab","log.json",json.dumps([
             dict(note="a"*600, size=i) for i in range(1,12)]).encode())
         spec = dict(title="Trial log",topic="Trial",instruction="Keep sizes",path="log.json")
@@ -228,6 +347,7 @@ class HostDelivery(IsolatedAsyncioTestCase):
         self.assertEqual(rows[0]["values"]["note"],"a"*600)
 
     async def test_correct_first_entry_beyond_the_five_recent_rows(self):
+        self.app.state.agent_runtime = NS(tools_allowed=lambda _: True)
         task = (await self.http.post(self.base,json=dict(
             title="Trial log", topic="Trial",instruction="Keep measured sizes.", fields=["size"]))).json()
         service = self.app.state.memory_commitments

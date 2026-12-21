@@ -159,7 +159,7 @@ def advanced(m, db, allowed):
                                 getattr(m, "_global_memory_cfg", {}).get("v3_total_calls"),
                                 db.execute("SELECT revision FROM v3_fact_state").fetchone()[0]),
                 can_repair=bool(info["vector_pending"]) and info["vector_status"] in
-                    ("pending", "degraded", "paused_budget", "ready"))
+                    ("pending", "degraded", "paused_budget", "max_requests", "ready"))
 
 
 def _can_run(m, session):

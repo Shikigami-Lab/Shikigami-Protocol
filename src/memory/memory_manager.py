@@ -84,7 +84,8 @@ class MemoryManager:
 
     def __init__(self, profile_id: str, storage_root: str,
                  profile_memory_cfg: Optional[Dict[str, Any]] = None,
-                 app_memory_cfg: Optional[Dict[str, Any]] = None):
+                 app_memory_cfg: Optional[Dict[str, Any]] = None, *,
+                 open_legacy_vectors: bool = True):
         self._profile_id = profile_id
         self._storage_root = storage_root
 
@@ -156,15 +157,15 @@ class MemoryManager:
 
         # Search is optional. The old index can still be migrated and cleaned locally.
         memory_enabled = self._cfg.get("enabled")
-        self.vectors: Optional[VectorMemoryStore] = None
-        if not managed and memory_enabled and self._cfg.get("vector_enabled"):
-            embed_cfg = self._cfg.get("embedding", {})
-            self.vectors = VectorMemoryStore(projection_root, embed_cfg)
+        # Legacy providers may probe a remote endpoint. Construction, rollback
+        # and shutdown must not contact them, even with vector search enabled.
+        from threading import Lock
+        self._vector_open_lock = Lock()
+        self._vectors = None
         self._offline_index: Optional[VectorMemoryStore] = None
-        if not managed and memory_enabled and not (self.vectors and self.vectors.is_available()) and os.path.isfile(
-            os.path.join(projection_root, "chroma_db", "chroma.sqlite3"),
-        ):
-            self._offline_index = VectorMemoryStore(projection_root, {}, existing_only=True)
+        self._defer_vectors = bool(open_legacy_vectors and not managed and memory_enabled and (
+            self._cfg.get("vector_enabled") or
+            os.path.isfile(os.path.join(projection_root, "chroma_db", "chroma.sqlite3"))))
 
         # BM25 关键词检索（可选依赖 rank_bm25，缺失时静默降级）
         self.bm25 = BM25Retriever()
@@ -178,10 +179,8 @@ class MemoryManager:
         # Unlinked legacy rows require explicit migration, never import on open.
 
         # 启动日志
-        vec_ok = bool(self.vectors and self.vectors.is_available())
-        vec_count = self.vectors.count() if vec_ok else 0
-        vec_provider = getattr(self.vectors, "_actual_provider_name",
-                               self.vectors._embed_config.get("provider", "none")) if self.vectors else "none"
+        vec_ok, vec_count = False, 0
+        vec_provider = "deferred" if self._defer_vectors else "none"
         summaries = self._summary_count()
         logger.info(
             "[MemoryManager] 初始化完成 profile=%s facts=%d vectors=%d(%s) summaries=%d",
@@ -198,7 +197,26 @@ class MemoryManager:
 
     # ── 公共 API ──────────────────────────────────────────────────────────────
 
-    def _expand_card_macros(self, text: str, profile: Dict = None, app=None) -> str:
+    @property
+    def vectors(self):
+        if self._defer_vectors:
+            with self._vector_open_lock:
+                if self._defer_vectors:
+                    root = self._projection_root
+                    if self._cfg.get("enabled") and self._cfg.get("vector_enabled"):
+                        self._vectors = VectorMemoryStore(root, self._cfg.get("embedding", {}))
+                    if (not (self._vectors and self._vectors.is_available())
+                            and os.path.isfile(os.path.join(root, "chroma_db", "chroma.sqlite3"))):
+                        self._offline_index = VectorMemoryStore(root, {}, existing_only=True)
+                    self._defer_vectors = False
+        return self._vectors
+
+    @vectors.setter
+    def vectors(self, value):
+        self._defer_vectors = False
+        self._vectors = value
+
+    def _expand_card_macros(self, text: str, profile: Dict = None, app=None, *, macro_now=None) -> str:
         """Expand card macros in the shared persona and the configured task instruction."""
         if not text or ("{{" not in text and "<" not in text):
             return text
@@ -210,7 +228,7 @@ class MemoryManager:
         return expand_macros(text, build_macro_table(
             char_name=profile.get("display_name") or profile.get("name") or "",
             user_name=resolve_user_name(profile, app) or "用户",
-            persona=introduction,
+            persona=introduction, now=macro_now,
         ))
 
     def _summary_count(self):
@@ -218,7 +236,7 @@ class MemoryManager:
             return self.day_store.count()
         from .v3.diary import prompt_rows
         dates = {d.get("date") for d in self.day_store.get_all() if d.get("summary")}
-        dates.update(d["date"] for d in prompt_rows(self) if d.get("summary"))
+        dates.update(d["date"] for d in prompt_rows(self))
         return len(dates)
 
     def status(self) -> Dict[str, Any]:
@@ -415,31 +433,31 @@ class MemoryManager:
                 count += int(await self._write_fact_vector(fact_id))
             return count
 
-    async def reconcile_v3_index(self, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=None):
+    async def reconcile_v3_index(self, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=None, expected_scope=None):
         """Recoverable, local-only projection. Never repeat a committed model operation."""
         from .v3 import vectors
         async with self._fact_index_lock:
             try:
                 result = await asyncio.to_thread(vectors.sync, self, allow_remote=allow_remote,
                                                  changed_ids=changed_ids, max_requests=max_requests,
-                                                 job_id=job_id)
+                                                 job_id=job_id, expected_scope=expected_scope)
             except Exception:
                 result = {"facts_indexed": 0, "status": "degraded"}
-            self.v3_vector_status = result["status"]
+            self.v3_vector_status = "pending" if result["status"] == "conflict" else result["status"]
             # Reopen and daily reconciliation always check the durable inventory.
             self.v3_next_index_check = time.monotonic() + 300
             return result
 
-    async def repair_v3_index(self, *, allow_remote=False):
+    async def repair_v3_index(self, *, allow_remote=False, expected_scope=None):
         """Unattended maintenance stays local. Explicit repairs can use the configured endpoint."""
         from .v3 import vectors
         info = await asyncio.to_thread(vectors.status, self)
         self.v3_next_index_check = time.monotonic() + 300
         if ((info["vector_provider"] == "local" or allow_remote) and info.get("vector_pending")
-                and info["vector_status"] in ("pending", "degraded", "paused_budget", "ready")):
+                and info["vector_status"] in ("pending", "degraded", "paused_budget", "max_requests", "ready")):
             from .v3.host import options
             return await self.reconcile_v3_index(allow_remote=allow_remote,
-                                                 max_requests=options(self)["max_requests"])
+                                                 max_requests=options(self)["max_requests"], expected_scope=expected_scope)
         return {"status": info["vector_status"], "facts_indexed": 0}
 
     def get_address_facts(self):
@@ -672,11 +690,13 @@ class MemoryManager:
                 await self.reembed_fact(fact_id)
             return True
 
-    def _memory_system_prompt(self, task: str, profile: Dict, app, protocol: str = "") -> str:
+    def _memory_system_prompt(self, task: str, profile: Dict, app, protocol: str = "", *, macro_now=None) -> str:
         config = getattr(getattr(app, "state", None), "config", None)
         global_memory = getattr(config, "memory", self._global_memory_cfg)
-        persona = self._expand_card_macros("\n\n".join(persona_prompt_parts(profile)), profile, app)
-        instruction = self._expand_card_macros(memory_task_prompt(global_memory, task), profile, app)
+        persona = self._expand_card_macros("\n\n".join(persona_prompt_parts(profile)), profile, app,
+                                           macro_now=macro_now)
+        instruction = self._expand_card_macros(memory_task_prompt(global_memory, task), profile, app,
+                                               macro_now=macro_now)
         return "\n\n".join(part for part in (persona, get_prompt("memory.task_boundary"), instruction, protocol)
                            if part)
 
@@ -697,7 +717,8 @@ class MemoryManager:
         )
 
         # Historical backfills must only see diary entries before the date being summarized.
-        prior = sorted(
+        # V3 page receipts only cover today's sources. Do not import untracked diary text.
+        prior = [] if self.engine_version.engine == "v3" else sorted(
             (entry for entry in self.day_store.get_all() if entry.get("date") and entry["date"] < date_str),
             key=lambda entry: entry["date"],
         )
@@ -1388,13 +1409,16 @@ class MemoryManager:
         避免 Windows 上删除 profile 目录时 chroma_db 仍被占用而残留。
         """
         self.v3_vector_policy = None
-        for index in (self.vectors, self._offline_index):
+        with self._vector_open_lock:
+            self._defer_vectors = False
+            indexes = self._vectors, self._offline_index
+            self._vectors = self._offline_index = None
+        for index in indexes:
             try:
                 if index and hasattr(index, "close"):
                     index.close()
             except Exception as error:
                 logger.debug("[MemoryManager] shutdown vectors failed (ignored): %s", error)
-        self.vectors = self._offline_index = None
 
 
 def _msg_date(msg) -> str:

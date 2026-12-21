@@ -114,7 +114,7 @@ def _page(request, rows, offset, limit, snapshot, *filters):
     return dict(items=rows[offset:offset + limit], offset=offset, limit=limit, total=len(rows), snapshot=token)
 
 
-def _organization(request):
+def _organization(request, *, expected_prompt=None):
     from src.memory.v3 import organize, legacy_topics
     m, session = request.state.manager, request.state.session
     counts = organize.status(m)
@@ -128,8 +128,9 @@ def _organization(request):
             pass
     counts["can_backfill"] = bool(counts.get("legacy_index_missing") and session
                                   and legacy_topics.can_backfill(request.app, session, m))
-    request.state.organization_key = (organize.fingerprint(request.app, session, m)
-        if counts["pending"] and session and host._enabled(m, session) else None)
+    ready = counts["pending"] and session and host._enabled(m, session)
+    request.state.organization_key = (organize.fingerprint(
+        request.app, session, m, expected_prompt=expected_prompt) if ready else None)
     return counts
 
 
@@ -139,8 +140,10 @@ def overview(request: Request):
     allowed = visibility.authorized(m, history=True)
     counts = _organization(request)
     with m.facts._connection(write=False) as db:
-        return mg.overview(m, request.state.session, db, allowed, organization=counts,
+        data = mg.overview(m, request.state.session, db, allowed, organization=counts,
                            fingerprint=request.state.organization_key)
+    from src.memory.v3.organize import upgrade_config
+    return dict(data, upgrade=upgrade_config(request.app, m))
 
 
 @router.get("/topics")
@@ -243,7 +246,8 @@ def advanced(request: Request):
     m = request.state.manager
     allowed = visibility.authorized(m, history=True)
     with m.facts._connection(write=False) as db:
-        return mg.advanced(m, db, allowed)
+        from src.memory.v3.organize import upgrade_config
+        return dict(upgrade=upgrade_config(request.app, m), **mg.advanced(m, db, allowed))
 
 
 @router.get("/recovery")
@@ -267,6 +271,10 @@ def _validate(action, body, preview):
         fields["request_id"] = str
         if action in _CONFIRM:
             fields["signature"] = str
+    if action in ("organize", "repair") and "upgrade_config" in body:
+        fields.update(upgrade_config=str, upgrade_scope=str)
+        if action == "organize":
+            fields["upgrade_prompt"] = str
     for key, kind in fields.items():
         value = body.get(key)
         if type(value) is not kind or kind is str and (not value.strip() or len(value) > (
@@ -340,13 +348,17 @@ def _claim(request, body, action, key):
     from src.memory.v3 import organize
     state = request.state
     m = state.manager
-    counts = _organization(request) if action in ("manual", "organize", "backfill") else None
+    counts = None
+    if action in ("manual", "organize", "backfill"):
+        counts = _organization(request, expected_prompt=body.get("upgrade_prompt"))
     allowed = visibility.authorized(m, history=True)
     with m.facts.transaction() as db:
         _check_write(request)
         prior = mg.begin(db, body["request_id"], mg.digest(action, key, body), state.authority)
         if prior:
             return prior
+        if "upgrade_prompt" in body and not state.organization_key:
+            raise Blocked("stale_revision")
         if action == "resume":
             target = mg.job_item(m, state.session, db, mg.job_row(db, key))
             enabled = target["can_resume"]
@@ -357,6 +369,11 @@ def _claim(request, body, action, key):
         else:
             target = mg.advanced(m, db, allowed)
             enabled = target["can_repair"]
+        if "upgrade_config" in body:
+            from src.memory.v3.vectors import upgrade_scope
+            if (organize.upgrade_config(request.app, m)["config"] != body["upgrade_config"]
+                    or upgrade_scope(m, db=db) != body["upgrade_scope"]):
+                raise Blocked("stale_revision")
         mg.expect(target["revision"], body["expected_revision"])
         if not enabled:
             raise Blocked("job_not_ready")
@@ -388,10 +405,11 @@ async def dispatch(request: Request, body: dict):
     elif action == "organize":
         from src.memory.v3 import organize
         result = await organize.process(request.app, state.session, m,
-                                        expected_fingerprint=state.organization_key)
+                                        expected_fingerprint=state.organization_key,
+                                        expected_scope=body.get("upgrade_scope"))
         status = result["status"]
         _current(request)
-        if (status in ("completed", "paused_budget") and result.get("requests", 0)
+        if ("upgrade_config" not in body and status in ("completed", "paused_budget") and result.get("requests", 0)
                 and m._cfg.get("vector_enabled")):
             if m._cfg.get("embedding",{}).get("provider") == "local":
                 sync = await m.reconcile_v3_index()
@@ -399,7 +417,8 @@ async def dispatch(request: Request, body: dict):
             else:
                 result["vector_status"] = "remote_pending"
     elif action == "repair":
-        result = await m.repair_v3_index(allow_remote=True)
+        options = {"expected_scope": body["upgrade_scope"]} if "upgrade_scope" in body else {}
+        result = await m.repair_v3_index(allow_remote=True, **options)
         status = "completed" if result["status"] == "ready" else result["status"]
     else:
         result = await host.process(request.app, state.session, reason="manual", expected_job=key)
@@ -408,6 +427,8 @@ async def dispatch(request: Request, body: dict):
     receipt = dict(status=status, reason=result.get("reason", ""), job_id=key or result.get("job_id"))
     receipt["requests"] = result.get("requests", 0)
     if action == "organize":
+        if result.get("upgrade_scope"):
+            receipt["upgrade_scope"] = result["upgrade_scope"]
         receipt.update(organization={k:result[k] for k in ("total","covered","pending","topics")},
                        requests=result["requests"], vector_status=result.get("vector_status"))
     with m.facts.transaction() as db:

@@ -4,11 +4,17 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+from string import Template
 import time
 
+from src.config.memory_v3 import v3_override
 from src.config.prompt_loader import get_locale, get_prompt
-from src.core.persona_evolution import _validate_evolution_output
-from src.core.user_portrait import (_normalize_portrait_payload, _resolve_user_intro,
+from src.core.persona_evolution import (DEFAULT_BASELINE_REVIEW_INTERVAL, _is_baseline_review,
+                                        _validate_evolution_output)
+from src.core.user_portrait import (_merge_address_forms, _normalize_address_forms,
+                                    _normalize_portrait_payload, _resolve_user_intro,
+                                    extract_style_address_form, format_mutual_address_facts,
+                                    list_address_form_names,
                                     recent_context_status, recent_context_ttl_hours)
 from src.memory.engine import StaleEngine
 from src.memory.source_guard import epoch
@@ -253,13 +259,44 @@ def rollback(m, profile, kind, version, *, expected_revision):
     return _change(m, profile, kind, expected_revision, target=version)
 
 
+def _address_enabled(profile):
+    return (profile.get("user_portrait_config") or {}).get("address_forms_enabled", True)
+
+
+def _soft_cap(base):
+    return max(1500, int(len(base) * 1.5))
+
+
+def _legacy_rules(purpose, locale):
+    key = {"portrait": "user_portrait.refresh", "anchor": "persona_evolution.anchor_extract",
+           "evolution": "persona_evolution.evolve"}[purpose]
+    text = get_prompt(key, locale=locale)
+    if purpose == "anchor":
+        return text  # Already a single compatible JSON object.
+    # Keep the authored behavior. Replace the whole output section, including
+    # the old skip response. Fail closed if the template layout changes.
+    zh = locale == "zh"
+    body, marker, _ = text.partition("━━ 输出" if zh else "━━ Output")
+    if not marker:
+        raise ValueError("missing_output_boundary")
+    if purpose == "evolution":
+        body = "\n".join(line.split("；若本轮" if zh else "; return `anchor_preserved")[0]
+                         if "anchor_preserved: false" in line else line
+                         for line in body.splitlines() if "change_summary" not in line)
+        body += ("\n压缩和基线复核也须有两轮本人的回复作证，否则跳过。" if zh else
+                 "\nEven compression and baseline reviews require two cited turns of your own replies, else skip.")
+    return body
+
+
 def _rules(m, profile, purpose, locale):
     for cfg in (profile.get("memory_config") or {}, m._global_memory_cfg):
-        text = (cfg.get("v3_prompts") or {}).get(purpose)
-        if isinstance(text, str) and text.strip():
+        text = v3_override(cfg, purpose, locale)
+        if text:
             break
     else:
-        text = get_prompt("memory_cognition." + purpose, locale=locale)
+        text = _legacy_rules(purpose, locale)
+        if purpose == "anchor" and text.strip():
+            return text.strip()
     if not text.strip():
         raise ValueError("missing_template")
     if purpose == "anchor":
@@ -267,28 +304,77 @@ def _rules(m, profile, purpose, locale):
     protocol = get_prompt("memory_cognition.evidence", locale=locale)
     if not protocol:
         raise ValueError("missing_protocol")
-    schema = ({"content": "...", "recent_context": "..."} if purpose == "portrait" else
-              {"core_anchor": "...", "anchor_preserved": True, "style_preserved": True,
-               "base_prompt": "...", "style_constraint": "..."})
-    return "\n".join((text.strip(), protocol, _json(dict(schema, reason="...", evidence=["..."],
-                                                         quote="...", quotes={}))))
+    zh = locale == "zh"
+    schema = dict(reason="...", evidence=["ref1"], quote="...", quotes={})
+    if purpose == "portrait":
+        schema.update(content="...", recent_context="...",
+                      contextual_details=[{"summary": "...", "keywords": ["...", "..."]}])
+        text += "\n" + ("只引用用户原话。" if zh else "Cite only user messages.")
+        if _address_enabled(profile):
+            address = get_prompt("user_portrait.address_forms", locale=locale)
+            criteria = address.partition("━━ 判定标准" if zh else "━━ Criteria")[2]
+            exclusions = criteria.partition("━━ 输出" if zh else "━━ Output")[0]
+            if not exclusions or "JSON" in exclusions:
+                raise ValueError("invalid_address_template")
+            text += ("\naddress_forms 仅列直接呼唤你的称呼，没有则填 []。每个称呼的 evidence 只列顶层引文中"
+                     "直接呼唤你的编号，排除同名提及。"
+                     if zh else "\naddress_forms: only direct names for you, otherwise []. For each form list in "
+                     "evidence only top-level quote IDs directly addressing you, excluding namesakes.")
+            text += "\n" + "\n".join(exclusions.splitlines()[2:])
+            schema["address_forms"] = [{"form": "...", "evidence": ["ref1"]}]
+    else:
+        text += ("\n逐字返回 core_anchor，保留风格，提交完整人格和风格稿。" if zh else
+                 "\nEcho core_anchor exactly. Preserve style and return complete persona and style texts.")
+        schema.update(core_anchor="...", anchor_preserved=True, style_preserved=True,
+                      base_prompt="...", style_constraint="...", evidence=["ref1", "ref2"], quotes={"ref2": "..."})
+    return "\n".join((text.strip(), protocol, _json(schema)))
 
 
-def _messages(app, profile, card, work, purpose, rules):
-    _, intro = _resolve_user_intro(profile, app)
-    macros = build_macro_table(profile.get("display_name"), resolve_user_name(profile, app), intro)
-    identity = dict(profile, persona_evolved={}) if purpose == "anchor" else card
-    persona = "\n".join(persona_prompt_parts(identity))
-    system = expand_macros(persona + "\n\n" + rules, macros)
-    data = {"original": profile.get("base_prompt", ""), "style": profile.get("style_constraint", "")}
-    if purpose != "anchor":
+def _messages(app, profile, card, work, purpose, rules, locale):
+    name, intro = _resolve_user_intro(profile, app)
+    char = profile.get("display_name") or ""
+    macros = build_macro_table(char, resolve_user_name(profile, app), intro if purpose == "portrait" else "")
+    base, style = profile.get("base_prompt") or "", profile.get("style_constraint") or ""
+    portrait, evolved = card["user_portrait"], card["persona_evolved"]
+    data = {}
+    values = dict(persona_name=char, memory_facts="—", day_summaries="—", affinity_status="—")
+    if purpose == "anchor":
+        data.update(base_prompt=base, style_constraint=style)
+    else:
         data["rows"] = {key: {k: row[k] for k in ("role", "content", "timestamp", "foreign_speaker")
                               if k in row} for key, row in work["rows"].items()}
+        values.update(recent_conversation="input.rows", conversation_context="input.rows")
+        # Evolution receipts cannot attest to portrait-derived address forms.
+        data["mutual_address"] = format_mutual_address_facts(
+            name, portrait if purpose == "portrait" else None, locale=locale,
+            style_address_form=extract_style_address_form(card))
         if purpose == "portrait":
-            data.update(user_introduction=intro, current=card["user_portrait"].get("content", ""))
+            data.update(base_prompt="\n".join(persona_prompt_parts(card)), introduction=intro, user_name=name,
+                        known_address_forms=list_address_form_names(portrait),
+                        current_portrait=portrait.get("content", ""),
+                        current_recent_context=recent_context_status(portrait, 0, time.time())["content"],
+                        current_contextual_details=portrait.get("contextual_details", []))
+            values["refresh_count"] = portrait.get("refresh_count", 0)
         else:
-            data["core_anchor"] = card["persona_evolved"]["core_anchor"]
-    return system, _json(data)
+            current = evolved.get("base_prompt") or base
+            count = int(evolved.get("evolution_count", 0))
+            interval = int(evolved.get("baseline_review_interval", DEFAULT_BASELINE_REVIEW_INTERVAL) or 0)
+            review = _is_baseline_review(count, interval)
+            mode = ("基线复核", "常规微调") if locale == "zh" else ("Baseline review", "Regular adjustment")
+            values.update(current_length=len(current), soft_cap=_soft_cap(base),
+                          evolution_count=count, rewrite_mode=mode[0 if review else 1])
+            data.update(core_anchor=evolved["core_anchor"], original_base_prompt=base,
+                        original_style_constraint=style, current_base_prompt=current,
+                        current_style_constraint=evolved.get("style_constraint") or style,
+                        code_expression_constraint=profile.get("code_expression_constraint") or "")
+    # Never expand macros in quoted dialogue or derived user data.
+    for key in ("base_prompt", "style_constraint", "original_base_prompt", "original_style_constraint",
+                "current_base_prompt", "current_style_constraint", "code_expression_constraint"):
+        if key in data:
+            data[key] = expand_macros(data[key], macros)
+    values.update({key: "input." + key for key in data})
+    system = expand_macros(Template(rules).safe_substitute(values), macros)
+    return system, _json({"input": data})
 
 
 def _text(data, name):
@@ -326,7 +412,31 @@ def _candidate(reply, purpose, prior, profile, rows):
         _text(data, "content")
         parsed = _normalize_portrait_payload(data)
         fields["content"] = parsed["content"]
-        if "contextual_details" in data:
+        if _address_enabled(profile) and data.get("address_forms"):
+            if not isinstance(data["address_forms"], list):
+                raise ValueError("invalid_address_forms")
+            quotes = {key: data["quotes"][key] for key in data["evidence"][1:]}
+            quotes[data["evidence"][0]] = data["quote"]
+            found = []
+            for item in data["address_forms"]:
+                form = _text(item, "form")
+                cited = item.get("evidence", [])
+                if not isinstance(cited, list) or not all(isinstance(key, str) for key in cited):
+                    continue
+                # One vote per verified direct-address citation. Older form-only
+                # replies establish at most one use, regardless of name frequency.
+                keys = set(cited)
+                matches = [q for key, q in quotes.items() if key in keys and form in q]
+                if "evidence" not in item:
+                    matches = [q for q in quotes.values() if form in q][:1]
+                if matches:
+                    found.append(dict(form=form, count=len(matches), evidence=matches[0][:30]))
+            found = _normalize_address_forms(found)
+            if found:
+                block = fields.setdefault("address_forms", {})
+                now = int(time.time())
+                block.update(forms=_merge_address_forms(block.get("forms") or [], found, now), updated_at=now)
+        if "contextual_details" in data and parsed["contextual_details"] != fields.get("contextual_details", []):
             fields["contextual_details"] = parsed["contextual_details"]
         if "recent_context" in data:
             recent = parsed["recent_context"]
@@ -344,6 +454,8 @@ def _candidate(reply, purpose, prior, profile, rows):
                 or _text(data, "core_anchor") != fields.get("core_anchor")):
             raise ValueError("anchor_conflict")
         base = _text(data, "base_prompt")
+        if len(base) > int(_soft_cap(profile["base_prompt"]) * 1.15):
+            raise ValueError("persona_too_long")
         old_style = fields.get("style_constraint") or profile.get("style_constraint", "")
         ok, style, _ = _validate_evolution_output(
             profile.get("base_prompt", ""), base, old_style, data.get("style_constraint", ""))
@@ -392,6 +504,17 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
             if not _enabled(m, profile, kind):
                 results[kind] = "disabled"
                 continue
+            rows = work["rows"].values()
+            if kind == "portrait":
+                possible = any(row.get("role") == "user" for row in rows)
+            else:
+                turns = {(row["source"], row["turn_id"]) for row in rows
+                         if row.get("role") == "assistant" and not row.get("foreign_speaker")
+                         and row.get("turn_id") and row.get("generation_status", "completed") == "completed"}
+                possible = bool((profile.get("base_prompt") or "").strip()) and len(turns) >= 2
+            if not possible:
+                results[kind] = "unchanged"
+                continue
             for purpose in (("anchor", "evolution") if kind == "evolution" else ("portrait",)):
                 verify = _verify(m)
                 with m.facts.transaction() as db:
@@ -409,7 +532,7 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                     return report("paused_budget", "request_limit")
                 rules = _rules(m, profile, purpose, locale)
                 card = effective(m, profile)
-                system, prompt = _messages(app, profile, card, work, purpose, rules)
+                system, prompt = _messages(app, profile, card, work, purpose, rules, locale)
                 admit = work.get("_admit_send")
 
                 def valid():

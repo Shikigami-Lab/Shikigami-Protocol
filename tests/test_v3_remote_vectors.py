@@ -67,6 +67,22 @@ class RemoteVectors(unittest.TestCase):
         self.assertEqual([json.loads(r.content)["input"] for r in self.requests], [["tile"]])
         self.assertEqual(self.ledger.rows()[0]["job_id"], "sample:parent")
 
+    def test_upgrade_topic_change_at_send_gate_needs_new_confirmation(self):
+        from src.memory.v3 import topics
+        expected = vectors.upgrade_scope(self.m)
+        embed = vectors._embed
+
+        def race(*args, **kwargs):
+            with self.m.facts.transaction() as db:
+                topics.assign(db, self.fact, "New group", [])
+            return embed(*args, **kwargs)
+
+        with patch.object(vectors, "_embed", race):
+            result = vectors.sync(self.m, allow_remote=True, expected_scope=expected)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(result["status"], "conflict")
+        self.assertEqual(vectors.status(self.m)["vector_status"], "pending")
+
     def test_limit_counts_unknown_batches_and_resumes_only_missing(self):
         facts = [LongTermFact(f"item {i}", id=str(i)) for i in range(65)]
         with self.m.facts.transaction() as db:
@@ -74,11 +90,11 @@ class RemoteVectors(unittest.TestCase):
         self.ledger.limits = Limits(global_calls=2)
         options = dict(allow_remote=True, changed_ids={f.id for f in facts}, job_id="batch")
         result = vectors.sync(self.m, **options, max_requests=0)
-        self.assertEqual((result["status"], result["requests"]), ("paused_budget", 0))
+        self.assertEqual((result["status"], result["requests"]), ("max_requests", 0))
         self.assertFalse(self.ledger.rows())
         self.data["data"] = [{"index": i, "embedding": [1, 0]} for i in range(64)]
         result = vectors.sync(self.m, **options, max_requests=1)
-        self.assertEqual((result["status"], result["indexed"], result["requests"]), ("paused_budget", 64, 1))
+        self.assertEqual((result["status"], result["indexed"], result["requests"]), ("max_requests", 64, 1))
         self.data["data"] = [{"index": 0, "embedding": [0, 1]}]
         result = vectors.sync(self.m, **options, max_requests=1)
         self.assertEqual((result["status"], result["indexed"], result["requests"]), ("ready", 1, 1))

@@ -10,7 +10,7 @@ With autonomous tools, web access, topic discovery and web research enabled, a c
 
 Chat tools and autonomous reflection tasks have separate defaults and character overrides. Explicitly turning on autonomous tasks in Settings allows reflection to use the permitted resources even when chat tools are off. A previously inactive combination stays paused until explicitly enabled. Both paths retain the original resource limits.
 
-The opt-in memory engine runs on the host. Its restricted memory operations and approved log updates need no Docker installation. In **Workspace → Plans** a user can approve, pause or revoke a standing assignment. A suggestion alone grants no file access. Managed originals and their versions stay outside worker mounts. Revocation stops further automatic updates and keeps the user's records available.
+V3 memory and managed logs run on the host without Docker. With memory and chat tools enabled, the user can ask in a direct chat to start, read, update or stop a log. The host handles the tracking frame before Harness dispatch and the chat model receives a scoped receipt. Character proposals still need approval. **Workspace → Plans** retains manual controls and export. Turning off chat tools pauses managed tracking while ordinary memory continues. Managed originals and their versions stay outside worker mounts.
 
 ## Optional personal skills and projects
 

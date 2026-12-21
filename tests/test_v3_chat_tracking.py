@@ -1,0 +1,102 @@
+"""Natural chat handoff to managed records without an external worker."""
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch,Mock
+from test_v3_host_delivery import HostDelivery as _Host
+from src.api import chat
+from src.agent.chat_routing import route_chat_reply
+import json
+
+
+class TrackingChat(IsolatedAsyncioTestCase):
+    asyncSetUp=_Host.asyncSetUp
+
+    def test_tracking_catalog_is_bounded_and_finds_late_task(self):
+        from src.agent.chat_routing import tracking_catalog, tracking_instruction
+        tasks=[dict(id=str(n),title=f"Label {n}",version=1,fields=["score","date"]) for n in range(200)]
+        visible=tracking_catalog(tasks,"Show my Label 199 notes.")
+        self.assertEqual(visible[0]["id"],"199")
+        self.assertLessEqual(len(visible),5)
+        self.assertLess(len(tracking_instruction(visible,"en")),2500)
+        self.assertEqual(tracking_catalog(tasks,"Good morning"),[])
+
+    async def test_control_tag_cannot_escalate_a_worker_task(self):
+        async def packets():
+            yield '<shikigami-task>{"tracking":{},"goal":"execute"}</shikigami-task>'
+        with self.assertRaises(ValueError):
+            _=[t async for t in route_chat_reply(packets(),enabled=True)]
+
+    async def send(self,text,action,key,*,enabled=True,deactivate=False):
+        runtime=self.app.state.agent_runtime=NS()
+        runtime.tools_allowed=lambda pid:enabled
+        from src.agent.capabilities import RESOURCE_KEYS
+        runtime.access_for=lambda pid:dict.fromkeys(RESOURCE_KEYS,False)
+        runtime.timer_allowed=lambda pid:False
+        runtime._mutations={}
+        runtime.store=Mock()
+        runtime.store.revision.return_value=1
+        runtime.prepare=Mock(side_effect=AssertionError("Docker worker invoked"))
+        runtime.user_task_exists=lambda *a:False
+        sent=[]
+        async def stream(messages):
+            sent.append([dict(m) for m in messages])
+            if action and len(sent)==1:
+                if deactivate:
+                    runtime.tools_allowed=lambda pid:False
+                yield "<shikigami-"
+                yield "task>"+json.dumps(dict(tracking=action))+"</shikigami-task>"
+            else:
+                yield "Visible character reply."
+        for attr in ("log_chat_request","log_llm_call","log_llm_response","_fire_memory_tasks",
+                     "_fire_portrait_burst_check","_fire_persona_evolution_check"):
+            self.enterContext(patch.object(chat,attr))
+        self.enterContext(patch("src.api.agent.same_origin"))
+        self.enterContext(patch("src.core.broadcast.broadcast.push"))
+        self.enterContext(patch.object(chat,"find_review_reply",return_value=None))
+        self.enterContext(patch.object(chat,"prepare_progress",return_value=None))
+        self.enterContext(patch.object(chat,"get_provider",return_value=NS(stream_chat=stream)))
+        res=await chat.chat_endpoint(NS(app=self.app),chat.ChatRequest(
+            session_id="lab",message=text,request_id=key))
+        frames=''.join([str(t) async for t in res.body_iterator])
+        runtime.prepare.assert_not_called()
+        self.assertNotIn("shikigami-task",frames)
+        self.assertNotIn("explicit_user_request",frames)
+        return frames,sent
+
+    async def test_create_read_update_stop_and_replay(self):
+        text="Please keep a permanent log of tile counts."
+        create=dict(op="tracking_create",title="tile counts",quote=text,fields=["count"],explicit_user_request=True)
+        frames,calls=await self.send(text,create,"track1")
+        self.assertIn("tracking_create",str(calls[0]))
+        self.assertEqual(len(calls),2,frames[:200])
+        self.assertIn("created",str(calls[1]))
+        self.assertIn("Visible character reply",frames)
+        service=self.app.state.memory_commitments
+        owner=("lab",self.m.engine_version.profile_instance)
+        task,=service.active(*owner)
+        frames,replayed=await self.send(text,create,"track1")
+        self.assertFalse(replayed)
+        self.assertEqual(len(service.active(*owner)),1)
+        for n,(op,quote,outcome) in enumerate([
+            ("tracking_update","I measured 3 tiles.","updated"),
+            ("tracking_read","Show my tile counts.","read"),
+            ("tracking_stop","Stop tracking tile counts.","stopped")]):
+            action=dict(op=op,quote=quote,explicit_user_request=True,commitment_id=task["id"])
+            if n==0:
+                action.update(values={"count":3})
+            frames,calls=await self.send(quote,action,"next"+str(n))
+            self.assertIn(task["id"],str(calls[0]))
+            self.assertEqual(len(calls),2,frames[:200])
+            self.assertIn(outcome,str(calls[1]))
+        self.assertFalse(service.active(*owner))
+        self.assertEqual(len(service.preview(*owner,task["id"])["rows"]),1)
+
+    async def test_disabled_and_midturn_revocation(self):
+        frames,calls=await self.send("Hi",None,"greet",enabled=False)
+        self.assertNotIn("tracking_create",str(calls))
+        text="Please keep a log of my reading."
+        await self.send(text,dict(op="tracking_create",title="reading",quote=text,
+                        explicit_user_request=True),"cancel",deactivate=True)
+        self.assertFalse(self.app.state.memory_commitments.active("lab",self.m.engine_version.profile_instance))
+
+del _Host
