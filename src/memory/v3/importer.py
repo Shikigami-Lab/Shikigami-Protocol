@@ -15,7 +15,7 @@ from ..extraction_batches import message_hash
 from ..long_term_store import LongTermFact, _valid_source_offsets
 from ..source_guard import epoch
 from ..source_policy import SourcePolicy
-from . import operations, runner, scheduler, store, topics, visibility
+from . import legacy_topics, operations, runner, scheduler, store, topics, visibility
 
 
 def _digest(value):
@@ -136,6 +136,7 @@ def _scan(app, session, m):
     root = legacy_root(reg, v)
     info = inspect_legacy(reg)
     data = _read(root / "long_term_facts.json", {})
+    original_data = _digest(data)
     notes = _read(root / "day_summaries.json", {"summaries": []})
     log = _read(root / "memory_changelog.json", [])
     if not isinstance(log, list) or not isinstance(notes, dict) or not isinstance(notes.get("summaries"), list):
@@ -206,7 +207,7 @@ def _scan(app, session, m):
         if not isinstance(f.timeline, dict) or not isinstance(row.get("versions", []), list):
             raise ValueError("Invalid legacy evidence")
         manual = row.get("source") == "manual" and row.get("is_manual") is True
-        if broken or (row.get("expires_at") is not None and f.expires_at is None):
+        if broken or row.get("source_changed") or (row.get("expires_at") is not None and f.expires_at is None):
             counts["denied"] += int(not f.evidence)
             f.archived, f.archive_reason = True, "source_changed"
         elif not f.evidence and not manual:
@@ -219,8 +220,7 @@ def _scan(app, session, m):
                     and all(isinstance(r, dict) and not r.get("source_changed") and not r.get("evidence")
                             for r in f.versions)):
                 inherited.append((f.id, visibility.revision(f), rules, marker))
-            elif row.get("source_changed") or any(not isinstance(r, dict) or r.get("source_changed")
-                                                  for r in f.versions):
+            elif any(not isinstance(r, dict) or r.get("source_changed") for r in f.versions):
                 f.archived, f.archive_reason = True, "source_changed"
             elif not f.archived and f.id not in removed:
                 f.archived, f.archive_reason = True, f.archive_reason or "source_changed"
@@ -245,7 +245,8 @@ def _scan(app, session, m):
     _complete_quotes(reader, policy, evidence)
     valid = visibility._verify(reader, policy, evidence, current, marker)
     mismatches = set()
-    for f in facts:
+    plan = []
+    for f, row in zip(facts, rows):
         if f.evidence and f.id not in valid:
             counts["denied"] += 1
             f.archived, f.archive_reason = True, "source_changed"
@@ -259,7 +260,12 @@ def _scan(app, session, m):
                 f.archived, f.archive_reason = True, "forgotten"
                 counts["removed"] += 1
                 continue
-        counts["eligible"] += int(enabled)
+        if enabled:
+            plan.append(legacy_topics.classify(f, row))
+    plan.sort(key=lambda item: (("topic", "domain", "category", "pending").index(item[2]), item[0]))
+    counts["eligible"] = len(plan)
+    counts["topic_pending"] = sum(item[2] == "pending" for item in plan)
+    counts["topic_direct"] = len(plan) - counts["topic_pending"]
     if authoritative:
         inherited = [item for item in inherited if item[0] not in mismatches]
     counts["inherited"] = len(inherited)
@@ -284,24 +290,25 @@ def _scan(app, session, m):
         warnings.append("legacy_uncovered")
     inventory = [authoritative, sorted(matched) if matched is not None else None, blockers]
     digest = _digest([info, log, original_notes, card, marker, rules, permissions, bounds, sorted(valid), counts,
-                      inventory])
+                      inventory, original_data, plan, inherited])
     report = dict(version=v.token(), digest=digest, counts=counts, fact_count=len(facts),
                   warnings=warnings, blockers=blockers, ready=not blockers,
                   legacy_vector_authoritative=authoritative)
-    return report, facts, state, notes, bounds, inherited
+    return report, facts, state, notes, bounds, inherited, plan
 
 
 def preview(app, session, m):
     return _scan(app, session, m)[0]
 
 
-def _write(folder, version, facts, state, notes, bounds, inherited):
+def _write(folder, version, facts, state, notes, bounds, inherited, plan):
     with closing(sqlite3.connect(folder / "memory.sqlite3")) as db, db:
         db.execute("BEGIN IMMEDIATE")
         store._init(db, version)
         for module in (operations, scheduler, topics, runner):
             module.init(db)
         store.save_facts(db, facts)
+        legacy_topics.write(db, facts, plan)
         db.execute("""CREATE TABLE v3_legacy_inheritance(
             fact_id TEXT PRIMARY KEY, revision TEXT NOT NULL, policy_version INTEGER NOT NULL,
             source_epoch TEXT NOT NULL, instance TEXT NOT NULL, generation TEXT NOT NULL, epoch INTEGER NOT NULL)""")
@@ -314,13 +321,17 @@ def _write(folder, version, facts, state, notes, bounds, inherited):
         (folder / "day_summaries.json").write_text(store._encode(notes), encoding="utf8")
 
 
-def _verify(folder, version, facts, state, notes, bounds, inherited):
+def _verify(folder, version, facts, state, notes, bounds, inherited, plan):
     path = folder / "memory.sqlite3"
     if (folder.resolve() != folder or not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1
             or any(p.name not in ("memory.sqlite3", "day_summaries.json") for p in folder.iterdir())):
         raise StaleEngine("Invalid shadow directory")
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         row = db.execute("SELECT instance,generation,state FROM v3_fact_state").fetchone()
+        try:
+            legacy_topics.verify(db, facts, plan)
+        except sqlite3.DatabaseError as exc:
+            raise StaleEngine("Unreadable legacy topic coverage") from exc
         actual = db.execute("SELECT * FROM v3_frontiers ORDER BY source").fetchall()
         expected = sorted((s, i, n, n, "[]") for s, i, n, _ in bounds if n)
         markers = db.execute("SELECT * FROM v3_legacy_inheritance ORDER BY fact_id").fetchall()
@@ -362,6 +373,8 @@ def stage(app, session, m, generation):
         if receipt.is_symlink() or not receipt.is_file() or not hmac.compare_digest(
                 receipt.read_bytes(), signature(digest)):
             raise StaleEngine("Unverified shadow")
+        if preview(app, session, m) != report:
+            raise StaleEngine("Migration input changed")
     else:
         parent.mkdir(exist_ok=True)
         receipts.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -209,9 +209,11 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
                 result["uncovered"] = scheduler.uncovered(db, work["window"])
             if result["uncovered"] and result["status"] == "completed":
                 result["status"] = "partial"
-            if (m._cfg.get("vector_enabled") and any(
-                    row.get("status") == "applied" for row in result.get("results", []))):
-                sync = await m.reconcile_v3_index()
+            changed = result.get("changed_this_run", [])
+            if m._cfg.get("vector_enabled") and changed:
+                sync = await m.reconcile_v3_index(allow_remote=True, changed_ids=changed,
+                    job_id=work["key"], max_requests=max(0,config["max_requests"]-result["requests"]))
+                result["requests"] += sync.get("requests", 0)
                 result.update(index_pending=sync["status"] not in ("ready", "disabled"),
                               vector_status=sync["status"], facts_indexed=sync["facts_indexed"])
         return result

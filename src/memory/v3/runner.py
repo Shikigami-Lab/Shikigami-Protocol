@@ -284,6 +284,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
     mandates = deepcopy(work['mandates'])
     owner = uuid4().hex
     requests = 0
+    changed_ids = set()
     state = dict(results=[], unresolved=[], reads=[], remaining=[], progress_count=0, no_progress_count=0)
     claimed = False
     outcome, detail = 'interrupted', 'task_cancelled'
@@ -291,7 +292,8 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
     def report(status, reason=''):
         nonlocal outcome, detail
         outcome, detail = status, reason or status
-        return dict(state, status=status, reason=detail, requests=requests)
+        return dict(state, status=status, reason=detail, requests=requests,
+                    changed_this_run=sorted(changed_ids))
 
     def verify(db):
         if (version.engine != 'v3' or version != m.engine_version or store is not m.facts
@@ -485,6 +487,10 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 db.execute('UPDATE runner_jobs SET checkpoint=?,status=?,reason=?,pending=?,'
                            'finished_at=? WHERE page=?',
                            (_json(updated), status, reason, pending, time() if status == "completed" else None, key))
+            earlier = {r["operation_id"] for r in state["results"]}
+            for r in updated["results"]:
+                if r["status"] == "applied" and r["operation_id"] not in earlier:
+                    changed_ids.update(r.get("changed_ids", ()))
             state = updated
             if status not in ('running', 'delivering'):
                 return report(status, reason)

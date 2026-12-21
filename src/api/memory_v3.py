@@ -114,12 +114,33 @@ def _page(request, rows, offset, limit, snapshot, *filters):
     return dict(items=rows[offset:offset + limit], offset=offset, limit=limit, total=len(rows), snapshot=token)
 
 
+def _organization(request):
+    from src.memory.v3 import organize, legacy_topics
+    m, session = request.state.manager, request.state.session
+    counts = organize.status(m)
+    if counts.get("legacy_index_missing") and session:
+        from src.api.trial import _vault
+        from src.memory.recovery import RecoveryError
+        try:
+            _vault(request.app.state, create=False)
+        except (RecoveryError, OSError):
+            # The profile stays readable; unsigned baselines never authorize backfill.
+            pass
+    counts["can_backfill"] = bool(counts.get("legacy_index_missing") and session
+                                  and legacy_topics.can_backfill(request.app, session, m))
+    request.state.organization_key = (organize.fingerprint(request.app, session, m)
+        if counts["pending"] and session and host._enabled(m, session) else None)
+    return counts
+
+
 @router.get("/overview")
 def overview(request: Request):
     m = request.state.manager
     allowed = visibility.authorized(m, history=True)
+    counts = _organization(request)
     with m.facts._connection(write=False) as db:
-        return mg.overview(m, request.state.session, db, allowed)
+        return mg.overview(m, request.state.session, db, allowed, organization=counts,
+                           fingerprint=request.state.organization_key)
 
 
 @router.get("/topics")
@@ -316,8 +337,10 @@ for action, path in (
 
 
 def _claim(request, body, action, key):
+    from src.memory.v3 import organize
     state = request.state
     m = state.manager
+    counts = _organization(request) if action in ("manual", "organize", "backfill") else None
     allowed = visibility.authorized(m, history=True)
     with m.facts.transaction() as db:
         _check_write(request)
@@ -327,9 +350,10 @@ def _claim(request, body, action, key):
         if action == "resume":
             target = mg.job_item(m, state.session, db, mg.job_row(db, key))
             enabled = target["can_resume"]
-        elif action == "manual":
-            target = mg.overview(m, state.session, db, allowed)
-            enabled = target["can_manual"]
+        elif action in ("manual", "organize", "backfill"):
+            target = mg.overview(m, state.session, db, allowed, organization=counts,
+                                 fingerprint=state.organization_key)
+            enabled = target["can_manual"] if action != "backfill" else counts["can_backfill"]
         else:
             target = mg.advanced(m, db, allowed)
             enabled = target["can_repair"]
@@ -340,6 +364,8 @@ def _claim(request, body, action, key):
 
 
 @router.post("/manual", name="manual")
+@router.post("/organize", name="organize")
+@router.post("/backfill", name="backfill")
 @router.post("/jobs/{key}/resume", name="resume")
 @router.post("/advanced/repair", name="repair")
 async def dispatch(request: Request, body: dict):
@@ -355,14 +381,35 @@ async def dispatch(request: Request, body: dict):
             raise Blocked("stale_revision")
         return prior
     _check_write(request)
-    if action == "repair":
-        result = await m.repair_v3_index()
+    if action == "backfill":
+        from src.memory.v3 import legacy_topics
+        result = await asyncio.to_thread(legacy_topics.backfill, request.app, state.session, m)
+        status = "completed" if result.get("total") else "conflict"
+    elif action == "organize":
+        from src.memory.v3 import organize
+        result = await organize.process(request.app, state.session, m,
+                                        expected_fingerprint=state.organization_key)
+        status = result["status"]
+        _current(request)
+        if (status in ("completed", "paused_budget") and result.get("requests", 0)
+                and m._cfg.get("vector_enabled")):
+            if m._cfg.get("embedding",{}).get("provider") == "local":
+                sync = await m.reconcile_v3_index()
+                result["vector_status"] = sync["status"]
+            else:
+                result["vector_status"] = "remote_pending"
+    elif action == "repair":
+        result = await m.repair_v3_index(allow_remote=True)
         status = "completed" if result["status"] == "ready" else result["status"]
     else:
         result = await host.process(request.app, state.session, reason="manual", expected_job=key)
         status = result["status"]
     _current(request)
     receipt = dict(status=status, reason=result.get("reason", ""), job_id=key or result.get("job_id"))
+    receipt["requests"] = result.get("requests", 0)
+    if action == "organize":
+        receipt.update(organization={k:result[k] for k in ("total","covered","pending","topics")},
+                       requests=result["requests"], vector_status=result.get("vector_status"))
     with m.facts.transaction() as db:
         mg.finish(db, body["request_id"], receipt)
     if status == "conflict":

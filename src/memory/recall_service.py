@@ -233,6 +233,8 @@ def _directory(ctx, manager, trace):
     with manager.facts._connection(write=False) as db:
         entries = topics.directory(db, facts=allowed)
     app, guard = ctx.extras["app"], ctx.extras.get("read_guard")
+    words = terms(ctx.user_msg or "")
+    entries.sort(key=lambda e: -len(words & terms(" ".join([e["name"], *e["aliases"]]))))
     directory = _names([(e["id"], e["name"]) for e in entries], trace, get_locale(), app, ctx.session)
     if not guard or not ctx.user_msg or ctx.extras.get("local_preview"):
         return directory
@@ -272,7 +274,8 @@ def _names(entries, trace, locale, app, session):
     if jobs:
         title += ("*Assignments " if en else "*委托") + str(len(jobs)) + " "
     suffix = " …(partial)" if en else "…未全载"
-    free = trace["budget"] - trace["estimated_tokens"]
+    # Leave room for the facts themselves even after a large import.
+    free = min(trace["budget"] - trace["estimated_tokens"], trace["budget"] // 3)
     text = title
     count = 0
     for name in names:
@@ -296,6 +299,7 @@ def _facts(ctx, manager, trace, limit):
     recent = "\n".join(t["content"][:300] for t in turns if t["role"] == "user")
     facts, summaries, info = ranked(
         manager, ctx.user_msg, limit=limit, context=recent, details=True,
+        allow_remote=ctx.extras.get("allow_remote_memory") is True and ctx.extras.get("agent_origin") == "user",
         preview=ctx.extras.get("local_preview"), exclude=ctx.extras.get("current_address_fact_ids") or ())
     trace.update(info)
     return _render(trace, facts, summaries, get_locale(), reserve=trace["budget"] // 3)

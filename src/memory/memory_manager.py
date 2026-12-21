@@ -415,12 +415,14 @@ class MemoryManager:
                 count += int(await self._write_fact_vector(fact_id))
             return count
 
-    async def reconcile_v3_index(self):
+    async def reconcile_v3_index(self, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=None):
         """Recoverable, local-only projection. Never repeat a committed model operation."""
         from .v3 import vectors
         async with self._fact_index_lock:
             try:
-                result = await asyncio.to_thread(vectors.sync, self)
+                result = await asyncio.to_thread(vectors.sync, self, allow_remote=allow_remote,
+                                                 changed_ids=changed_ids, max_requests=max_requests,
+                                                 job_id=job_id)
             except Exception:
                 result = {"facts_indexed": 0, "status": "degraded"}
             self.v3_vector_status = result["status"]
@@ -428,14 +430,16 @@ class MemoryManager:
             self.v3_next_index_check = time.monotonic() + 300
             return result
 
-    async def repair_v3_index(self):
-        """Only local missing projections are eligible for an unattended repair."""
+    async def repair_v3_index(self, *, allow_remote=False):
+        """Unattended maintenance stays local. Explicit repairs can use the configured endpoint."""
         from .v3 import vectors
         info = await asyncio.to_thread(vectors.status, self)
         self.v3_next_index_check = time.monotonic() + 300
-        if (info["vector_provider"] == "local" and info.get("vector_pending")
-                and info["vector_status"] in ("pending", "degraded")):
-            return await self.reconcile_v3_index()
+        if ((info["vector_provider"] == "local" or allow_remote) and info.get("vector_pending")
+                and info["vector_status"] in ("pending", "degraded", "paused_budget", "ready")):
+            from .v3.host import options
+            return await self.reconcile_v3_index(allow_remote=allow_remote,
+                                                 max_requests=options(self)["max_requests"])
         return {"status": info["vector_status"], "facts_indexed": 0}
 
     def get_address_facts(self):
@@ -1036,7 +1040,8 @@ class MemoryManager:
     async def reembed_fact(self, fact_id: str, emotion_context: Optional[Dict] = None) -> bool:
         """Refresh a fact's unique vector, or drop it when the fact is no longer recallable."""
         if self.engine_version.engine == "v3":
-            return bool(await self.sync_facts_to_vectors())
+            result = await self.reconcile_v3_index(allow_remote=True, changed_ids=[fact_id], max_requests=1)
+            return bool(result["facts_indexed"])
         if not (self.vectors and self.vectors.is_available()):
             if self.fact_index:
                 try:
@@ -1382,6 +1387,7 @@ class MemoryManager:
         主目标：尽量释放向量库（ChromaDB）的持久化客户端文件句柄，
         避免 Windows 上删除 profile 目录时 chroma_db 仍被占用而残留。
         """
+        self.v3_vector_policy = None
         for index in (self.vectors, self._offline_index):
             try:
                 if index and hasattr(index, "close"):

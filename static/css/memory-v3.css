@@ -1,3 +1,9 @@
+.mv3 .mv3-progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 8px 0;
+}
 /* Memory center lives inside the existing preferences drawer. */
 .mv3 {
   color: var(--text-primary);

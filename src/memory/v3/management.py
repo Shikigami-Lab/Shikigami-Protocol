@@ -147,10 +147,19 @@ def advanced(m, db, allowed):
     active = sum(f.is_active() for f in allowed)
     expired = sum(not f.archived and f.expires_at is not None and f.expires_at <= time.time() for f in facts)
     forgotten = sum(1 for _ in recovery(facts, allowed))
+    policy = getattr(m, "v3_vector_policy", None)
+    endpoint = vectors._route(m) if m._cfg.get("vector_enabled") else None
+    binding = getattr(policy, "key_binding", None)
     return dict(**info, active=active, expired=expired, forgotten=forgotten,
-                revision=digest(m.engine_version.token(), info, active, expired, forgotten,
+                revision=digest(m.engine_version.token(), info, active, expired, forgotten, endpoint,
+                                binding if isinstance(binding, str) else None,
+                                m._cfg.get("v3_max_requests"), m._cfg.get("v3_daily_cost"),
+                                m._cfg.get("v3_daily_calls"),
+                                getattr(m, "_global_memory_cfg", {}).get("v3_total_cost"),
+                                getattr(m, "_global_memory_cfg", {}).get("v3_total_calls"),
                                 db.execute("SELECT revision FROM v3_fact_state").fetchone()[0]),
-                can_repair=info["vector_provider"] == "local" and info["vector_status"] in ("pending", "degraded"))
+                can_repair=bool(info["vector_pending"]) and info["vector_status"] in
+                    ("pending", "degraded", "paused_budget", "ready"))
 
 
 def _can_run(m, session):
@@ -215,7 +224,7 @@ def _ranges(m, db):
             continue
 
 
-def overview(m, session, db, allowed):
+def overview(m, session, db, allowed, *, organization, fingerprint):
     entries, _ = catalog(db, allowed)
     latest = db.execute("SELECT * FROM runner_jobs ORDER BY started_at DESC,page LIMIT 1").fetchone()
     job = job_item(m, session, db, latest) if latest else None
@@ -229,9 +238,9 @@ def overview(m, session, db, allowed):
         budget.update(spent_cost=None, pending_cost=None, remaining_cost=None)
     can_manual = _can_run(m, session)
     pause = job["reason"] if job and job["status"] not in ("completed", "running") else ""
-    version = digest(m.engine_version.token(), counts, pending, job, can_manual, budget,
+    version = digest(m.engine_version.token(), counts, pending, job, can_manual, budget, organization, fingerprint,
                      getattr(getattr(session, "conversation_store", None), "source_revision", None))
-    return dict(engine="v3", enabled=bool(m._cfg.get("enabled")), revision=version, counts=counts,
+    return dict(engine="v3", enabled=bool(m._cfg.get("enabled")), revision=version, counts=counts, organization=organization,
                 latest_job=job, pending=pending, budget=budget, pause_reason=pause, can_manual=can_manual)
 
 

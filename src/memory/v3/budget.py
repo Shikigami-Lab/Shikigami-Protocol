@@ -48,6 +48,7 @@ class Call:
     attempt_id: str = field(default_factory=lambda: uuid4().hex)
     retry: int = 0
     parts: dict = field(default_factory=dict)
+    vector_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,20 @@ class BudgetLedger:
         with self._db() as db:
             today = date.fromisoformat(self.day()).isoformat()
             self._check_limits(db, today, call.profile_id, bound)
+            if vector and call.vector_key is not None:
+                # A parent job can own many batches. Serialize identical batches
+                # across jobs, including older attempts named by fingerprint.
+                key = _id(self.namespace + "vectors." + call.vector_key)
+                db.execute("""CREATE TABLE IF NOT EXISTS vector_attempts(
+                    profile_id TEXT, batch TEXT, attempt_id TEXT, PRIMARY KEY(profile_id,batch))""")
+                if db.execute("""SELECT 1 FROM attempts
+                        WHERE profile_id=? AND state IN ('reserved','sending','unknown')
+                        AND (job_id=? OR attempt_id=(SELECT attempt_id FROM vector_attempts
+                            WHERE profile_id=? AND batch=?)) LIMIT 1""",
+                              (call.profile_id, key, call.profile_id, key)).fetchone():
+                    raise BudgetDenied('unresolved embedding attempt')
+                db.execute("INSERT OR REPLACE INTO vector_attempts VALUES(?,?,?)",
+                           (call.profile_id, key, call.attempt_id))
             db.execute("""INSERT INTO attempts(attempt_id,profile_id,job_id,purpose,provider,model,
                           day,retry,parts,vector,input_bound,output_bound,prices,reserved_cost,state)
                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'reserved')""",

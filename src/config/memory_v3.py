@@ -14,6 +14,7 @@ DEFAULTS = {
 }
 GLOBAL_ONLY = {"v3_total_calls", "v3_total_cost", "daily_run_at_hour", "daily_run_at_minute"}
 TEMPLATES = {
+    "organize": "memory_organize",
     **dict.fromkeys(("management", "write", "topics", "maintenance", "mandates"), "memory_v3"),
     **dict.fromkeys(("portrait", "evolution", "anchor"), "memory_cognition"),
     **dict.fromkeys(("day", "diary"), "memory_day"),

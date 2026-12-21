@@ -35,7 +35,7 @@ def _usage(data, native, vector, call):
         total = counts.get('totalTokenCount')
     else:
         counts = data.get('usage')
-        if not counts:
+        if not counts or (vector and counts.get('prompt_tokens') in (None, 0)):
             return None
         incoming = counts['prompt_tokens']
         cached = (counts.get('prompt_tokens_details') or {}).get('cached_tokens')
@@ -72,8 +72,17 @@ def _usage(data, native, vector, call):
 
 def _output(data, native, batch):
     if batch:
-        entries = sorted(data['data'], key=lambda r: r['index'])
-        if [r['index'] for r in entries] != list(range(batch)):
+        entries = data['data']
+        if data.get('error') or not isinstance(entries, list) or len(entries) != batch:
+            raise ValueError
+        # Gemini's compatibility API omits the default index 0. Only infer
+        # that index for the first row, and require a complete permutation.
+        if 'index' not in entries[0]:
+            entries = [dict(entries[0], index=0), *entries[1:]]
+        if any(type(row.get('index')) is not int for row in entries):
+            raise ValueError("Missing or invalid embedding index")
+        entries = sorted(entries, key=lambda r: r['index'])
+        if any(type(r['index']) is not int or r['index'] != i for i, r in enumerate(entries)):
             raise ValueError
         return '', [r['embedding'] for r in entries]
     if native:
@@ -114,11 +123,12 @@ class BudgetTransport:
             raise BudgetDenied('unsupported provider')
         return self._send(call, provider, url, api_key, payload, admit_send)
 
-    def embed(self, call: Call, *, provider, url, api_key, texts):
+    def embed(self, call: Call, *, provider, url, api_key, texts, admit_send=None):
         if (provider != 'openai' or not isinstance(texts, list) or not texts
                 or not all(isinstance(s, str) and s for s in texts)):
             raise BudgetDenied('expected OpenAI-compatible embedding batch')
-        return self._send(call, provider, url, api_key, {'model': call.model, 'input': texts})
+        return self._send(call, provider, url, api_key, {
+            'model': call.model, 'input': texts, 'encoding_format': 'float'}, admit_send)
 
     def _send(self, call, provider, url, api_key, payload, admit_send=None):
         native = provider == 'gemini'

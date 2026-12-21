@@ -128,7 +128,8 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
     async def test_chinese_and_english_preview_and_reset_only_one_prompt(self):
         view = await self.read(PROFILE)
         english = await self.read(PROFILE + "?locale=en")
-        self.assertEqual(len(view["prompts"]), 10)
+        self.assertIn("organize", view["prompts"])
+        self.assertEqual(len(view["prompts"]), 11)
         for key, item in view["prompts"].items():
             self.assertTrue(item["default"])
             self.assertNotEqual(item["default"], english["prompts"][key]["default"])

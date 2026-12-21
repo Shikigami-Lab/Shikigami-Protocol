@@ -208,6 +208,27 @@ def consolidate(db, facts, member_ids, summary):
     topic = next((t for t in groups[0] if all(t in group for group in groups)), None)
     if not topic:
         raise ValueError("No shared topic")
+    return _publish_digest(db, topic, members, summary)
+
+
+def summarize(db, facts, topic_id, member_ids, summary):
+    """Publish a projection of authorized active rows without changing their lifecycle."""
+    if (not db.in_transaction or not isinstance(summary, str) or not summary.strip()
+            or not member_ids or len(member_ids) != len(set(member_ids))):
+        raise ValueError("Expected a nonempty topic summary and unique members")
+    roots = _roots(db)
+    by_id = {f.id:f for f in facts}
+    members = []
+    for key in sorted(member_ids):
+        f = by_id.get(key)
+        if (not f or not f.is_active() or f.archived or f.merged_into or f.timeline.get("hidden")
+                or topic_id not in _members(db, key, roots)):
+            raise ValueError("Invalid topic member")
+        members.append(f)
+    return _publish_digest(db, topic_id, members, summary.strip())
+
+
+def _publish_digest(db, topic, members, summary):
     rows = [(f.id, f.record_version, _event(f), f.event_date or f.occurred_from, _revision(f))
             for f in members]
     did = _digest_id(topic, rows, summary)

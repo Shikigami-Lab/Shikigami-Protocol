@@ -60,14 +60,14 @@ def embedding_credential_values(config: dict) -> dict:
         return {}
 
 
-def resolve_dedicated_embedding_key(config: dict) -> str:
+def resolve_dedicated_embedding_key(config: dict, *, require_binding=False) -> str:
     provider, url = embedding_endpoint(config)
     if provider not in ("gemini", "openai_compat") or not url:
         return ""
     endpoint = embedding_endpoint_binding(config)
     legacy_matches = (
         config.get(EMBEDDING_KEY_MANAGED) is not True
-        and config.get("_legacy_key_endpoint", endpoint) == endpoint
+        and config.get("_legacy_key_endpoint", None if require_binding else endpoint) == endpoint
     )
     if legacy_matches:
         inline_key = config.get("api_key") or (config.get("gemini_api_key") if provider == "gemini" else "")
@@ -81,13 +81,13 @@ def resolve_dedicated_embedding_key(config: dict) -> str:
     return ""
 
 
-def resolve_embedding_api_key(config: dict, *, use_saved: bool = True) -> str:
+def resolve_embedding_api_key(config: dict, *, use_saved: bool = True, require_binding=False) -> str:
     provider, url = embedding_endpoint(config)
     if provider not in ("gemini", "openai_compat") or not url:
         return ""
-    if config.get("_key_resolved"):
+    if config.get("_key_resolved") and not require_binding:
         return (config.get("api_key") or "").strip()
-    if use_saved and (key := resolve_dedicated_embedding_key(config)):
+    if use_saved and (key := resolve_dedicated_embedding_key(config, require_binding=require_binding)):
         return key
     # Shared Google credentials are only for Google's canonical Gemini endpoint.
     if provider == "gemini" and url == GEMINI_EMBEDDING_URL:

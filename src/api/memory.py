@@ -201,7 +201,12 @@ def get_or_create_manager_for_session(app, session):
                 name = manager._cfg.get("extraction_llm_preset")
                 preset = config.get_llm_preset(name) if name else config.get_active_llm_preset()
                 manager.v3_pricing_ready = pricing_ready(preset)
-                from src.memory.v3 import diary
+                from src.memory.v3 import diary, remote_vectors
+                manager.v3_vector_current = lambda: (
+                    managers.get(profile_id) is manager
+                    and not getattr(session, "retired", False)
+                    and manager.engine_registry.inspect() == manager.engine_version)
+                remote_vectors.bind(manager)
                 diary.sync_settings(manager)
             except Exception:
                 managers.pop(profile_id, None)

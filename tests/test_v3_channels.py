@@ -131,10 +131,14 @@ class Channels(IsolatedAsyncioTestCase):
              patch("src.memory.v3.vectors.status", return_value={"vector_count":1}) as status:
             m._cfg["vector_enabled"] = True
             await self.change("Colored ink",op="add",content="Colored ink",topic="Paper")
-            sync.assert_called_once_with(m)
             row, = m.facts.get_active()
+            sync.assert_called_once()
+            self.assertEqual(sync.call_args.args,(m,))
+            self.assertEqual(sync.call_args.kwargs["changed_ids"],[row.id])
+            self.assertTrue(sync.call_args.kwargs["allow_remote"])
             await m.reembed_fact(row.id)
             self.assertEqual(sync.call_count,2)
+            self.assertEqual(sync.call_args.kwargs["changed_ids"],[row.id])
             self.assertEqual(m.status()["vector_count"],1)
             status.assert_called_once()
             self.assertEqual((await m.maintain_fact_index())["vectors_removed"],1)

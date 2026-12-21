@@ -148,7 +148,7 @@ def _scope(db, role, version):
     optional = {'versions': {'managed_files', 'managed_staging', 'commitments', 'commitment_backups',
                              'commitment_transfers', 'retired_workspace_instances'},
                 'links': {'discovery_clock'}, 'growth': {'skill_receipt', 'project_output'},
-                'budget': {'ledger_identity'}}.get(role, set())
+                'budget': {'ledger_identity', 'vector_attempts'}}.get(role, set())
     tables = _tables(db)
     _require(required <= tables <= required | optional, 'Unknown or missing shared tables')
     _require(not db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') "
@@ -206,6 +206,12 @@ def _scope(db, role, version):
             db.execute('DELETE FROM project_output WHERE profile COLLATE BINARY IS NOT ?', (pid,))
     elif role == 'budget':
         db.execute('DELETE FROM attempts WHERE profile_id COLLATE BINARY IS NOT ?', (pid,))
+        if 'vector_attempts' in tables:
+            db.execute('DELETE FROM vector_attempts WHERE profile_id COLLATE BINARY IS NOT ?', (pid,))
+            _require(not db.execute('SELECT 1 FROM vector_attempts AS v WHERE NOT EXISTS '
+                       '(SELECT 1 FROM attempts a WHERE a.attempt_id=v.attempt_id '
+                       'AND a.profile_id=v.profile_id AND a.vector=1)').fetchone(),
+                     'Invalid embedding attempt reference')
     db.commit()
     db.execute('VACUUM')  # Do not persist free pages from other profiles.
 

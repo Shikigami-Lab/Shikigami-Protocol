@@ -132,7 +132,7 @@ def _diverse(facts, bags, scores, exact, limit, trace):
     return chosen
 
 
-def ranked(manager, query, *, limit, context="", proactive=False, details=False, preview=False,
+def ranked(manager, query, *, limit, context="", proactive=False, details=False, preview=False, allow_remote=False,
            exclude=(), directory=None):
     """Return facts, related digest paragraphs and body-free diagnostics."""
     trace = dict(links={}, skipped=[], reasons={}, summaries=[], channels={})
@@ -149,10 +149,12 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
         try:
             if details and not proactive:
                 from .vectors import recall_hits
-                vectors, topic_vectors = recall_hits(manager, query, active)
+                vectors, topic_vectors = (recall_hits(manager, query, active, allow_remote=True)
+                                          if allow_remote else recall_hits(manager, query, active))
             elif active:
                 from .vectors import hits
-                vectors = list(hits(manager, query, active))
+                vectors = list(hits(manager, query, active, allow_remote=True)
+                               if allow_remote else hits(manager, query, active))
         except Exception:
             trace["vector_fallback"] = True
         # Optional encoders can outlast an edit or expiry. Never reuse old ranks.
@@ -225,6 +227,7 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
     return selected, summaries, trace
 
 
-def select(manager, query, *, limit=8, context='', proactive=False) -> list[LongTermFact]:
-    result = guarded(manager, lambda: ranked(manager, query, limit=limit, context=context, proactive=proactive))
+def select(manager, query, *, limit=8, context='', proactive=False, allow_remote=False) -> list[LongTermFact]:
+    result = guarded(manager, lambda: ranked(manager, query, limit=limit, context=context,
+                                            proactive=proactive, allow_remote=allow_remote))
     return result[0] if result else []

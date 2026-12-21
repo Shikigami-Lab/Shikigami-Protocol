@@ -115,7 +115,18 @@ const MemoryV3 = window.MemoryV3 = (() => {
     receipts:['工作区回执','Workspace receipts'],usage:['调用与费用','Usage and cost'],
     add:['新增','Add'],update:['更新','Update'],reinforce:['强化','Reinforce'],link:['关联','Link'],
     consolidate:['归纳','Consolidate'],archive:['归档','Archive'],keep:['保留','Keep'],forget:['遗忘','Forget'],
-    repair:['本地对账','Reconcile locally'],resume:['继续整理','Resume'],manual:['手动整理','Run now'],
+    repair:['远程重建索引','Rebuild index remotely'],localRepair:['本地重建索引','Rebuild index locally'],
+    rebuild:['重建索引','Rebuild index'],
+    remoteDisclosure:['将把有效记忆、主题及总结发送给配置的嵌入服务，可能产生费用。','This will send active memories, topics and summaries to the configured embedding service and may incur charges.'],
+    resume:['继续整理','Resume'],manual:['手动整理','Run now'],
+    organize:['整理旧记忆主题','Organize old memories'],
+    backfill:['核验并恢复旧库索引','Verify and restore the legacy index'],
+    remote_pending:['远程索引待重建，请前往高级管理','Remote index pending. Rebuild it in Advanced.'],
+    needsReview:['需模型整理','Need model review'],
+    covered:['已归入主题','Assigned to topics'],
+    max_requests:['已达本次请求上限，可确认后继续','Run request limit reached. Confirm to continue.'],
+    budget_or_capacity:['请检查预算、计价和单页容量','Check the budget, pricing and page capacity.'],
+    page_failed:['本页整理失败，请核对记忆模型设置后重试','Page failed. Check the memory model settings and retry.'],
     pin:['珍藏','Pin'],unpin:['取消珍藏','Unpin'],correct:['纠正','Correct'],versions:['旧版','Versions'],
     timeline:['事件时间线','Timeline'],recovery:['恢复区','Recovery'],history:['聊天历史','Chat history'],
     summary:['客观摘要','Summary'],diary:['主观随记','Diary entry'],user:['用户','User'],assistant:['助手','Assistant'],
@@ -175,6 +186,21 @@ const MemoryV3 = window.MemoryV3 = (() => {
         controller:null,confirmation:null,migration:null,edit:null,mergeSource:null,mergeUndo:null,
         query:'',state:'all',date:'',dayField:'diary',backstack:[],focusOrigin:null};
     },
+    watch:{
+      // Topic search and pagination remain usable while the budget and coverage load.
+      async result(page) {
+        if (!page || this.route.kind!=='topics') return;
+        const signal=this.controller.signal;
+        try {
+          const overview=await this.request('overview',signal);
+          if (this.current(signal) && page===this.result) page.overview=overview;
+        } catch(e) {
+          if (!this.current(signal) || page!==this.result) return;
+          if (['stale','denied'].includes(e.message)) this.fail(e,signal);
+          else page.overviewError=true;
+        }
+      },
+    },
     mounted() {
       this.scope.signal.addEventListener('abort',this.expire,{once:true});
       if (this.scope.version.engine !== 'v3') {
@@ -216,6 +242,45 @@ const MemoryV3 = window.MemoryV3 = (() => {
       relatedText(items) { return items.map(v=>v.name||v.id||v).join(' · '); },
       amount(budget,key) { return this.money(budget.pricing_configured ? budget[key] : null); },
       showFacts(state) { return this.load({page:'topics',kind:'facts',path:'facts',state}); },
+      repairLabel(provider) {
+        return this.label(provider==='local'?'localRepair':!provider || provider==='none'?'rebuild':'repair');
+      },
+      reviewRepair() {
+        const {can_repair,revision,vector_provider:provider}=this.result || {};
+        if (!can_repair || !revision || !provider || provider==='none' || this.confirmation ||
+            this.saving || this.busy || this.scope.signal.aborted) return;
+        if (provider==='local') return this.write('advanced/repair',revision);
+        this.focusOrigin=typeof document!=='undefined'?document.activeElement:null;
+        this.confirmation={action:'repair',revision,provider};
+        this.focus('confirm');
+      },
+      confirmRepair() {
+        const item=this.confirmation;
+        if (item?.action==='repair' && this.result?.can_repair && item.revision===this.result.revision &&
+            item.provider===this.result.vector_provider) return this.write('advanced/repair',item.revision);
+      },
+      canBackfill(info) {
+        return info?.organization?.legacy_index_missing===true &&
+          (info.organization.can_backfill ?? info.can_backfill)===true;
+      },
+      backfill() {
+        const info=this.result?.overview;
+        if (!this.confirmation && this.canBackfill(info)) return this.write('backfill',info.revision);
+      },
+      reviewOrganization() {
+        const info=this.result?.overview;
+        if (this.busy || this.saving || this.scope.signal.aborted || this.confirmation ||
+            !info?.revision || info.can_manual===false || info.organization?.legacy_index_missing ||
+            !(info.organization?.pending>0)) return;
+        this.focusOrigin=typeof document!=='undefined'?document.activeElement:null;
+        this.confirmation={action:'organize',revision:info.revision};
+        this.focus('confirm');
+      },
+      organize() {
+        const item=this.confirmation;
+        if (item?.action==='organize' && item.revision===this.result?.overview?.revision)
+          return this.write('organize',item.revision);
+      },
       resume(job) { if (job.can_resume) return this.write('jobs/'+enc(job.id)+'/resume',job.revision); },
       undo(item) { return this.preview('undo','changes/'+enc(item.id)+'/undo',item.revision); },
       expire() {
@@ -365,6 +430,14 @@ const MemoryV3 = window.MemoryV3 = (() => {
           if (typeof data.status!=='string') throw Error('unavailable');
           const success=['applied','completed'].includes(data.status) && !data.warnings?.length;
           this.notice={status:data.status,reason:data.reason,success};
+          if (path==='backfill') this.notice.action='backfill';
+          if (path==='organize' || path==='advanced/repair') {
+            const organizing=path==='organize';
+            const index=data.vector_status ?? (organizing ? null : data.status==='completed'?'ready':data.status);
+            Object.assign(this.notice,{action:organizing?'organize':'repair',index,requests:data.requests,organization:data.organization,
+              calls:data.usage?.calls,cost:data.usage?.cost,
+              success:success && index==='ready',neutral:success && (index==null || index==='disabled')});
+          }
           if (success && path.endsWith('/merge') && data.change_id && data.revision)
             this.mergeUndo={id:data.change_id,revision:data.revision};
           if (success && path.endsWith('/undo')) this.mergeUndo=null;
@@ -520,6 +593,11 @@ const MemoryV3 = window.MemoryV3 = (() => {
     </div>
     <p v-if="migration.loading" role="status">{{ saving ? lang('正在提交…','Submitting…') : lang('正在读取…','Loading…') }}</p>
     <template v-else-if="migration.data">
+      <p class="mv3-progress" v-if="migration.mode==='migrate' && migration.data.counts?.pending_topics!=null && !migration.data.scope?.length">
+        <span>{{ lang('继承主题','Inherited topics') }} · {{ migration.data.counts.topics }}</span>
+        <span>{{ label('covered') }} · {{ migration.data.counts.topic_members }}</span>
+        <span>{{ label('needsReview') }} · {{ migration.data.counts.pending_topics }}</span>
+      </p>
       <div v-if="migration.key" class="mv3-trial">
         <strong>{{ lang('完整恢复点','Full restore point') }}</strong>
         <p v-if="migration.data.restore_point?.verified===true && migration.data.restore_point.verified_at">
@@ -560,11 +638,41 @@ const MemoryV3 = window.MemoryV3 = (() => {
       <button type="button" @click="$emit('refresh')">{{ lang('刷新','Refresh') }}</button>
     </p>
     <p v-if="busy && !migration" role="status">{{ saving ? lang('正在提交…','Submitting…') : lang('正在读取…','Loading…') }}</p>
-    <p v-if="notice" role="status" :class="notice.success?'mv3-ok':'mv3-warn'">{{ label(notice.status) }}
+    <p v-if="notice" role="status" :class="notice.neutral?'':notice.success?'mv3-ok':'mv3-warn'">
+      <span v-if="notice.action==='backfill'">{{ label('backfill') }} · </span>
+      <span v-if="notice.action==='organize'">{{ lang('主题整理','Topic organization') }} · </span>
+      <span v-if="notice.action!=='repair'">{{ label(notice.status) }}</span>
+      <span v-if="notice.action==='organize' || notice.action==='repair'">
+        {{ notice.action==='organize'?' · ':'' }}{{ lang('向量索引','Vector index') }} ·
+        {{ notice.index==='pending'?lang('待重建','Rebuild pending'):notice.index?label(notice.index):lang('未报告','Not reported') }}
+        · {{ lang('用量','Usage') }} · {{ notice.calls==null?label('unknown'):notice.calls+' '+lang('次','calls') }}
+        · {{ lang('费用','Cost') }} · {{ money(notice.cost) }}
+      </span>
       <span v-if="notice.reason"> · {{ label(notice.reason) }}</span>
+      <span v-if="notice.requests!=null"> · {{ lang('本次请求','Requests this run') }} · {{ notice.requests }}</span>
+      <span v-if="notice.organization"> · {{ label('needsReview') }} · {{ notice.organization.pending }}</span>
+      <span v-if="notice.status==='paused_budget' && !notice.reason"> · {{ lang('请在总览检查剩余额度和计价设置。','Check remaining limits and pricing in Overview.') }}</span>
     </p>
     <section class="mv3-review" v-if="confirmation" ref="confirm" data-v3-review="confirmation" tabindex="-1" @keydown.esc.stop="cancel()">
       <h3>{{ label(confirmation.action) }} · {{ lang('确认前预览','Review before applying') }}</h3>
+      <template v-if="confirmation.action==='repair'">
+        <p>{{ label(confirmation.provider) }} · {{ label('remoteDisclosure') }}</p>
+        <div class="mv3-row">
+          <button type="button" @click="cancel">{{ lang('取消','Cancel') }}</button>
+          <button type="button" class="mv3-primary" data-v3-action="confirm-repair" @click="confirmRepair">{{ lang('确认发送并重建','Confirm and rebuild') }}</button>
+        </div>
+      </template>
+      <template v-else-if="confirmation.action==='organize'">
+        <p>{{ lang('将把人格设定、主题目录和待整理的旧记忆分批发送给配置的记忆模型。外部服务会收到这些内容，可能产生费用。本次可能请求多次，暂停后继续需再次确认。','This run will send persona details, the topic list and old memories to the configured memory model in batches. External services receive this data and may incur charges. A run may make multiple requests. Resuming requires confirmation.') }}</p>
+        <p>{{ lang('开启向量检索后，本地索引会在整理后自动重建。远程向量需在高级管理中手动重建，本次整理不会向远程嵌入服务发送数据。','With vector search enabled, local indexes rebuild automatically after organization. Rebuild remote indexes manually in Advanced. This run sends no data to a remote embedding service.') }}</p>
+        <p>{{ label('needsReview') }} · {{ result.overview.organization.pending }}</p>
+        <p>{{ lang('今日剩余额度','Remaining daily budget') }} · {{ result.overview.budget?.daily_cost!=null && result.overview.budget.pricing_configured ? amount(result.overview.budget,'remaining_cost') : lang('费用未知，请先核对预算','Cost unknown. Check your budget.') }}</p>
+        <div class="mv3-row">
+          <button type="button" @click="cancel">{{ lang('取消','Cancel') }}</button>
+          <button type="button" class="mv3-primary" data-v3-action="confirm-organize" @click="organize">{{ lang('确认发送并整理','Confirm and send') }}</button>
+        </div>
+      </template>
+      <template v-else>
       <div v-for="key in ['changes','conflicts']" :key="key">
         <strong>{{ label(key) }} · {{ confirmation.result[key]?.length || 0 }}</strong>
         <p v-for="item in confirmation.result[key]">{{ label(item.op) }}
@@ -578,6 +686,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         <button data-v3-action="cancel" type="button" @click="cancel">{{ lang('取消','Cancel') }}</button>
         <button data-v3-action="apply" v-if="allowed(confirmation)" class="mv3-primary" type="button" @click="apply(confirmation)">{{ lang('确认','Confirm') }} · {{ label(confirmation.action) }}</button>
       </div>
+      </template>
     </section>
     <div ref="content" :data-v3-view="route.page" :data-v3-kind="route.kind" tabindex="-1" class="mv3-content" :inert="busy || !!confirmation || !!migration">
       <div v-if="backstack.length" class="mv3-row">
@@ -643,6 +752,30 @@ const MemoryV3 = window.MemoryV3 = (() => {
           <button data-v3-action="search" type="submit">{{ lang('搜索','Search') }}</button>
         </form>
         <template v-if="route.kind==='topics'">
+          <p v-if="result.overviewError" class="mv3-warn">{{ label('unavailable') }}</p>
+          <article v-if="result.overview?.organization">
+            <h3>{{ lang('旧记忆主题','Old memory topics') }}</h3>
+            <template v-if="result.overview.organization.legacy_index_missing">
+              <p class="mv3-warn">{{ lang('旧库索引缺失，暂时无法核对整理进度。','The legacy index is missing. Organization progress is unavailable.') }}</p>
+              <template v-if="canBackfill(result.overview)">
+                <p>{{ lang('仅在本机核验并恢复索引，不调用模型，不外发数据。','Verification and recovery run locally. No model calls and no data sent externally.') }}</p>
+                <button type="button" data-v3-action="backfill" :disabled="!result.overview.revision" @click="backfill">{{ label('backfill') }}</button>
+              </template>
+              <p v-else>{{ lang('无可验证基线，无法恢复旧库索引。','No verifiable baseline is available to restore the legacy index.') }}</p>
+            </template>
+            <p v-else class="mv3-progress">
+              <span v-if="result.overview.organization.inherited_topics!=null">{{ lang('继承主题','Inherited topics') }} · {{ result.overview.organization.inherited_topics }}</span>
+              <span v-else>{{ lang('当前主题（含继承主题）','Current topics including inherited topics') }} · {{ result.overview.organization.topics }}</span>
+              <span>{{ lang('模型已整理','Reviewed by model') }} · {{ result.overview.organization.covered }} / {{ result.overview.organization.total }}</span>
+              <span>{{ label('needsReview') }} · {{ result.overview.organization.pending }}</span>
+            </p>
+            <template v-if="!result.overview.organization.legacy_index_missing && result.overview.organization.pending>0">
+              <button type="button" data-v3-action="organize" :disabled="!result.overview.revision || result.overview.can_manual===false" @click="reviewOrganization">
+                {{ notice?.organization ? lang('继续整理旧记忆主题','Continue organizing old memories') : label('organize') }}…
+              </button>
+              <small v-if="result.overview.can_manual===false">{{ lang('请检查记忆开关和记忆模型设置。','Check that memory and its model are enabled.') }}</small>
+            </template>
+          </article>
           <div class="mv3-row" v-if="mergeSource">
             <strong>{{ lang('将此主题并入所选目标','Merge into a destination') }} · {{ mergeSource.name }}</strong>
             <button type="button" @click="mergeSource=null">{{ lang('取消','Cancel') }}</button>
@@ -741,12 +874,16 @@ const MemoryV3 = window.MemoryV3 = (() => {
               <template v-for="k in ['active','expired','forgotten']">
                 <dt>{{ label(k) }}</dt><dd>{{ result[k] ?? '—' }}</dd>
               </template>
-              <dt>{{ lang('索引','Index') }}</dt><dd>{{ label(result.vector_provider) }} · {{ result.vector_status==='pending'?lang('待对账','Pending reconciliation'):label(result.vector_status) }}</dd>
+              <dt>{{ lang('索引','Index') }}</dt><dd>{{ label(result.vector_provider) }} · {{ result.vector_status==='pending'?lang('待重建','Rebuild pending'):label(result.vector_status) }}</dd>
               <dt>{{ lang('向量数','Vectors') }}</dt><dd>{{ result.vector_count ?? '—' }}</dd>
               <dt>{{ lang('待处理','Pending') }}</dt><dd>{{ result.vector_pending ?? '—' }}</dd>
             </dl>
+            <p class="mv3-warn" v-if="['degraded','unavailable_index','untrusted_remote','paused_budget'].includes(result.vector_status)">
+              {{ lang('语义搜索可能漏掉记忆，仍可用关键词搜索。','Semantic search may miss memories. Keyword search remains available.') }}
+              {{ result.vector_status==='paused_budget' ? lang('请检查预算。','Check your budget.') : result.vector_provider==='local' ? lang('请检查本地模型并重建索引。','Check the local model and rebuild the index.') : lang('请检查远程向量服务配置和授权。','Check the remote embedding service settings and permissions.') }}
+            </p>
             <div class="mv3-row">
-              <button data-v3-action="repair" type="button" :disabled="!result.can_repair" @click="write('advanced/repair',result.revision)">{{ label('repair') }}</button>
+              <button data-v3-action="repair" type="button" :disabled="!result.can_repair || !result.revision || !result.vector_provider || result.vector_provider==='none'" @click="reviewRepair">{{ repairLabel(result.vector_provider) }}</button>
               <button data-v3-action="recovery" type="button" @click="drill('recovery','recovery')">{{ label('recovery') }}</button>
             </div>
           </article>

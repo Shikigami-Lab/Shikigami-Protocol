@@ -207,7 +207,7 @@ class Timeline(unittest.TestCase):
         a, b = self.insert(), self.insert()
         with patch("src.memory.v3.recall.select", return_value=[b,a]) as select:
             result = self.tool(query="Tray", limit=2)
-            select.assert_called_once_with(self.m, "Tray", limit=2)
+            select.assert_called_once_with(self.m, "Tray", limit=2, allow_remote=True)
             self.assertEqual([r["id"] for r in result["facts"]], [b.id, a.id])
             def swap(*args, **kw):
                 self.app.state.memory_managers["sample"] = NS()

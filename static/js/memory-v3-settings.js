@@ -10,6 +10,7 @@
     automation: ['自动整理', 'Automatic maintenance'], budget: ['请求与费用', 'Requests and cost'],
     cognition: ['认知与日结', 'Cognition and daily writing'], prompts: ['专项提示词', 'Task prompts'],
     enabled: ['记忆总开关', 'Memory'], vector_enabled: ['向量检索', 'Vector search'],
+    vectorHint: ['开启向量检索后，只有本地索引会在整理旧记忆主题后自动重建。远程索引需在高级管理中手动重建。远程嵌入服务会在重建时收到有效记忆、主题及总结，在检索时收到查询文本，两者均可能产生费用。', 'With vector search enabled, only local indexes rebuild automatically after organization. Rebuild remote indexes manually in Advanced. A remote embedding service receives active memories, topics and summaries for indexing and query text for search. Both may incur charges.'],
     recall_budget: ['召回预算（令牌）', 'Recall budget (tokens)'],
     extraction_llm_preset: ['记忆模型', 'Memory model'], active: ['当前模型', 'Active model'],
     v3_auto_enabled: ['自动整理', 'Automatic maintenance'], v3_min_turns: ['最低轮数', 'Minimum turns'],
@@ -25,6 +26,7 @@
     daily_run_at_hour: ['每日执行小时（0–23）', 'Daily hour (0–23)'],
     daily_run_at_minute: ['每日执行分钟（0–59）', 'Daily minute (0–59)'],
     management: ['整理规则', 'Management'], write: ['写入与更新', 'Writing'], topics: ['主题', 'Topics'],
+    organize: ['整理旧记忆主题', 'Organize old memories'],
     maintenance: ['归纳与遗忘', 'Consolidation and forgetting'], mandates: ['长期委托', 'Mandates'],
     portrait: ['画像', 'Portrait'], evolution: ['演化', 'Evolution'], anchor: ['核心锚点', 'Core anchor'],
     day: ['客观摘要', 'Summary'], diary: ['主观随记', 'Diary'],
@@ -224,6 +226,7 @@
             <label v-for="k in keys" :key="k" class="param-row" style="flex-wrap:wrap;gap:6px;margin-top:8px">
               <span style="flex:1 1 180px;min-width:0">{{ l[k] }}<br>
                 <small class="form-hint">{{ l.effective }} · {{ format(k) }} · {{ l[snapshot.sources[k]] }}</small>
+                <small v-if="k==='vector_enabled'" class="form-hint" style="display:block">{{ l.vectorHint }}</small>
               </span>
               <select v-if="k==='extraction_llm_preset'" class="form-select" :name="k" style="width:160px;max-width:100%" v-model="draft[k]">
                 <option :value="null">{{ pid ? l.inherit : l.default }}</option>

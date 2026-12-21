@@ -198,6 +198,18 @@ class RecoveryTests(unittest.TestCase):
         self.dbs['budget'] = self.live / 'costs.sqlite3'
         return BudgetLedger(self.dbs['budget'], Limits(global_calls=3), day=lambda: '2031-01-01')
 
+    def test_embedding_batch_keys_are_scoped_in_recovery(self):
+        ledger = self._ledger()
+        for pid in ('p1','p2'):
+            call = Call(pid, 'example', 'vector_index', 'offline', 3, 0, Rates(2,0),
+                        vector_key='probe')
+            ledger.reserve(call, 'synthetic', vector=True)
+            ledger.start(call.attempt_id)
+            ledger.unknown(call.attempt_id, 'missing_usage', 1)
+        point = self.store.create(self.version)
+        restored = self.store.rehearse(point, self.version)
+        self.assertEqual(rows(restored["budget"],"SELECT profile_id FROM vector_attempts"),[("p1",)])
+
     def test_budget_ledger_scoped_drill_keeps_current_reservations(self):
         ledger = self._ledger()
         first = Call('p1', 'j', 'probe', 'offline', 5, 2, Rates(2, 3))

@@ -144,7 +144,8 @@ def _plan(app,session,m,mode,locale,authoritative=False):
            "removed":"已移除","inherited":"直接继承的旧版记忆","denied":"来源校验未通过",
            "legacy_notes":"旧随记","pending":"待处理","facts":"事实","sources":"来源",
            "excluded":"排除","invalidated":"已失效","commitments":"长期委托",
-           "paused_commitments":"将暂停的委托","omitted":"未导入"}
+           "paused_commitments":"将暂停的委托","omitted":"未导入",
+           "topic_direct":"可直接按主题归类","topic_pending":"缺少主题依据","vector_mismatch":"向量差异"}
     scope=[f"{k.replace('_',' ').capitalize() if en else names.get(k,k)} · {n}" for k,n in counts.items()]
     effect=("Keep chat and files. Pause managed journals and restore the previous engine." if en else
             "保留聊天和文件，暂停受托记录，切回之前的记忆引擎。") if mode=="rollback" else (

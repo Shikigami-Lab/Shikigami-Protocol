@@ -39,6 +39,7 @@
 !config/prompts/memory.yaml
 !config/prompts/memory_v3.yaml
 !config/prompts/memory_cognition.yaml
+!config/prompts/memory_organize.yaml
 !config/prompts/memory_day.yaml
 !config/prompts/persona_evolution.yaml
 !config/prompts/reflection.yaml
@@ -236,6 +237,9 @@
 !src/memory/v3/queries.py
 !src/memory/v3/read_guard.py
 !src/memory/v3/recall.py
+!src/memory/v3/remote_vectors.py
+!src/memory/v3/legacy_topics.py
+!src/memory/v3/organize.py
 !src/memory/v3/vectors.py
 !src/memory/v3/activity.py
 !src/memory/v3/commitments.py

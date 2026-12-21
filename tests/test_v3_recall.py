@@ -114,6 +114,39 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         jobs[0]["status"] = "revoked"
         self.assertNotIn("委托", self.prompt("你好")[0])
 
+    async def test_chat_remote_embedding_works_without_chat_tools_or_leaking_into_preview(self):
+        from src.api import chat
+        import threading
+        fact=self.fact("Lattice folds use cobalt ink.")
+        self.m._cfg["vector_enabled"]=True
+        self.m.v3_vector_policy=lambda **kw:None
+        thread=threading.get_ident()
+        dispatched=[]
+        captured=[]
+
+        def remote(manager,query,active,**kw):
+            dispatched.append((query,kw.get("allow_remote"),threading.get_ident()!=thread))
+            return [fact.id],[]
+
+        async def answer(messages):
+            captured.append(messages)
+            yield "OK"
+
+        for name in ("log_chat_request","log_llm_call","log_llm_response","_fire_memory_tasks",
+                     "_fire_portrait_burst_check","_fire_persona_evolution_check"):
+            self.enterContext(patch.object(chat,name))
+        self.enterContext(patch.object(chat,"get_provider",return_value=NS(stream_chat=answer)))
+        self.enterContext(patch.object(chat,"get_effective_max_history_turns",return_value=0))
+        self.enterContext(patch("src.core.broadcast.broadcast.push"))
+        with patch("src.memory.v3.vectors.recall_hits",side_effect=remote):
+            self.prompt("pigment",extra_context={"local_preview":True})
+            self.assertEqual(dispatched,[])
+            body=chat.ChatRequest(session_id="sample",message="pigment",request_id="sample-remote",conversation_only=True)
+            stream=await chat.chat_endpoint(NS(app=self.app),body)
+            frames=[frame async for frame in stream.body_iterator]
+        self.assertEqual(dispatched,[("pigment",True,True)],frames)
+        self.assertIn("cobalt",str(captured))
+
     def _consolidate_folds(self):
         a, b = [self.fact(f"Crane fold {n} mm", kind="event", event_status="completed",
                           event_date=f"2022-03-0{i}") for i, n in enumerate((37, 51), 1)]

@@ -47,7 +47,8 @@ def _route(m):
     cfg = m._cfg["embedding"]
     provider, url = embedding.embedding_endpoint(cfg)
     model = (cfg.get("local_model") if provider == "local" else
-             cfg.get("model") or (cfg.get("gemini_model") if provider == "gemini" else ""))
+             cfg.get("model") or ((cfg.get("gemini_model") or "gemini-embedding-001")
+                                  if provider == "gemini" else ""))
     return provider, (model or "").strip(), url
 
 
@@ -65,7 +66,7 @@ def _permitted(m, route, remote):
             and not m._cfg["embedding"].get("offline") and callable(getattr(m, "v3_vector_policy", None)))
 
 
-def _embed(m, route, texts, purpose, valid):
+def _embed(m, route, texts, purpose, valid, *, progress=None, job_id=None):
     provider, model, url = route
     cfg = m._cfg["embedding"].copy()
     if provider == "local":
@@ -77,26 +78,49 @@ def _embed(m, route, texts, purpose, valid):
         url += "embeddings"
         kwargs = dict(profile_id=m._profile_id, purpose=purpose, model=model, url=url, texts=tuple(texts))
         terms = policy(**kwargs)
+        pinned = getattr(policy, "key_binding", None)
+        bound = isinstance(pinned, str)
+        key = embedding.resolve_embedding_api_key(cfg, require_binding=bound)
         if (not isinstance(terms, tuple) or len(terms) != 2
-                or not isinstance(terms[0], Rates) or type(terms[1]) is not int
-                or terms[1] <= 0 or not (key := embedding.resolve_embedding_api_key(cfg))):
+                or not (isinstance(terms[0], Rates) or (bound and terms[0] is None))
+                or type(terms[1]) is not int or terms[1] <= 0 or not key
+                or (bound and embedding.embedding_key_binding(cfg, key) != pinned)):
             raise BudgetDenied("untrusted embedding policy")
-        call = Call(m._profile_id, "vectors." + m.engine_version.generation, "vector_" + purpose,
-                    model, terms[1], 0, terms[0])
+        ledger = host._ledger(m)
+        fingerprint = sha256(json.dumps([route, purpose, texts], ensure_ascii=False).encode()).hexdigest()
+        # Keep only successful query embeddings for this live manager. Never
+        # cache the text, retrieved facts or grants. Rank against current rows.
+        cache = getattr(m, "_v3_query_cache", ())
+        if purpose == "query":
+            for cached_id, cached_policy, values in cache:
+                if cached_id == fingerprint and policy is cached_policy and valid():
+                    return values
+        owner = "vectors." + fingerprint if job_id is None else job_id
+        call = Call(m._profile_id, owner, "vector_" + purpose,
+                    model, terms[1], 0, terms[0], vector_key=fingerprint)
 
         def admit():
-            return (m.v3_vector_policy is policy and policy(**kwargs) == terms
-                    and m._cfg["embedding"] == cfg and valid())
+            if (not valid() or m.v3_vector_policy is not policy
+                    or m._cfg["embedding"] != cfg or policy(**kwargs) != terms):
+                return False
+            # Last gate immediately before the single HTTP exchange.
+            if progress is not None:
+                progress["requests"] += 1
+            return True
 
-        # BudgetTransport.embed lacks the post-reservation authorization hook.
-        result = BudgetTransport(host._ledger(m))._send(
-            call, "openai", url, key, {"model": model, "input": texts}, admit_send=admit)
-        if result.state != "settled":
-            raise BudgetDenied("unknown embedding usage")
+        result = BudgetTransport(ledger).embed(
+            call, provider="openai", url=url, api_key=key, texts=texts, admit_send=admit)
+        # A valid response can lack billing metadata. Keep its ledger hold.
+        if (m.v3_vector_policy is not policy or m._cfg["embedding"] != cfg
+                or getattr(m, "v3_vector_current", lambda: True)() is not True):
+            raise BudgetDenied("embedding policy changed")
         values = result.vectors
     if not values or len(values) != len(texts):
         raise ValueError("incomplete embeddings")
-    return [_unit(v) for v in values]
+    normalized = [_unit(v) for v in values]
+    if provider != "local" and purpose == "query" and result.state == "unknown" and valid():
+        m._v3_query_cache = ((fingerprint, policy, normalized), *cache[:31])
+    return normalized
 
 
 def _unit(v):
@@ -207,10 +231,12 @@ def prune(manager):
     return _maintenance(manager, True)
 
 
-def sync(manager, *, allow_remote=False):
-    """Reconcile after commit. Never hold a database transaction across an embedding call."""
-    m = manager
-    result = dict(indexed=0, facts_indexed=0, removed=0)
+def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=None):
+    """Remote only: None selects full repair, an empty ID set sends nothing.
+
+    max_requests is the remaining allowance for this invocation.
+    """
+    result = dict(indexed=0, facts_indexed=0, removed=0, requests=0)
     state = "disabled"
     try:
         if host.is_v3(m):
@@ -220,23 +246,32 @@ def sync(manager, *, allow_remote=False):
                 if not _permitted(m, route, allow_remote):
                     state = "untrusted_remote" if route[0] != "local" else "degraded"
                 else:
-                    _project(m, scope, missing, size, result)
-                    state = "ready"
+                    selected = missing
+                    if route[0] != "local" and changed_ids is not None:
+                        ids = {changed_ids} if isinstance(changed_ids, str) else set(changed_ids)
+                        selected = {k: doc for k, doc in missing.items() if k[0] == "fact" and k[1] in ids}
+                    state = "degraded" if route[0] == "local" else "pending"
+                    _project(m, scope, selected, size, result, max_requests, job_id)
+                    state = "ready" if result["indexed"] == len(missing) else "pending"
     except BudgetDenied:
         state = "paused_budget"
     except Exception:
-        state = "degraded"
+        if state != "pending":
+            state = "degraded"
     m.v3_vector_status = state
     return dict(result, status=state)
 
 
-def _project(m, scope, missing, size, result):
+def _project(m, scope, missing, size, result, max_requests, job_id):
     route = scope[-1]
     items = list(missing.items())
     # SentenceTransformer.encode already batches locally. Revalidate once per
     # local job, and before each separately authorized remote dispatch.
     step = max(1, len(items)) if route[0] == "local" else 64
     for i in range(0, len(items), step):
+        if route[0] != "local" and max_requests is not None:
+            if type(max_requests) is not int or result["requests"] >= max_requests:
+                raise BudgetDenied("embedding request limit")
         batch = items[i:i + step]
 
         def valid():
@@ -245,7 +280,8 @@ def _project(m, scope, missing, size, result):
             current = _documents(m)
             return all(current.get(k) == doc for k, doc in batch)
 
-        values = _embed(m, route, [doc[1] for _, doc in batch], "index", valid)
+        values = _embed(m, route, [doc[1] for _, doc in batch], "index", valid,
+                        progress=result, job_id=job_id)
         size = size or 4 * len(values[0])
         if not valid() or any(4 * len(v) != size for v in values):
             raise ValueError("stale or incompatible projection")

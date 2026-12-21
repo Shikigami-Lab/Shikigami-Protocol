@@ -241,8 +241,12 @@ async def chat_endpoint(request: Request, body: ChatRequest):
 
             n_turns = get_effective_max_history_turns(request.app, session.profile_id)
             prompt_extras = {}
-            with source_version.capture():
-                messages = build_messages(
+            remote_memory = (is_v3(current_mem) and current_mem._cfg.get("enabled")
+                             and current_mem._cfg.get("vector_enabled") is True
+                             and callable(getattr(current_mem, "v3_vector_policy", None)))
+
+            def assemble():
+                return build_messages(
                     session,
                     body.message,
                     store,
@@ -255,12 +259,15 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     extra_context={
                         "include_tool_capability": True,
                         "agent_origin": "user",
+                        "allow_remote_memory": bool(remote_memory),
                         "conversation_only": bool(body.conversation_only),
                         "continue_run_id": bool(body.continue_run_id),
                         "include_workspace_catalog": use_agent,
                         "read_guard": memory_guard,
                     },
                 )
+            with source_version.capture():
+                messages = await asyncio.to_thread(assemble) if remote_memory else assemble()
             pinned_text = ""
             if use_agent and session.id == session.profile_id:
                 from src.agent.pinned_recall import guard_chat, recall
