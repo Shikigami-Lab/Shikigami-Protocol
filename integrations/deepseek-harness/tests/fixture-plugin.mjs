@@ -14,7 +14,7 @@ export function apply(ctx) {
   const owner = agent => bindings.get(agent)?.binding;
   const publish = event => events.push({ ...event, sequence: events.length + 1 });
   const control = installControls(ctx, { owner, publish, approvalTimeoutMs: 500 });
-  const agentOptions = { provider: 'fixture', model: 'fixture-model', maxTokens: 128 };
+  const agentOptions = { provider: 'fixture', model: 'fixture-model' };
   function setupFor(system) {
     return agentCtx => {
       agentCtx.systemPrompt.section({ name: 'deployment:persona-prefix', order: -100,

@@ -95,6 +95,7 @@
     cost: ['未设金额上限时只计请求次数。金额最多九位小数，留空恢复上级设置。', 'Without a cost limit, only requests count. Use up to nine decimal places. Clear to inherit.'],
     count: ['仅计数', 'Count only'], strict: ['严格预算', 'Strict budget'],
     pricing: ['费率', 'Pricing'], ready: ['已配置', 'Configured'],
+    output_unbounded: ['已设置金额上限，但记忆模型未填写 Max Tokens，无法预留费用。请在模型预设中填写，或清空金额上限以继续。', 'A spending limit requires a known maximum cost. Set Max Tokens in the memory model preset or clear the spending limit to resume.'],
     pricing_unknown: ['费率未知，严格预算已暂停生成', 'Generation paused until pricing is known'],
     disabled: ['记忆已关闭', 'Memory is off'], generation_disabled: ['已停用生成', 'Generation is off'],
     model_missing: ['找不到指定模型，已暂停生成', 'Selected model unavailable. Generation paused.'],

@@ -79,7 +79,36 @@ class RecallTests(IsolatedAsyncioTestCase):
         self.assertTrue(extras["memory_trace"]["links"])
         self.assertNotIn("Replanted", self.build("What happened to a volcano?")[0])
 
-    async def test_direct_hit_survives_early_budget_and_relevant_old_diary(self):
+    async def test_count_limited_prompt_and_preview_ignore_legacy_budget(self):
+        from src.api.memory import RecallQuery, preview_recall
+
+        self.app.state.session_manager = NS(get_by_id=lambda i: self.session)
+        self.m._cfg.update(max_facts_in_prompt=1, recall_budget=96)
+        first = self.put("Cedar 417 " + "cone " * 100 + "amber")
+        second = self.put("Cedar 803 silver")
+        for day in range(1, 5):
+            self.m.day_store.add_summary(
+                f"2025-02-{day:02d}", "Cedar " + "leaf " * 200 + f"sample{day}", 1
+            )
+
+        async def check(expected):
+            text, extras = self.build("Cedar 417")
+            result = await preview_recall("studio", RecallQuery(query="Cedar 417"), NS(app=self.app))
+            self.assertEqual(result["text"], text)
+            self.assertIn(expected.content, text)
+            self.assertIn("sample4", text)
+            for trace in (extras["memory_trace"], result["trace"]):
+                self.assertEqual([row["id"] for row in trace["chosen"]], [expected.id])
+                self.assertEqual(trace["journals"], ["2025-02-04", "2025-02-03", "2025-02-02"])
+                self.assertGreater(trace["estimated_tokens"], 384)
+                self.assertNotIn("budget", trace)
+            return text
+
+        self.assertNotIn("silver", await check(first))
+        self.m.facts.invalidate_single_sources([1])
+        self.assertNotIn("amber", await check(second))
+
+    async def test_direct_hit_precedes_other_facts_with_relevant_old_diary(self):
         self.put("Cedar parcel number 417")
         for i in range(6):
             self.put(f"Cedar parcel number {800 + i}")
@@ -89,7 +118,7 @@ class RecallTests(IsolatedAsyncioTestCase):
         text, info = self.build("Cedar 417?")
         self.assertIn("417", text.splitlines()[1])
         self.assertIn("moss", text)
-        self.assertLessEqual(info["memory_trace"]["estimated_tokens"], 192)
+        self.assertEqual(len(info["memory_trace"]["chosen"]), 7)
         self.assertNotIn("Finished lunch", text)
 
     async def test_retired_unmeasured_event_still_enumerable_then_withdrawn(self):
@@ -270,7 +299,8 @@ class RecallTests(IsolatedAsyncioTestCase):
         self.m.day_store.add_summary("2025-01-01", "The cellar key was hidden under an ivory tile.", 1)
         text, trace = self.build("Where is the cellar key?")
         self.assertIn("ivory tile", text)
-        self.assertLessEqual(trace["memory_trace"]["estimated_tokens"], 192)
+        self.assertEqual(len(trace["memory_trace"]["chosen"]), 8)
+        self.assertGreater(trace["memory_trace"]["estimated_tokens"], 192)
 
     async def test_no_weak_journal_match_for_specific_question(self):
         self.m.day_store.add_summary("2025-01-03", "Ordered flowers for the balcony.", 1)

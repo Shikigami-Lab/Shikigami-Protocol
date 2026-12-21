@@ -59,10 +59,15 @@ class NativeVisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(image['inlineData'].get('mime_type', image['inlineData'].get('mimeType')), 'image/png')
         self.assertEqual(base64.urlsafe_b64decode(image['inlineData']['data']), base64.b64decode(PIXEL))
         self.assertEqual(prompt['text'], 'vlm.upload_image')
-        self.assertEqual(body['generationConfig']['maxOutputTokens'], 5000)
-        self.assertNotIn('temperature', body['generationConfig'])
+        self.assertNotIn('maxOutputTokens', body.get('generationConfig', {}))
+        self.assertNotIn('temperature', body.get('generationConfig', {}))
         self.assertNotIn(PIXEL, str(self.log.call_args))
         self.assertEqual(before, self.preset)
+
+    async def test_explicit_vision_limit(self):
+        self.preset["max_tokens"] = 67890
+        await describe_image(VlmRequest(image_b64=PIXEL), self.request)
+        self.assertEqual(self.sent[0][1]["generationConfig"]["maxOutputTokens"], 67890)
 
     async def test_automatic_screenshot_with_active_native_model(self):
         self.preset['base_url'] = ''

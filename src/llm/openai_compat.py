@@ -99,10 +99,15 @@ class OpenAICompatProvider(LLMProvider):
                     model_ids.add(str(model_id))
         return sorted(model_ids, key=str.casefold)
 
+    def _generation_options(self, kwargs):
+        if kwargs.get("max_tokens") is None:
+            kwargs.pop("max_tokens", None)
+        return {**self._gen_kwargs, **kwargs}
+
     async def stream_chat(
         self, messages: List[Dict[str, str]], **kwargs
     ) -> AsyncGenerator[str, None]:
-        merged = {**self._gen_kwargs, **kwargs}
+        merged = self._generation_options(kwargs)
         if self._extra_body:
             merged["extra_body"] = self._extra_body
         try:
@@ -141,7 +146,7 @@ class OpenAICompatProvider(LLMProvider):
             yield f"[LLM Error: {e}]"
 
     async def chat(self, messages: List[Dict[str, str]], **kwargs) -> str:
-        merged = {**self._gen_kwargs, **kwargs}
+        merged = self._generation_options(kwargs)
         if self._extra_body:
             merged["extra_body"] = self._extra_body
         try:

@@ -1874,7 +1874,7 @@
                 <div class="param-row" :class="{ disabled: !presetForm.max_tokens_enabled }">
                   <input type="checkbox" class="param-check" v-model="presetForm.max_tokens_enabled" />
                   <span class="param-label">Max Tokens</span>
-                  <input type="number" class="seg-num-input" min="1" max="2000000" step="256"
+                  <input type="number" class="seg-num-input" min="1" step="1"
                     v-model.number="presetForm.max_tokens"
                     :disabled="!presetForm.max_tokens_enabled" style="width:90px;" />
                   <span class="param-val" style="font-size:11px;color:var(--text-secondary);">{{ presetForm.max_tokens_enabled ? '' : t('lblUnlimitedParen') }}</span>
@@ -1977,7 +1977,7 @@
             <div class="param-row" :class="{ disabled: !analysisOverride.max_tokens_enabled }">
               <input type="checkbox" class="param-check" v-model="analysisOverride.max_tokens_enabled" />
               <span class="param-label" style="font-size:12px;">Max Tokens</span>
-              <input type="number" class="seg-num-input" min="1" max="32768" step="64"
+              <input type="number" class="seg-num-input" min="1" step="1"
                 v-model.number="analysisOverride.max_tokens" :disabled="!analysisOverride.max_tokens_enabled" style="width:80px;" />
               <span class="param-val" style="font-size:11px;color:var(--text-secondary);">{{ analysisOverride.max_tokens_enabled ? '' : t('lblInheritParen') }}</span>
             </div>
@@ -2054,7 +2054,7 @@
               <input type="checkbox" class="param-check" v-model="reflectionForm.reflection_max_tokens_enabled"
                 :disabled="!reflectionForm.reflection_enabled" />
               <span class="param-label" style="font-size:12px;">Max Tokens</span>
-              <input type="number" class="seg-num-input" min="256" max="32768" step="256"
+              <input type="number" class="seg-num-input" min="1" step="1"
                 v-model.number="reflectionForm.reflection_max_tokens" :disabled="!reflectionForm.reflection_enabled || !reflectionForm.reflection_max_tokens_enabled" style="width:80px;" />
               <span class="param-val" style="font-size:11px;color:var(--text-secondary);">{{ reflectionForm.reflection_max_tokens_enabled ? '' : t('lblInheritParen') }}</span>
             </div>
@@ -5120,10 +5120,9 @@
             </form>
             <p class="mem-cfg-hint">{{ t('memRecallLocal') }}</p>
             <div v-if="recallResult" class="recall-preview">
-              <small>{{ recallResult.trace.estimated_tokens }} / {{ recallResult.trace.budget }} Token ·
+              <small>{{ recallResult.trace.estimated_tokens }} Token ·
                 {{ t('memRecallLinks') }} {{ recallResult.trace.chosen.filter(r => r.reason === 'linked').length }} / {{ Object.keys(recallResult.trace.links).length }} ·
                 {{ t('memRecallOmit') }} {{ recallResult.trace.skipped.length }}</small>
-              <p v-if="recallResult.trace.pinned_overflow">{{ t('memRecallPinned') }}</p>
               <p>{{ recallResult.text || t('memNoRecall') }}</p>
             </div>
             <template v-if="recallDirectory">
@@ -6606,8 +6605,8 @@
 <script src="js/components.js?v=layout1"></script>
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=recallCounts1"></script>
-<script src="js/settings.js?v=memoryRules1"></script>
+<script src="js/memory-v3-settings.js?v=tokenRules1"></script>
+<script src="js/settings.js?v=tokenRules1"></script>
 <script src="js/memory-entries.js?v=1"></script>
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=1"></script>

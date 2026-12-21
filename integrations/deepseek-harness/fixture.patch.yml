@@ -15,8 +15,6 @@
           maxRetries: 0
         models:
           - id: fixture-model
-            contextWindow: 128000
-            maxTokens: 1024
 - insert:
     - id: shikigami-contract-fixture
       name: /opt/contract/tests/fixture-plugin.mjs

@@ -131,18 +131,16 @@ def research_body(messages, payload, *, google, followup, searches=(), pages=Non
                 "contents": [{"role": "user", "parts": [{"text": user["content"]}]}]}
         if declarations:
             body["tools"] = [{"functionDeclarations": declarations}]
-        limit = (payload.get("generationConfig") or {}).get("maxOutputTokens")
-        if type(limit) is int and limit > 0:
-            body["generationConfig"] = {"maxOutputTokens": limit}
     else:
         body = {"messages": [system, user], "stream": payload.get("stream") is True}
         if body["stream"] and (payload.get("stream_options") or {}).get("include_usage") is True:
             body["stream_options"] = {"include_usage": True}
         if declarations:
             body["tools"] = [{"type": "function", "function": fn} for fn in declarations]
-        for key in ("max_tokens", "max_completion_tokens"):
-            if type(payload.get(key)) is int and payload[key] > 0:
-                body[key] = payload[key]
+        if "max_completion_tokens" in payload:
+            # Preserve the protocol variant only. ModelGateway removes this
+            # marker before applying the host preset.
+            body["max_completion_tokens"] = None
     return body
 
 

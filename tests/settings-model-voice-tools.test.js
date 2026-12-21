@@ -28,6 +28,30 @@ function settings(fetch) {
 
 const response = (status, data) => ({ status, ok: status < 400, json: async () => data });
 
+test('blank preset and unchecked role limits serialize without a default cap', async () => {
+  const writes = [];
+  const { model } = settings(async (_, options) => {
+    if (!options?.body) return response(200, { reflection_max_tokens: 2048 });
+    writes.push(JSON.parse(options.body));
+    return response(200, { ok: true });
+  });
+  assert.equal(model.presetForm.max_tokens, null);
+  await model.loadReflectionConfig();
+  assert.equal(model.reflectionForm.reflection_max_tokens_enabled, true);
+  await model.saveReflectionConfig();
+  assert.equal(writes.at(-1).reflection_max_tokens, 2048);
+  model.reflectionForm.reflection_max_tokens_enabled = false;
+  await model.saveReflectionConfig();
+  assert.equal(writes.at(-1).reflection_max_tokens, null);
+  model.analysisOverride.max_tokens_enabled = true;
+  model.analysisOverride.max_tokens = 45678;
+  await model.saveAnalysisModel();
+  assert.equal(writes.at(-1).analysis_max_tokens, 45678);
+  model.analysisOverride.max_tokens_enabled = false;
+  await model.saveAnalysisModel();
+  assert.equal(writes.at(-1).analysis_max_tokens, null);
+});
+
 test('connection testing blocks an edited model or key before making a saved-preset request', async () => {
   const calls = [];
   const { model } = settings(async (...args) => {

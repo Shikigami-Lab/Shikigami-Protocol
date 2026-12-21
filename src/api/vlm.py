@@ -211,8 +211,8 @@ async def _call_vlm(
     else:
         _text_prompt = _screen_prompt(_ocr_prefix)
 
-    # Screenshots (incl. ASE) and uploads both use a higher token limit.
-    _max_tokens = 5000
+    limit = preset.get("max_tokens")
+    token_options = {"max_tokens": int(limit)} if limit is not None else {}
 
     # Log call — skip the base64 image block to avoid huge log entries
     _log_messages = [{"role": "user", "content": f"[image ~{len(image_b64)*3//4} bytes, {mime}] {_text_prompt}"}]
@@ -220,7 +220,7 @@ async def _call_vlm(
         role="vlm",
         messages=_log_messages,
         model=model,
-        gen_kwargs={"max_tokens": _max_tokens},
+        gen_kwargs=token_options,
         session_id=session_id,
     )
 
@@ -229,7 +229,7 @@ async def _call_vlm(
         from src.llm.gemini_native import GeminiNativeProvider
 
         provider = GeminiNativeProvider(**({**preset, "single_attempt": True} if automatic else preset))
-        description = await provider.describe_image(image, mime, _text_prompt, max_tokens=_max_tokens)
+        description = await provider.describe_image(image, mime, _text_prompt, **token_options)
     else:
         from openai import AsyncOpenAI
 
@@ -246,7 +246,7 @@ async def _call_vlm(
             from src.usage.recorder import attempt
             with attempt(model, "vision") as meter:
                 result = await client.chat.completions.create(
-                    model=model, messages=messages, stream=False, max_tokens=_max_tokens,
+                    model=model, messages=messages, stream=False, **token_options,
                 )
                 meter.observe(result)
                 description = result.choices[0].message.content.strip()

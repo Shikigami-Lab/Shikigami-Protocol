@@ -2478,7 +2478,7 @@ class SecondaryModelBody(BaseModel):
     analysis_top_p:             Optional[float] = None
     analysis_presence_penalty:  Optional[float] = None
     analysis_frequency_penalty: Optional[float] = None
-    analysis_max_tokens:        Optional[int]   = None
+    analysis_max_tokens:        Optional[int]   = Field(default=None, gt=0)
 
 
 @router.post("/settings/secondary_models")
@@ -2500,6 +2500,8 @@ async def save_secondary_models(request: Request, body: SecondaryModelBody):
         ("frequency_penalty", body.analysis_frequency_penalty),
         ("max_tokens",        body.analysis_max_tokens),
     ):
+        if _k == "max_tokens" and "analysis_max_tokens" not in body.model_fields_set:
+            continue
         if _v is not None:
             sec[_k] = _v
         else:
@@ -3500,7 +3502,7 @@ class ReflectionConfigBody(BaseModel):
     reflection_top_p:               Optional[float] = None
     reflection_presence_penalty:    Optional[float] = None
     reflection_frequency_penalty:   Optional[float] = None
-    reflection_max_tokens:          Optional[int]   = None
+    reflection_max_tokens:          Optional[int]   = Field(default=None, gt=0)
     # ASE
     ase_enabled:  bool = True
     ase_mode:     str  = "medium"
@@ -3550,18 +3552,16 @@ async def save_reflection_config(request: Request, body: ReflectionConfigBody):
     sec_ref["enabled"]         = body.reflection_model_enabled
     sec_ref["primary_preset"]  = body.reflection_primary_preset
     sec_ref["fallback_preset"] = body.reflection_fallback_preset
-    gp: dict = {}
-    if body.reflection_temperature is not None:
-        gp["temperature"] = body.reflection_temperature
-    if body.reflection_top_p is not None:
-        gp["top_p"] = body.reflection_top_p
-    if body.reflection_presence_penalty is not None:
-        gp["presence_penalty"] = body.reflection_presence_penalty
-    if body.reflection_frequency_penalty is not None:
-        gp["frequency_penalty"] = body.reflection_frequency_penalty
-    if body.reflection_max_tokens is not None:
-        gp["max_tokens"] = body.reflection_max_tokens
-    sec_ref["gen_params"] = gp
+    gp = sec_ref.setdefault("gen_params", {})
+    for key in ("temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens"):
+        field = f"reflection_{key}"
+        if field not in body.model_fields_set:
+            continue
+        value = getattr(body, field)
+        if value is None:
+            gp.pop(key, None)
+        else:
+            gp[key] = value
 
     # ── ase section ────────────────────────────────────────────────────────
     ase = data.setdefault("ase", {})

@@ -59,6 +59,24 @@ class BudgetTests(unittest.TestCase):
         return (client or self.client).generate(
             item, provider=provider, url='https://unit.invalid/generate', api_key='secret', prompt='input')
 
+    def test_wire_limits_follow_only_the_preset(self):
+        self.open(Limits(global_calls=4), strict=False)
+        for provider in ('openai','gemini'):
+            if provider == 'gemini':
+                self.handler = lambda req: httpx.Response(200,json={
+                    'candidates':[{'content':{'parts':[{'text':'answer'}]}}],
+                    'usageMetadata':{'promptTokenCount':8,'candidatesTokenCount':4}})
+            for bound in (None, 65536):
+                self.send(call(provider+str(bound),output_bound=bound),provider)
+                payload = json.loads(self.sent[-1].content)
+                limits = {k:v for k,v in payload.get('generationConfig',payload).items()
+                          if k in ('maxOutputTokens','max_completion_tokens','max_tokens')}
+                field = 'maxOutputTokens' if provider == 'gemini' else 'max_completion_tokens'
+                self.assertEqual(limits, {} if bound is None else {field:bound})
+        with self.assertRaises(BudgetDenied):
+            self.send(call('fifth',output_bound=None))
+        self.assertEqual(len(self.sent),4)
+
     def test_commit_before_http_and_dropped_display_statistics(self):
         seen = []
         def observe(req):
@@ -147,6 +165,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(self.ledger.rows()[0]['cost'], 18)
 
     def test_strict_preflight_no_http(self):
+        self.open(Limits(global_cost=50000))
         for kw in (dict(rates=None), dict(input_bound=None), dict(output_bound=None),
                    dict(output_bound=0), dict(rates=Rates(2, -1)), dict(input_bound=True),
                    dict(parts={'source': 'raw'})):

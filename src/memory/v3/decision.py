@@ -43,9 +43,7 @@ def _route(config, name):
         target = url._replace(path=url.path.removesuffix(':streamGenerateContent') + ':generateContent',
                               query=url.query.removesuffix('alt=sse').rstrip('&')).geturl()
     output = preset.get('max_tokens')
-    if output is None:
-        output = 4096
-    if type(output) is not int or output <= 0:
+    if output is not None and (type(output) is not int or output <= 0):
         raise BudgetDenied('invalid output bound')
     return (route['model'], output,
             dict(provider=provider, url=target, api_key=preset.get('api_key')))

@@ -138,6 +138,7 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
     async def test_admission_after_ledger_io_on_original_loop_and_no_charge_on_denial(self):
         self.ledger.strict = True
         self.ledger.limits = Limits(global_calls=1, global_cost=20000)
+        self.active["max_tokens"] = 7500
         self.app.state.memory_rate_policy = lambda **kw: (Rates(1, 1), 10000)
         db = self.enterContext(closing(sqlite3.connect(':memory:')))
         loop = asyncio.get_running_loop()

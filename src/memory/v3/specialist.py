@@ -25,7 +25,7 @@ def _known(model, url):
 def price(*, model, provider, url, system, prompt, output_bound):
     # Upper tariff in nanoyuan/token. No cache discount is assumed at admission.
     # https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ (2026-12-21)
-    if provider != "openai" or not _known(model, url) or not 0 < output_bound <= 393216:
+    if provider != "openai" or not _known(model, url) or (output_bound is not None and output_bound <= 0):
         raise BudgetDenied("no trusted rate")
     return Rates(2000, 8000, cached=40), len(system.encode()) + len(prompt.encode()) + 512
 

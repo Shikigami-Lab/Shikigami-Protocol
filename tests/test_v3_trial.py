@@ -255,6 +255,8 @@ class RoundTrip(IsolatedAsyncioTestCase):
                           embedding=dict(provider="gemini", gemini_model="gemini-embedding-001"))
         cfg.llm_presets["fixture"] = dict(type="openai_compat", model="fixture",
                                          base_url="https://fixture.invalid/v1", api_key="sample")
+        if count == 1:
+            cfg.llm_presets["fixture"]["max_tokens"] = 9000
         def quote(**kwargs):
             if change == "send" and self.reg.inspect().engine == "v3":
                 profile["user_persona"]["introduction"] = "New notes during reservation."
@@ -325,7 +327,10 @@ class RoundTrip(IsolatedAsyncioTestCase):
         plan = await page.evaluate("host.$refs.memoryCenter.migration.data.upgrade")
         self.assertTrue(plan["organize"] and plan["remote"], plan)
         self.assertEqual((plan["pages"],plan["batches"]), ((count+39)//40,(count+63)//64))
-        self.assertGreater(plan["topic_cost"], 0)
+        if count == 1:
+            self.assertGreater(plan["topic_cost"], 0)
+        else:
+            self.assertIsNone(plan["topic_cost"])
         self.assertNotIn("Sample catalog.", json.dumps(plan))
         self.assertNotIn("Sort samples.", json.dumps(plan))
         self.assertGreater(plan["vector_cost"], 0)

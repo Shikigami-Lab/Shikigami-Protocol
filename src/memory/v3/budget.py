@@ -37,7 +37,7 @@ class Rates:
 
 @dataclass(frozen=True)
 class Call:
-    """Host attests bounds for the complete rendered input and all billable output."""
+    """A missing generation bound delegates output length to the provider."""
     profile_id: str
     job_id: str
     purpose: str
@@ -179,7 +179,11 @@ class BudgetLedger:
             _id(value)
         if set(call.parts) - {'persona', 'catalog', 'mandates', 'source', 'tools', 'repeated'}:
             raise BudgetDenied('invalid input categories')
-        _check(call.retry, call.input_bound, call.output_bound, *call.parts.values())
+        _check(call.retry, call.input_bound, *call.parts.values())
+        if call.output_bound is not None:
+            _check(call.output_bound)
+        elif self.limits.global_cost is not None or self.limits.profile_cost is not None:
+            raise BudgetDenied('strict spending requires a configured model output bound')
         if not call.input_bound or (call.output_bound == 0) != vector:
             raise BudgetDenied('missing input or output bound')
         prices = bound = None
@@ -187,9 +191,10 @@ class BudgetLedger:
             prices = call.rates.prices()
             _check(*prices)
             incoming, outgoing, cached, thinking = prices
-            bound = (call.input_bound * max(incoming, cached)
-                     + call.output_bound * max(outgoing, thinking))
-            _check(bound)
+            if call.output_bound is not None:
+                bound = (call.input_bound * max(incoming, cached)
+                         + call.output_bound * max(outgoing, thinking))
+                _check(bound)
         elif self.strict:
             raise BudgetDenied('missing trusted rates')
         with self._db() as db:
@@ -298,7 +303,7 @@ class BudgetLedger:
             incoming = usage.input_tokens + usage.vector_tokens
             outgoing = usage.output_tokens + usage.reasoning_tokens
             if (usage.cached_tokens > incoming or incoming > row['input_bound']
-                    or outgoing > row['output_bound'] or not incoming
+                    or (row['output_bound'] is not None and outgoing > row['output_bound']) or not incoming
                     or (usage.input_tokens if row['vector'] else usage.vector_tokens)):
                 raise BudgetDenied('inconsistent usage or bound')
             prices = json.loads(row['prices'])

@@ -74,6 +74,16 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
     async def reflect(self):
         await self.engine._reflect(self.session, {})
 
+    async def test_only_explicit_reflection_limits_override_the_preset(self):
+        for params in ({}, {"max_tokens": None}, {"max_tokens": 2048}, {"max_tokens": 54321}):
+            with self.subTest(params=params):
+                self.app.state.config.secondary_models["reflection"] = {"gen_params": params}
+                self.provider.chat.reset_mock()
+                await self.reflect()
+                sent = self.provider.chat.call_args.kwargs
+                self.assertEqual(sent.get("max_tokens"), params.get("max_tokens"))
+                self.assertEqual("max_tokens" in sent, params.get("max_tokens") is not None)
+
     async def test_scene_precedes_the_urgency_decision_and_never_creates_a_turn(self):
         self.rows.clear()
         self.app.state.config.get_vlm_config = lambda: {"enabled": True, "for_reflection": True}

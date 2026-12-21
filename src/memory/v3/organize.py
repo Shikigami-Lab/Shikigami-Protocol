@@ -182,7 +182,7 @@ def estimate(app, session, m, todo, names):
                 try:
                     rates, bound = specialist.quote(app, SimpleNamespace(strict=False), model, route,
                                                     system, prompt, output)
-                    if rates:
+                    if rates and output is not None:
                         i, o, cached, reasoning = rates.prices()
                         cost += max(i, cached)*bound + max(o, reasoning)*output
                     else:

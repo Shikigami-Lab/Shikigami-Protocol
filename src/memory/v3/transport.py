@@ -53,7 +53,7 @@ def _usage(data, native, vector, call):
         total = counts.get('total_tokens')
     if total is not None and (type(total) is not int or total != incoming + output + reasoning):
         raise ValueError
-    if incoming > call.input_bound or output + reasoning > call.output_bound:
+    if incoming > call.input_bound or (call.output_bound is not None and output + reasoning > call.output_bound):
         raise ValueError
     if cached is None:
         # Treating the whole input as a miss is unsafe when a hit costs more.
@@ -108,14 +108,18 @@ class BudgetTransport:
             raise BudgetDenied('invalid system instruction')
         if provider == 'gemini':
             payload = {'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
-                       'generationConfig': {'maxOutputTokens': call.output_bound, 'candidateCount': 1}}
+                       'generationConfig': {'candidateCount': 1}}
+            if call.output_bound is not None:
+                payload['generationConfig']['maxOutputTokens'] = call.output_bound
             if system:
                 payload['systemInstruction'] = {'parts': [{'text': system}]}
         elif provider == 'openai':
             payload = {'model': call.model, 'messages': [{'role': 'user', 'content': prompt}],
-                       'max_completion_tokens': call.output_bound, 'stream': False, 'n': 1}
-            if urlsplit(url).hostname == 'api.deepseek.com':
-                payload['max_tokens'] = payload.pop('max_completion_tokens')
+                       'stream': False, 'n': 1}
+            deepseek = urlsplit(url).hostname == 'api.deepseek.com'
+            if call.output_bound is not None:
+                payload['max_tokens' if deepseek else 'max_completion_tokens'] = call.output_bound
+            if deepseek:
                 payload.pop('n')
             if system:
                 payload['messages'].insert(0, {'role': 'system', 'content': system})

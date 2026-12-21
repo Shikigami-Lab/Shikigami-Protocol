@@ -35,7 +35,7 @@ export function apply(ctx) {
         if (tools.some(n => !available.has(n))) throw new Error('Timer connection is unavailable');
         handle = await ctx.agents.create({ sessionId: binding.session_id, seed,
           meta: { cwd: '/workspace' },
-          agentOptions: { provider: process.env.SHIKI_PROVIDER, model: process.env.SHIKI_MODEL, maxTokens: 4096 },
+          agentOptions: { provider: process.env.SHIKI_PROVIDER, model: process.env.SHIKI_MODEL },
           setup(agentCtx) {
             // Keep the existing character prompt authoritative, and advertise
             // only the actual scoped MCP schemas, not the SDK coding persona.

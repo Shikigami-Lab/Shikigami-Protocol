@@ -57,8 +57,6 @@ def _reflection_user_instruction(locale: str = None) -> str:
                       ))
 
 
-# 自省 LLM 单次生成 token 上限（过小会导致模型截断、解析失败；部分模型会先输出 markdown 再 JSON，需留余量）
-REFLECTION_MAX_TOKENS = 2048
 REFLECTION_RESULT_BATCH_SIZE = 20
 
 # ── Reflection LLM prompt ────────────────────────────────────────────────────
@@ -803,12 +801,13 @@ class ReflectionEngine:
                     "Use the available observation first. Never probe again when access is unavailable.")
 
         # Gen params: only pass keys explicitly set by user — unset keys fall through to preset's _gen_kwargs.
-        # max_tokens is special: always cap at REFLECTION_MAX_TOKENS to avoid runaway generation.
         _sec_ref = getattr(self._app.state, "config", None)
         _sec_ref = getattr(_sec_ref, "secondary_models", {}).get("reflection", {}) if _sec_ref else {}
         _gp = _sec_ref.get("gen_params") or {}
-        _call_kwargs = {k: _gp[k] for k in ("temperature", "top_p", "presence_penalty", "frequency_penalty") if k in _gp}
-        _call_kwargs["max_tokens"] = _gp.get("max_tokens", REFLECTION_MAX_TOKENS)
+        _call_kwargs = {
+            k: _gp[k] for k in ("temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens")
+            if _gp.get(k) is not None
+        }
 
         from src.utils.debug_logger import log_secondary_llm_call, log_secondary_llm_response
 

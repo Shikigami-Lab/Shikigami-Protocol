@@ -113,7 +113,7 @@ class ModelGatewayTests(unittest.IsolatedAsyncioTestCase):
         gateway = self.gateway({**NATIVE, "base_url": "https://native.fixture", "unsupported_params": ["temperature", "top_p"]})
         await gateway.relay({"method": "POST", "path": NATIVE_PATH,
                              "body": {"generationConfig": {"temperature": 1, "topP": 1}}}, self.respond)
-        self.assertEqual(json.loads(self.sent[-1].content)["generationConfig"], {"maxOutputTokens": 4096})
+        self.assertEqual(json.loads(self.sent[-1].content)["generationConfig"], {})
 
     async def test_google_compatibility_egress_uses_bearer_and_chat_completions(self):
         gateway = self.gateway({**NATIVE, "type": "openai_compat", "model": MODEL,
@@ -146,13 +146,13 @@ class ModelGatewayTests(unittest.IsolatedAsyncioTestCase):
             await gateway.relay({"method": "POST", "path": NATIVE_PATH, "body": {}}, self.respond)
         self.assertEqual(self.sent, [])
 
-    async def test_native_token_budget_is_positive_and_capped(self):
-        for requested, expected in ((64, 64), (8192, 256), (-1, 256), (True, 256), ("bad", 256)):
+    async def test_native_token_budget_comes_from_preset(self):
+        for requested in (64, 8192, -1, True, "bad"):
             with self.subTest(requested=requested):
                 gateway = self.gateway({**NATIVE, "base_url": "https://native.fixture", "max_tokens": 256})
                 await gateway.relay({"method": "POST", "path": NATIVE_PATH,
                     "body": {"generationConfig": {"maxOutputTokens": requested}}}, self.respond)
-                self.assertEqual(json.loads(self.sent[-1].content)["generationConfig"]["maxOutputTokens"], expected)
+                self.assertEqual(json.loads(self.sent[-1].content)["generationConfig"]["maxOutputTokens"], 256)
 
 
 class NativeTaskPreparationTests(unittest.IsolatedAsyncioTestCase):

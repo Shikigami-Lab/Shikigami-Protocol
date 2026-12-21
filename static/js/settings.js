@@ -1725,7 +1725,7 @@ const SettingsMixin = {
         presence_penalty_enabled: !unsupported.includes('presence_penalty'),
         frequency_penalty: p.frequency_penalty != null ? p.frequency_penalty : 0.4,
         frequency_penalty_enabled: !unsupported.includes('frequency_penalty'),
-        max_tokens: p.max_tokens != null ? p.max_tokens : 8192,
+        max_tokens: p.max_tokens ?? null,
         max_tokens_enabled: p.max_tokens != null,
         extra_body_raw: p.extra_body ? JSON.stringify(p.extra_body, null, 2) : '',
       };
@@ -4078,7 +4078,7 @@ const SettingsMixin = {
         ao.presence_penalty_enabled = data.analysis_presence_penalty != null;
         ao.frequency_penalty   = data.analysis_frequency_penalty  ?? 0.0;
         ao.frequency_penalty_enabled = data.analysis_frequency_penalty != null;
-        ao.max_tokens          = data.analysis_max_tokens         ?? 512;
+        ao.max_tokens          = data.analysis_max_tokens         ?? null;
         ao.max_tokens_enabled  = data.analysis_max_tokens         != null;
       } catch (e) {
         console.error('[settings] loadEnginesConfig failed');

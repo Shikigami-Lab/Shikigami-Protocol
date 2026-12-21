@@ -49,7 +49,8 @@ class ModelGateway:
                         if k not in unsupported and preset.get(k, value) is not None}
         self._extra = dict(preset.get('extra_body') or {})
         requested_tokens = preset.get('max_tokens')
-        self._max_tokens = min(requested_tokens, 4096) if type(requested_tokens) is int and requested_tokens > 0 else 4096
+        self._max_tokens = requested_tokens if type(requested_tokens) is int and requested_tokens > 0 else None
+        self._unsupported = unsupported
         self.max_requests = max_requests
         self.requests = 0
         self.limit_reached = False
@@ -71,12 +72,18 @@ class ModelGateway:
             raise ValueError("Invalid model request")
         self.requests += 1
         headers = {"Content-Type": "application/json"}
+        # The SDK supplies its own defaults even with no model metadata. Keep
+        # only the protocol spelling, never the worker's numeric limit.
+        token_field = "max_completion_tokens" if "max_completion_tokens" in payload else "max_tokens"
+        for key in ("max_tokens", "max_completion_tokens", "max_output_tokens", "maxOutputTokens"):
+            payload.pop(key, None)
         if self.route["native_google"]:
             headers["x-goog-api-key"] = self._key
             generation = payload.setdefault("generationConfig", {})
-            requested = generation.get("maxOutputTokens")
-            generation["maxOutputTokens"] = (min(requested, self._max_tokens)
-                if type(requested) is int and requested > 0 else self._max_tokens)
+            generation.pop("maxOutputTokens", None)
+            generation.pop("max_output_tokens", None)
+            if self._max_tokens and not self._unsupported.intersection(("max_tokens", "max_output_tokens", "maxOutputTokens")):
+                generation["maxOutputTokens"] = self._max_tokens
             for name in ("temperature", "topP", "topK"):
                 generation.pop(name, None)
             for setting, name in (("temperature", "temperature"), ("top_p", "topP")):
@@ -89,14 +96,16 @@ class ModelGateway:
         else:
             if urlsplit(self.route["target"]).hostname in ("api.deepseek.com", "api.openai.com") and payload.get("stream"):
                 payload.setdefault("stream_options", {"include_usage": True})
+            for key in ("temperature", "top_p", "presence_penalty", "frequency_penalty"):
+                payload.pop(key, None)
             payload.update(self._params)
             for key, value in self._extra.items():
-                if key not in ('messages', 'tools', 'model', 'stream', 'tool_choice', 'max_tokens', 'max_completion_tokens'):
+                if key not in ('messages', 'tools', 'model', 'stream', 'tool_choice', 'max_tokens',
+                               'max_completion_tokens', 'max_output_tokens', 'maxOutputTokens'):
                     payload[key] = value
             payload["model"] = self.route["model"]
-            token_field = 'max_completion_tokens' if 'max_completion_tokens' in payload else 'max_tokens'
-            payload[token_field] = min(int(payload.get(token_field) or 4096), self._max_tokens)
-            payload.pop('max_tokens' if token_field == 'max_completion_tokens' else 'max_completion_tokens', None)
+            if self._max_tokens and not self._unsupported.intersection(("max_tokens", token_field)):
+                payload[token_field] = self._max_tokens
             if self._key:
                 headers["Authorization"] = "Bearer " + self._key
         client = self.client or httpx.AsyncClient(timeout=httpx.Timeout(90, connect=15), follow_redirects=False)

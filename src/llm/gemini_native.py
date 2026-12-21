@@ -169,13 +169,15 @@ class GeminiNativeProvider(LLMProvider):
         ]
         return system_instruction, contents
 
-    async def describe_image(self, image: bytes, mime: str, prompt: str, *, max_tokens: int) -> str:
+    async def describe_image(self, image: bytes, mime: str, prompt: str, *, max_tokens: Optional[int] = None) -> str:
         """One native multimodal request with the same routing and safety options as chat."""
         _, types = _lazy_import()
         parts = [
             types.Part.from_bytes(data=image, mime_type=mime),
             types.Part.from_text(text=prompt),
         ]
+        if max_tokens is None:
+            max_tokens = self._gen_kwargs.get("max_output_tokens")
         config = self._build_config(types, "", {"max_tokens": max_tokens})
         client = self._get_client()
         try:

@@ -98,7 +98,7 @@ def main():
     provider = {"apiKeyEnv": "SHIKI_PROXY_KEY", "baseURL": "http://127.0.0.1:8090/" + (
                     "v1beta" if route["native_google"] else "v1"),
                 "retryPolicy": {"mode": "normal", "maxRetries": 0},
-                "models": [{"id": route["model"], "contextWindow": 128000, "maxTokens": 4096}]}
+                "models": [{"id": route["model"]}]}
     if not route["native_google"]:
         provider["api"] = "openai-completions"
     insert = [{"id": "shikigami-agent", "name": "/opt/agent/agent.mjs"}]
@@ -113,7 +113,7 @@ def main():
     Path("/tmp/shikigami.patch.json").write_text(json.dumps(patch), encoding="utf-8")
     try:
         with DeepSeekHarness(dsh_home="/harness", cwd="/workspace", profile="sdk", provider=route["provider"],
-                model=route["model"], patches=("/tmp/shikigami.patch.json",), max_tokens=4096,
+                model=route["model"], patches=("/tmp/shikigami.patch.json",),
                 env={"SHIKI_PROXY_KEY": "host-credentials-not-shared", "SHIKI_MODEL": route["model"], "SHIKI_PROVIDER": route["provider"],
                      'DSH_PERMISSION_MODE': 'danger-full-access'},
                 initialize_timeout_seconds=60, request_timeout_seconds=120):

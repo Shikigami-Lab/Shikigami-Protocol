@@ -94,6 +94,8 @@ def _model(state, cfg):
         reason = "model_missing"
     elif strict and not ready:
         reason = "pricing_unknown"
+    elif strict and preset.get("max_tokens") is None:
+        reason = "output_unbounded"
     return {"preset": name, "model": model, "pricing_configured": ready, "strict": strict}, reason
 
 

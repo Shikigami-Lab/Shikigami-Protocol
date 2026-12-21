@@ -29,6 +29,36 @@ class Specialty(IsolatedAsyncioTestCase):
         return httpx.Response(200,json={"model":"deepseek-flash","choices":[{"message":{"content":"result"}}],
                "usage":{"prompt_tokens":6,"completion_tokens":3,"total_tokens":9}})
 
+    async def test_uncapped_reasoning_has_room_for_reply_and_is_billed(self):
+        from src.memory.v3.specialist import generate, price
+        self.app.state.memory_rate_policy = price
+        del self.preset["max_tokens"]
+        self.m._cfg.pop("v3_daily_cost")
+        def respond(req):
+            body = json.loads(req.content)
+            self.assertNotIn("max_tokens", body)
+            self.assertNotIn("max_completion_tokens", body)
+            return httpx.Response(200,json={"model":"deepseek-flash","choices":[{"message":{"content":"record"}}],
+                "usage":{"prompt_tokens":6,"completion_tokens":5310,"total_tokens":5316,
+                         "completion_tokens_details":{"reasoning_tokens":5100}}})
+        self.kw.update(transport=httpx.MockTransport(respond))
+        self.assertEqual(await generate(self.app,self.m,**self.kw),"record")
+        row, = host._ledger(self.m).rows()
+        self.assertEqual((row["state"],row["output_tokens"],row["reasoning_tokens"]),("settled",210,5100))
+        self.assertIsNone(row["output_bound"])
+        self.assertEqual(row["cost"],6*2000+5310*8000)
+
+    async def test_no_silent_spending_when_amount_cannot_be_reserved(self):
+        from src.memory.v3.specialist import generate, price
+        self.app.state.memory_rate_policy = price
+        del self.preset["max_tokens"]
+        with self.assertRaises(BudgetDenied):
+            await generate(self.app,self.m,**self.kw)
+        self.assertEqual(self.calls,[])
+        self.preset["max_tokens"]=16384
+        self.assertEqual(await generate(self.app,self.m,**self.kw),"result")
+        self.assertEqual(self.calls[0]["max_tokens"],16384)
+
     async def test_budget_view_is_read_only_and_counts_same_owner(self):
         from src.memory.v3.specialist import generate, price
         self.app.state.memory_rate_policy = price

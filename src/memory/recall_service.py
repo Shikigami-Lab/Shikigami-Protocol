@@ -1,4 +1,4 @@
-"""V3 uses record counts. Only the legacy engine uses token-based packing."""
+"""Recall uses record limits. Token estimates are diagnostic only."""
 
 import re
 import time
@@ -22,7 +22,7 @@ def estimate(text):
 
 
 def trace_for(ctx, manager):
-    trace = ctx.extras.setdefault(
+    return ctx.extras.setdefault(
         "memory_trace",
         {
             "profile": ctx.session.profile_id,
@@ -34,26 +34,17 @@ def trace_for(ctx, manager):
             "journals": [],
         },
     )
-    if getattr(getattr(manager, "engine_version", None), "engine", None) != "v3":
-        trace.setdefault("budget", int(manager._cfg.get("recall_budget") or 384))
-    return trace
 
 
-def pack(trace, header, rows, *, reserve=0):
-    content = ""
+def pack(trace, header, rows):
+    lines = [header]
     for fact, line, reason in rows:
-        next_text = (content or header) + "\n" + line
-        cost = estimate(next_text)
-        if fact is not None and fact.pinned:
-            trace["pinned_overflow"] = max(0, cost + trace["estimated_tokens"] - trace["budget"])
-        elif cost + trace["estimated_tokens"] > trace["budget"] - (reserve if content else 0):
-            trace["skipped"].append({"id": fact.id if fact else reason, "reason": "budget"})
-            continue
+        lines.append(line)
         if fact is None:
             trace["journals"].append(reason)
         else:
             trace["chosen"].append({"id": fact.id, "reason": reason, "version": semantic_version(fact)})
-        content = next_text
+    content = "\n".join(lines) if len(lines) > 1 else ""
     trace["estimated_tokens"] += estimate(content)
     return content
 
@@ -117,7 +108,7 @@ def journal_context(ctx, manager):
     header = (
         "[Diary · impressions, not evidence]" if get_locale() == "en" else "【日记·主观感受，不作事实依据】"
     )
-    return pack(trace, header, journal_rows(manager, ctx.user_msg), reserve=0)
+    return pack(trace, header, journal_rows(manager, ctx.user_msg))
 
 
 def fact_context(ctx, manager, limit, emotion=""):
@@ -174,7 +165,7 @@ def fact_context(ctx, manager, limit, emotion=""):
             if reason == "linked" and linked >= 2:
                 continue
             yield f, prefix + display.contextual_content(), reason
-            if not f.pinned and trace["chosen"] and trace["chosen"][-1]["id"] == f.id:
+            if not f.pinned:
                 accepted += 1
                 linked += int(reason == "linked")
 
@@ -183,12 +174,7 @@ def fact_context(ctx, manager, limit, emotion=""):
         if get_locale() == "en"
         else "【记忆·? 待证，计划不等于完成，未标日期勿推算】"
     )
-    reserve = 0
-    if cfg.get("day_summary_enabled") and not trace["journals"]:
-        first = next(journal_rows(manager, query), None)
-        if first:
-            reserve = min(trace["budget"] // 3, estimate(first[1]) + 24)
-    return pack(trace, header, rows(), reserve=reserve)
+    return pack(trace, header, rows())
 
 
 def _private(ctx, manager, build, *args):

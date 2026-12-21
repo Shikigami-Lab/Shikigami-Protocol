@@ -138,6 +138,8 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         await self.save(GLOBAL, {"v3_total_cost": 123456789})
         self.assertEqual((await self.read(PROFILE))["paused_reason"], "pricing_unknown")
         self.state.memory_v3_pricing_ready = lambda preset: preset["model"] == "clock"
+        self.assertEqual((await self.read(PROFILE))["paused_reason"], "output_unbounded")
+        self.state.config.llm_presets["t"]["max_tokens"] = 25000
         self.assertIsNone((await self.read(PROFILE))["paused_reason"])
         self.assertEqual(settings.load_yaml()[1]["memory"]["v3_total_cost"], 123456789)
         self.assertEqual((await self.save(PROFILE, {"extraction_llm_preset": "absent"}))["paused_reason"], "model_missing")

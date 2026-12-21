@@ -105,7 +105,7 @@ def main():
         with DeepSeekHarness(dsh_home='/workspace/harness-home', cwd='/workspace', profile='sdk',
                 provider='fixture', model='fixture-model', patches=('/opt/contract/fixture.patch.yml',),
                 env={'FIXTURE_KEY': 'offline-fixture', 'CONTRACT_TOKEN': TOKEN},
-                max_tokens=128, initialize_timeout_seconds=60, request_timeout_seconds=15) as harness:
+                initialize_timeout_seconds=60, request_timeout_seconds=15) as harness:
             harness.start()
 
             def start(name, case='plain', origin='user', revision=0, profile=None, submit=True, history=()):
