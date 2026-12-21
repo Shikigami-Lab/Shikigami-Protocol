@@ -21,6 +21,27 @@ from src.memory.recovery import FrozenSources, RecoveryError, RecoveryStore
 from src.memory.v3.budget import BudgetDenied, BudgetLedger, Call, Limits, Rates
 
 
+class LegacyVectorIntegrity(unittest.TestCase):
+    def test_old_chroma_reference_requires_matching_collection_and_no_other_errors(self):
+        from src.memory.recovery import _inspect
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE collections(id TEXT PRIMARY KEY);
+                CREATE TABLE segments(collection TEXT REFERENCES collection(id));
+                CREATE TABLE other(owner TEXT REFERENCES collections(id));
+                INSERT INTO segments VALUES ('a');
+            """)
+            with self.assertRaises(RecoveryError):
+                _inspect(db, 'vectors')
+            db.execute("INSERT INTO collections VALUES ('a')")
+            self.assertEqual(_inspect(db, 'vectors')['rows']['segments'], 1)
+            with self.assertRaises(RecoveryError):
+                _inspect(db, 'history')
+            db.execute("INSERT INTO other VALUES ('b')")
+            with self.assertRaises(RecoveryError):
+                _inspect(db, 'vectors')
+
+
 def rows(path, query):
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
         return db.execute(query).fetchall()

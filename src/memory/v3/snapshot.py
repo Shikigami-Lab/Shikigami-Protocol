@@ -308,7 +308,7 @@ def _probe(folder, version, manifest, m, key):
         item = manifest["entries"][role]
         if item.get("kind") == "db":
             with closing(r._read_db(path, sealed=True)) as db:
-                _require(r._inspect(db).items() <= item.items(), "Restored database changed")
+                _require(r._inspect(db, role).items() <= item.items(), "Restored database changed")
                 if role == "versions":
                     _require(not db.execute("SELECT 1 FROM files WHERE length(data)!=size").fetchone(),
                              "Bad workspace version")

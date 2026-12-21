@@ -130,10 +130,22 @@ def _tables(db):
             if not r[0].startswith('sqlite_')}
 
 
-def _inspect(db):
-    _require(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
-             and not db.execute('PRAGMA foreign_key_check').fetchone(), 'Invalid database')
+def _inspect(db, role=None):
+    _require(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)], 'Invalid database')
     tables = _tables(db)
+    errors = iter(db.execute('PRAGMA foreign_key_check'))
+    first = next(errors, None)
+    if first:
+        # Old Chroma declared segments.collection against singular "collection".
+        # Verify the real parent for every segment without altering the snapshot.
+        _require(role == 'vectors' and 'collection' not in tables and 'collections' in tables
+                 and db.execute('PRAGMA foreign_key_list(segments)').fetchall() ==
+                 [(0, 0, 'collection', 'collection', 'id', 'NO ACTION', 'NO ACTION', 'NONE')]
+                 and first[0] == 'segments' and first[2:] == ('collection', 0)
+                 and all(e[0] == 'segments' and e[2:] == ('collection', 0) for e in errors)
+                 and not db.execute('SELECT 1 FROM segments s WHERE NOT EXISTS '
+                                    '(SELECT 1 FROM collections c WHERE c.id=s.collection) LIMIT 1').fetchone(),
+                 'Invalid database')
     _require(tables, 'Empty database schema')
     rows = {}
     for table in tables:
@@ -224,7 +236,7 @@ def _snapshot(db, role, expected, target):
     with closing(sqlite3.connect(':memory:')) as image:
         image.execute('PRAGMA trusted_schema=OFF')
         db.backup(image, pages=256, progress=progress)
-        info = _inspect(image)
+        info = _inspect(image, role)
         source_hash = hashlib.sha256(image.serialize()).hexdigest()
         if target is None:
             return source_hash
@@ -521,7 +533,7 @@ class RecoveryStore:
             _materialize(package / name, path, item)
             if item['kind'] == 'db':
                 with closing(_read_db(path, sealed=True)) as db:
-                    _require(_inspect(db).items() <= item.items(), 'Database inventory mismatch')
+                    _require(_inspect(db, role).items() <= item.items(), 'Database inventory mismatch')
         _business_state(paths, expected)
         for role, item in components.items():
             if item['kind'] == 'bin':
