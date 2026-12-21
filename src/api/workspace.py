@@ -11,6 +11,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from src.agent import workspace
+from src.agent.capabilities import profile_instance
 from src.api.agent import _runtime, same_origin
 from src.agent.workspace_catalog import FileDescription
 
@@ -36,8 +37,12 @@ def _errors():
 def _resolve_profile(request, profile_id):
     workspace.validate_profile_id(profile_id)
     session = request.app.state.session_manager.get_by_id(profile_id)
-    if session is None or session.profile_id != profile_id:
+    if (session is None or session.profile_id != profile_id
+            or getattr(session, "id", profile_id) != profile_id):
         raise HTTPException(404, "Character not found")
+    if (getattr(session, "retired", False) or profile_instance(request.app.state, profile_id) is None
+            or profile_id in getattr(request.app.state, "deleting_profiles", ())):
+        raise HTTPException(409, "Workspace profile is no longer active")
     runtime = _runtime(request)
     if getattr(runtime, "workspaces", None) is None:
         raise HTTPException(503, "Workspace storage is not initialized")
@@ -172,11 +177,13 @@ def _file_operation(request, profile_id):
     # name is reused while reading the upload or waiting for a worker.
     runtime, session = _resolve_profile(request, profile_id)
     state = request.app.state
+    instance = profile_instance(state, profile_id)
 
     def perform(action=None):
         # Both lock acquisition and release belong to the same worker thread.
         with _mutation(runtime, profile_id):
-            if getattr(session, "retired", False) or profile_id in getattr(state, "deleting_profiles", ()):
+            if (getattr(session, "retired", False) or profile_id in getattr(state, "deleting_profiles", ())
+                    or profile_instance(state, profile_id) != instance):
                 raise HTTPException(409, "Workspace profile is no longer active")
             if action is not None:
                 return action(runtime.workspaces)
@@ -267,17 +274,20 @@ class GrowthControl(BaseModel):
 @router.get("/growth")
 async def growth(request: Request, profile_id: str):
     with _errors():
-        rt = _profile(request, profile_id)
-        session = request.app.state.session_manager.get_by_id(profile_id)
+        rt, session = _resolve_profile(request, profile_id)
         from src.tools.todo.store import TodoStore
-        projects = rt.projects.list(profile_id)
+        owner = profile_instance(request.app.state, profile_id)
+        projects = [row for row in rt.projects.list(profile_id)
+                    if not row.get("profile_instance") or row["profile_instance"] == owner]
         if projects:
             todos = {t.id: t for t in TodoStore(session.storage_root).get_all() if t.owner == "ai"}
             for project in projects:
                 step = todos.get(project["todo_id"])
                 project["step"] = step.content if step else ""
                 project["stale"] = project["revision"] != rt.store.revision(profile_id)
-        return {"skills": rt.skills.list(profile_id), "projects": projects,
+        skills = [row for row in rt.skills.list(profile_id)
+                  if not row.get("profile_instance") or row["profile_instance"] == owner]
+        return {"skills": skills, "projects": projects,
                 "skills_enabled": bool(rt.skills.enabled(profile_id)),
                 "projects_enabled": bool(rt.projects.enabled(profile_id))}
 
@@ -286,14 +296,21 @@ async def growth(request: Request, profile_id: str):
 async def update_growth(request: Request, body: GrowthControl):
     pid = body.profile_id
     with _errors():
-        rt = _profile(request, pid)
+        rt, session = _resolve_profile(request, pid)
         if body.kind == "skill":
             if body.op == "restore" and (type(body.values.get("version")) is not int
                                          or not 1 <= body.values["version"] < body.version):
                 raise ValueError("Invalid prior version")
             return rt.skills.control(pid, body.item, body.version, body.op, body.values)
-        session = request.app.state.session_manager.get_by_id(pid)
-        result = rt.projects.control(session, body.item, body.version, body.op)
+        with rt._state_lock:
+            row = rt.projects.db.get(pid, body.item)
+            if row.get("profile_instance") and row["profile_instance"] != profile_instance(request.app.state, pid):
+                raise HTTPException(409, "Project owner changed")
+            if body.op in ("resume", "unmute") and not rt.projects.enabled(pid):
+                raise HTTPException(403, "Project access is disabled")
+            if body.op == "unmute" and not rt.projects._current(pid, row):
+                raise HTTPException(409, "Project source changed")
+            result = rt.projects.control(session, body.item, body.version, body.op)
         if body.op in ("pause", "abandon", "finish"):
             for run in list(rt._runs.values()):
                 if run.profile_id == pid and run.project and run.project[0] == body.item and not run.terminal:

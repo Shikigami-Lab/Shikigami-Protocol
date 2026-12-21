@@ -1060,6 +1060,121 @@
                      :artifact-path="todoArtifactPath" @update:owner="selectTodoOwner" @add="addTodo"
                      @toggle="toggleTodo" @delete="deleteTodo" @clear="clearDoneTodos"
                      @artifact="openTodoArtifact"></todo-list>
+        <section v-if="commitments?.key && commitmentsCurrent(commitments)" :key="commitments.key"
+                 class="agent-commitments" aria-labelledby="commitment-title">
+          <div class="schedule-heading">
+            <h3 id="commitment-title"><app-icon name="lock" :size="15"></app-icon> {{ t('commitmentTitle') }}</h3>
+            <button type="button" class="detail-icon" :disabled="commitments.busy || (!!commitments.draft && !commitments.blocked)"
+                    :title="t('commitmentRefresh')" :aria-label="t('commitmentRefresh')" @click="refreshCommitments">
+              <app-icon name="refresh-cw" :size="16"></app-icon>
+            </button>
+          </div>
+          <p class="form-hint">{{ t('commitmentHint') }}</p>
+          <p v-if="commitments.error" class="agent-error" role="alert">{{ t(commitments.error) }}</p>
+          <p v-if="commitments.busy" role="status" class="form-hint">{{ t('loading') }}</p>
+          <fieldset v-if="!commitments.draft" class="agent-actions" :disabled="commitments.busy || commitments.blocked">
+            <button type="button" class="s-btn s-btn-small s-btn-secondary"
+                    @click="commitments.draft = { title: '', topic: '', instruction: '', fields: '' }">
+              <app-icon name="plus" :size="15"></app-icon>{{ t('commitmentNew') }}
+            </button>
+            <button type="button" class="s-btn s-btn-small s-btn-secondary" @click="startCommitmentImport(commitments)">
+              <app-icon name="file-text" :size="15"></app-icon>{{ t('commitmentImport') }}
+            </button>
+          </fieldset>
+          <div v-else-if="commitments.draft.impact" class="commitment-impact">
+            <h3 role="status">{{ t('commitmentReview') }}</h3>
+            <strong>{{ commitments.draft.impact.title }}</strong> · {{ commitments.draft.impact.topic }}
+            <p>{{ commitments.draft.impact.instruction }}</p>
+            <p><bdi>{{ commitments.draft.impact.path }}</bdi> · {{ commitments.draft.impact.format.toUpperCase() }} · {{ commitments.draft.impact.size }} B</p>
+            <p>{{ t('commitmentRows') }} · {{ commitments.draft.impact.row_count }}<br>
+               {{ t('commitmentHistory') }} · {{ commitments.draft.impact.versions_count }}</p>
+            <p>{{ t('commitmentColumns') }} · <bdi v-for="field in commitments.draft.impact.fields" :key="field">{{ field }}</bdi></p>
+            <p class="form-hint">{{ t('commitmentFileVersion') }} · {{ commitments.draft.impact.version }}<br>
+              SHA-256 · <code>{{ commitments.draft.impact.sha256 }}</code></p>
+            <p class="agent-warning">{{ t('commitmentImportImpact') }}</p>
+            <div class="agent-actions">
+              <button type="button" class="s-btn s-btn-small s-btn-primary" :disabled="commitments.busy"
+                      @click="confirmCommitmentImport(commitments, commitments.draft.impact)">
+                <app-icon name="lock" :size="15"></app-icon>{{ t('commitmentImportAuthorize') }}
+              </button>
+              <button type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="commitments.busy"
+                      @click="commitments.draft = null">{{ t('scheduleCancel') }}</button>
+            </div>
+          </div>
+          <form v-else class="schedule-editor"
+                @submit.prevent="commitments.draft.files ? previewCommitmentImport(commitments) : commitmentAction(commitments, 'create')">
+            <fieldset :disabled="commitments.busy || commitments.blocked">
+              <template v-if="commitments.draft.files">
+                <label>{{ t('commitmentSourceFile') }}
+                  <select class="form-select" v-model="commitments.draft.path" required>
+                    <option value="" disabled>{{ t(commitments.draft.files.length ? 'commitmentChoose' : 'commitmentNoFiles') }}</option>
+                    <option v-for="path in commitments.draft.files" :key="path" :value="path">{{ path }}</option>
+                  </select>
+                </label>
+                <bdi v-if="commitments.draft.path">{{ commitments.draft.path }}</bdi>
+                <p v-if="commitments.draft.truncated" class="form-hint">{{ t('agentWorkspaceListPartial') }}</p>
+                <p class="form-hint">{{ t('commitmentFormat') }}</p>
+              </template>
+              <label>{{ t('commitmentName') }}<input class="form-input" required v-model="commitments.draft.title"></label>
+              <label>{{ t('commitmentTopic') }}<input class="form-input" required v-model="commitments.draft.topic"></label>
+              <label>{{ t('commitmentInstruction') }}<textarea class="form-input" rows="3" required v-model="commitments.draft.instruction"></textarea></label>
+              <template v-if="!commitments.draft.files">
+                <label>{{ t('commitmentFields') }}<input class="form-input" required v-model="commitments.draft.fields"></label>
+                <p class="form-hint">{{ t('commitmentScope') }}</p>
+              </template>
+              <div class="agent-actions">
+                <button type="submit" class="s-btn s-btn-small s-btn-primary" :disabled="commitments.draft.files && !commitments.draft.path">
+                  {{ t(commitments.draft.files ? 'commitmentReview' : 'commitmentCreate') }}
+                </button>
+                <button type="button" class="s-btn s-btn-small s-btn-secondary"
+                        @click="commitments.draft = null; commitments.error = ''">{{ t('scheduleCancel') }}</button>
+              </div>
+            </fieldset>
+          </form>
+          <details v-for="task in commitments.tasks" :key="task.id" class="schedule-item">
+            <summary><strong>{{ task.title }}</strong>
+              <span>{{ t('commitmentStatus_' + task.status) }} · {{ task.topic }}</span>
+            </summary>
+            <p>{{ task.instruction }}</p>
+            <p class="form-hint">{{ t('commitmentColumns') }} · {{ task.fields.join(', ') }}</p>
+            <p v-if="task.status === 'proposed'" class="form-hint">{{ t('commitmentScope') }}</p>
+            <fieldset class="agent-actions" :disabled="commitments.busy || commitments.blocked || !!commitments.draft">
+              <button v-if="task.status === 'proposed'" type="button" class="s-btn s-btn-small s-btn-primary"
+                      @click="commitmentAction(commitments, 'approve', task)">
+                <app-icon name="check" :size="15"></app-icon>{{ t('commitmentApprove') }}
+              </button>
+              <button v-if="task.status === 'active'" type="button" class="s-btn s-btn-small s-btn-secondary"
+                      @click="commitmentAction(commitments, 'pause', task)">{{ t('dailyReportPause') }}</button>
+              <button v-if="task.status === 'paused'" type="button" class="s-btn s-btn-small s-btn-secondary"
+                      @click="commitmentAction(commitments, 'resume', task)">{{ t('commitmentResume') }}</button>
+              <template v-if="task.status !== 'proposed' && task.has_file === true">
+                <button type="button" class="s-btn s-btn-small s-btn-secondary" @click="commitmentAction(commitments, 'preview', task)">
+                  <app-icon name="eye" :size="15"></app-icon>{{ t('agentArtifactPreview') }}
+                </button>
+                <button type="button" class="s-btn s-btn-small s-btn-secondary" @click="commitmentAction(commitments, 'export', task)">
+                  <app-icon name="download" :size="15"></app-icon>{{ t('commitmentExport') }}
+                </button>
+                <button v-if="task.imported" type="button" class="s-btn s-btn-small s-btn-secondary"
+                        @click="commitmentAction(commitments, 'original', task)">
+                  <app-icon name="download" :size="15"></app-icon>{{ t('commitmentOriginal') }}
+                </button>
+              </template>
+              <button v-if="task.status !== 'revoked'" type="button" class="s-btn s-btn-small s-btn-secondary"
+                      @click="commitmentAction(commitments, 'revoke', task)">
+                <app-icon name="ban" :size="15"></app-icon>{{ t(task.status === 'proposed' ? 'commitmentDecline' : 'commitmentRevoke') }}
+              </button>
+            </fieldset>
+            <div v-if="commitments.preview?.task.id === task.id" class="commitment-preview">
+              <p role="status">{{ t('commitmentVerified') }} · {{ commitments.preview.rows.length }}</p>
+              <ol>
+                <li v-for="row in commitments.preview.rows" :key="row.entry_id">
+                  <div v-for="field in task.fields" :key="field">{{ field }} · {{ Object.hasOwn(row.values, field) ? row.values[field] : '—' }}</div>
+                  <small class="form-hint">{{ t('commitmentSource') }} · {{ row.source_id }} · v{{ row.version }}</small>
+                </li>
+              </ol>
+            </div>
+          </details>
+        </section>
         <growth-panel v-if="todoOwner === 'ai' && agentWorkspaceOpen && agentWorkspaceTab === 'plans' && currentSessionId && !currentGroupId"
           :key="currentSessionId" :profile="currentSessionId" :locale="locale"
           @changed="refreshTodos()" @artifact="openAgentArtifact"></growth-panel>
@@ -4122,7 +4237,7 @@
                     :disabled="toolsSaving.agent || !selectedProfileId" aria-labelledby="agent-profile-autonomy-label" data-permission="autonomy_enabled" v-show="!prefOnlyOverrides || getProfileAgentPermission('autonomy_enabled')!==null">
                     <span id="agent-profile-autonomy-label" class="param-label" style="flex:1;width:auto;">{{ t('agentAutonomyProfileEnable') }}</span>
                     <tri-toggle :model-value="getProfileAgentPermission('autonomy_enabled')" :default-value="agentSavedSettings?.autonomy_enabled"
-                      @update:model-value="saveToolConfig('agent', {autonomy_enabled: $event}, selectedProfileId)"></tri-toggle>
+                      @update:model-value="saveToolConfig('agent', {autonomy_enabled: $event, autonomy_independent: $event}, selectedProfileId)"></tri-toggle>
                   </fieldset>
                   <p v-show="!prefOnlyOverrides || getProfileAgentPermission('autonomy_enabled')!==null" class="form-hint">{{ profileAgentPermissionSummary('autonomy_enabled') }}</p>
                   <details class="pref-help"><summary>{{ t('layoutAutonomyHelp') }}</summary><p class="form-hint">{{ t('agentAutonomyProfileHint') }}</p></details>
@@ -4254,7 +4369,8 @@
                       @update:model-value="saveAgentSettings({enabled: $event})"></toggle-row>
           <p class="form-hint">{{ t('agentEnableHint') }}</p>
           <toggle-row :label="t('agentAutonomyEnable')" :model-value="agentSettingsForm.autonomy_enabled" :disabled="agentSettingsBusy || !agentSettingsLoaded"
-                      @update:model-value="saveAgentSettings({autonomy_enabled: $event})"></toggle-row>
+                      @update:model-value="saveAgentSettings({autonomy_enabled: $event, autonomy_independent: $event})"></toggle-row>
+          <p v-if="agentSettingsForm.autonomy_enabled && !agentSettingsForm.enabled && !agentSettingsForm.autonomy_independent" class="form-hint">{{ t('agentAutonomyNeedsTools') }}</p>
           <p class="form-hint">{{ t('agentAutonomyHint') }}</p>
           <div class="form-field">
             <label class="form-label" for="agent-autonomy-interval">{{ t('agentAutonomyInterval') }}</label>

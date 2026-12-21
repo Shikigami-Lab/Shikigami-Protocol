@@ -192,7 +192,8 @@ class HostLifecycle(unittest.IsolatedAsyncioTestCase):
             observed.append(work["mandates"][0]["id"])
             if len(observed) == 1:
                 current.pop(0)
-            return {"operations":[]}
+            return {"operations":[dict(op="skip_tracking", commitment_id=t["id"], version=t["version"],
+                                        reason="unrelated") for t in work["mandates"]]}
 
         first = await process(self.app,self.session,decide=respond)
         self.assertIn(first["status"], ("cancelled","conflict"))

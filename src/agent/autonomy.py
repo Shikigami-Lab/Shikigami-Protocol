@@ -49,15 +49,16 @@ class AutonomyRunner:
         runtime = self.runtime
         if self.group_view or runtime._closed or not runtime.autonomy_allowed(session.profile_id):
             return False
-        if session.id != session.profile_id:
+        if session.id != session.profile_id or getattr(session, 'retired', False):
             return False
         manager = getattr(runtime.app.state, 'session_manager', None)
         current = manager.get_current() if manager else None
-        return current is not None and current.id == session.id and current.profile_id == session.profile_id
+        return current is session
 
     def schedule_enabled(self, session):
         from src.agent.daily_report_delivery import loaded_report_session
-        return (not self.runtime._closed and self.runtime.autonomy_allowed(session.profile_id)
+        return (not self.runtime._closed and session.id == session.profile_id
+                and not getattr(session, 'retired', False) and self.runtime.autonomy_allowed(session.profile_id)
                 and loaded_report_session(self.runtime.app.state.session_manager, session.profile_id) is session)
 
     async def scheduled(self, session, goal, still_current):
@@ -83,7 +84,7 @@ class AutonomyRunner:
         return {"summary": run.autonomy_summary, "artifacts": run.artifacts}
 
     def research_enabled(self, session):
-        if not self.enabled(session) or not self.runtime.access_for(session.profile_id).get('web_enabled'):
+        if not self.enabled(session) or not self.runtime.autonomy_access_for(session.profile_id).get('web_enabled'):
             return False
         from src.config.effective_config import get_effective_topic_discovery_config
 
@@ -97,15 +98,14 @@ class AutonomyRunner:
         from src.config.effective_config import get_effective_max_history_turns
         from src.prompt.pipeline import build_messages
         runtime = self.runtime
-        access = runtime.access_for(session.profile_id)
+        access = runtime.autonomy_access_for(session.profile_id)
         if access.get('memory_enabled'):
             from src.api.memory import get_or_create_manager_for_session
             get_or_create_manager_for_session(runtime.app, session)
         return build_messages(session, goal, session.conversation_store,
             n_history_turns=get_effective_max_history_turns(runtime.app, session.profile_id),
             preset=preset, app=runtime.app,
-            # Capability/workspace text comes from pipeline segments now.
-            extra_context={"include_tool_capability": True,
+            extra_context={"include_tool_capability": runtime.tools_allowed(session.profile_id),
                            "agent_origin": "reflection",
                            "include_workspace_catalog": True})
 
@@ -169,7 +169,7 @@ class AutonomyRunner:
         partial = bool(record and record['state'] == 'failed' and run.gateway.limit_reached)
         if (not record or (record['state'] != 'completed' and not partial) or not self.runtime.context_valid(run)
                 or record.get('stale') or run.cancel_requested
-                or not self.research_enabled(session) or not run.research_sources):
+                or not self.runtime.permissions_valid(run) or not run.research_sources):
             return None
         return {"run_id":run.id, "summary":"" if partial else run.autonomy_summary,
                 "sources":list(run.research_sources.values())}

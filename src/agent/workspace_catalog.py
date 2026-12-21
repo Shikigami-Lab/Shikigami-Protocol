@@ -1,4 +1,5 @@
 """Host-owned file descriptions, separate from the character's writable files."""
+import hashlib
 import json
 import math
 import os
@@ -129,8 +130,27 @@ class WorkspaceCatalog:
                     pass
         return {'path': path, **item}
 
-    def context(self, profile_id):
+    def model_inventory(self, profile_id):
+        """Filter model inputs only. The owner's file manager retains its inventory."""
         inventory = self.inventory(profile_id)
+        projects = getattr(self.workspaces, "projects", None)
+        policy = projects.file_policy(profile_id) if projects else {}
+        visible = []
+        for row in inventory["files"]:
+            expected = policy.get(os.path.normcase(row["path"]))
+            if expected is None:
+                visible.append(row)
+            elif expected:
+                try:
+                    data = self.workspaces.read_bytes(profile_id, row["path"])
+                except (OSError, ValueError):
+                    continue
+                if hashlib.sha256(data).hexdigest() == expected:
+                    visible.append(dict(row, shared_digest=expected))
+        return dict(inventory, files=visible)
+
+    def context(self, profile_id):
+        inventory = self.model_inventory(profile_id)
         rows = sorted(inventory['files'], key=lambda row: (not row['pinned'], -row['modified'], row['path']))
         if not rows:
             return ''

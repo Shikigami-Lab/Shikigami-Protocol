@@ -7,6 +7,8 @@ from src.agent.capabilities import KEYS
 
 DEFAULTS = {"enabled": False, "max_model_requests": 6, "timeout_seconds": 120, "model_preset": ""}
 DEFAULTS.update(autonomy_enabled=False, autonomy_interval_seconds=900, autonomy_max_requests_per_hour=12)
+# This includes autonomy_independent. Normalizing an old file must never
+# opt a dormant persona into external actions.
 DEFAULTS.update({key: False for key in KEYS})
 
 

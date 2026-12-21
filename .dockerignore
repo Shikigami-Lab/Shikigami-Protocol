@@ -112,6 +112,7 @@
 !src/agent/web_gateway.py
 !src/agent/workspace.py
 !src/agent/workspace_policy.py
+!src/agent/worker_mount.py
 !src/agent/workspace_catalog.py
 !src/agent/pinned_recall.py
 !src/api/__init__.py
@@ -141,6 +142,7 @@
 !src/api/tools.py
 !src/api/vlm.py
 !src/api/workspace.py
+!src/api/commitments.py
 !src/api/ws_tts.py
 !src/commands/__init__.py
 !src/commands/base.py
@@ -220,6 +222,9 @@
 !src/memory/v3/read_guard.py
 !src/memory/v3/recall.py
 !src/memory/v3/vectors.py
+!src/memory/v3/activity.py
+!src/memory/v3/commitments.py
+!src/memory/v3/outbox.py
 !src/memory/source_policy.py
 !src/memory/v3/__init__.py
 !src/memory/v3/identity.py

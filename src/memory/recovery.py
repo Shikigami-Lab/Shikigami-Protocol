@@ -145,7 +145,10 @@ def _inspect(db):
 def _scope(db, role, version):
     """Filter only the in-memory backup. Child rows follow their owner keys."""
     required = _SHARED[role]
-    optional = {'versions': {'managed_files', 'managed_staging'}, 'budget': {'ledger_identity'}}.get(role, set())
+    optional = {'versions': {'managed_files', 'managed_staging', 'commitments', 'commitment_backups',
+                             'commitment_transfers', 'retired_workspace_instances'},
+                'links': {'discovery_clock'}, 'growth': {'skill_receipt', 'project_output'},
+                'budget': {'ledger_identity'}}.get(role, set())
     tables = _tables(db)
     _require(required <= tables <= required | optional, 'Unknown or missing shared tables')
     _require(not db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') "
@@ -158,6 +161,9 @@ def _scope(db, role, version):
         for table in ('actions', 'events'):
             db.execute(f'DELETE FROM {table} WHERE NOT EXISTS '
                        f'(SELECT 1 FROM runs WHERE runs.run_id={table}.run_id)')
+        if "discovery_clock" in tables:
+            db.execute("DELETE FROM discovery_clock WHERE NOT EXISTS "
+                       "(SELECT 1 FROM runs WHERE runs.run_id=discovery_clock.run_id)")
         _require(not db.execute("SELECT 1 FROM runs WHERE state='running'").fetchone(),
                  'Unfinished run')
         # This relation has no SQLite foreign key.
@@ -165,16 +171,39 @@ def _scope(db, role, version):
                                 'AND parent_run_id NOT IN (SELECT run_id FROM runs)').fetchone(),
                  'Missing or cross-profile parent')
     elif role == 'versions':
+        if 'retired_workspace_instances' in tables:
+            # Never import or replace live deletion fences from a profile snapshot.
+            db.execute('DELETE FROM retired_workspace_instances')
         db.execute('DELETE FROM snapshots WHERE profile COLLATE BINARY IS NOT ?', (pid,))
         db.execute('DELETE FROM files WHERE NOT EXISTS '
                    '(SELECT 1 FROM snapshots WHERE snapshots.id=files.snapshot)')
         if 'managed_staging' in tables:
             _require(not db.execute('SELECT 1 FROM managed_staging').fetchone(), 'Pending managed write')
+        if 'commitment_transfers' in tables:
+            _require(not db.execute('SELECT 1 FROM commitment_transfers').fetchone(),
+                     'Pending commitment transfer')
         if 'managed_files' in tables:
             db.execute('DELETE FROM managed_files WHERE profile COLLATE BINARY IS NOT ? '
                        'OR instance COLLATE BINARY IS NOT ?', (pid, version.profile_instance))
+        if "commitments" in tables:
+            db.execute('DELETE FROM commitments WHERE profile COLLATE BINARY IS NOT ? '
+                       'OR instance COLLATE BINARY IS NOT ?', (pid, version.profile_instance))
+            if db.execute("SELECT 1 FROM commitments WHERE file_id IS NOT NULL").fetchone():
+                _require(not db.execute("""SELECT 1 FROM commitments c WHERE c.file_id IS NOT NULL
+                    AND NOT EXISTS(SELECT 1 FROM managed_files m WHERE m.file_id=c.file_id
+                    AND m.commitment=c.id)""").fetchone(), "Missing commitment file")
+        if "commitment_backups" in tables:
+            _require("commitments" in tables, "Missing task owners")
+            db.execute("DELETE FROM commitment_backups WHERE NOT EXISTS "
+                       "(SELECT 1 FROM commitments WHERE commitments.id=commitment_backups.task)")
+            for digest, content in db.execute("SELECT digest,content FROM commitment_backups"):
+                _require(hashlib.sha256(content).hexdigest() == digest, "Damaged original log")
     elif role == 'growth':
         db.execute('DELETE FROM journal WHERE profile COLLATE BINARY IS NOT ?', (pid,))
+        if "skill_receipt" in tables:
+            db.execute('DELETE FROM skill_receipt WHERE profile COLLATE BINARY IS NOT ?', (pid,))
+        if "project_output" in tables:
+            db.execute('DELETE FROM project_output WHERE profile COLLATE BINARY IS NOT ?', (pid,))
     elif role == 'budget':
         db.execute('DELETE FROM attempts WHERE profile_id COLLATE BINARY IS NOT ?', (pid,))
     db.commit()

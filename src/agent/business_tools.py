@@ -31,6 +31,7 @@ MAX_SEARCH_RESULTS = 5
 MEMORY_VECTOR_TIMEOUT = 3
 MAX_METADATA_READ = 65536
 MAX_CITY = 80
+_AUTONOMOUS_FEATURES = {"reflection", "tools_reflection", "proactive", "tools_proactive"}
 _METADATA_FIELDS = ("metadata", "run_id", "status", "generation_status", "agent_run_id")
 
 
@@ -146,7 +147,7 @@ def _history_db(session, purpose="task", manager=None):
     from src.memory.v3.host import is_v3
 
     # Autonomous passes can use the same tools as a user-requested lookup.
-    if current.get()[1] in {"reflection", "tools_reflection", "proactive", "tools_proactive"}:
+    if current.get()[1] in _AUTONOMOUS_FEATURES:
         purpose = "automatic"
     # Do not access Session.conversation_store: its lazy accessor writes files.
     store = getattr(session, "_store", None)
@@ -587,7 +588,7 @@ async def _weather_query(session, args: WeatherQueryArgs) -> dict:
     return {"ok": True, "source": "wttr.in", "cached": False, "weather": result}
 
 
-def _read_grant(app, session, manager, capability, history):
+def _read_grant(app, session, manager, capability, history, run=None):
     """Recheck the host binding and capabilities on both sides of an async read."""
     from src.memory.v3.queries import read_stamp
     from src.usage.context import current
@@ -598,8 +599,19 @@ def _read_grant(app, session, manager, capability, history):
             or app.state.memory_managers.get(pid) is not manager
             or Path(session.storage_root).resolve() != Path(manager._storage_root).resolve()
             or pid in getattr(app.state, "deleting_profiles", ())
-            or runtime is None or not runtime.tools_allowed(pid)):
+            or runtime is None):
         raise ValueError("Invalid tool binding")
+    if run is None:
+        if current.get()[1] in _AUTONOMOUS_FEATURES or not runtime.tools_allowed(pid):
+            raise ValueError("No chat lookup grant")
+    else:
+        # Only the host can supply the actual run. A usage label, model argument
+        # or inherited chat archive approval cannot grant autonomous access.
+        if (runtime._runs.get(run.id) is not run or run.session is not session
+                or run.profile_id != pid or run.origin != "reflection" or history
+                or not run.access.get(capability)):
+            raise ValueError("Invalid autonomous lookup")
+        runtime._authorize(run)
     store = getattr(session, "_store", None)
     if store and Path(store._db_path).resolve() != Path(session.storage_root, "chat_records.db").absolute():
         raise ValueError("Mismatched source")
@@ -614,7 +626,7 @@ def _read_grant(app, session, manager, capability, history):
     return read_stamp(manager)
 
 
-async def call_business_tool(app, session, name: str, args: dict) -> dict:
+async def call_business_tool(app, session, name: str, args: dict, *, run=None) -> dict:
     """Validate and dispatch a registered business tool under the bound session."""
     from src.agent.tool_registry import get_business_tool
 
@@ -632,7 +644,7 @@ async def call_business_tool(app, session, name: str, args: dict) -> dict:
             from src.memory.v3.host import is_v3
             manager = _manager(app, session)
             if is_v3(manager):
-                binding = (app, session, manager, spec.capability, getattr(parsed, "history", False))
+                binding = (app, session, manager, spec.capability, getattr(parsed, "history", False), run)
                 stamp = _read_grant(*binding)
                 result = await spec.handler(app, session, parsed)
                 if stamp != _read_grant(*binding):

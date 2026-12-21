@@ -203,6 +203,9 @@ async def lifespan(app: FastAPI):
 
     from src.agent.runtime import AgentRuntime
     app.state.agent_runtime = AgentRuntime(app)
+    from src.memory.v3.commitments import Commitments
+    app.state.memory_commitments = Commitments(app.state.agent_runtime.data_root,
+                                               app.state.agent_runtime.workspaces)
     from src.usage import recorder
     from src.usage.store import UsageStore
     try:
@@ -454,6 +457,8 @@ app.include_router(history_router)
 app.include_router(events_router)
 app.include_router(status_router)
 app.include_router(memory_router)
+from src.api.commitments import router as commitment_router
+app.include_router(commitment_router)
 app.include_router(timers_router)
 app.include_router(todos_router)
 app.include_router(vlm_router)

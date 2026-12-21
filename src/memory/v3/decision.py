@@ -117,7 +117,7 @@ def _check_reads(reads, filtered, directory):
                 raise ValueError('stale fact lookup')
 
 
-def _materials(m, profile, work, context, now, zone):
+def _materials(m, profile, work, context, now, zone, service=None):
     from src.core.user_portrait import recent_context_status, recent_context_ttl_hours
     from . import topics
 
@@ -132,11 +132,13 @@ def _materials(m, profile, work, context, now, zone):
 
     query = extraction_candidate_query(rows.values())
     review = {}
+    verify_entries = None
     work['_coverage'] = {}
     work['_review'] = {}
     if getattr(m.facts, 'version', None) is not None:
         from . import visibility
         filtered = visibility.authorized(m)
+        verify_entries = getattr(filtered, 'verify', lambda refs: set())
         active = [f for f in filtered if f.is_active()]
         ranked = rank_related(active, query, limit=6)
         with m.facts.transaction() as db:
@@ -167,6 +169,12 @@ def _materials(m, profile, work, context, now, zone):
     recent = recent_context_status(portrait, recent_context_ttl_hours(cfg), now.timestamp())
     mandates = [_select(item, ('id', 'version', 'name', 'title', 'topic', 'scope', 'description',
                                'instruction', 'field', 'fields')) for item in work.get('mandates', [])]
+    if service is not None and mandates:
+        _recent_entries(service, m.engine_version, mandates, verify_entries, context.get('reads', []))
+    work['_entry_targets'] = [[task['id'], row['entry_id'], row['version']]
+                              for task in mandates for row in task.get('recent_entries', ())]
+    work['_next_pages'] = [f"{task['id']}:{task['entry_page']+1}" for task in mandates
+                           if task.get('has_older_entries')]
     return dict(now=now.isoformat(), portrait=portrait.get('content', ''),
                 recent_context='' if recent['expired'] else recent['content'],
                 state=work.get('state', ''), topics=directory, candidates=candidates, rows=rows,
@@ -203,7 +211,7 @@ def _parse(text):
         raise ValueError('invalid memory decision')
     for read in result.get('reads', []):
         if (not isinstance(read, dict) or set(read) != {'name', 'query'}
-                or read['name'] not in ('history_search', 'memory_search', 'topic_read', 'timeline')
+                or read['name'] not in ('history_search', 'memory_search', 'topic_read', 'timeline', 'entry_page')
                 or not isinstance(read['query'], str) or not 0 < len(read['query'].strip()) <= 256):
             raise ValueError('invalid memory read')
     return {'reads': [], 'continue': False, 'remaining': [], **result}
@@ -229,6 +237,64 @@ def _send_guard(check):
     return admit
 
 
+def _recent_entries(service, version, mandates, verify, reads=()):
+    owner = version.profile_id, version.profile_instance
+    active = {t['id']: t for t in service.active(*owner)}
+    for task in mandates:
+        current = active.get(task['id'])
+        if not current or any(current.get(k) != v for k, v in task.items()):
+            raise PermissionError('stale mandate')
+        view = service.preview(*owner, task['id'])
+        if view['task'] != current:
+            raise PermissionError('changed mandate')
+        page = next((r["entry_page"] for r in reads if "entry_page" in r
+                     and r.get("commitment_id") == task["id"]), 0)
+        end = max(0, len(view["rows"]) - page * 5)
+        rows = view["rows"][max(0, end-5):end]
+        task["entry_page"] = page
+        task["has_older_entries"] = end > 5
+        if verify is not None:
+            # An updated row may still contain fields from every earlier revision.
+            evidence, imported = {}, set()
+            for row in rows:
+                history = row.get('history', [])
+                if not history or not all(item.get('source_refs') for item in history):
+                    continue
+                # Only a host-confirmed import can establish the initial row.
+                # Every later change still depends on its own live chat sources.
+                first = history[0]
+                origin = first['source_refs'][0]
+                if (current.get('imported') and current.get('has_file') and isinstance(origin, dict)
+                        and origin.get('source') == 'import' and type(origin.get('id')) is int
+                        and origin['id'] > 0 and first['version'] == 1
+                        and first['source_id'] == f"import:{origin['id']}"
+                        and len(first['source_refs']) == 1):
+                    history = history[1:]
+                    if not history:
+                        imported.add(row['entry_id'])
+                        continue
+                refs = [ref for item in history for ref in item['source_refs']]
+                if all(isinstance(r, dict) and r.get('source') == 'single' for r in refs):
+                    evidence[row['entry_id']] = [dict(r, speaker_role='user') for r in refs]
+            allowed = verify(evidence) if evidence else set()
+            rows = [r for r in rows if r['entry_id'] in allowed or r['entry_id'] in imported]
+        entries = []
+        for row in rows:
+            values = _select(row['values'], current['fields'])
+            entry = dict(entry_id=row['entry_id'], version=row['version'], values=values)
+            if len(_json(values)) > 512:
+                # Short measurements take precedence over long annotations.
+                # Keep the revision visible and mark the preview as incomplete.
+                small = {}
+                for key, val in sorted(values.items(), key=lambda kv: len(_json(kv[1]))):
+                    preview = val[:96] + '…' if isinstance(val, str) and len(val) > 96 else val
+                    if len(_json({**small, key:preview})) <= 512:
+                        small[key] = preview
+                entry.update(values=small, truncated=True)
+            entries.append(entry)
+        task['recent_entries'] = entries
+
+
 def make_decider(m, profile, app, ledger, *, transport=None):
     """Use one instance per runner job. The runner owns continuation and commit."""
     client = BudgetTransport(ledger, transport=transport)
@@ -246,7 +312,8 @@ def make_decider(m, profile, app, ledger, *, transport=None):
         zone = work.get('timezone') or m._cfg.get('timezone')
         now = _local_time(time.time(), zone)
         persona, rules = _system(m, profile, app, work, now)
-        data = _materials(m, profile, work, context, now, zone)
+        service = getattr(app.state, 'memory_commitments', None)
+        data = _materials(m, profile, work, context, now, zone, service)
         system = '\n\n'.join((persona, rules)).strip()
         prompt = _json(data)
         measured = meter.measure(dict(

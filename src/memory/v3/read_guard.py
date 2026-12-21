@@ -26,6 +26,7 @@ class ReadGuard:
         self.snapshot = self.source.snapshot("single")
         self.marker = epoch(self.root)
         self._stamp = None
+        self.activities = []
 
     def current(self, *, chunk=False):
         if (self.manager is not current_manager(self.app,self.session)
@@ -33,6 +34,15 @@ class ReadGuard:
             return False
         try:
             registry = self.manager.engine_registry
+            if self.activities:
+                from .activity import check
+                root = getattr(getattr(self.app.state, "agent_runtime", None), "data_root", None)
+                changes = tuple(_stat(Path(root)/name) for name in
+                                ("growth.sqlite3", "links.sqlite3", "links.sqlite3-wal")) if root else ()
+                if not chunk or changes != getattr(self, "_activity_stamp", None):
+                    if not check(self.manager, self.session, self.app, self.activities):
+                        return False
+                    self._activity_stamp = changes
             if chunk:
                 stamp = (self.source.stream_stamp(), _stat(registry.path), _stat(registry.fence),
                          _stat(registry.marker), _stat(self.root / ".memory-generation"))

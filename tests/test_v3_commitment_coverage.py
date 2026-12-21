@@ -29,8 +29,13 @@ def _reply(request):
     for item in data["mandates"]:
         if (prior and prior[-1]["content"].endswith("Test batch: " + item["field"] + "\n")
                 and row["content"] == "Its score is 03."):
+            operations.append(dict(op="record", commitment_id=item["id"], version=item["version"],
+                                   evidence=[ref], quote=row["content"], values={"score":"03"}))
             operations.append(dict(op="add", content=item["field"] + " scored 03",
                                    evidence=[ref], quote=row["content"], topic="scores"))
+        else:
+            operations.append(dict(op="skip_tracking", commitment_id=item["id"], version=item["version"],
+                                   reason="unrelated"))
     return httpx.Response(200, json={
         "id": request.headers["x-attempt-id"], "model": "fixture",
         "choices": [{"message": {"content": json.dumps({"operations": operations})}}],
@@ -41,12 +46,54 @@ _FIRST = "".join(f"Trial {n} completed.\n" for n in range(200)) + "Test batch: b
 
 
 class HostCoverageTests(unittest.IsolatedAsyncioTestCase):
+    def attach_log(self, app, session):
+        tasks = host.get_mandates(app, session)
+        if not tasks:
+            return
+        for t in tasks:
+            t.setdefault("status", "active")
+            t["fields"] = ["score"]
+        def preview(pid, instance, key):
+            return dict(task=next(t for t in tasks if t["id"] == key), rows=self.logged.get(key, []))
+        def write(pid, instance, intent):
+            key = intent["commitment_id"]
+            self.logged.setdefault(key, []).append(dict(entry_id="line", version=1,
+                source_id=intent["source_id"], values=intent["values"]))
+            return dict(id=key, version=1, entry_id="line", entry_version=1, status="recorded")
+        app.state.memory_commitments = NS(active=lambda *_: [t for t in tasks if t["status"] == "active"],
+                                          apply=write, preview=preview)
+
+    async def test_empty_or_partial_decision_does_not_ack_ten_tasks(self):
+        from unittest.mock import AsyncMock
+        from src.memory.v3 import runner
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "profiles" / "sample"
+        registry = EngineRegistry(root, "sample")
+        registry.activate(registry.ensure(), "v3", "c" * 32)
+        m = MemoryManager("sample", str(root), dict(enabled=True))
+        self.addCleanup(m.shutdown)
+        tasks = [dict(id=str(i), version=1, field=str(i)) for i in range(10)]
+        skips = [dict(op="skip_tracking", commitment_id=t["id"], version=1,
+                      reason="unrelated") for t in tasks]
+        ack = self.enterContext(patch.object(scheduler, "ack", return_value=True))
+        for count in (0, 1):
+            work = dict(key=str(count), rows={}, mandates=tasks)
+            async def step(ops):
+                return await runner.run(m, work, decide=AsyncMock(return_value=dict(operations=ops)),
+                                        validate=lambda: True, read=None)
+            partial = await step(skips[:count])
+            self.assertEqual(ack.call_count, count)
+            self.assertEqual({r["id"] for r in partial["unresolved"]},
+                             {t["id"] for t in tasks[count:]})
+            self.assertEqual((await step(skips[count:]))["status"], "completed")
+        self.assertEqual(ack.call_count, 2)
+
     async def run_page(self, root, cfg, step, *, revoke=None):
         """Recreate the session, engine, store, budget and transport from disk."""
         with ExitStack() as stack:
             session = Session("sample", "sample", "Sample", str(root))
             stack.callback(session.shutdown)
             if step == 0:
+                self.logged = {}
                 chat = session.conversation_store
                 turns = TurnLedger(chat)
                 registry = EngineRegistry(root, "sample")
@@ -60,6 +107,7 @@ class HostCoverageTests(unittest.IsolatedAsyncioTestCase):
             preset = dict(model="fixture", type="openai_compat", base_url="https://unit.invalid/v1",
                           api_key="fixture")
             app = NS(state=NS(memory_managers={"sample": manager}, config=NS(get_active_llm_preset=lambda: preset)))
+            self.attach_log(app, session)
             ledger = BudgetLedger(root / "usage.db", Limits(global_calls=step + 1), strict=False)
 
             def respond(request):
@@ -75,6 +123,7 @@ class HostCoverageTests(unittest.IsolatedAsyncioTestCase):
             if result["status"] == "idle":
                 send.assert_not_called()
                 self.assertEqual(["blue scored 03"], [f.content for f in manager.facts.get_active()])
+                self.assertEqual([{"score":"03"}], [r["values"] for rows in self.logged.values() for r in rows])
                 self.assertEqual(step, len(ledger.rows()))
                 return None
             send.assert_called_once()
@@ -115,8 +164,9 @@ class HostCoverageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["a", "b"], [m["id"] for m in stale["mandates"]])
         retried = await self.run_page(root, cfg, 2)
         self.assertEqual(stale["rows"], retried["rows"])
-        self.assertEqual((mandates[1:], 1), (retried["mandates"], retried["coverage_remaining"]))
+        self.assertEqual((["b"], 1), ([t["id"] for t in retried["mandates"]], retried["coverage_remaining"]))
         self.assertIsNone(await self.run_page(root, cfg, 3))
+        self.assertEqual(list(self.logged), ["b"])
 
     async def test_tail_match_once_across_restarts_and_revocation(self):
         for size in (1, 20, 200):
@@ -149,6 +199,7 @@ class HostCoverageTests(unittest.IsolatedAsyncioTestCase):
                         self.fail("coverage did not drain")
                 self.assertEqual(Counter((offset, str(i)) for offset in (0, len(_FIRST))
                                          for i in range(size) if i != size - 2), seen)
+                self.assertEqual(list(self.logged), [str(size-1)])
 
 
 class CoverageTests(ScheduleCase):

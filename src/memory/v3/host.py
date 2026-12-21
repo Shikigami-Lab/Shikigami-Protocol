@@ -83,12 +83,20 @@ def capture(manager, session, app, profile, *, reason="auto", now=None, boundary
                                  now=time.time() if now is None else now)
 
 
-def memory_read(manager, session, request):
+def memory_read(manager, session, request, *, work=None):
     """Resolve narrowly-scoped read requests. The caller never chooses another profile."""
     if not _enabled(manager, session) or not isinstance(request, dict):
         raise ValueError("Memory unavailable")
     name = request.get("name")
     q = request.get("query")
+    if name == "entry_page" and work and isinstance(q, str) and len(q) <= 160:
+        task, sep, index = q.rpartition(":")
+        if (not sep or not index.isascii() or not index.isdecimal() or len(index) > 6
+                or task not in {item["id"] for item in work["mandates"]}):
+            raise ValueError("Unknown log page")
+        # Return only coordinates. The decision builder must re-read authorized
+        # rows from the host after restart or a membership change.
+        return {"entry_page": int(index), "commitment_id": task}
     if (not isinstance(q, str) or not 0 < len(q.strip()) <= 256
             or name not in ("history_search", "memory_search", "topic_read", "timeline")):
         raise ValueError("Unsupported memory query")
@@ -141,6 +149,8 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
             return result
         config = options(m)
         version = m.engine_version
+        from . import activity
+        activities = activity.ingest(m, session, app)
         # Supplementary reads and directory contents can cite older messages
         # outside this window. A revocation must invalidate the decision too.
         policy = SourcePolicy(m._storage_root, version.profile_instance, profile_id=m._profile_id)
@@ -150,13 +160,15 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
         rights = policy.stream_versions(scope)
         history_revision = session.conversation_store.source_revision
         work["authorization"] = {"sources": rights, "history": history_revision,
-                                 "epoch": version.epoch, "allow_forget": config["allow_forget"]}
+                                 "epoch": version.epoch, "allow_forget": config["allow_forget"],
+                                 "activities": [item["notification_id"] for item in activities]}
 
         def valid():
             return (current_manager(app, session) is m and _enabled(m, session)
                     and m.engine_registry.inspect() == version
                     and policy.stream_versions(scope) == rights
                     and session.conversation_store.source_revision == history_revision
+                    and activity.check(m, session, app, activities)
                     and scheduler.valid(work, session, app, profile, config=_live_options(app, session, m)))
 
         if not valid():
@@ -164,8 +176,16 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
         if decide is None:
             from .decision import make_decider
             decide = make_decider(m, profile, app, ledger or _ledger(m), transport=transport)
-        result = await runner.run(m, work, decide=decide, read=lambda q: memory_read(m, session, q),
+        if activities:
+            original = decide
+            async def decide(page, context):
+                # Supplemental context is never an evidence row. The page is a
+                # disposable copy. The scheduler keeps its original fingerprint.
+                page["state"] = {**page.get("state", {}), "activities": activities}
+                return await original(page, context)
+        result = await runner.run(m, work, decide=decide, read=lambda q: memory_read(m, session, q, work=work),
                                   validate=valid, allow_forget=config["allow_forget"],
+                                  commitments=getattr(app.state, "memory_commitments", None),
                                   max_requests=config["max_requests"], automatic=reason != "manual")
         result["page_status"] = result["status"]
         if result["status"] not in ("cancelled", "conflict"):

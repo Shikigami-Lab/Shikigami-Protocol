@@ -6543,10 +6543,12 @@ const SettingsMixin = {
     profileAgentPermissionSummary(key) {
       if (!this.agentSavedSettings) return '';
       const choice = this.getProfileAgentPermission(key);
-      if (key === 'autonomy_enabled' && !(this.getProfileAgentPermission('enabled') ?? this.agentSavedSettings.enabled)) {
+      const enabled = choice ?? this.agentSavedSettings[key];
+      if (key === 'autonomy_enabled' && enabled &&
+          !(this.getProfileAgentPermission('enabled') ?? this.agentSavedSettings.enabled) &&
+          !(this.getProfileAgentPermission('autonomy_independent') ?? this.agentSavedSettings.autonomy_independent)) {
         return this.t('agentAutonomyNeedsTools');
       }
-      const enabled = choice ?? this.agentSavedSettings[key];
       return this.t('agentEffectivePermission')
         .replace('{state}', this.t(enabled ? 'optOn' : 'optOff'))
         .replace('{source}', this.t(choice === null ? 'optInheritGlobal' : 'agentPersonaOverride'));

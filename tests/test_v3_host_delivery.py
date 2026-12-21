@@ -1,0 +1,233 @@
+"""Vertical integration: user confirmation -> authorized dialogue -> managed file."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
+
+from fastapi import FastAPI
+import httpx
+
+from src.agent.workspace import WorkspaceStore
+from src.api import memory, commitments
+from src.core.session import Session
+from src.memory.engine import EngineRegistry
+from src.memory.memory_manager import MemoryManager
+from src.memory.v3 import host
+from src.memory.v3.budget import BudgetLedger, Limits
+from src.memory.v3.commitments import Commitments
+from src.memory.v3.turns import TurnLedger
+
+
+class HostDelivery(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory()))
+        root = self.home / "profiles" / "lab"
+        self.s = Session("lab","lab","Lab",str(root))
+        self.addCleanup(self.s.shutdown)
+        self.turns = TurnLedger(self.s.conversation_store)
+        reg = EngineRegistry(root,"lab")
+        reg.activate(reg.ensure(),"v3","f"*32)
+        self.m = MemoryManager("lab",str(root),{"enabled":True, "v3_force_turns":1,"v3_min_turns":1})
+        self.addCleanup(self.m.shutdown)
+        app = self.app = FastAPI()
+        app.include_router(memory.router)
+        app.include_router(commitments.router)
+        app.state.session_manager = NS(get_by_id=lambda pid: self.s if pid=="lab" else None,
+                                       get_current=lambda: self.s)
+        app.state.memory_managers = {"lab":self.m}
+        app.state.config = NS(get_active_llm_preset=lambda:dict(
+            model="fixture",base_url="https://unit.invalid/v1",api_key="test"))
+        host_root = self.home / "data" / "agent"
+        self.workspace = WorkspaceStore(host_root / "workspaces", profiles_root=self.home/"profiles")
+        app.state.memory_commitments = Commitments(host_root, self.workspace)
+        self.budget = BudgetLedger(self.home / "budget.db",Limits(global_calls=3),strict=False)
+        self.enterContext(patch("src.config.profile_loader.ProfileLoader.load",
+                                return_value=dict(profile_id="lab",base_prompt="A visitor.")))
+        self.http = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://local"))
+        response = await self.http.get("/memory/lab/version")
+        self.http.headers["X-Memory-Version"] = response.headers["X-Memory-Version"]
+        self.base = "/memory/lab/v3/commitments"
+
+    def turn(self, text):
+        attempt = self.turns.accept("single",[self.turns.instance],None,{"message":text})
+        self.s.conversation_store.append("user",text,turn=attempt)
+        self.s.conversation_store.append("assistant","OK",turn=attempt,speaker="lab",final_status="completed")
+
+    async def test_one_update_across_chat_reflection_and_periodic_check(self):
+        req = dict(title="Catalog readings",topic="Firing",instruction="Record confirmed readings.",
+                   fields=["value"])
+        res = await self.http.post(self.base,json=req)
+        self.assertIn(res.status_code,(200,201),res.text)
+        item = res.json()
+        path = self.base + "/" + item["id"]
+        self.turn("The reading was 42.")
+        observed = []
+        correction = {}
+        def respond(request):
+            body = json.loads(json.loads(request.content)["messages"][-1]["content"])
+            task, = body["mandates"]
+            if correction:
+                preview, = task["recent_entries"]
+                self.assertEqual(preview["entry_id"],correction["entry_id"])
+                self.assertEqual(preview["version"],correction["expected_version"])
+                self.assertEqual(preview["values"],{"value":42})
+            else:
+                self.assertFalse(task.get("recent_entries"))
+            ref, row = next((k,v) for k,v in body["rows"].items() if v["role"]=="user")
+            observed.append(row["content"])
+            row_key = ({"entry_id": preview["entry_id"], "expected_version": preview["version"]}
+                       if correction else {})
+            order = dict(op="record",commitment_id=task["id"],version=task["version"],
+                         evidence=[ref],quote=row["content"],values={"value":37 if correction else 42},
+                         **row_key)
+            return httpx.Response(200,json={"usage":{"prompt_tokens":400,"completion_tokens":20,
+                                                      "total_tokens":420},
+                "choices":[{"message":{"content":json.dumps({"operations":[order]})}}]})
+        async def fire(reason):
+            return await host.process(self.app,self.s,reason=reason,ledger=self.budget,
+                                      transport=httpx.MockTransport(respond))
+        with patch("asyncio.create_subprocess_exec",side_effect=AssertionError("no container")):
+            result = await fire("auto")
+            self.assertEqual("completed",result["status"],result)
+            for reason in ("reflection", "manual", "auto"):
+                self.assertEqual((await fire(reason))["status"],"idle")
+        before = (await self.http.get(path+"/preview")).json()
+        row, = before["rows"]
+        self.assertEqual(row["values"], {"value":42})
+        correction.update(entry_id=row["entry_id"],expected_version=row["version"])
+        self.turn("Correction: the reading was 37.")
+        result = await fire("reflection")
+        self.assertEqual(result["status"], "completed",result)
+        corrected, = (await self.http.get(path+"/preview")).json()["rows"]
+        self.assertEqual(corrected["entry_id"],row["entry_id"])
+        self.assertEqual(corrected["values"],{"value":37})
+        self.assertEqual(len(observed),2)
+        current = (await self.http.get(self.base)).json()["tasks"][0]
+        r = await self.http.post(path+"/revoke",json={"version":current["version"]})
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertFalse(host.get_mandates(self.app,self.s))
+        self.assertEqual((await self.http.get(path+"/preview")).json()["rows"], [corrected])
+        self.assertFalse(self.workspace.list_files("lab"))
+
+    async def test_activity_only_attaches_to_eligible_work_and_is_rechecked(self):
+        item = dict(notification_id="note", object_type="skill", title="Sample technique", state="verified")
+        seen = []
+        permitted = [True]
+        async def observe(work, context):
+            seen.append(work.get("state", {}).get("activities"))
+            permitted.clear()
+            return {"operations":[]}
+        with patch("src.memory.v3.activity.ingest", return_value=[item]) as ingest, \
+             patch("src.memory.v3.activity.check", side_effect=lambda *args: bool(permitted)):
+            idle = await host.process(self.app,self.s,reason="auto",decide=observe)
+            self.assertEqual(idle["status"],"idle")
+            ingest.assert_not_called()
+            self.turn("First round")
+            active = await host.process(self.app,self.s,reason="manual",decide=observe)
+            self.assertEqual(seen,[[item]])
+            self.assertEqual(active["status"],"conflict")
+        self.assertEqual(len(self.budget.rows()),0)
+
+    async def test_unverified_already_recorded_does_not_close_empty_log(self):
+        task = (await self.http.post(self.base,json=dict(
+            title="Trial log",topic="Trial",instruction="Keep sizes",fields=["size"]))).json()
+        self.turn("The size was 31.")
+        async def skip(work, context):
+            return dict(operations=[dict(op="skip_tracking",commitment_id=task["id"],
+                                         version=task["version"],reason="already_recorded")])
+        result = await host.process(self.app,self.s,reason="manual",decide=skip)
+        self.assertEqual(result["status"], "paused_no_progress", result)
+
+    async def test_correct_import_after_two_older_pages(self):
+        import threading
+        self.app.state.agent_runtime = NS(workspaces=self.workspace,_state_lock=threading.RLock(),_runs={})
+        self.workspace.write_file("lab","log.json",json.dumps([
+            dict(note="a"*600, size=i) for i in range(1,12)]).encode())
+        spec = dict(title="Trial log",topic="Trial",instruction="Keep sizes",path="log.json")
+        plan = await self.http.post(self.base+"/import/preview",json=spec)
+        self.assertEqual(plan.status_code,200,plan.text)
+        task = (await self.http.post(self.base+"/import/confirm",
+            json=dict(confirm=True,preview_token=plan.json()["preview_token"]))).json()
+        self.turn("First reading corrected to 14.")
+        pages = []
+        def respond(request):
+            data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+            mandate, = data["mandates"]
+            page = mandate["entry_page"]
+            pages.append(page)
+            if page < 2:
+                self.assertTrue(mandate["recent_entries"][0]["truncated"])
+                self.assertIn("size", mandate["recent_entries"][0]["values"])
+                decision = dict(operations=[],reads=[dict(name="entry_page",query=task["id"]+":"+str(page+1))])
+            else:
+                first, = mandate["recent_entries"]
+                ref, row = next((k,v) for k,v in data["rows"].items() if v["role"]=="user")
+                decision = dict(operations=[dict(op="record",commitment_id=task["id"],version=task["version"],
+                     entry_id=first["entry_id"],expected_version=first["version"],evidence=[ref],
+                     quote=row["content"],values={"size":14})])
+            return httpx.Response(200,json={"usage":{"prompt_tokens":400,"completion_tokens":20,
+                                                      "total_tokens":420},
+                "choices":[{"message":{"content":json.dumps(decision)}}]})
+        result = await host.process(self.app,self.s,reason="manual",ledger=self.budget,
+                                    transport=httpx.MockTransport(respond))
+        self.assertEqual(result["status"],"completed",result)
+        self.assertEqual(pages,[0,1,2])
+        rows = (await self.http.get(self.base+"/"+task["id"]+"/preview")).json()["rows"]
+        self.assertEqual([r["values"]["size"] for r in rows],[14,*range(2,12)])
+        self.assertEqual(rows[0]["values"]["note"],"a"*600)
+
+    async def test_correct_first_entry_beyond_the_five_recent_rows(self):
+        task = (await self.http.post(self.base,json=dict(
+            title="Trial log", topic="Trial",instruction="Keep measured sizes.", fields=["size"]))).json()
+        service = self.app.state.memory_commitments
+        self.budget = BudgetLedger(self.home/"budget.db",Limits(global_calls=8),strict=False)
+        query = {"name":"entry_page","query": task["id"]+":1"}
+        calls = []
+        def respond(request):
+            data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+            ref, row = next((k,v) for k,v in data["rows"].items() if v["role"]=="user")
+            calls.append(row["content"])
+            mandate, = data["mandates"]
+            if len(calls)==7:
+                self.assertEqual([item["values"]["size"] for item in mandate["recent_entries"]],[2,3,4,5,6])
+                decision = dict(operations=[],reads=[query])
+            else:
+                operation = dict(op="record",commitment_id=task["id"],version=task["version"],
+                                 evidence=[ref], quote=row["content"], values={"size":len(calls)})
+                if len(calls)==8:
+                    first, = mandate["recent_entries"]
+                    self.assertEqual(first["values"],{"size":1})
+                    operation.update(entry_id=first["entry_id"],expected_version=first["version"])
+                decision = dict(operations=[operation])
+            return httpx.Response(200,json={"usage":{"prompt_tokens":400,"completion_tokens":20,
+                                                      "total_tokens":420},
+                "choices":[{"message":{"content":json.dumps(decision)}}]})
+        for number in (1,2,3,4,5,6,8):
+            self.turn(f"Measurement {number}." if number != 8 else "First reading corrected to 8.")
+            result = await host.process(self.app,self.s,reason="manual",ledger=self.budget,
+                                        transport=httpx.MockTransport(respond))
+            self.assertEqual(result["status"],"completed",result)
+        rows = service.preview("lab",self.m.engine_version.profile_instance,task["id"])["rows"]
+        self.assertEqual([row["values"]["size"] for row in rows],[8,2,3,4,5,6])
+        self.assertEqual(len(calls),8)
+        with self.assertRaises(ValueError):
+            host.memory_read(self.m,self.s,query)
+
+    async def test_activity_is_only_a_reference_in_chat(self):
+        from src.memory.recall_service import directory_context
+        from src.memory.v3.read_guard import ReadGuard
+        entry = dict(notification_id="n1",object_type="project",state="paused", title="Texture archive",
+                     private_detail="do not echo",visibility="visible")
+        guard = ReadGuard(self.app,self.s,self.m)
+        ctx = NS(session=self.s,user_msg="texture",extras={"app":self.app,"read_guard":guard})
+        with patch("src.memory.v3.activity.related", return_value=[entry]), \
+             patch("src.memory.v3.activity.check", return_value=True) as check:
+            body = directory_context(ctx,self.m)
+            self.assertIn("Texture archive",body)
+            self.assertNotIn("do not echo",body)
+            self.assertTrue(guard.current())
+            check.return_value = False
+            self.assertFalse(guard.current())

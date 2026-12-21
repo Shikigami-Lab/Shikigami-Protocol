@@ -1,7 +1,6 @@
 """Bounded host storage, not model filesystem tools.
 
-Mount ONLY worker_directory(profile_id) into the worker. Profile metadata and the
-legacy root's versions.sqlite3 must stay outside that mount. Call snapshot before and after a task;
+Mount only a disposable WorkerMount copy. Call snapshot before and after a task;
 the runtime must serialize writers for a profile (including upload/restore).
 read_file returns a validated Path, not a durable capability: consumers that
 read content must use read_bytes, which pins parents and validates open handles.
@@ -203,6 +202,7 @@ class WorkspaceStore:
             """)
             if "manifest" not in {row[1] for row in db.execute("PRAGMA table_info(snapshots)")}:
                 db.execute("ALTER TABLE snapshots ADD COLUMN manifest TEXT NOT NULL DEFAULT '{}'")
+        self.policy.reap_orphans()
 
     @contextmanager
     def _database(self):
@@ -317,14 +317,15 @@ class WorkspaceStore:
 
     def _migration_bytes(self, path):
         with _open_file(path) as (stream, before):
-            self.policy.check_ordinary(before)
+            self.policy.check_ordinary(before, db=getattr(self._snapshot_local, "db", None))
             data = stream.read(MAX_FILE_BYTES + 1)
             after = os.fstat(stream.fileno())
             _regular(after)
             if len(data) > MAX_FILE_BYTES:
                 raise WorkspaceLimitError("Legacy workspace file exceeds migration byte limit")
-            if len(data) != before.st_size or self._migration_stamp(before) != self._migration_stamp(after):
-                raise WorkspaceChangedError("Legacy workspace changed during migration")
+            if (len(data) != before.st_size or self._migration_stamp(before) != self._migration_stamp(after)
+                    or not os.path.samestat(after, path.lstat())):
+                raise WorkspaceChangedError("Workspace changed while copying")
             return data, self._migration_stamp(after)
 
     def _migration_tree(self, base):
@@ -460,6 +461,7 @@ class WorkspaceStore:
                             pass
 
     def worker_directory(self, profile_id):
+        """Legacy host validation only. Never bind this directory into a container."""
         base = self.directory(profile_id)
         self.policy.check_mount(base)
         return base
@@ -502,7 +504,10 @@ class WorkspaceStore:
     def inventory(self, profile_id):
         """Bounded metadata scan. Limits truncate; unsafe I/O still fails closed."""
         with self._lock:
-            base = self.directory(profile_id)
+            return self._inventory_at(self.directory(profile_id))
+
+    def _inventory_at(self, base):
+        with self._lock:
             protected = self.policy.protected_ids(db=getattr(self._snapshot_local, "db", None))
             rows = []
             entries = 0
@@ -570,7 +575,7 @@ class WorkspaceStore:
             finally:
                 del local.profile, local.base, local.db
 
-    def snapshot(self, profile_id, run_id):
+    def snapshot(self, profile_id, run_id, *, copy_file=None, before_commit=None):
         """Save a bounded subset; inspect snapshot_manifest for explicit omissions.
 
         Scan/size limits produce explicit incomplete manifests so a worker can
@@ -594,7 +599,10 @@ class WorkspaceStore:
                     omitted.append({"path": row["path"], "size": row["size"], "reason": reason})
                     continue
                 try:
-                    data = self.read_bytes(profile_id, row["path"])
+                    if copy_file is None:
+                        data = self.read_bytes(profile_id, row["path"])
+                    else:
+                        data, stamp = self._migration_bytes(self._path(profile_id, row["path"]))
                 except WorkspaceLimitError:
                     # A file grew beyond the body limit after inventory.
                     omitted.append({"path": row["path"], "size": row["size"], "reason": "file_too_large"})
@@ -603,6 +611,8 @@ class WorkspaceStore:
                     omitted.append({"path": row["path"], "size": len(data), "reason": "snapshot_byte_limit"})
                     continue
                 total += len(data)
+                if copy_file is not None:
+                    copy_file(row["path"], data, stamp)
                 contents.append((row, data))
             manifest = {"complete": not omitted and not inventory["truncated"],
                         "saved_files": len(contents), "saved_bytes": total, "omitted": omitted,
@@ -623,12 +633,65 @@ class WorkspaceStore:
                        (snapshot_id, profile_id, run_id, time.time(), total, json.dumps(manifest)))
             db.executemany("INSERT INTO files VALUES (?, ?, ?, ?, ?)",
                            [(snapshot_id, row["path"], row["modified"], len(data), data) for row, data in contents])
+            if before_commit is not None:
+                before_commit(manifest)
             return snapshot_id
 
-    def remove_versions(self, profile_id):
+    def remove_versions(self, profile_id, profile_instance=""):
+        """The caller holds the deletion barrier. Never resolve an old cleanup by name."""
         validate_profile_id(profile_id)
-        with self._lock, self._database() as db:
-            db.execute("DELETE FROM snapshots WHERE profile=?", (profile_id,))
+        with self._lock:
+            with self._database() as db:
+                db.execute("PRAGMA secure_delete=ON")
+                db.execute("BEGIN IMMEDIATE")
+                if not profile_instance:
+                    db.execute("DELETE FROM snapshots WHERE profile=?", (profile_id,))
+                    return
+                owner = profile_id, validate_profile_id(profile_instance)
+                db.execute("CREATE TABLE IF NOT EXISTS retired_workspace_instances(key TEXT PRIMARY KEY)")
+                first = db.execute("INSERT OR IGNORE INTO retired_workspace_instances VALUES(?)",
+                                   (self.policy.retirement_key(*owner),)).rowcount
+                if first:
+                    # Snapshots predate instance IDs. Only the live name's first
+                    # fenced deletion may remove them, never a delayed retry.
+                    if self.profiles_root:
+                        from src.memory.engine import EngineRegistry
+                        current = EngineRegistry(self.profiles_root / profile_id, profile_id).inspect()
+                    if not self.profiles_root or current.profile_instance == profile_instance:
+                        db.execute("DELETE FROM snapshots WHERE profile=?", (profile_id,))
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if "managed_files" in tables:
+                    self.policy._staging_schema(db)
+                    for row in db.execute("SELECT * FROM managed_files WHERE profile=? AND instance=?", owner):
+                        self.policy.stage_retirement(db, row)
+                    db.execute("DELETE FROM managed_files WHERE profile=? AND instance=?", owner)
+                if "commitment_transfers" in tables:
+                    for row in db.execute("SELECT * FROM commitment_transfers WHERE profile=? AND instance=?", owner):
+                        db.execute("DELETE FROM commitment_backups WHERE task=?", (row["task"],))
+                        sealed = self.policy._path(row["task"])
+                        if self._entry_info(sealed) is not None:
+                            db.execute("""INSERT INTO managed_staging(identity,target,digest,created,profile,instance)
+                                       VALUES(?,?,?,?,?,?)""",
+                                       (row["identity"], sealed.name, row["digest"], time.time(), *owner))
+                    db.execute("DELETE FROM commitment_transfers WHERE profile=? AND instance=?", owner)
+                if "commitments" in tables:
+                    if "commitment_backups" in tables:
+                        db.execute("""DELETE FROM commitment_backups WHERE task IN
+                                    (SELECT id FROM commitments WHERE profile=? AND instance=?)""", owner)
+                    db.execute("DELETE FROM commitments WHERE profile=? AND instance=?", owner)
+                if "managed_files" not in tables:
+                    return
+                retire = [r[0] for r in db.execute(
+                    "SELECT identity FROM managed_staging WHERE profile=? AND instance=?", owner)]
+            # Only after durable revocation. A busy or substituted blob stays
+            # protected and blocks completion instead of deleting a new file.
+            for identity in retire:
+                with self._database() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if not self.policy._reap(db, identity) and db.execute(
+                            "SELECT 1 FROM managed_staging WHERE identity=? AND profile=? AND instance=?",
+                            (identity, *owner)).fetchone():
+                        raise WorkspaceChangedError("Managed cleanup requires review")
 
     def snapshot_manifest(self, profile_id, snapshot_id):
         """Durable, profile-scoped completeness metadata; contains no file bodies."""

@@ -104,6 +104,7 @@ class SettingsPatch(BaseModel):
     projects_enabled: Optional[bool] = Field(default=None, strict=True)
     todo_enabled: Optional[bool] = Field(default=None, strict=True)
     autonomy_enabled: Optional[bool] = Field(default=None, strict=True)
+    autonomy_independent: Optional[bool] = Field(default=None, strict=True)
     autonomy_interval_seconds: Optional[int] = Field(default=None, strict=True, ge=60, le=86400)
     autonomy_max_requests_per_hour: Optional[int] = Field(default=None, strict=True, ge=1, le=128)
     max_model_requests: Optional[int] = Field(default=None, strict=True, ge=1, le=32)
@@ -138,12 +139,15 @@ async def patch_settings(request: Request, body: SettingsPatch):
             runtime.tool_model_preset(value['model_preset'])
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
-    save_settings(runtime.root / "config" / "app.yaml", value)
-    request.app.state.config.agent = value
-    # Defaults may change without revoking a persona's explicit opt-in.
-    for run in list(runtime._runs.values()):
-        if not run.terminal and not runtime.permissions_valid(run):
-            await runtime.cancel(run.id, run.profile_id)
+    with runtime._state_lock:
+        save_settings(runtime.root / "config" / "app.yaml", value)
+        request.app.state.config.agent = value
+        revoked = [run for run in runtime._runs.values()
+                   if not run.terminal and not runtime.permissions_valid(run)]
+        for run in revoked:
+            run.stopped.set()
+    for run in revoked:
+        await runtime.cancel(run.id, run.profile_id)
     return value
 
 

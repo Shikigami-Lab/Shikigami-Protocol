@@ -11,16 +11,18 @@ from ..engine import StaleEngine
 from .budget import BudgetDenied
 from .identity import Anchor
 from .transport import SendError
+from . import outbox
 
 
 _LEASE_SECONDS = 300
 _STALL_LIMIT = 2
 _ACTIONS = {'add', 'update', 'reinforce', 'link', 'merge', 'consolidate',
             'archive', 'forget', 'keep'}
-_QUERIES = {'history_search', 'memory_search', 'topic_read', 'timeline'}
+_QUERIES = {'history_search', 'memory_search', 'topic_read', 'timeline', 'entry_page'}
 
 
 def init(db):
+    outbox.init(db)
     db.execute("""CREATE TABLE IF NOT EXISTS runner_lease(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT, expires REAL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS runner_jobs(
@@ -72,10 +74,15 @@ def _decision(reply, work, reads):
             visible = (visible or set()).union(ids)
     return dict(operations=ops, reads=queries, remaining=remaining,
                 more=more, visible=None if visible is None else sorted(visible),
+                entry_targets=work.get('_entry_targets'),
+                next_pages=[q['query'] for q in queries if q['name'] == 'entry_page'
+                            and q['query'] in work.get('_next_pages', ())],
                 allow_forget=work['allow_forget'] is True)
 
 
 def _allowed(op, visible):
+    if op['op'] in outbox.ACTIONS or op['op'] == 'skip_tracking':
+        return 'group' not in op
     if op.get('op') not in _ACTIONS:
         return False
     targets = [op[k] for k in ('id', 'target_id') if k in op]
@@ -85,6 +92,8 @@ def _allowed(op, visible):
 
 
 def _target(op, rows):
+    if op['op'] in outbox.ACTIONS or op['op'] == 'skip_tracking':
+        return _digest([op.get(k) for k in ('op', 'commitment_id', 'entry_id', 'evidence', 'quote')])
     if op['op'] != 'add':
         return _digest([op.get(k) for k in ('op', 'id', 'target_id', 'member_ids')])
 
@@ -123,10 +132,11 @@ def _target(op, rows):
                     op.get('occurred_from'), op.get('occurred_to'), anchors])
 
 
-def _apply(db, work, state, batch, allow_forget):
+def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     from . import operations
     results = {r['operation_id']: r for r in state['results']}
-    issues = {r['operation_id']: r for r in state['unresolved']}
+    issues = {r['operation_id']: r for r in state['unresolved'] if r['op'] != 'check_mandate'}
+    tasks = {t['id']: t['version'] for t in work['mandates']}
     # Page replay protection is independent of order. The operation layer also
     # deduplicates business events across pages via absolute evidence anchors.
     # Check every occurrence, including replays. None means standalone and
@@ -140,22 +150,67 @@ def _apply(db, work, state, batch, allow_forget):
         if oid not in results:
             fresh.setdefault(oid, op)
     conflicts = {oid for oid, names in memberships.items() if len(names) > 1}
+    dispositions = {}
+    for row in results.values():
+        if row['op'] in ('record', 'skip_tracking'):
+            dispositions.setdefault(row['id'], set()).add(row['op'])
+    for op in fresh.values():
+        if op['op'] in ('record', 'skip_tracking') and isinstance(op.get('commitment_id'), str):
+            dispositions.setdefault(op['commitment_id'], set()).add(op['op'])
+    conflicts.update(oid for oid, op in fresh.items() if op['op'] in ('record', 'skip_tracking')
+                     and isinstance(op.get('commitment_id'), str)
+                     and len(dispositions[op['commitment_id']]) > 1)
     conflicting_groups = {name for oid in conflicts for name in memberships[oid] if name is not None}
     denied = {k for k, op in fresh.items() if not _allowed(op, batch['visible'])}
     denied_groups = {fresh[k]['group'] for k in denied if fresh[k].get('group')}
     accepted = {}
+    intents = {}
+    applied = 0
     for oid, op in fresh.items():
         conflict = oid in conflicts or op.get('group') in conflicting_groups
         if conflict or oid in denied or op.get('group') in denied_groups:
             issues[oid] = dict(operation_id=oid, target=_target(op, work['rows']),
                                op=op['op'], id=op.get('id'), status='blocked',
                                reason='group_conflict' if conflict else 'outside_scope')
+        elif op['op'] == 'skip_tracking':
+            task = op.get('commitment_id')
+            if (set(op) - {'op', 'commitment_id', 'version', 'reason', 'resolves'}
+                    or not isinstance(task, str) or type(op.get('version')) is not int
+                    or tasks.get(task) != op['version']
+                    or op.get('reason') not in ('unrelated', 'insufficient_evidence')):
+                issues[oid] = dict(operation_id=oid, target=_target(op, work['rows']),
+                                   op=op['op'], status='blocked', reason='invalid_skip')
+            else:
+                results[oid] = dict(operation_id=oid, op=op['op'], id=task, version=op['version'],
+                                    status='skipped', reason=op['reason'])
+                issues.pop(oid, None)
+                applied += 1
+        elif op['op'] in outbox.ACTIONS:
+            try:
+                intent = outbox.prepare(op, work, batch.get('entry_targets'))
+                prior = outbox.previous(db, intent)
+                if prior is None:
+                    outbox.check_statement(manager, work, intent)
+            except ValueError:
+                issues[oid] = dict(operation_id=oid, target=_target(op, work['rows']),
+                                   op=op['op'], status='blocked', reason='invalid_entry')
+            else:
+                if prior is None:
+                    intents[oid] = intent
+                    deliveries[oid] = op
+                else:
+                    results[oid] = dict(prior, operation_id=oid)
+                    issues.pop(oid, None)
         else:
             accepted[oid] = {k: v for k, v in op.items() if k != 'resolves'}
 
+    for oid in outbox.conflicts(intents):
+        op = deliveries.pop(oid)
+        issues[oid] = dict(operation_id=oid, target=_target(op, work['rows']),
+                           op=op['op'], status='blocked', reason='ambiguous_entry')
+
     receipts = operations.apply(db, list(accepted.values()), work['rows'],
                                 allow_forget=allow_forget is True and batch.get('allow_forget') is True)
-    applied = 0
     for oid, receipt in zip(accepted, receipts, strict=True):
         row = dict(receipt, operation_id=oid)
         if row['status'] in ('invalid', 'blocked'):
@@ -171,25 +226,31 @@ def _apply(db, work, state, batch, allow_forget):
         else:
             raise ValueError('Unknown operation status')
 
-    # Future external writes must enqueue restricted intents here, never perform
-    # side effects in this transaction or acknowledge unverified effects.
-    # Only newly applied business changes reset the cross-invocation limit.
-    # Replays, failed proposals and edits to model-authored text cannot buy retries.
+    # Queued entries cannot ack until their individual receipts are verified.
+    covered = {r['id'] for r in results.values() if r['op'] in ('record', 'skip_tracking')}
+    covered.update(op['commitment_id'] for op in deliveries.values() if op['op'] == 'record')
+    for task, version in tasks.items():
+        if task not in covered:
+            oid = _digest([work['key'], 'check_mandate', task, version])
+            issues[oid] = dict(operation_id=oid, op='check_mandate', id=task, version=version,
+                               status='pending', reason='missing_disposition')
+
+    # Only a previously unseen, existing next page buys a read step. Never
+    # count it as a business change, or let arbitrary queries reset stalls.
+    pages = set(state.get('visited_pages', ()))
+    new_pages = set(batch.get('next_pages', ())) - pages
     updated = dict(results=list(results.values()), unresolved=list(issues.values()),
+                   visited_pages=sorted(pages | new_pages),
                    reads=batch['reads'], remaining=batch['remaining'],
                    progress_count=state.get('progress_count', 0) + applied, no_progress_count=0)
-    if not (batch['more'] or issues or updated['reads'] or updated['remaining']):
-        from . import scheduler
-        if scheduler.ack(db, work) is False:
-            raise _StalePage()
-        return updated, 'completed'
-    if not applied:
+    if not applied and not deliveries and not new_pages and (
+            batch['more'] or issues or updated['reads'] or updated['remaining']):
         updated['no_progress_count'] = state.get('no_progress_count', 0) + 1
         repeated = any(r['operation_id'] in fresh and r['operation_id'] in issues
                        for r in state['unresolved'])
         if repeated or updated['no_progress_count'] >= _STALL_LIMIT:
             return updated, 'paused_no_progress'
-    return updated, 'running'
+    return updated, 'delivering' if deliveries else 'running'
 
 
 class _Revoked(Exception):
@@ -201,7 +262,7 @@ class _StalePage(Exception):
 
 
 async def run(m, work, *, decide, read, validate, allow_forget=False, max_requests=1,
-              automatic=False):
+              automatic=False, commitments=None):
     """Resume a frozen page. requests counts decide calls in this invocation."""
     store, version = m.facts, m.engine_version
     key = work['key']
@@ -250,6 +311,14 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
             return True
         except (_Revoked, StaleEngine):
             return False
+
+    def admit_delivery(intent):
+        with store.transaction() as db:
+            verify(db)
+            prior = outbox.previous(db, intent)
+            if prior is None:
+                outbox.reserve(db, intent)
+            return prior
 
     try:
         with store.transaction() as db:
@@ -321,9 +390,58 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                     verify(db)
                     db.execute("UPDATE runner_jobs SET pending=?,template_id=?,reason='pending' WHERE page=?",
                                (pending, page.get("template_version"), key))
+            batch = json.loads(pending)
+            deliveries = batch.get('deliveries', {})
+            if deliveries:
+                if commitments is None:
+                    return report('failed', 'commitments_unavailable')
+                oid, op = next(iter(deliveries.items()))
+                with store.transaction() as db:
+                    verify(db)
+                try:
+                    intent = outbox.prepare(op, work, batch.get('entry_targets'))
+                    outbox.check_statement(m, work, intent)
+                    receipt, fresh = outbox.deliver(commitments, version, work, intent, admit_delivery)
+                except PermissionError:
+                    raise _Revoked() from None
+                except outbox.StaleEntry:
+                    # Explicit conflict before submission. Do not drop any
+                    # other commitments, or retry a potentially delivered write.
+                    with store.transaction() as db:
+                        verify(db)
+                        outbox.release_stale(db, intent)
+                        del deliveries[oid]
+                        pending = _json(dict(batch, more=True)) if deliveries else None
+                        db.execute("""UPDATE runner_jobs SET pending=?,status='failed',
+                                   reason='stale_entry' WHERE page=?""", (pending, key))
+                    return report('failed', 'stale_entry')
+                except (OSError, ValueError):
+                    return report('failed', 'entry_unverified')
             with store.transaction() as db:
                 verify(db)
-                updated, status = _apply(db, work, state, json.loads(pending), allow_forget)
+                if not deliveries:
+                    updated, status = _apply(db, work, state, batch, allow_forget, deliveries, m)
+                else:
+                    if fresh:
+                        outbox.confirm(db, intent, receipt)
+                    del deliveries[oid]
+                    updated = deepcopy(state)
+                    updated['results'].append(dict(receipt, operation_id=oid))
+                    updated['progress_count'] += int(fresh)
+                    updated['unresolved'] = [
+                        issue for issue in state['unresolved']
+                        if not (issue['operation_id'] in (oid, op.get('resolves'))
+                                and issue.get('target') == _target(op, work['rows']))]
+                    status = 'delivering' if deliveries else 'running'
+                if not (deliveries or batch['more'] or updated['unresolved']
+                        or updated['reads'] or updated['remaining']):
+                    from . import scheduler
+                    if scheduler.ack(db, work) is False:
+                        raise _StalePage()
+                    status = 'completed'
+                pending = _json(dict(deliveries=deliveries, more=batch['more'],
+                                     entry_targets=batch.get('entry_targets'),
+                                     authorization=authorization)) if deliveries else None
                 reason = status
                 if status == 'running' and requests >= max_requests:
                     status, reason = 'paused_budget', 'request_limit'
@@ -331,11 +449,11 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                     issues = updated['unresolved']
                     reason = issues[0]['reason'] if issues else 'no_progress'
                 verify(db)
-                db.execute('UPDATE runner_jobs SET checkpoint=?,status=?,reason=?,pending=NULL,'
+                db.execute('UPDATE runner_jobs SET checkpoint=?,status=?,reason=?,pending=?,'
                            'finished_at=? WHERE page=?',
-                           (_json(updated), status, reason, time() if status == "completed" else None, key))
-            state, pending = updated, None
-            if status != 'running':
+                           (_json(updated), status, reason, pending, time() if status == "completed" else None, key))
+            state = updated
+            if status not in ('running', 'delivering'):
                 return report(status, reason)
     except _Revoked:
         # Archive only this key. No ack: prepare() can filter revoked mandates

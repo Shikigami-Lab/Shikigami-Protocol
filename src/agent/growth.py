@@ -1,6 +1,12 @@
 """Adapt an existing reflection to optional learning and project management."""
 import json
+from src.agent.capabilities import profile_instance as current_instance
 from src.config.prompt_loader import get_locale
+
+
+def profile_instance(runtime, pid):
+    """Never initialize a memory engine just to run an independent module."""
+    return current_instance(runtime.app.state, pid)
 
 
 def _data(value):
@@ -29,7 +35,7 @@ def offer(runtime, session, messages, pending):
             allowed["learn"] = {s["source_run"] for s in sources}
             messages[0]["content"] += (
                 "\n[Learning review] Only if successful work revealed a transferable method, "
-                "you may also return learn as a JSON object with title, when, avoid, steps, lesson "
+                "you may also return learn as a JSON object with title, optional topic, when, avoid, steps, lesson "
                 "and source_run from the evidence below. To revise include exact id and version. "
                 "Use the conversation language. Capture a reusable procedure, never private names, "
                 "file-specific contents, raw dialogue, secrets, code, elevated permissions or one-off "
@@ -48,7 +54,7 @@ def offer(runtime, session, messages, pending):
         messages[0]["content"] += (
             "\n[Personal projects] You may also return project as one JSON object instead of action. "
             "Only for your own sustained interests. A passing idea can remain a thought. "
-            "To start use op=create with title,intent,step. Use an original goal, not a user obligation. "
+            "To start use op=create with title,intent,step and optional topic. Use an original goal, not a user obligation. "
             "For an existing project give id,version,op. Choose advance for one concrete workspace task "
             "in step, defer to change the next step without working, pause, finish or abandon. "
             "wait_hours (integer 1..720) controls reconsideration after advance/defer. Inspect actual "
@@ -89,6 +95,7 @@ def offer(runtime, session, messages, pending):
                 "\n若打算为已有项目做任何工作（包括新建文件或修改以前的成果），请将具体目标放在 "
                 "project.step，填 op=advance、原项目 id 和整数 version，action 留空。"
                 "只有无关的其他任务才放进 action。也可以什么都不做。")
+    allowed["profile_instance"] = profile_instance(runtime, pid)
     return allowed
 
 
@@ -96,9 +103,11 @@ async def apply(runtime, session, allowed, result, cycle):
     if not allowed or not runtime.autonomy.enabled(session):
         return
     pid = session.profile_id
-    if runtime.store.revision(pid) != allowed["revision"]:
+    if (runtime.store.revision(pid) != allowed["revision"]
+            or profile_instance(runtime, pid) != allowed.get("profile_instance", "")):
         return
     if "learn" in allowed and result.get("learn"):
         runtime.skills.propose(pid, result["learn"], allowed["learn"])
     if "project" in allowed and result.get("project"):
-        await runtime.projects.decide(session, result["project"], cycle, allowed["project"])
+        await runtime.projects.decide(session, result["project"], cycle, allowed["project"],
+                                      revision=allowed["revision"])

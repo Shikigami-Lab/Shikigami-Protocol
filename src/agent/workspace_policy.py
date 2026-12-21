@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 import stat
+import time
 import uuid
 
 from src.agent.workspace import (
@@ -48,6 +49,30 @@ class WorkspacePolicy:
     @staticmethod
     def identity(info):
         return f"{info.st_dev}:{info.st_ino}"
+
+    @staticmethod
+    def retirement_key(profile, instance):
+        return hashlib.sha256(json.dumps([profile, instance]).encode()).hexdigest()
+
+    def check_instance(self, db, profile, instance):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retired_workspace_instances'").fetchone():
+            if db.execute("SELECT 1 FROM retired_workspace_instances WHERE key=?",
+                          (self.retirement_key(profile, instance),)).fetchone():
+                raise PermissionError("Retired workspace instance")
+
+    @staticmethod
+    def _staging_schema(db):
+        db.execute("CREATE TABLE IF NOT EXISTS managed_staging (identity TEXT PRIMARY KEY)")
+        existing = {c[1] for c in db.execute("PRAGMA table_info(managed_staging)")}
+        for column in ("target TEXT", "pending TEXT", "digest TEXT", "created REAL",
+                       "profile TEXT", "instance TEXT"):
+            if column.split()[0] not in existing:
+                db.execute("ALTER TABLE managed_staging ADD COLUMN " + column)
+
+    def stage_retirement(self, db, row):
+        db.execute("""INSERT INTO managed_staging(identity,target,digest,created,profile,instance)
+                      VALUES(?,?,?,?,?,?)""", (row["identity"], self._original(row).name,
+                      row["digest"], time.time(), row["profile"], row["instance"]))
 
     def _registered(self, db):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='managed_files'").fetchone():
@@ -225,7 +250,7 @@ class WorkspacePolicy:
             if "blob_id" not in row.keys() and not any(
                     col[1] == "blob_id" for col in db.execute("PRAGMA table_info(managed_files)")):
                 db.execute("ALTER TABLE managed_files ADD COLUMN blob_id TEXT")
-            db.execute("INSERT INTO managed_staging VALUES (?)", (row["identity"],))
+            self.stage_retirement(db, row)
             db.execute("""UPDATE managed_files SET version=version+1, blob_id=?, identity=?, digest=?
                           WHERE file_id=?""",
                        (blob_id, identity, hashlib.sha256(data).hexdigest(), grant.file_id))
@@ -237,27 +262,68 @@ class WorkspacePolicy:
         # Only after the pointer commit. A moved, edited or busy old blob
         # stays protected. Cleanup failure cannot undo a successful update.
         try:
-            target = self._original(row)
-            with _directory(self.root) as fd:
-                self._load(row)
-                info = _lstat(target, fd)
-                _regular(info)
-                if self.identity(info) != row["identity"]:
-                    return
-                if fd is None:
-                    os.unlink(target)
-                else:
-                    os.unlink(target.name, dir_fd=fd)
-                    os.fsync(fd)
-            db.execute("DELETE FROM managed_staging WHERE identity=?", (row["identity"],))
+            db.execute("BEGIN IMMEDIATE")
+            self._reap(db, row["identity"])
             db.commit()
         except (OSError, ValueError, sqlite3.Error):
             db.rollback()
 
+    def reap_orphans(self):
+        """Retain legacy, displaced, changed and unregistered files for owner review."""
+        with self.store._database() as db:
+            if not any(c[1] == "created" for c in db.execute("PRAGMA table_info(managed_staging)")):
+                return 0
+            db.execute("BEGIN IMMEDIATE")
+            stale = db.execute("SELECT identity FROM managed_staging WHERE created < ?",
+                               (time.time() - 86400,)).fetchall()
+            count = 0
+            for row in stale:
+                try:
+                    count += self._reap(db, row[0])
+                except (OSError, ValueError):
+                    continue
+            return count
+
+    def _reap(self, db, identity):
+        row = db.execute("""SELECT * FROM managed_staging WHERE identity=? AND NOT EXISTS
+                            (SELECT 1 FROM managed_files WHERE identity=?)""",
+                         (identity, identity)).fetchone()
+        if not row or not isinstance(row["target"], str) or not row["digest"]:
+            return 0
+        target = self._path(row["target"].removesuffix(".json"))
+        if target.name != row["target"]:
+            return 0
+        pending = row["pending"]
+        if pending and ".pending-" + uuid.UUID(hex=pending.removeprefix(".pending-")).hex != pending:
+            return 0
+        with _directory(self.root) as fd:
+            for path in ([target, self.root / pending] if pending else [target]):
+                try:
+                    with _open_file(path) as (stream, info):
+                        if (self.identity(info) != identity or
+                                hashlib.sha256(stream.read(MAX_FILE_BYTES + 1)).hexdigest() != row["digest"]):
+                            continue
+                        stamp = self.store._migration_stamp(info)
+                except FileNotFoundError:
+                    continue
+                # Windows fstat and lstat can disagree about ctime after rename.
+                if self.store._migration_stamp(_lstat(path, fd))[:-1] != stamp[:-1]:
+                    return 0
+                if fd is None:
+                    os.unlink(path)
+                else:
+                    os.unlink(path.name, dir_fd=fd)
+                    os.fsync(fd)
+                db.execute("DELETE FROM managed_staging WHERE identity=?", (identity,))
+                return 1
+        return 0
+
     def _write(self, target, fd, data, db, grant, *, create=False):
         # Staging is durable independently of the later publication. Readers
         # on other connections must see the identity before the first byte.
-        db.execute("CREATE TABLE IF NOT EXISTS managed_staging (identity TEXT PRIMARY KEY)")
+        db.execute("BEGIN IMMEDIATE")
+        self.check_instance(db, grant.profile_id, grant.profile_instance)
+        self._staging_schema(db)
         temp = target.parent / (".pending-" + uuid.uuid4().hex)
         name = temp if fd is None else temp.name
         options = {} if fd is None else {"dir_fd": fd}
@@ -269,7 +335,9 @@ class WorkspacePolicy:
             with os.fdopen(handle, "wb") as stream:
                 info = os.fstat(stream.fileno())
                 identity = self.identity(info)
-                db.execute("INSERT INTO managed_staging VALUES (?)", (identity,))
+                db.execute("""INSERT INTO managed_staging(identity,target,pending,digest,created,profile,instance)
+                              VALUES (?,?,?,?,?,?,?)""", (identity, target.name, temp.name,
+                              hashlib.sha256(data).hexdigest(), time.time(), grant.profile_id, grant.profile_instance))
                 db.commit()
                 registered = True
                 current = _lstat(temp, fd)
@@ -283,6 +351,7 @@ class WorkspacePolicy:
                 if not os.path.samestat(info, staged) or stream.read(len(data) + 1) != data:
                     raise WorkspaceChangedError("Managed staging file changed")
             db.execute("BEGIN IMMEDIATE")
+            self.check_instance(db, grant.profile_id, grant.profile_instance)
             if not create:
                 self._load(self._active(db, grant))
             if self.store._entry_info(target) is not None:

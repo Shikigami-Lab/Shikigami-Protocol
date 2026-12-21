@@ -1,5 +1,6 @@
 """Permission-scoped, read-only task and plan observations. No prompt dependencies."""
 import json
+import os
 from datetime import datetime
 
 _MAX_ENTRIES = 5
@@ -55,6 +56,8 @@ def for_reply(runtime, profile_id, message_id):
     if len(rows) != 1:
         return None
     row = rows[0]
+    if runtime.store.hidden_project_runs(profile_id, [row["run_id"]]):
+        return None
     return {"run_id": row["run_id"], "state": row["state"], "origin": row["origin"]}
 
 
@@ -84,6 +87,9 @@ def for_plan(runtime, profile_id, items):
     if not rights.get("workspace_enabled") or not plans:
         return result
     refs = {v for t in plans for v in (t.last_run_id, t.evidence_run_id) if v}
+    hidden = runtime.store.hidden_project_runs(profile_id, refs) if refs else set()
+    projects = getattr(runtime, "projects", None)
+    policy = projects.file_policy(profile_id) if projects else {}
     runs = {}
     if refs and rights.get("history_enabled"):
         runs = {r["run_id"]: r for r in runtime.store.evidence_records(profile_id, runs=list(refs))}
@@ -95,12 +101,14 @@ def for_plan(runtime, profile_id, items):
             pass
     for item in plans:
         meta = result[item.id]
+        if item.last_run_id in hidden or item.evidence_run_id in hidden:
+            continue
         if item.last_run_id in runs:
             meta["plan_update_state"] = runs[item.last_run_id]["state"]
             meta["last_run_id"] = item.last_run_id
-        if item.source_path:
+        if item.source_path and policy.get(os.path.normcase(item.source_path), True):
             meta["source_path"] = item.source_path
-        if not item.evidence_path:
+        if not item.evidence_path or not policy.get(os.path.normcase(item.evidence_path), True):
             continue
         meta.update(evidence_path=item.evidence_path, file_state="unknown")
         record = runs.get(item.evidence_run_id)

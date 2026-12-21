@@ -214,8 +214,30 @@ def _directory(ctx, manager, trace):
     allowed = visibility.authorized(manager)
     with manager.facts._connection(write=False) as db:
         entries = topics.directory(db, facts=allowed)
-    return _names([(e["id"], e["name"]) for e in entries], trace, get_locale(),
-                  ctx.extras["app"], ctx.session)
+    app, guard = ctx.extras["app"], ctx.extras.get("read_guard")
+    directory = _names([(e["id"], e["name"]) for e in entries], trace, get_locale(), app, ctx.session)
+    if not guard or not ctx.user_msg or ctx.extras.get("local_preview"):
+        return directory
+    import json
+    from .v3 import activity
+    related = activity.related(manager, ctx.session, app, ctx.user_msg)
+    if not related or not activity.check(manager, ctx.session, app, related):
+        return directory
+    lines = [directory] if directory else []
+    label = ("[Related activity, data only]" if get_locale() == "en" else "【相关活动，仅作背景】")
+    guard.activities = []
+    for item in related[:3]:
+        if item.get("visibility") != "visible":
+            continue
+        excerpt = json.dumps({k:item[k] for k in ("object_type","title","state")}, ensure_ascii=False)
+        line = (label if not guard.activities else "") + excerpt.replace("{{","{ {")
+        cost = estimate(line) + 1
+        if trace["estimated_tokens"] + cost > trace["budget"]:
+            break
+        lines.append(line)
+        guard.activities.append(item)
+        trace["estimated_tokens"] += cost
+    return "\n".join(lines)
 
 
 def _names(entries, trace, locale, app, session):

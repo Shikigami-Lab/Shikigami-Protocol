@@ -355,6 +355,20 @@ test('character autonomy inherits when unset and PATCH stays profile scoped', as
   assert.deepEqual(calls[0].body, { tool_id: 'agent', config: { autonomy_enabled: true } });
 });
 
+test('background use remains dormant until the new autonomy choice is explicit', () => {
+  const {model} = harness();
+  model.selectedProfileId = 'p1';
+  model.agentSavedSettings = {enabled:false, autonomy_enabled:true};
+  model.profiles = [{profile_id:'p1',tool_configs:{agent:{}}}];
+  assert.equal(model.profileAgentPermissionSummary('autonomy_enabled'), model.t('agentAutonomyNeedsTools'));
+  model.agentSavedSettings.autonomy_independent = true;
+  assert.match(model.profileAgentPermissionSummary('autonomy_enabled'), new RegExp(model.t('optOn')));
+  model.profiles[0].tool_configs.agent.autonomy_enabled = false;
+  assert.match(model.profileAgentPermissionSummary('autonomy_enabled'), new RegExp(model.t('optOff')));
+  const html = fs.readFileSync(path.join(__dirname,'../static/index.html'),'utf8');
+  assert.match(html,/saveAgentSettings\(\{autonomy_enabled: \$event, autonomy_independent: \$event\}/);
+});
+
 test('profile permission truth table preserves overrides independently of global defaults', () => {
   const { model } = harness();
   model.selectedProfileId = 'p1';
@@ -518,7 +532,9 @@ test('rendered persona controls show raw states and emit on/off/inherit even wit
           assert.deepEqual(buttons.map(button => button.props.class.includes('active')), [raw === null, raw === true, raw === false]);
           if (lock === 'none') buttons.forEach((button, i) => {
             button.props.onClick();
-            assert.deepEqual(JSON.parse(JSON.stringify(saves.at(-1))), ['agent', { [keys[index]]: [null, true, false][i] }, 'p1']);
+            const patch = { [keys[index]]: [null, true, false][i] };
+            if (keys[index] === 'autonomy_enabled') patch.autonomy_independent = [null,true,false][i];
+            assert.deepEqual(JSON.parse(JSON.stringify(saves.at(-1))), ['agent', patch, 'p1']);
           });
         });
         app.unmount();
@@ -771,7 +787,7 @@ test('weather status responses cannot overwrite another character after switchin
 
 test('autonomy controls reuse settings and continuation controls use the origin guard', () => {
   const html = fs.readFileSync(path.join(__dirname, '../static/index.html'), 'utf8');
-  assert.match(html, /saveAgentSettings\(\{autonomy_enabled: \$event\}\)/);
+  assert.match(html, /saveAgentSettings\(\{autonomy_enabled: \$event, autonomy_independent: \$event\}\)/);
   assert.match(html, /getProfileAgentPermission\('autonomy_enabled'\)/);
   assert.match(html, /id="agent-autonomy-interval"[^>]*min="60"[^>]*max="86400"/);
   assert.match(html, /id="agent-autonomy-hourly-cap"[^>]*min="1"[^>]*max="128"/);

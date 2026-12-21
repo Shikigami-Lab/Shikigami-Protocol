@@ -52,6 +52,20 @@
 .agent-workspace-tabs [aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
 .agent-task-count { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .agent-workspace-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3) var(--space-4) max(var(--space-4), env(safe-area-inset-bottom)); }
+.agent-commitments { margin-block: var(--space-4); border-top: 1px solid var(--border); overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.agent-commitments h3 { display: flex; gap: var(--space-2); align-items: center; font-size: inherit; }
+.agent-commitments fieldset.agent-actions { min-width: 0; margin-inline: 0; padding: 0; border: 0; }
+.agent-commitments .schedule-editor fieldset { grid-template-columns: minmax(0, 1fr); }
+.agent-commitments .form-input { display: block; margin-top: var(--space-1); }
+.agent-commitments .form-select { display: block; width: 100%; min-width: 0; margin-top: var(--space-1); }
+.agent-commitments .schedule-editor label { min-width: 0; }
+.commitment-impact p { margin-block: var(--space-2); white-space: pre-wrap; }
+.commitment-impact bdi + bdi::before { content: ' · '; }
+.commitment-impact code { white-space: normal; overflow-wrap: anywhere; }
+.agent-commitments .s-btn { max-width: 100%; white-space: normal; }
+.agent-commitments .schedule-item, .commitment-preview li { margin-top: var(--space-2); }
+.commitment-preview ol { padding-inline-start: 1.75em; }
+.commitment-preview li { white-space: pre-wrap; }
 .agent-daily-report { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .schedule-heading { display:flex; align-items:center; justify-content:space-between; }
 .schedule-editor fieldset { min-width:0; display:grid; gap:var(--space-2); border:0; padding:0; margin:0 0 var(--space-2); }

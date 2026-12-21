@@ -21,8 +21,10 @@ from src.agent.container_identity import container_identity
 from src.agent.link_store import LinkStore
 from src.agent.model_gateway import ModelGateway, ModelRequestLimitReached, model_route
 from src.agent.settings import normalize_settings
-from src.agent.capabilities import capabilities, native_tools, business_tools
+from src.agent.capabilities import (capabilities, native_tools, business_tools, resolve_setting,
+                                    autonomy_allowed, autonomy_dormant, profile_instance)
 from src.agent.workspace import WorkspaceStore
+from src.agent.worker_mount import WorkerMount
 from src.agent.projection import project_arguments, safe_text, artifact_preview
 
 HARNESS_IMAGE = "shikigami-harness:workspace-0.2.1rc2"
@@ -39,6 +41,8 @@ class _Run:
     limits: dict
     timer_enabled: bool
     client_id: str = ""
+    profile_instance: str = ""
+    origin: str = "user"
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     stopped: threading.Event = field(default_factory=threading.Event)
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -68,6 +72,7 @@ class _Run:
     screen_result: dict | None = field(default=None, repr=False)
     cleanup_failed: bool = False
     before_files: dict = field(default_factory=dict)
+    worker_mount: WorkerMount | None = None
     workspace_warning: str = ''
     autonomy_summary: str = ''
     project: tuple | None = None
@@ -110,6 +115,7 @@ class AgentRuntime:
         self._runs = {}
         self._mutations = {}
         self._chat_mutations = {}
+        self._deletion_instances = {}
         self._state_lock = threading.RLock()
         self._health = None
         self._health_at = 0
@@ -121,6 +127,7 @@ class AgentRuntime:
         from src.agent.projects.service import Projects
         self.skills = Skills(self)
         self.projects = Projects(self)
+        WorkerMount.recover(self.workspaces)
 
     @property
     def settings(self):
@@ -139,23 +146,37 @@ class AgentRuntime:
         return dict(preset)
 
     def tools_allowed(self, profile_id):
-        from src.agent.capabilities import resolve_setting
         profile = self.profile_loader(profile_id) or {}
-        return resolve_setting(self.settings, profile, 'enabled')
+        return (profile_instance(self.app.state, profile_id) is not None
+                and resolve_setting(self.settings, profile, 'enabled'))
 
     def autonomy_allowed(self, profile_id):
-        from src.agent.capabilities import resolve_setting
-        return self.tools_allowed(profile_id) and resolve_setting(self.settings, self.profile_loader(profile_id), 'autonomy_enabled')
+        return (profile_instance(self.app.state, profile_id) is not None
+                and autonomy_allowed(self.settings, self.profile_loader(profile_id), self.app.state.config))
 
     def permissions_valid(self, run):
-        if not self.tools_allowed(run.profile_id):
+        if (run.profile_instance is None or getattr(run.session, 'retired', False) or run.session.id != run.profile_id
+                or run.session.profile_id != run.profile_id or self.history_changing(run.profile_id)
+                or run.profile_instance != profile_instance(self.app.state, run.profile_id)):
             return False
-        if run.envelope.get('origin') == 'reflection' and not self.autonomy_allowed(run.profile_id):
+        if run.origin == 'user':
+            if not self.tools_allowed(run.profile_id):
+                return False
+        elif run.origin not in ('reflection', 'proactive') or not self.autonomy_allowed(run.profile_id):
             return False
-        if run.envelope.get('origin') == 'proactive':
+        if run.project:
+            item, version, _ = run.project
+            try:
+                row = self.projects.db.get(run.profile_id, item)
+            except ValueError:
+                return False
+            if (not run.access.get('projects_enabled') or row['state'] != 'active'
+                    or row['version'] != version or not self.projects._current(run.profile_id, row)):
+                return False
+        if run.origin == 'proactive':
             subject = self.autonomy.public_topics.get(run.public_topic_id)
-            if (run.session.profile_id != run.profile_id or not is_public_query(subject)
-                    or run.envelope.get("messages") != research_messages(subject)
+            if (not is_public_query(subject)
+                    or (not run.terminal and run.envelope.get("messages") != research_messages(subject))
                     or not self.autonomy.research_enabled(run.session)):
                 return False
         current = self.access_for(run.profile_id)
@@ -166,11 +187,34 @@ class AgentRuntime:
         return self.tools_allowed(profile_id) and ((profile.get("tool_configs") or {}).get("timer") or {}).get("enabled", True) is True
 
     def access_for(self, profile_id):
-        access = capabilities(self.settings, self.profile_loader(profile_id))
+        """Resource switches only. Admission always checks the calling origin."""
+        settings = self.settings
+        profile = self.profile_loader(profile_id) or {}
+        chat = resolve_setting(settings, profile, 'enabled')
+        autonomous = not chat and autonomy_allowed(settings, profile, self.app.state.config)
+        access = capabilities(settings, profile, autonomous=autonomous)
         if access.get("screen_enabled"):
             from src.core.screen_observation import active
             access["screen_enabled"] = active(self.app)
+        if (not chat and not autonomous) or profile_instance(self.app.state, profile_id) is None:
+            return dict.fromkeys(access, False)
+        if access['memory_enabled']:
+            manager = getattr(self.app.state, 'memory_managers', {}).get(profile_id)
+            cfg = getattr(manager, '_cfg', None)
+            if cfg is None:
+                getter = getattr(self.app.state.config, 'get_memory_config', None)
+                value = (profile.get('memory_config') or {}).get('enabled')
+                if value is None:
+                    value = getter().get('enabled') if getter else True
+            else:
+                value = cfg.get('enabled')
+            if value is not True:
+                access['memory_enabled'] = access['memory_write_enabled'] = False
         return access
+
+    def autonomy_access_for(self, profile_id):
+        access = self.access_for(profile_id)
+        return access if self.autonomy_allowed(profile_id) else dict.fromkeys(access, False)
 
     def _workspace_migration_allowed(self, profile_id):
         # Called while storage is locked. Do not invert its lock order by taking
@@ -186,11 +230,6 @@ class AgentRuntime:
         return self.catalog.context(profile_id)
 
     def _authorize(self, run, *, timer=False):
-        if run.project:
-            item, version, _ = run.project
-            project = self.projects.db.get(run.profile_id, item)
-            if project["state"] != "active" or project["version"] != version:
-                raise ValueError("Project changed")
         if (self._closed or run.stopped.is_set() or run.terminal
                 or not self.context_valid(run)):
             raise ValueError("Task stopped or context changed")
@@ -223,7 +262,9 @@ class AgentRuntime:
             raise ValueError("Conversation history is being changed; retry after it completes")
         if session.id != session.profile_id:
             raise ValueError('Harness group chat is not enabled in this phase')
-        if not self.tools_allowed(session.profile_id):
+        if profile_instance(self.app.state, session.profile_id) is None:
+            raise ValueError('Mismatched profile instance')
+        if origin == 'user' and not self.tools_allowed(session.profile_id):
             raise ValueError('AI tools are disabled for this character')
         if origin not in ('user', 'reflection', 'proactive'):
             raise ValueError('Invalid task origin')
@@ -279,11 +320,15 @@ class AgentRuntime:
                                    authorize=lambda: self._authorize(self._runs[run_id]), client=self.model_client)
             # Store native Harness identity separately from the stable app
             # session carried by _Run and UI events. Each context gets a new ID.
-            self.store.begin_run(run_id, session.profile_id, run_id, origin=origin)
+            self.store.begin_run(run_id, session.profile_id, run_id, origin=origin,
+                                 profile_instance=profile_instance(self.app.state, session.profile_id),
+                                 public_topic_id=public_topic_id)
             if continue_run_id:
                 self.store.set_parent(run_id, continue_run_id)
             run = _Run(run_id, session.profile_id, session.id, revision, envelope, gateway, limits,
                        origin == 'user' and self.timer_allowed(session.profile_id), client_id)
+            run.profile_instance = profile_instance(self.app.state, session.profile_id)
+            run.origin = origin  # Retain the grant boundary after the envelope is cleared.
             run.model_preset = {key: preset.get(key) for key in ('base_url', 'model')}
             self._runs[run_id] = run
             run.access = self.access_for(session.profile_id)
@@ -301,7 +346,11 @@ class AgentRuntime:
         settings = self.settings
         manager = getattr(self.app.state, 'session_manager', None)
         current = manager.get_current() if callable(getattr(manager, 'get_current', None)) else None
-        effective = self.tools_allowed(current.profile_id) if current is not None else settings['enabled']
+        single = current is None or (current.id == current.profile_id and not getattr(current, 'retired', False)
+                                     and profile_instance(self.app.state, current.profile_id) is not None)
+        profile = self.profile_loader(current.profile_id) if current is not None and single else None
+        effective = single and resolve_setting(settings, profile, 'enabled')
+        autonomous = single and autonomy_allowed(settings, profile, self.app.state.config)
         try:
             if preset is None:
                 preset = self.tool_model_preset()
@@ -316,11 +365,14 @@ class AgentRuntime:
                 self._health_model = model_key
             health = self._health
         access = {}
-        if effective:
+        if effective or autonomous:
             access = self.access_for(current.profile_id) if current is not None else capabilities(settings, None)
         return {**settings, **health, "model": preset.get("model", ""), "effective_enabled": effective,
                 "profile_id": current.profile_id if current is not None else "",
-                "effective_capabilities": access,
+                "effective_capabilities": access if effective else {},
+                "effective_autonomy_enabled": autonomous,
+                "legacy_autonomy_dormant": single and autonomy_dormant(settings, profile),
+                "autonomy_capabilities": access if autonomous else {},
                 "state": "disabled" if not effective else ("ready" if health["available"] else "unavailable")}
 
     def _probe(self, preset):
@@ -411,24 +463,44 @@ class AgentRuntime:
             projected["error"] = safe_text(event.get("error") or "Task failed; check the model/runtime connection")
         terminal = kind in ('completed', 'cancelled', 'failed')
         if terminal:
-            if run.access.get('workspace_enabled') and not run.cleanup_failed:
+            if kind == 'completed' and (run.cancel_requested or not self.permissions_valid(run)):
+                kind = 'cancelled'
+                event = {'type': kind}
+                run.artifacts = []
+                run.autonomy_summary = ''
+            if kind == 'completed' and run.access.get('workspace_enabled') and not run.cleanup_failed:
                 try:
-                    snapshot_id = await asyncio.to_thread(self.workspaces.snapshot, run.profile_id, run.id)
-                    manifest = await asyncio.to_thread(self.workspaces.snapshot_manifest, run.profile_id, snapshot_id)
+                    if run.worker_mount:
+                        changed, manifest = await self._workspace_io(run, run.worker_mount.publish,
+                            lambda: self._check_workspace(run))
+                    else:
+                        snapshot_id = await asyncio.to_thread(self.workspaces.snapshot, run.profile_id, run.id)
+                        manifest = await asyncio.to_thread(self.workspaces.snapshot_manifest, run.profile_id, snapshot_id)
+                        inventory = await asyncio.to_thread(self.workspaces.list_files, run.profile_id)
+                        changed = [f for f in inventory if run.before_files.get(f['path']) != (f['size'], f['modified'])]
                     if not manifest['complete']:
                         run.workspace_warning = 'Some workspace files exceeded version limits and were not included in this snapshot.'
-                    inventory = await asyncio.to_thread(self.workspaces.list_files, run.profile_id)
-                    changed = [f for f in inventory if run.before_files.get(f['path']) != (f['size'], f['modified'])]
                     run.artifacts, truncated = artifact_preview(changed)
                     event = {**event, 'artifacts': run.artifacts, 'artifacts_truncated': truncated,
                              'workspace_warning': run.workspace_warning}
+                except PermissionError:
+                    kind = 'cancelled'
+                    event = {'type': kind}
                 except Exception:
                     kind = 'failed'
-                    event = {'type': 'failed', 'error': 'Workspace result could not be verified; partial files may exist'}
+                    event = {'type': 'failed', 'error': 'Workspace changed or output could not be published. Review files before retrying.'}
                     projected['error'] = event['error']
-            if kind == 'completed' and run.cancel_requested:
-                kind = 'cancelled'
-                event = {'type': kind}
+            if run.worker_mount and not run.cleanup_failed:
+                await asyncio.to_thread(self._discard_workspace, run)
+            # Publishing artifacts can yield. Check the original grant again
+            # before forwarding a result or settling a project.
+            valid = self.permissions_valid(run)
+            if not valid:
+                run.artifacts = []
+                run.autonomy_summary = ''
+                if kind == 'completed':
+                    kind = 'cancelled'
+                    event = {'type': kind}
             # Do not persist a UI success before the final-state/outbox commit.
             # Readers derive this marker from the authoritative run state.
             projected.update(type='status', status='running', result={
@@ -440,15 +512,17 @@ class AgentRuntime:
         if terminal:
             autonomous = run.envelope.get('origin') == 'reflection'
             outcome = ({'summary': safe_text(run.autonomy_summary),
+                        'profile_instance': run.profile_instance,
+                        'required': [k for k, v in run.access.items() if v],
                         'artifacts': run.artifacts, 'artifacts_truncated': event.get('artifacts_truncated', False)}
                        if autonomous else None)
-            publish_result = run.envelope.get('origin') != 'proactive' and (autonomous or run.used_tools or kind != 'completed')
+            publish_result = valid and run.origin != 'proactive' and (autonomous or run.used_tools or kind != 'completed')
             self.store.finish_run(run.id, kind, projected.get('error'), publish_result=publish_result,
                                   model_requests=run.gateway.requests, outcome=outcome)
             run.terminal = True
             run.pending_approvals.clear()
             for service, needed in ((self.skills, run.skill_reads), (self.projects, run.project)):
-                if needed:
+                if needed and valid:
                     try:
                         service.settle(run, kind)
                     except Exception as error:
@@ -468,17 +542,45 @@ class AgentRuntime:
         from src.core.broadcast import broadcast
         await broadcast.push(run.session_id, {"type": "agent_event", "agent_event": payload, "client_id": run.client_id})
 
+    @staticmethod
+    async def _workspace_io(run, operation, *args):
+        # A cancelled to_thread waiter does not stop its filesystem writer.
+        job = asyncio.create_task(asyncio.to_thread(operation, *args))
+        try:
+            return await asyncio.shield(job)
+        except asyncio.CancelledError:
+            run.cancel_requested = True
+            result = await job
+            if isinstance(result, WorkerMount):
+                await asyncio.to_thread(result.discard)
+            raise
+
+    def _check_workspace(self, run):
+        # _drive stops tool dispatch before publishing the terminal event.
+        if (self._closed or run.cancel_requested
+                or not self.context_valid(run) or not self.permissions_valid(run)):
+            raise PermissionError("Workspace access changed")
+
     def _command(self, run):
         bundle = self.bundle_root
         uid, gid = container_identity()
         home = self.data_root / "harness" / run.id
         home.mkdir(parents=True, exist_ok=True)
-        workspace = (["--mount", f"type=bind,source={self.workspaces.worker_directory(run.profile_id)},target=/workspace"]
-                     if run.access.get('workspace_enabled') else ["--tmpfs", f"/workspace:rw,nosuid,nodev,uid={uid},gid={gid}"])
+        if run.access.get('workspace_enabled'):
+            if getattr(run, "worker_mount", None) is None:
+                run.worker_mount = WorkerMount(self.workspaces, run.profile_id, run.id)
+            run.worker_mount.verify()
+            self.workspaces.policy.check_mount(run.worker_mount.path)
+            workspace = ["--mount", f"type=bind,source={run.worker_mount.path},target=/workspace"]
+        else:
+            workspace = ["--tmpfs", f"/workspace:rw,nosuid,nodev,uid={uid},gid={gid}"]
         marker = self.data_root / 'cleanup' / (run.id + '.json')
         marker.parent.mkdir(exist_ok=True)
-        marker.write_text(json.dumps({'profile_id': run.profile_id}), encoding='utf-8')
-        return ["docker", "run", "--rm", "-i", "--name", "shikigami-agent-" + run.id,
+        receipt = {'profile_id': run.profile_id}
+        if getattr(run, 'worker_mount', None):
+            receipt.update(view=run.worker_mount.path.name, identity=run.worker_mount.identity)
+        marker.write_text(json.dumps(receipt), encoding='utf-8')
+        return ["docker", "run", "--pull=never", "--rm", "-i", "--name", "shikigami-agent-" + run.id,
             "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--user", f"{uid}:{gid}", "--env", "HOME=/home/tester",
             "--pids-limit", "256", "--memory", "1g", "--cpus", "2",
@@ -553,17 +655,20 @@ class AgentRuntime:
             await self._publish(run, {"type": "started"})
             self._authorize(run)
             readiness = await self.status(preset=run.model_preset)
+            self._authorize(run)
             if not readiness["available"]:
                 raise RuntimeError(readiness["detail"])
             if run.access.get('workspace_enabled'):
-                await asyncio.to_thread(self.workspaces.snapshot, run.profile_id, run.id + '-before')
-                inventory = await asyncio.to_thread(self.workspaces.list_files, run.profile_id)
-                run.before_files = {f['path']: (f['size'], f['modified']) for f in inventory}
+                self._check_workspace(run)
+                run.worker_mount = await self._workspace_io(run, WorkerMount, self.workspaces, run.profile_id, run.id)
             from src.agent.mcp_server import create_timer_mcp_app
             adapter = create_timer_mcp_app(lambda name, args, rid: self.execute_tool(run.id, name, args, rid),
                                            business_tools=tuple(self._business_tools(run)))
             async with adapter.lifespan(), httpx.AsyncClient(transport=httpx.ASGITransport(app=adapter.app),
                     base_url="http://localhost:8000", timeout=30) as mcp_client:
+                if run.worker_mount:
+                    self._check_workspace(run)
+                self._authorize(run)
                 run.process = await asyncio.create_subprocess_exec(*self._command(run),
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                     limit=10_000_000, **self._hidden())
@@ -575,6 +680,7 @@ class AgentRuntime:
                         run.diagnostics = (run.diagnostics + part.decode('utf-8', errors='replace'))[-8192:]
                 stderr_task = asyncio.create_task(drain_stderr())
                 route = {key: run.gateway.route[key] for key in ("provider", "model", "native_google")}
+                self._authorize(run)
                 await self._send(run, {"route": route, "envelope": run.envelope, "timer_enabled": run.timer_enabled,
                     'native_tools': native_tools(run.access), 'business_tools': self._business_tools(run)})
                 async def bridge(message):
@@ -633,7 +739,8 @@ class AgentRuntime:
                         elif message.get("kind") == "fatal":
                             run.diagnostics = (run.diagnostics + str(message.get('message', '')))[-8192:]
                             raise RuntimeError("Harness could not complete this task")
-                    await run.process.wait()
+                    if await run.process.wait():
+                        raise RuntimeError("Worker exited unsuccessfully")
                 remaining = run.limits["timeout_seconds"] - (time.monotonic() - run.started_at)
                 try:
                     if remaining <= 0:
@@ -652,6 +759,8 @@ class AgentRuntime:
             if not run.terminal:
                 deferred_terminal = {"type": "cancelled" if run.stopped.is_set() else "failed", "error": str(error)[:500]}
         finally:
+            if run.stopped.is_set() and deferred_terminal and deferred_terminal["type"] == "completed":
+                deferred_terminal = {"type": "cancelled"}
             await asyncio.to_thread(self._mark_stopped, run)
             for task in list(bridges):
                 task.cancel()
@@ -688,16 +797,33 @@ class AgentRuntime:
                             deferred_terminal['error'] = f"Model request limit reached ({run.gateway.max_requests} requests)"
                     await self._publish(run, deferred_terminal)
             finally:
+                if run.worker_mount and not run.cleanup_failed:
+                    await asyncio.to_thread(self._discard_workspace, run)
                 await run.queue.put(None)
             if run.invalidate_after and not run.cleanup_failed:
                 self._purge_home(run.id)
+
+    def _discard_workspace(self, run):
+        try:
+            run.worker_mount.discard()
+            run.worker_mount = None
+            (self.data_root / 'cleanup' / (run.id + '.json')).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            run.cleanup_failed = True  # Keep the receipt for recovery, never delete an unknown tree.
 
     def _remove_container(self, run):
         result = subprocess.run(['docker', 'rm', '--force', 'shikigami-agent-' + run.id],
             capture_output=True, timeout=12, **self._hidden())
         if result.returncode and b'no such container' not in result.stderr.lower():
             raise RuntimeError('Container cleanup could not be confirmed')
-        (self.data_root / 'cleanup' / (run.id + '.json')).unlink(missing_ok=True)
+        marker = self.data_root / 'cleanup' / (run.id + '.json')
+        if getattr(run, 'worker_mount', None) and getattr(run, 'process', None):
+            return  # Keep recovery information through publish/discard.
+        if marker.exists():
+            receipt = json.loads(marker.read_text(encoding='utf-8'))
+            if 'view' in receipt:
+                WorkerMount.remove_copy(self.workspaces, receipt['view'], receipt['identity'])
+            marker.unlink()
 
     def cleanup_pending(self, profile_id):
         return [path for path in (self.data_root / 'cleanup').glob('*.json')
@@ -807,6 +933,15 @@ class AgentRuntime:
 
     async def invalidate(self, profile_id, *, removed=None):
         """None wipes history. A collection closes chat and revokes only linked evidence."""
+        if removed is None and profile_id in getattr(self.app.state, "deleting_profiles", ()):
+            # The deletion route releases the manager before purge_profile.
+            # Preserve the identity from *before* the worker drain.
+            from src.memory.engine import EngineRegistry
+            disk = EngineRegistry(self.root / "profiles" / profile_id, profile_id).inspect()
+            cached = profile_instance(self.app.state, profile_id)
+            if cached is None or (cached and cached != disk.profile_instance):
+                raise RuntimeError("Profile instance changed before deletion")
+            self._deletion_instances[profile_id] = disk.profile_instance
         # Set the event-loop barrier before the first await. History route
         # mutations and reply persistence are synchronous on this loop, so no
         # reply can slip through while the effect-lock/SQLite worker is waiting.
@@ -848,6 +983,14 @@ class AgentRuntime:
                 raise RuntimeError("Profile deletion has not started")
             if self.cleanup_pending(profile_id):
                 raise RuntimeError("Worker cleanup is incomplete")
+            from src.memory.engine import EngineRegistry
+            instance = self._deletion_instances.get(profile_id)
+            if instance != EngineRegistry(self.root / "profiles" / profile_id, profile_id).inspect().profile_instance:
+                raise RuntimeError("Profile instance changed during deletion")
+            self.workspaces.remove_versions(profile_id, instance)
+            commitments = getattr(self.app.state, "memory_commitments", None)
+            if commitments is not None:
+                commitments.drop_previews(profile_id, instance)
             for run in list(self._runs.values()):
                 if run.profile_id == profile_id:
                     self._release(run)
@@ -855,8 +998,8 @@ class AgentRuntime:
             self.daily_reports.remove_profile(profile_id)
             self.skills.db.remove_profile(profile_id)
             self.projects.db.remove_profile(profile_id)
-            self.workspaces.remove_versions(profile_id)
             self.store.purge_retired(profile_id)
+            self._deletion_instances.pop(profile_id, None)
 
     def _purge_home(self, run_id):
         try:
@@ -954,7 +1097,11 @@ class AgentRuntime:
             result = await asyncio.to_thread(execute)
         else:
             from src.agent.business_tools import call_business_tool
-            result = await call_business_tool(self.app, run.session, name, args)
+            if run.origin == "reflection":
+                with scope(run.profile_id, "tools_reflection", run.id):
+                    result = await call_business_tool(self.app, run.session, name, args, run=run)
+            else:
+                result = await call_business_tool(self.app, run.session, name, args)
         self._authorize(run)
         if result.get('ok') is False:
             error = result.get('error') or {}
@@ -1107,7 +1254,24 @@ class AgentRuntime:
                 raise
 
     def reflection_results(self, profile_id):
-        return self.store.peek_results(profile_id, limit=20)
+        instance = profile_instance(self.app.state, profile_id)
+        if instance is None:
+            return []
+        access = self.access_for(profile_id) if self.autonomy_allowed(profile_id) else None
+        rows = self.store.peek_results(profile_id, limit=20, profile_instance=instance,
+                                       autonomy_access=access)
+        visible = []
+        for row in rows:
+            payload = row['payload']
+            if payload.get('tool') == 'agent_task' and 'outcome' in payload['result']:
+                # peek_results returns decoded copies. Strip host-only grant data.
+                outcome = payload['result']['outcome']
+                if (access is None or outcome.pop('profile_instance', '') != instance
+                        or any(not access.get(k) for k in outcome.pop('required', []))
+                        or (outcome.get('artifacts') and not access.get('workspace_enabled'))):
+                    continue
+            visible.append(row)
+        return visible
 
     def acknowledge_reflection_results(self, ids):
         self.store.acknowledge_results(ids)

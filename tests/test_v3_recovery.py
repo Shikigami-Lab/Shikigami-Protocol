@@ -116,6 +116,45 @@ class RecoveryTests(unittest.TestCase):
             visible_vectors=json.loads(paths['vectors'].read_bytes()) == {'vectors': visible},
         )
 
+    def test_restore_does_not_replace_live_profile_retirement_fences(self):
+        with closing(sqlite3.connect(self.dbs["versions"])) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS retired_workspace_instances(key TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO retired_workspace_instances VALUES('retired')")
+        point = self.store.create(self.version)
+        copy = self.store.rehearse(point, self.version)
+        query = "SELECT key FROM retired_workspace_instances"
+        self.assertEqual(rows(copy["versions"], query), [])
+        self.assertEqual(rows(self.dbs["versions"], query), [("retired",)])
+
+    def test_switch_waits_for_interrupted_file_transfer(self):
+        from src.memory.v3.commitments import Commitments
+        Commitments(self.live, self.ws)
+        with closing(sqlite3.connect(self.dbs["versions"])) as db, db:
+            db.execute("INSERT INTO commitment_transfers VALUES(?,?,?,?,?,?,?,?,?)",
+                       ("task","p1",self.version.profile_instance,"file","path","digest","{}",0,1))
+        with self.assertRaisesRegex(RecoveryError, "Pending commitment transfer"):
+            self.store.create(self.version)
+
+    def test_new_receipts_and_mandates_never_include_other_profile(self):
+        from src.memory.v3.commitments import Commitments
+        service = Commitments(self.live, self.ws)
+        with closing(sqlite3.connect(self.dbs["links"])) as links, links, \
+                closing(sqlite3.connect(self.dbs["growth"])) as growth, growth:
+            for pid in ("p1", "p2"):
+                links.execute("INSERT INTO discovery_clock VALUES(?,?)", ("r" + pid, 900))
+                growth.execute("INSERT INTO skill_receipt VALUES(?,?,?,?)", (pid,"s","r","{}"))
+                growth.execute("INSERT INTO project_output VALUES(?,?,?,?,?)", (pid,"p","item.md","r","d"))
+                service.apply(pid,self.version.profile_instance,
+                    dict(op="propose_tracking", title="Patterns",topic="Tiles",instruction="Record tiles",
+                         fields=["label"], quote="Catalog notes", evidence=["r1"],
+                         operation_id="proposal-"+pid,source_id="source-"+pid))
+        point = self.store.create(self.version)
+        copy = self.store.rehearse(point, self.version)
+        self.assertEqual(rows(copy["links"],"SELECT run_id FROM discovery_clock"), [("rp1",)])
+        self.assertEqual(rows(copy["growth"],"SELECT profile FROM skill_receipt"), [("p1",)])
+        self.assertEqual(rows(copy["growth"],"SELECT profile FROM project_output"), [("p1",)])
+        self.assertEqual(rows(copy["versions"],"SELECT profile FROM commitments"), [("p1",)])
+
     def test_wal_and_scoped_restore(self):
         self.assertGreater(Path(str(self.dbs['chat']) + '-wal').stat().st_size, 32)
         point = self.store.create(self.version)

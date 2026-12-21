@@ -258,13 +258,15 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         "conversation_only": bool(body.conversation_only),
                         "continue_run_id": bool(body.continue_run_id),
                         "include_workspace_catalog": use_agent,
+                        "read_guard": memory_guard,
                     },
                 )
             pinned_text = ""
-            if (use_agent and prompt_extras.get("allow_pin_recall") and not body.continue_run_id
-                    and session.id == session.profile_id):
-                from src.agent.pinned_recall import recall
-                pinned_text = await recall(agent_runtime, session.profile_id, user_msg)
+            if use_agent and session.id == session.profile_id:
+                from src.agent.pinned_recall import guard_chat, recall
+                memory_guard = guard_chat(agent_runtime, session.profile_id, memory_guard)
+                if prompt_extras.get("allow_pin_recall") and not body.continue_run_id:
+                    pinned_text = await recall(agent_runtime, session.profile_id, user_msg)
                 if not plain_context_valid():
                     turn.finish("cancelled")
                     yield f"data: {json.dumps({'done': True, 'cancelled': True})}\n\n"

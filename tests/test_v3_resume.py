@@ -277,7 +277,9 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         async def decide(page, context):
             page['template_version'] = 'first-template'
             self.assertEqual(context['reads'], [self.read.return_value])
-            return {'operations': [B]}
+            skips = [dict(op='skip_tracking', commitment_id=t['id'], version=t['version'],
+                          reason='unrelated') for t in page['mandates']]
+            return {'operations': [B, *skips]}
 
         self.assertEqual((await self.execute(decide))['status'], 'failed')
         self.assertEqual(self.effects(), ['red'])
@@ -357,7 +359,8 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.execute(AsyncMock()))['requests'], 0)
         self.valid = True
         self.work.update(key='survivor', mandates=self.work['mandates'][1:])
-        done = await self.execute(AsyncMock(return_value={'operations': []}))
+        done = await self.execute(AsyncMock(return_value={'operations': [
+            dict(op='skip_tracking', commitment_id='m2', version=1, reason='unrelated')]}))
         self.assertEqual(done['status'], 'completed')
         with self.store.transaction() as db:
             old = db.execute("SELECT * FROM runner_jobs WHERE page='page'").fetchone()

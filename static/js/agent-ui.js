@@ -9,6 +9,38 @@
   };
   const capabilityKeys = ['workspace_enabled', 'code_enabled', 'web_enabled', 'history_enabled', 'memory_enabled', 'memory_write_enabled', 'todo_enabled', 'skills_enabled', 'projects_enabled', 'screen_enabled'];
   const workspaceTabs = ['files', 'plans', 'reminders', 'tasks'];
+  const memoryHeader = 'X-Memory-Version';
+  const commitmentActions = {
+    proposed: ['approve', 'revoke'], active: ['pause', 'revoke', 'preview', 'export'],
+    paused: ['resume', 'revoke', 'preview', 'export'], revoked: ['preview', 'export'],
+  };
+  const matchesImport = (draft, preview) => draft.path === preview.path &&
+    draft.title.trim() === preview.title && draft.topic.trim() === preview.topic &&
+    draft.instruction.trim() === preview.instruction;
+  // Do not authorize effects that the localized confirmation does not explain.
+  const importImpacts = ['remove_workspace_file', 'archive_versions', 'end_pinned_access',
+    'protect_original', 'authorize_append_and_correction'];
+  function downloadCommitment(blob, filename) {
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  async function commitmentRequest(view, suffix = '', body) {
+    const headers = { [memoryHeader]: view.key };
+    const options = { headers, cache: 'no-store' };
+    if (body) {
+      headers['Content-Type'] = 'application/json';
+      options.method = 'POST';
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch(view.base + suffix, options);
+    if (!response.ok) throw new Error(String(response.status));
+    if (response.headers.get(memoryHeader) !== view.key) throw new Error('409');
+    return response;
+  }
   const dailyReportFields = report => ({ time: report?.time ?? '09:00', instructions: report?.instructions ?? '' });
   const sameDailyReportFields = (draft, { time, instructions }) =>
     draft.time === time && draft.instructions === instructions;
@@ -57,6 +89,7 @@
       agentContinueRunId: '', agentHistorySequence: 0,
       agentWorkspaceOpen: false, agentWorkspaceFiles: [], agentWorkspaceInventory: {}, agentWorkspaceSelected: null,
       agentWorkspaceTab: 'files', agentDrawerNarrow: false,
+      commitments: null,
       dailyReport: null, dailyReportWrites: new Map(),
       agentWorkspaceWidth: 400, agentWorkspacePreferredWidth: 400,
       agentWorkspaceMinWidth: minWorkspaceWidth, agentWorkspaceMaxWidth: maxWorkspaceWidth,
@@ -132,6 +165,9 @@
       agentRemindersVisible() {
         return this.agentWorkspaceOpen && this.agentWorkspaceTab === 'reminders' && !!this.currentSessionId && !this.currentGroupId;
       },
+      commitmentsVisible() {
+        return this.agentWorkspaceOpen && this.agentWorkspaceTab === 'plans' && !!this.currentSessionId && !this.currentGroupId;
+      },
       currentAgentRuns() {
         // Presentation only: retain every run in agentRuns for stop ownership/status.
         return this.currentGroupId ? [] : visibleRuns(this.agentRuns, this.currentSessionId, this.currentSessionId)
@@ -140,6 +176,13 @@
       },
     },
     watch: {
+      commitmentsVisible: {
+        flush: 'sync',
+        handler(visible) {
+          if (visible) this.refreshCommitments();
+          else this.commitments = null;
+        },
+      },
       currentSessionId() { this.syncAgentView(true); this.agentViewChanged(); },
       currentGroupId() { this.syncAgentView(true); this.agentViewChanged(); },
     },
@@ -743,6 +786,191 @@
         if (tab === 'plans') return this.refreshTodos();
         if (tab === 'reminders') return this.refreshAgentReminders();
         if (tab === 'files') return this.refreshAgentWorkspace();
+      },
+      commitmentsCurrent(view) {
+        return !!view && this.commitments === view && this.commitmentsVisible &&
+          this.agentWorkspaceIsCurrent(view);
+      },
+      async refreshCommitments() {
+        const context = this.agentWorkspaceContext();
+        if (!this.commitmentsVisible) return;
+        const url = getBaseUrl() + '/memory/' + encodeURIComponent(context.profile);
+        this.commitments = { ...context, base: url + '/v3/commitments', key: '', busy: true,
+          tasks: [], draft: null, preview: null, error: '', blocked: false };
+        const view = this.commitments;
+        try {
+          const response = await fetch(url + '/version', { cache: 'no-store' });
+          if (!response.ok) return;
+          const { version } = await response.json();
+          if (!this.commitmentsCurrent(view) || version?.engine !== 'v3' ||
+              version.profile_id !== view.profile || !version.profile_instance) return;
+          view.key = response.headers.get(memoryHeader);
+          if (!view.key) return;
+          const list = await commitmentRequest(view);
+          const { tasks } = await list.json();
+          if (!Array.isArray(tasks)) throw new Error();
+          if (this.commitmentsCurrent(view)) view.tasks = tasks;
+        } catch (error) {
+          if (this.commitmentsCurrent(view)) {
+            view.blocked = true;
+            view.error = error.message === '409' ? 'commitmentConflict' : 'commitmentLoadError';
+          }
+        } finally {
+          if (this.commitmentsCurrent(view)) view.busy = false;
+        }
+      },
+      async startCommitmentImport(view) {
+        if (!this.commitmentsCurrent(view) || !view.key || view.busy || view.blocked || view.draft) return;
+        view.busy = true;
+        view.error = '';
+        view.preview = null;
+        try {
+          const data = await this.agentFetch(API_PATHS.agentWorkspaceFiles(view.profile),
+            { cache: 'no-store', headers: { [memoryHeader]: view.key } });
+          if (!this.commitmentsCurrent(view)) return;
+          const files = data.files.map(file => this.agentArtifactPath(file?.path))
+            .filter(path => /\.(csv|json)$/i.test(path));
+          view.draft = { title: '', topic: '', instruction: '', files, path: '', impact: null,
+            truncated: data.truncated === true };
+        } catch {
+          if (this.commitmentsCurrent(view)) view.error = 'commitmentInventoryError';
+        } finally {
+          if (this.commitmentsCurrent(view)) view.busy = false;
+        }
+      },
+      async previewCommitmentImport(view) {
+        if (!this.commitmentsCurrent(view) || !view.key || view.busy || view.blocked) return;
+        const draft = view.draft;
+        if (!draft?.files?.includes(draft.path) || draft.impact) return;
+        const body = { path: draft.path, title: draft.title.trim(), topic: draft.topic.trim(),
+          instruction: draft.instruction.trim() };
+        if (!body.title || !body.topic || !body.instruction) {
+          view.error = 'commitmentInvalid';
+          return;
+        }
+        view.busy = true;
+        view.error = '';
+        try {
+          const response = await commitmentRequest(view, '/import/preview', body);
+          const p = await response.json();
+          if (!this.commitmentsCurrent(view) || draft !== view.draft) return;
+          if (!matchesImport(draft, p) || !matchesImport(body, p) ||
+              !Array.isArray(p.impacts) || p.impacts.length !== importImpacts.length ||
+              !importImpacts.every(effect => p.impacts.includes(effect)) ||
+              p.format !== body.path.split('.').pop().toLowerCase() ||
+              ![p.row_count, p.versions_count, p.size].every(n => Number.isSafeInteger(n) && n >= 0) ||
+              ![p.version, p.preview_token].every(s => typeof s === 'string' && s.trim()) ||
+              !/^[a-f0-9]{64}$/i.test(p.sha256) || !Array.isArray(p.fields) || !p.fields.length ||
+              !p.fields.every(f => typeof f === 'string' && f.trim())) throw new Error('409');
+          draft.impact = p;
+        } catch (error) {
+          if (!this.commitmentsCurrent(view) || draft !== view.draft) return;
+          view.error = error.message === '409' ? 'commitmentImportConflict' : error.message === '403'
+            ? 'commitmentDenied' : 'commitmentPreviewError';
+        } finally {
+          if (this.commitmentsCurrent(view)) view.busy = false;
+        }
+      },
+      async confirmCommitmentImport(view, preview) {
+        if (!this.commitmentsCurrent(view) || !view.key || view.busy || view.blocked ||
+            !preview || view.draft?.impact !== preview || !matchesImport(view.draft, preview)) return;
+        view.busy = true;
+        view.error = '';
+        try {
+          const response = await commitmentRequest(view, '/import/confirm',
+            { preview_token: preview.preview_token, confirm: true });
+          const task = await response.json();
+          if (!this.commitmentsCurrent(view)) return;
+          if (!task.id || !Number.isInteger(task.version) || task.status !== 'active' ||
+              task.imported !== true || task.has_file !== true || task.title !== preview.title ||
+              task.topic !== preview.topic || task.instruction !== preview.instruction ||
+              JSON.stringify(task.fields) !== JSON.stringify(preview.fields)) throw new Error();
+          if (this.agentWorkspaceSelected?.path === preview.path) this.clearAgentWorkspaceSelection();
+          this.agentWorkspaceFiles = this.agentWorkspaceFiles.filter(file => file.path !== preview.path);
+          await Promise.all([this.refreshAgentWorkspace(), this.refreshCommitments()]);
+        } catch (error) {
+          if (!this.commitmentsCurrent(view)) return;
+          view.draft.impact = null;
+          view.blocked = true;
+          view.error = error.message === '409' ? 'commitmentImportConflict' : error.message === '403'
+            ? 'commitmentDenied' : 'commitmentError';
+        } finally {
+          if (this.commitmentsCurrent(view)) view.busy = false;
+        }
+      },
+      async commitmentAction(view, action, task) {
+        if (!this.commitmentsCurrent(view) || !view.key || view.busy || view.blocked) return;
+        const creating = action === 'create';
+        const reading = action === 'preview' || action === 'export' || action === 'original';
+        let body, suffix = '';
+        if (creating) {
+          if (!view.draft || view.draft.files) return;
+          const { title, topic, instruction, fields } = view.draft;
+          body = { title: title.trim(), topic: topic.trim(), instruction: instruction.trim(),
+            fields: fields.split(/[,，\n]/).map(s => s.trim()).filter(Boolean) };
+          if (!body.title || !body.topic || !body.instruction || !body.fields.length ||
+              new Set(body.fields).size !== body.fields.length) {
+            view.error = 'commitmentInvalid';
+            return;
+          }
+        } else {
+          if (!view.tasks.includes(task) || !commitmentActions[task.status]?.includes(action === 'original' ? 'export' : action) ||
+              (reading && task.has_file !== true) || (action === 'original' && task.imported !== true) ||
+              !task.id || !Number.isInteger(task.version)) return;
+          suffix = '/' + encodeURIComponent(task.id) + '/' + action;
+          if (!reading) body = { version: task.version };
+        }
+        if (creating || action === 'approve') {
+          const scope = creating ? body : task;
+          if (!root.confirm([this.t('commitmentScope'), scope.title, scope.topic,
+            this.t('commitmentColumns') + ' · ' + scope.fields.join(', '), scope.instruction].join('\n'))) return;
+        }
+        if (action === 'revoke' && !root.confirm(this.t(task.status === 'proposed'
+          ? 'commitmentReject' : 'commitmentEnd') + '\n' + task.title)) return;
+        if (!this.commitmentsCurrent(view)) return;
+        view.busy = true;
+        view.error = '';
+        if (action !== 'export' && action !== 'original') view.preview = null;
+        try {
+          const response = await commitmentRequest(view, suffix, body);
+          if (action === 'original') {
+            const disposition = response.headers.get('Content-Disposition') || '';
+            if (!/^attachment\b/i.test(disposition)) throw new Error();
+            const blob = await response.blob();
+            if (!this.commitmentsCurrent(view) || !view.tasks.includes(task)) return;
+            const ext = disposition.match(/\.(csv|json)\b/i)?.[1] || 'bin';
+            downloadCommitment(blob, 'commitment-' + task.id + '-original.' + ext);
+            return;
+          }
+          const raw = await response.text();
+          if (!this.commitmentsCurrent(view)) return;
+          const result = JSON.parse(raw);
+          if (reading) {
+            if (result.task?.id !== task.id || result.task.version !== task.version ||
+                result.task.status !== task.status || !Array.isArray(result.rows)) throw new Error('409');
+            if (action === 'preview') view.preview = result;
+            else downloadCommitment(new Blob([raw], { type: 'application/json' }), 'commitment-' + task.id + '.json');
+          } else {
+            const expected = { create: 'active', approve: 'active', pause: 'paused', resume: 'active', revoke: 'revoked' };
+            if (result.status !== expected[action] || !result.id || !Number.isInteger(result.version) ||
+                (!creating && (result.id !== task.id || result.version <= task.version))) throw new Error('409');
+            if (creating) {
+              view.tasks.unshift(result);
+              view.draft = null;
+            } else {
+              if (action === 'revoke' && task.status === 'proposed') result.has_file = false;
+              view.tasks[view.tasks.indexOf(task)] = result;
+            }
+          }
+        } catch (error) {
+          if (!this.commitmentsCurrent(view)) return;
+          view.preview = null;
+          view.blocked = error.message !== '422';
+          view.error = error.message === '409' ? 'commitmentConflict' : error.message === '422'
+            ? 'commitmentInvalid' : error.message === '403' ? 'commitmentDenied' : 'commitmentError';
+        } finally {
+          if (this.commitmentsCurrent(view)) view.busy = false;
+        }
       },
       refreshAgentReminders() {
         return Promise.all([this.refreshTimers(), this.refreshDailyReport()]);

@@ -228,7 +228,7 @@ store.policy.update(grant, {"count": 6})
         def register_after_inventory(profile, path, **kwargs):
             if path == "01.txt":
                 with other._database() as db:
-                    db.execute("INSERT INTO managed_staging VALUES (?)",
+                    db.execute("INSERT INTO managed_staging(identity) VALUES (?)",
                                (other.policy.identity((self.mount / path).stat()),))
             return read(profile, path, **kwargs)
 
@@ -373,18 +373,18 @@ store.policy.update(grant, {"count": 6})
                 self.policy.check_mount(self.mount)
 
     def test_mount_command_and_hidden_hardlink(self):
-        run = SimpleNamespace(id="dry", profile_id="unit", access={"workspace_enabled": True})
-        command = AgentRuntime._command(self.runtime, run)
-        mounts = [command[i+1] for i, part in enumerate(command) if part == "--mount"]
-        self.assertIn(f"type=bind,source={self.mount},target=/workspace", mounts)
-        for spec in mounts:
-            source = Path(spec.split("source=")[1].split(",")[0])
-            self.assertFalse(self.original.is_relative_to(source))
         hidden = self.mount / ".hidden"
         hidden.mkdir()
         os.link(self.original, hidden / "copy")
-        with self.assertRaises(ValueError):
-            AgentRuntime._command(self.runtime, run)
+        run = SimpleNamespace(id="dry", profile_id="unit", access={"workspace_enabled": True})
+        command = AgentRuntime._command(self.runtime, run)
+        mounts = [command[i+1] for i, part in enumerate(command) if part == "--mount"]
+        self.assertNotIn(f"type=bind,source={self.mount},target=/workspace", mounts)
+        self.assertIn(f"type=bind,source={run.worker_mount.path},target=/workspace", mounts)
+        for spec in mounts:
+            source = Path(spec.split("source=")[1].split(",")[0])
+            self.assertFalse(self.original.is_relative_to(source))
+        self.assertFalse((run.worker_mount.path / ".hidden").exists())
         with self.assertRaises(ValueError):
             self.policy.update(self.grant, {"count": 7})
         self.assert_preserved(self.original)

@@ -51,7 +51,8 @@ class RuntimeWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any('docker.sock' in m for m in mounts))
         workspace_mounts = [m for m in mounts if 'target=/workspace' in m]
         self.assertEqual(len(workspace_mounts), 1)
-        self.assertIn('source=' + str(self.runtime.root/'profiles/test/workspace'), workspace_mounts[0])
+        self.assertNotIn(str(self.runtime.root/'profiles/test/workspace'), workspace_mounts[0])
+        self.assertIn('source=' + str(self.run.worker_mount.path) + ',', workspace_mounts[0])
         self.assertFalse(any('source=' + str(self.runtime.root/'profiles') + ',' in m for m in mounts))
         self.assertFalse(any('todos.json' in m or 'workspace_index.json' in m for m in mounts))
         self.assertEqual(command[command.index('--network')+1], 'none')

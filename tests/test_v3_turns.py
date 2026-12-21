@@ -166,7 +166,7 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
         async def stream(run):
             yield {"agent_event": {"run_id": run.id, "type": "started"}}
 
-        runtime = self.state.agent_runtime = Mock()
+        runtime = self.state.agent_runtime = Mock(projects=None)
         runtime._mutations = {}
         runtime.user_task_exists.return_value = False
         runtime.tools_allowed.return_value = True
