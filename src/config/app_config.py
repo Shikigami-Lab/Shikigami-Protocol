@@ -194,6 +194,9 @@ class AppConfig:
             "proactive_hints": {},
         }
         result = {**defaults, **self.ase}
+        # Older installations had a second veto switch independent of the policy.
+        if self.vlm.get("for_ase") is False:
+            result["vlm_mode"] = "never"
         # Deep-merge modes dict so partial overrides work
         result["modes"] = {**defaults["modes"], **self.ase.get("modes", {})}
         # proactive_hints defaults
@@ -243,8 +246,6 @@ class AppConfig:
         defaults: Dict[str, Any] = {
             "enabled": False,
             "model_preset": "Gemini-3.0",
-            "for_chat": True,
-            "for_ase": True,
             "for_reflection": False,
             "screen_cooldown_minutes": 5,
             "screen_ttl_minutes": 20,

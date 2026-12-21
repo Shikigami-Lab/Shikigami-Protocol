@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.config.app_config import DEFAULT_CURATION_ACTIVE_LIMIT, DEFAULT_CURATION_BATCH_SIZE, MAX_CURATION_BATCH_SIZE
 from src.config.emotion_keys import emotion_keys_csv_for_wizard
@@ -3455,8 +3455,6 @@ async def get_reflection_config(request: Request):
         # VLM
         "vlm_enabled":          vlm.get("enabled", False),
         "vlm_model_preset":     vlm.get("model_preset", ""),
-        "vlm_for_chat":         vlm.get("for_chat", True),
-        "vlm_for_ase":          vlm.get("for_ase", True),
         "vlm_for_reflection": vlm.get("for_reflection", False),
         "screen_cooldown_minutes": vlm.get("screen_cooldown_minutes", 5),
         "screen_ttl_minutes": vlm.get("screen_ttl_minutes", 20),
@@ -3475,6 +3473,14 @@ async def get_reflection_config(request: Request):
 
 
 class ReflectionConfigBody(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_screenshot_policy(cls, data):
+        # Accept an old client disabling screenshots without advertising the old field.
+        if isinstance(data, dict) and data.get("vlm_for_ase") is False:
+            return {**data, "ase_vlm_mode": "never"}
+        return data
+
     # Reflection engine
     reflection_enabled:         bool  = True
     reflection_interval:        int   = 180
@@ -3497,13 +3503,11 @@ class ReflectionConfigBody(BaseModel):
     # ASE
     ase_enabled:  bool = True
     ase_mode:     str  = "medium"
-    ase_vlm_mode: str  = "random"
+    ase_vlm_mode: Optional[Literal["never", "random", "always"]] = None
     ase_modes:    Optional[Dict[str, Any]] = None   # per-mode param overrides
     # VLM
     vlm_enabled:          bool = False
     vlm_model_preset:     str  = ""
-    vlm_for_chat:         bool = True
-    vlm_for_ase:          bool = True
     vlm_ase_wait_seconds: int  = 3
     vlm_for_reflection: Optional[bool] = Field(default=None, strict=True)
     screen_cooldown_minutes: Optional[int] = Field(default=None, ge=1, le=60)
@@ -3562,7 +3566,6 @@ async def save_reflection_config(request: Request, body: ReflectionConfigBody):
     ase = data.setdefault("ase", {})
     ase["enabled"]  = body.ase_enabled
     ase["mode"]     = body.ase_mode
-    ase["vlm_mode"] = body.ase_vlm_mode
 
     # Per-mode params (only update the 6 tunable keys; preserve message_config etc.)
     if body.ase_modes:
@@ -3590,8 +3593,10 @@ async def save_reflection_config(request: Request, body: ReflectionConfigBody):
     vlm = data.setdefault("vlm", {})
     vlm["enabled"]           = body.vlm_enabled
     vlm["model_preset"]      = body.vlm_model_preset
-    vlm["for_chat"]          = body.vlm_for_chat
-    vlm["for_ase"]           = body.vlm_for_ase
+    if body.ase_vlm_mode is not None and not (
+            body.vlm_for_reflection if body.vlm_for_reflection is not None else vlm.get("for_reflection")):
+        ase["vlm_mode"] = body.ase_vlm_mode
+        vlm.pop("for_ase", None)
     vlm["ase_wait_seconds"]  = body.vlm_ase_wait_seconds
     if body.vlm_for_reflection is not None:
         vlm["for_reflection"] = body.vlm_for_reflection

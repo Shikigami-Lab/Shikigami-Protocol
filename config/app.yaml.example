@@ -236,8 +236,7 @@ ase:
 vlm:
   enabled: false
   model_preset: "Gemini"
-  for_chat: true
-  for_ase: true
+  for_reflection: false
   ase_wait_seconds: 3
 
 # 主动话题发现：自省筛选本地话题，主动发言时可按需联网。

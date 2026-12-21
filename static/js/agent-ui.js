@@ -54,7 +54,7 @@
   const mixin = {
     data() { return { agentRuns: {}, agentRunErrors: {}, agentPollBusy: false,
       agentPollTimer: null, agentViewVersion: 0, agentChatContext: null, agentPendingChatReplies: {},
-      agentContinueRunId: '', agentHistorySequence: 0, agentCapabilities: capabilityKeys,
+      agentContinueRunId: '', agentHistorySequence: 0,
       agentWorkspaceOpen: false, agentWorkspaceFiles: [], agentWorkspaceInventory: {}, agentWorkspaceSelected: null,
       agentWorkspaceTab: 'files', agentDrawerNarrow: false,
       dailyReport: null, dailyReportWrites: new Map(),
@@ -71,6 +71,10 @@
       agentTaskQuery: '', agentTaskSearch: null, agentTaskSearchBusy: false,
       agentTaskSearchError: '', agentTaskSearchSequence: 0, agentTaskRevision: null }; },
     computed: {
+      agentCapabilities() {
+        return this.reflectionForm?.vlm_enabled && this.reflectionForm?.vlm_for_reflection
+          ? capabilityKeys : capabilityKeys.filter(key => key !== 'screen_enabled');
+      },
       agentActiveTaskCount() { return this.currentAgentRuns.filter(run => !terminal(run.state)).length; },
       agentMessageTasks() {
         const groups = new Map();

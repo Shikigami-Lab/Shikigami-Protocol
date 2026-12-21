@@ -489,6 +489,27 @@ class SettingsIntegrityTests(unittest.TestCase):
         self.assertEqual(200, self.client.post("/api/preferences", headers=same, json={"theme": "test"}).status_code)
         self.assertEqual("test", self.client.get("/api/preferences", headers=same).json()["theme"])
 
+    def test_legacy_screenshot_veto_survives_adaptive_mode_and_old_flags_are_not_exposed(self):
+        path = "/settings/reflection"
+        self.config.vlm = {"enabled": True, "for_ase": False, "for_chat": True}
+        self.config.ase = {"vlm_mode": "always"}
+        self.yaml.write_text(json.dumps({"vlm": self.config.vlm, "ase": self.config.ase}), encoding="utf-8")
+        cfg = self.client.get(path).json()
+        self.assertNotIn("vlm_for_chat", cfg)
+        self.assertNotIn("vlm_for_ase", cfg)
+        self.assertEqual(cfg["ase_vlm_mode"], "never")
+        for enabled in (True, False):
+            payload = {"vlm_enabled": True, "vlm_for_reflection": enabled}
+            if enabled:
+                payload["ase_vlm_mode"] = "random"
+            self.assertEqual(self.client.post(path, json=payload).status_code, 200)
+            self.assertEqual(self.client.get(path).json()["ase_vlm_mode"], "never")
+        self.assertEqual(self.client.post(path, json={"ase_vlm_mode": "always"}).status_code, 200)
+        self.assertEqual(self.client.get(path).json()["ase_vlm_mode"], "always")
+        self.assertEqual(self.client.post(path, json={"ase_vlm_mode": "always", "vlm_for_ase": False}).status_code, 200)
+        self.assertEqual(self.client.get(path).json()["ase_vlm_mode"], "never")
+        self.assertEqual(self.client.post(path, json={"ase_vlm_mode": "unknown"}).status_code, 422)
+
     def test_screen_observation_round_trip_and_invalid_budget(self):
         path = "/settings/reflection"
         self.yaml.write_text("{}", encoding="utf-8")

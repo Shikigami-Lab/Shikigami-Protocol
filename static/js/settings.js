@@ -540,8 +540,6 @@ const SettingsMixin = {
         },
         vlm_enabled:                false,
         vlm_model_preset:           '',
-        vlm_for_chat:               true,
-        vlm_for_ase:                true,
         vlm_for_reflection: false,
         screen_cooldown_minutes: 5,
         screen_ttl_minutes: 20,
@@ -565,7 +563,6 @@ const SettingsMixin = {
         },
       },
       reflectionSaving: false,
-      vlmSaving: false,
       _reflectionFormLoaded: false,
       reflectionProfileForm: {
         custom_prompt: '',
@@ -5876,6 +5873,7 @@ const SettingsMixin = {
       const f = this.reflectionForm;
       const body = {
         ...f,
+        ase_vlm_mode: f.vlm_for_reflection ? undefined : f.ase_vlm_mode,
         // Convert _enabled flags to null (means "use preset default")
         reflection_temperature:       f.reflection_temperature_enabled       ? parseFloat(f.reflection_temperature)       : null,
         reflection_top_p:             f.reflection_top_p_enabled             ? parseFloat(f.reflection_top_p)             : null,
@@ -6301,28 +6299,6 @@ const SettingsMixin = {
     deleteRefaseSeg(idx) {
       if (idx >= 0 && idx < (this.reflectionProfileForm.segments || []).length && !this.reflectionProfileForm.segments[idx].is_builtin) {
         this.reflectionProfileForm.segments.splice(idx, 1);
-      }
-    },
-
-    async saveVlmConfig() {
-      if (this.vlmSaving) return;
-      this.vlmSaving = true;
-      try {
-        const res = await fetch(getBaseUrl() + API_PATHS.settingsReflection(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(this.reflectionForm),
-        });
-        const data = await res.json();
-        if (data.ok) {
-          this.showToastKey('uiVlmSaved', 'success');
-        } else {
-          this.showToastKey('uiSaveFailed', 'error', `: ${data.detail || ''}`);
-        }
-      } catch (e) {
-        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
-      } finally {
-        this.vlmSaving = false;
       }
     },
 

@@ -358,6 +358,8 @@ test('character autonomy inherits when unset and PATCH stays profile scoped', as
 test('profile permission truth table preserves overrides independently of global defaults', () => {
   const { model } = harness();
   model.selectedProfileId = 'p1';
+  assert.ok(!model.agentCapabilities.includes('screen_enabled'));
+  Object.assign(model.reflectionForm, { vlm_enabled: true, vlm_for_reflection: true });
   const keys = ['enabled', 'autonomy_enabled', ...model.agentCapabilities];
   assert.equal(keys.length, 12);
   assert.ok(keys.includes("screen_enabled"));

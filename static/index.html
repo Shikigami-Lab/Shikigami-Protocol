@@ -4546,45 +4546,42 @@
         <!-- Memory extraction model (collapsible) — per-profile -->
           <div id="behavior-screenshot-settings" tabindex="-1" class="s-card">
             <div class="s-card-title"><pref-fold></pref-fold>{{ t('screenshotBehaviorTitle') }}</div>
-            <p class="form-hint">{{ t('hintAseScreenshotRequiresVlm') }}</p>
-            <button type="button" class="s-btn s-btn-secondary"
-                    @click="openSettingsSection('llm', 'model-vision-settings')">{{ t('gotoVisionModel') }}</button>
-              <div class="param-row">
+            <template v-if="!reflectionForm.vlm_enabled">
+              <p class="form-hint">{{ t('hintAseScreenshotRequiresVlm') }}</p>
+              <button type="button" class="s-btn s-btn-secondary"
+                      @click="openSettingsSection('llm', 'model-vision-settings')">{{ t('gotoVisionModel') }}</button>
+            </template>
+            <template v-else>
+              <toggle-row :label="t('screenObserve')" :title="t('screenObserveHint')"
+                          v-model="reflectionForm.vlm_for_reflection"></toggle-row>
+              <p class="form-hint">{{ t('screenObserveHint') }}</p>
+              <div v-if="reflectionForm.vlm_for_reflection" class="settings-param-block">
+                <label class="param-row" v-for="field in ['screen_cooldown_minutes','screen_ttl_minutes','screen_hourly_limit']" :key="field">
+                  <span class="param-label">{{ t(field) }}</span>
+                  <input type="number" class="seg-num-input" min="1" :max="field === 'screen_ttl_minutes' ? 180 : 60"
+                         v-model.number="reflectionForm[field]" style="width:68px;" />
+                </label>
+                <label class="param-label" for="screen-exclusions">{{ t('screenExclude') }}</label>
+                <textarea class="form-input" id="screen-exclusions" rows="2" maxlength="2000"
+                          :placeholder="t('screenExcludeExample')"
+                          v-model="reflectionForm.screen_exclusions"></textarea>
+                <p class="form-hint">{{ t('screenLimitsHint') }}</p>
+              </div>
+              <div v-else-if="reflectionForm.ase_enabled" class="param-row">
                 <span class="param-label" :title="t('titleAseScreenshotPolicy')">{{ t('lblAseScreenshotPolicy') }}</span>
-                <select class="form-select" style="font-size:12px;padding:3px 6px;" v-model="reflectionForm.ase_vlm_mode" :disabled="!reflectionForm.ase_enabled || !reflectionForm.vlm_enabled || !reflectionForm.vlm_for_ase">
+                <select class="form-select" style="font-size:12px;padding:3px 6px;" v-model="reflectionForm.ase_vlm_mode">
                   <option value="never">{{ t('optAseScreenshotNever') }}</option>
                   <option value="random">{{ t('optAseScreenshotRandom') }}</option>
                   <option value="always">{{ t('optAseScreenshotAlways') }}</option>
                 </select>
               </div>
-            <div class="section-divider" style="margin:10px 0 8px;font-size:11px;">{{ t('secVlmUsage') }}</div>
-            <toggle-row :label="t('screenObserve')" :title="t('screenObserveHint')"
-                        v-model="reflectionForm.vlm_for_reflection" :disabled="!reflectionForm.vlm_enabled"></toggle-row>
-            <p class="form-hint">{{ t('screenObserveHint') }}</p>
-            <div v-if="reflectionForm.vlm_for_reflection" class="settings-param-block">
-              <label class="param-row" v-for="field in ['screen_cooldown_minutes','screen_ttl_minutes','screen_hourly_limit']" :key="field">
-                <span class="param-label">{{ t(field) }}</span>
-                <input type="number" class="seg-num-input" min="1" :max="field === 'screen_ttl_minutes' ? 180 : 60"
-                       v-model.number="reflectionForm[field]" :disabled="!reflectionForm.vlm_enabled" style="width:68px;" />
-              </label>
-              <label class="param-label" for="screen-exclusions">{{ t('screenExclude') }}</label>
-              <textarea class="form-input" id="screen-exclusions" rows="2" maxlength="2000"
-                        :placeholder="t('screenExcludeExample')" :disabled="!reflectionForm.vlm_enabled"
-                        v-model="reflectionForm.screen_exclusions"></textarea>
-              <p class="form-hint">{{ t('screenLimitsHint') }}</p>
-            </div>
-            <toggle-row :label="t('lblVlmForAse')" :title="t('titleVlmForAse')"
-                        v-model="reflectionForm.vlm_for_ase" :disabled="!reflectionForm.vlm_enabled"></toggle-row>
-            <div class="param-row">
-              <span class="param-label" :title="t('titleVlmWaitSeconds')">{{ t('lblVlmWaitSeconds') }}</span>
-              <input type="number" class="seg-num-input" min="1" max="10"
-                     v-model.number="reflectionForm.vlm_ase_wait_seconds"
-                     :disabled="!reflectionForm.vlm_enabled || (!reflectionForm.vlm_for_ase && !reflectionForm.vlm_for_reflection)"
-                     style="width:60px;" />
-            </div>
-            <toggle-row :label="t('lblVlmForChat')" :title="t('titleVlmForChat')"
-                        v-model="reflectionForm.vlm_for_chat" :disabled="!reflectionForm.vlm_enabled"></toggle-row>
-            <div class="hint-block" style="margin-top:10px;font-size:11px;" v-html="t('hintVlmScreenSource')"></div>
+              <div v-if="reflectionForm.vlm_for_reflection || (reflectionForm.ase_enabled && reflectionForm.ase_vlm_mode !== 'never')" class="param-row">
+                <span class="param-label" :title="t('titleVlmWaitSeconds')">{{ t('lblVlmWaitSeconds') }}</span>
+                <input type="number" class="seg-num-input" min="1" max="10"
+                       v-model.number="reflectionForm.vlm_ase_wait_seconds"
+                       style="width:60px;" />
+              </div>
+            </template>
           </div>
 
         </div>

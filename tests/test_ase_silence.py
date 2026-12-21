@@ -177,16 +177,33 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_adaptive_ase_uses_shared_observation_and_never_falls_back_to_full_screen(self):
         state = self.engine._app.state
-        state.config.get_ase_config = lambda: {"vlm_mode": "always"}
-        state.config.get_vlm_config = lambda: {"enabled": True, "for_ase": True, "for_reflection": True}
+        state.config.get_vlm_config = lambda: {"enabled": True, "for_ase": False, "for_reflection": True}
         observe = mock.AsyncMock(return_value={"app": "Editor", "description": "Shared scene"})
         state.screen_observer = SimpleNamespace(observe=observe)
-        build = mock.Mock(return_value=[{"role": "system", "content": "Synthetic context"}])
         with mock.patch.object(self.engine, "_request_screenshot_and_describe") as legacy:
+            for mode in ("never", "random", "always"):
+                state.config.get_ase_config = lambda: {"vlm_mode": mode}
+                build = mock.Mock(return_value=[{"role": "system", "content": "Synthetic context"}])
+                with self.subTest(mode=mode), mock.patch("src.core.ase.random.random", return_value=.99):
+                    await self._speak(["Hello."], build=build)
+                    self.assertIn("Shared scene", build.call_args.kwargs["extra_context"]["ase_vlm_description"])
+            self.assertEqual(observe.await_count, 3)
+            observe.return_value = None
             await self._speak(["Hello."], build=build)
-            observe.assert_awaited_once()
+            self.assertEqual("", build.call_args.kwargs["extra_context"]["ase_vlm_description"])
             legacy.assert_not_called()
-            self.assertIn("Shared scene", build.call_args.kwargs["extra_context"]["ase_vlm_description"])
+
+    async def test_legacy_screenshot_policy_only_without_reflection(self):
+        state = self.engine._app.state
+        state.config.get_vlm_config = lambda: {"enabled": True, "for_reflection": False}
+        with mock.patch.object(self.engine, "_request_screenshot_and_describe", return_value="Photo") as old:
+            for mode, draw, expected in (("never", 0, False), ("random", .39, True),
+                                         ("random", .4, False), ("always", .99, True)):
+                state.config.get_ase_config = lambda: {"vlm_mode": mode}
+                old.reset_mock()
+                with self.subTest(mode=mode, draw=draw), mock.patch("src.core.ase.random.random", return_value=draw):
+                    await self._speak(["Hello."])
+                    self.assertEqual(old.await_count, int(expected))
 
     def _review(self):
         self.session.reflection_state.update(

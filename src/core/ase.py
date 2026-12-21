@@ -799,22 +799,14 @@ class AseEngine:
 
         # ── Optional VLM screenshot ───────────────────────────────────────────
         vlm_description = ""
-        vlm_mode = ase_cfg.get("vlm_mode", "random")
-        use_vlm = (
-            vlm_cfg.get("enabled")
-            and vlm_cfg.get("for_ase")
-            and (
-                vlm_mode == "always"
-                or (vlm_mode == "random" and random.random() < 0.4)
-            )
-        )
-
-        if use_vlm:
+        if vlm_cfg.get("enabled"):
             if vlm_cfg.get("for_reflection"):
                 from src.core.screen_observation import as_context, observer
                 vlm_description = as_context(await observer(app).observe(session, valid=turn_valid))
             else:
-                vlm_description = await self._request_screenshot_and_describe(session)
+                mode = ase_cfg.get("vlm_mode", "random")
+                if mode == "always" or (mode == "random" and random.random() < 0.4):
+                    vlm_description = await self._request_screenshot_and_describe(session)
         if not turn_valid():
             return
 
@@ -1183,7 +1175,8 @@ class AseEngine:
         config = app.state.config
         vlm_cfg = config.get_vlm_config()
         preset = config.get_vlm_model_preset()
-        if not vlm_cfg.get("enabled") or not vlm_cfg.get("for_ase") or not preset or not preset.get("api_key"):
+        if (not vlm_cfg.get("enabled") or vlm_cfg.get("for_reflection")
+                or config.get_ase_config().get("vlm_mode") == "never" or not preset or not preset.get("api_key")):
             return ""
         wait_secs = int(vlm_cfg.get("ase_wait_seconds", 3))
 
@@ -1205,7 +1198,8 @@ class AseEngine:
         # Describe the screenshot
         try:
             current_vlm = app.state.config.get_vlm_config()
-            if (not current_vlm.get("enabled") or not current_vlm.get("for_ase")
+            if (not current_vlm.get("enabled") or current_vlm.get("for_reflection")
+                    or config.get_ase_config().get("vlm_mode") == "never"
                     or app.state.config.get_vlm_model_preset() is not preset):
                 return ""
 
