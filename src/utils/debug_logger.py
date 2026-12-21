@@ -1,30 +1,12 @@
-"""
-debug_logger.py — Shikigami Protocol structured event logger
-
-Events are written as JSONL (one JSON object per line) into separate log files
-so each concern can be inspected independently.
-
-Log files (all in data/logs/)
-──────────────────────────────
-  llm_calls.log      Full messages[] array sent to LLM + model + gen params
-                     ← most important: use this to debug prompts
-  llm_responses.log  Complete assistant reply after streaming finishes
-  tts.log            TTS request text + synthesis result (bytes / error)
-  app.log            Server start, session events, chat requests, errors
-  debug.log          Timer/SSE/broadcast 诊断（计时器到期回调、SSE 连接/断开、push_one 订阅数）
-  emotion.log        One JSON object per line: emotion classify (old/new layers, classifier_results, input_text, reason)
-  affinity.log       One JSON object per line: affinity adjust (old/new affinity, delta, input_text, reason)
-  build_timings.log     每轮对话一条：build_messages 各 segment 用时、总 build 时间、LLM 流式用时（debug 性能）
-  tools.log          工具输入/输出详情：Timer（开始/停止/到期/查询）、Todo（增删改查）、WebSearch（请求+结果+引擎）
-
-Rotation: each file is capped at 10 MB; up to 3 backups are kept (.log.1 … .log.3).
-This module never raises — all writes are best-effort.
-"""
-
+"""Best-effort metadata logs. Body diagnostics never use file or console sinks."""
+import hashlib
 import json
 import os
+import re
 import time
-from typing import Any, Dict, List, Optional
+from threading import RLock, Timer
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Optional
 
 _LOG_DIR = "data/logs"
 
@@ -49,17 +31,143 @@ _SECONDARY_LLM_RESPONSES_LOG = f"{_LOG_DIR}/secondary_llm_responses.log"
 # Frontend UI debug events forwarded to disk via POST /debug/ui_log
 _UI_DEBUG_LOG = f"{_LOG_DIR}/ui_debug.log"
 
-# build_messages + LLM 耗时（每轮对话一条 JSONL，含各 segment 与 llm_stream_ms）
+# build_messages + LLM 总耗时
 _BUILD_TIMINGS_LOG = f"{_LOG_DIR}/build_timings.log"
 
 # 诊断用：计时器到期回调、SSE 连接/断开、broadcast push_one 等（不写 app.log）
 _DEBUG_LOG = f"{_LOG_DIR}/debug.log"
 
-# 工具详细输入/输出（Timer / Todo / WebSearch）
+# Tool event counts and timings
 _TOOLS_LOG = f"{_LOG_DIR}/tools.log"
 
 _MAX_BYTES    = 10 * 1024 * 1024  # 10 MB per file
 _BACKUP_COUNT = 3
+
+
+# Process-local capabilities only. A session ID, a role label or a debug
+# setting is never authority to copy mixed prompts or raw provider output.
+_batches = {}
+_lock = RLock()
+_SENSITIVE = re.compile(
+    r"authorization|bearer\s|api[ _-]?key|access[ _-]?key|password|passwd|"
+    r"secret|credential|token|cookie|private key|\bsk-|AIza|://|<think|密钥|密码",
+    re.IGNORECASE,
+)
+
+
+def _valid_label(value: str) -> bool:
+    return (type(value) is str and 0 < len(value) <= 128 and value.isprintable()
+            and bool(value.strip()) and not _SENSITIVE.search(value))
+
+
+class _DiagnosticBatch:
+    """One reviewed fragment per source, never written to ordinary logs."""
+
+    def __init__(self, profile_id, purpose, sources, ttl):
+        self._profile = profile_id
+        self._purpose = purpose
+        self._sources = sources
+        self._fragments = {}
+        self._expires_at = time.time() + ttl
+        self._deadline = time.monotonic() + ttl
+        self._timer = Timer(ttl, self.close)
+        self._timer.daemon = True
+
+    @property
+    def purpose(self):
+        return self._purpose
+
+    @property
+    def expires_at(self):
+        return self._expires_at
+
+    def _active(self):
+        if _batches.get(self._profile) is not self:
+            return False
+        if time.time() >= self._expires_at or time.monotonic() >= self._deadline:
+            self.close()
+            return False
+        return True
+
+    def capture(self, profile_id: str, source_id: str, fragment: str, *,
+                approved: bool = False) -> bool:
+        """Host must confirm consent and credential-free visible text per fragment.
+
+        The pattern check is defense in depth, not classification of arbitrary
+        text. Never pass unreviewed messages, provider responses or reasoning.
+        """
+        with _lock:
+            if (not self._active() or type(profile_id) is not str or profile_id != self._profile
+                    or type(source_id) is not str or source_id not in self._sources
+                    or approved is not True or type(fragment) is not str
+                    or not 0 < len(fragment) <= 4096 or _SENSITIVE.search(fragment)):
+                return False
+            self._fragments[source_id] = fragment
+            return True
+
+    def read(self, profile_id: str) -> Mapping[str, str]:
+        """A live, read-only view so withdrawal also clears previously issued views."""
+        with _lock:
+            if self._active() and type(profile_id) is str and profile_id == self._profile:
+                return MappingProxyType(self._fragments)
+            return {}
+
+    def close(self) -> None:
+        with _lock:
+            self._timer.cancel()
+            self._fragments.clear()
+            self._sources.clear()
+            if _batches.get(self._profile) is self:
+                del _batches[self._profile]
+
+
+def begin_diagnostics(profile_id: str, purpose: str, source_ids: set[str], *,
+                      ttl_seconds: int) -> _DiagnosticBatch:
+    """Called by the trusted host only after explicit per-profile consent."""
+    if (not _valid_label(profile_id) or not _valid_label(purpose)
+            or type(source_ids) not in (set, frozenset) or not 1 <= len(source_ids) <= 64
+            or not all(map(_valid_label, source_ids))
+            or type(ttl_seconds) is not int or not 1 <= ttl_seconds <= 86400):
+        raise ValueError("Invalid diagnostic scope, purpose or lifetime")
+    with _lock:
+        batch = _DiagnosticBatch(profile_id, purpose, set(source_ids), ttl_seconds)
+        batch._timer.start()
+        if profile_id in _batches:
+            _batches[profile_id].close()
+        _batches[profile_id] = batch
+        return batch
+
+
+def diagnostic_status(profile_id: str) -> Optional[Dict[str, Any]]:
+    """Expose purpose and expiry without granting access to any fragments."""
+    with _lock:
+        batch = _batches.get(profile_id)
+        if batch and batch._active():
+            return {"purpose": batch.purpose, "expires_at": batch.expires_at}
+        return None
+
+
+def withdraw_stream_diagnostics(stream: str) -> None:
+    """Discard temporary batches that depend on a removed shared stream."""
+    with _lock:
+        for batch in list(_batches.values()):
+            if any(source.startswith(stream + ":") for source in batch._sources):
+                batch.close()
+
+
+def withdraw_diagnostics(profile_id: str, source_id: Optional[str] = None) -> None:
+    """An unresolved source invalidates the entire affected profile batch."""
+    with _lock:
+        batch = _batches.get(profile_id)
+        if not batch or not batch._active():
+            return
+        if type(source_id) is not str or source_id not in batch._sources:
+            batch.close()
+            return
+        batch._fragments.pop(source_id, None)
+        batch._sources.remove(source_id)
+        if not batch._sources:
+            batch.close()
 
 
 # ─────────────────────────── internals ───────────────────────────
@@ -91,6 +199,68 @@ def _rotate(path: str) -> None:
         pass
 
 
+# Only constants reach the event field. Free-form names from generic hooks
+# must not become an alternate channel for exception messages or user input.
+_GENERIC_EVENTS = frozenset("""
+    chat_reply_recovery_failed chat_task_reply chat_task_reply_failed chat_task_reply_recover
+    chat_llm_empty_or_error llm_stream_error llm_chat_error llm_unexpected_function_call
+    llm_invalid_reply_shape sse_connect sse_disconnect broadcast_push_one_timer_expired
+    timer_expire_backend_trigger timer_expire_callback timer_expire_callbacks_registered
+    forgetting_run_request forgetting_run_skip forgetting_run_done memory_rollback
+    todo_completed_from_review todo_rescheduled_from_chat
+""".split())
+_ROLES = frozenset("""
+    emotion affinity reflection memory_extract memory_summary vlm wizard prompt_autofill
+    user_portrait_refresh user_portrait_address_forms persona_anchor_extract persona_evolve
+    persona_evolve_compress persona_evolve_retry
+""".split())
+_COUNTS = frozenset("""
+    count subscriber_count subscriber_count_after message_count char_count text_len audio_bytes
+    user_message_len turn_count facts_count vector_count summary_count deleted_count
+    extracted_count added_count msg_count total_facts candidates_count recent_turns_used
+    vlm_description_len response_chars image_bytes description_len removed_count result_count
+    sources_count total_unused items_fetched items_added input_tokens output_tokens
+    prompt_tokens completion_tokens total_tokens cached_tokens reasoning_tokens
+""".split())
+_TIMINGS = frozenset("""
+    profile_load_ms assemble_ms total_build_ms llm_stream_ms total_ms duration_ms elapsed_ms
+""".split())
+_FLAGS = {"success", "ok", "vector_ok", "replaced", "used_fallback", "done", "streaming"}
+_IDENTIFIERS = frozenset("""
+    session_id from_session_id to_session_id profile_id request_id attempt_id run_id
+    fact_id todo_id timer_id object_id model default_llm
+""".split())
+# IDs and configured model labels can themselves contain names, paths or keys.
+# Keep correlation within a process without storing their plaintext.
+_LOG_KEY = os.urandom(32)
+
+
+def _metadata(data: Dict[str, Any]) -> Dict[str, Any]:
+    result = {}
+    for key, value in data.items():
+        if type(key) is not str:
+            continue
+        if key in _COUNTS and type(value) is int and 0 <= value < 2**63:
+            result[key] = value
+        elif key in _TIMINGS and type(value) in (int, float) and 0 <= value < 2**63:
+            result[key] = value
+        elif key in _FLAGS and type(value) is bool:
+            result[key] = value
+        elif key in _IDENTIFIERS and type(value) is str and value:
+            result[key] = hashlib.blake2s(value.encode(), key=_LOG_KEY, digest_size=12).hexdigest()
+        elif key == "role" and type(value) is str and value in _ROLES:
+            result[key] = value
+        elif key == "status" and type(value) is str and value in {
+            "ok", "success", "failed", "error", "timeout", "cancelled", "skipped",
+        }:
+            result[key] = value
+        elif key == "error_code" and type(value) is int and 100 <= value <= 599:
+            result[key] = value
+        elif key == "error" and type(value) is str and value:
+            result["ok"] = False
+    return result
+
+
 def _write(path: str, event: str, data: Dict[str, Any]) -> None:
     try:
         _ensure_dir(path)
@@ -99,7 +269,7 @@ def _write(path: str, event: str, data: Dict[str, Any]) -> None:
             "ts": time.time(),
             "ts_iso": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
             "event": event,
-            **data,
+            **_metadata(data),
         }
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -109,17 +279,10 @@ def _write(path: str, event: str, data: Dict[str, Any]) -> None:
 
 def log_debug(event: str, **data: Any) -> None:
     """写入 debug.log（JSONL），用于计时器/SSE/broadcast/LLM 空或错误等诊断，不写 app.log。"""
-    _write(_DEBUG_LOG, event, data)
+    _write(_DEBUG_LOG, event if type(event) is str and event in _GENERIC_EVENTS else "debug", data)
 
 
 # ─────────────────────────── llm_calls.log ───────────────────────
-# The most important debug artifact: the exact payload sent to the LLM.
-# Each line contains the full messages[] list (system, history, user turn)
-# plus model name and gen params.
-#
-# Quick filter:
-#   cat data/logs/llm_calls.log | jq '.messages[] | select(.role=="system") | .content'
-
 def log_llm_call(
     messages: List[Dict[str, str]],
     model: str,
@@ -129,9 +292,7 @@ def log_llm_call(
     _write(_LLM_CALLS_LOG, "llm_call", {
         "session_id": session_id,
         "model": model,
-        "gen_kwargs": gen_kwargs,
         "message_count": len(messages),
-        "messages": messages,
     })
 
 
@@ -141,13 +302,12 @@ def log_llm_response(session_id: str, response: str, model: str) -> None:
     _write(_LLM_REPLIES_LOG, "llm_response", {
         "session_id": session_id,
         "model": model,
-        "response": response,
         "char_count": len(response),
     })
 
 
 # ─────────────────────────── build_timings.log ───────────────────
-# 每轮对话一条：build_messages 各 segment 用时 + 总 build 时间 + LLM 流式用时
+# 每轮对话一条：总 build 时间 + LLM 流式用时
 
 def log_build_timings(
     session_id: str,
@@ -155,11 +315,10 @@ def log_build_timings(
     llm_stream_ms: float,
     model: str = "",
 ) -> None:
-    """写入 build_timings.log：profile_load_ms, segments{segment_id: ms}, assemble_ms, total_build_ms, llm_stream_ms."""
+    """Log aggregate timings only. Segment names can be user-defined."""
     _write(_BUILD_TIMINGS_LOG, "build_timings", {
         "session_id": session_id,
         "profile_load_ms": build_timings.get("profile_load_ms", 0),
-        "segments": build_timings.get("segments", {}),
         "assemble_ms": build_timings.get("assemble_ms", 0),
         "total_build_ms": build_timings.get("total_build_ms", 0),
         "llm_stream_ms": round(llm_stream_ms, 2),
@@ -173,8 +332,6 @@ def log_build_timings(
 def log_tts_request(text: str, voice: str, session_id: str = "") -> None:
     _write(_TTS_LOG, "tts_request", {
         "session_id": session_id,
-        "voice": voice,
-        "text": text,
         "text_len": len(text),
     })
 
@@ -187,8 +344,6 @@ def log_tts_response(
     error: str = "",
 ) -> None:
     _write(_TTS_LOG, "tts_response", {
-        "voice": voice,
-        "text_preview": text[:100],
         "audio_bytes": audio_bytes,
         "success": success,
         "error": error,
@@ -209,8 +364,6 @@ def log_server_start(host: str, port: int, default_llm: str, default_tts: str) -
 def log_chat_request(session_id: str, session_name: str, user_message: str) -> None:
     _write(_APP_LOG, "chat_request", {
         "session_id": session_id,
-        "session_name": session_name,
-        "user_message": user_message,
         "user_message_len": len(user_message),
     })
 
@@ -219,7 +372,6 @@ def log_session_switch(from_id: str, to_id: str, to_name: str) -> None:
     _write(_APP_LOG, "session_switch", {
         "from_session_id": from_id,
         "to_session_id": to_id,
-        "to_session_name": to_name,
     })
 
 
@@ -227,28 +379,22 @@ def log_session_create(session_id: str, profile_id: str, display_name: str) -> N
     _write(_APP_LOG, "session_create", {
         "session_id": session_id,
         "profile_id": profile_id,
-        "display_name": display_name,
     })
 
 
 def log_error(context: str, error: str, extra: Dict[str, Any] = None, traceback_str: Optional[str] = None) -> None:
-    """写入 app.log：仅用于 error。extra 与 traceback_str 会一并写入，便于排查。"""
-    payload = {"context": context, "error": error, **(extra or {})}
-    if traceback_str:
-        payload["traceback"] = traceback_str
-    _write(_APP_LOG, "error", payload)
+    """Keep only safe metadata from extra, never the exception or trace."""
+    _write(_APP_LOG, "error", extra or {})
 
 
 def log_app_event(event: str, **data: Any) -> None:
-    """写入 app.log：任意事件（如 forgetting_run_request），便于排查。"""
-    _write(_APP_LOG, event, data)
+    """Unknown event names are collapsed to app_event."""
+    _write(_APP_LOG, event if type(event) is str and event in _GENERIC_EVENTS else "app_event", data)
 
 
 def log_backup(session_id: str, backup_dir: str, files: List[str], error: str = "") -> None:
     _write(_APP_LOG, "backup", {
         "session_id": session_id,
-        "backup_dir": backup_dir,
-        "files": files,
         "ok": not error,
         "error": error,
     })
@@ -260,7 +406,6 @@ def log_todo(session_id: str, action: str, content: str = "", todo_id: str = "")
         "session_id": session_id,
         "action": action,
         "todo_id": todo_id,
-        "content_preview": content[:80],
     })
 
 
@@ -271,7 +416,6 @@ def log_timer(session_id: str, action: str, timer_id: str = "",
         "session_id": session_id,
         "action": action,
         "timer_id": timer_id,
-        "label": label,
         "seconds": seconds,
         "error": error,
     })
@@ -284,7 +428,6 @@ def log_engine_update(engine: str, session_id: str, delta: Dict[str, Any], reaso
     _write(_APP_LOG, "engine_update", {
         "engine": engine,
         "session_id": session_id,
-        "delta": delta,
         "reason": reason,
     })
 
@@ -293,27 +436,13 @@ def log_classify_call(session_id: str, result: Dict[str, Any], model: str) -> No
     """记录情绪分类器 LLM 调用结果（同时写入 app.log）。"""
     _write(_APP_LOG, "emotion_classify", {
         "session_id": session_id,
-        "result": result,
         "model": model,
     })
 
 
-# ── emotion.log（每行一个完整情绪分类条目，便于排查与复现）────────────────────────
-
 def log_emotion_entry(entry: Dict[str, Any]) -> None:
-    """写入 emotion.log：一行一个 JSON 对象。entry 需包含 timestamp/turn_count/old_emotions/classifier_results/new_emotions/input_text/result_emotion 等。"""
-    try:
-        _ensure_dir(_EMOTION_LOG)
-        _rotate(_EMOTION_LOG)
-        if "timestamp" not in entry:
-            entry = {"timestamp": time.time(), **entry}
-        with open(_EMOTION_LOG, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    _write(_EMOTION_LOG, "emotion", entry)
 
-
-# ── affinity.log（每行一个好感度调整条目）──────────────────────────────────────
 
 # ── memory.log（记忆模块结构化事件）──────────────────────────────────────────────
 
@@ -351,11 +480,8 @@ def log_fact_add(
         "fact_id": fact_id,
         "category": category,
         "source": source,
-        "content_preview": content[:120],
         "weight": weight,
-        "tags": tags if tags is not None else [],
         "pinned": pinned,
-        "emotional_note": emotional_note,
         "is_manual": is_manual,
     }
     if updated_at is not None:
@@ -373,7 +499,6 @@ def log_fact_delete(
     _write(_MEMORY_LOG, "fact_delete", {
         "profile_id": profile_id,
         "fact_id": fact_id,
-        "content_preview": (content_preview or "")[:120],
         "source": source,
     })
 
@@ -411,7 +536,6 @@ def log_vector_add(profile_id: str, content: str, fact_id: str = "",
         "profile_id": profile_id,
         "fact_id": fact_id,
         "replaced": replaced,
-        "content_preview": content[:120],
     })
 
 
@@ -433,7 +557,6 @@ def log_summary_generate(profile_id: str, date_str: str,
         "profile_id": profile_id,
         "date": date_str,
         "msg_count": msg_count,
-        "summary_preview": summary_preview[:200],
     })
 
 
@@ -442,7 +565,6 @@ def log_auto_extract_emotion_context(profile_id: str, has_context: bool, primary
     _write(_MEMORY_LOG, "auto_extract_emotion_context", {
         "profile_id": profile_id,
         "has_emotion_context": has_context,
-        "primary_emotion": primary_emotion[:32] if primary_emotion else "",
     })
 
 
@@ -516,10 +638,7 @@ def log_reflection_result(
     _write(_REFLECTION_LOG, "reflection_result", {
         "session_id": session_id,
         "profile_id": profile_id,
-        "thought": thought[:200],
-        "style_hint": style_hint[:200],
         "urgency": urgency,
-        "topic_anchor": topic_anchor[:100],
         "model": model,
         "used_fallback": used_fallback,
         "recent_turns_used": recent_turns_used,
@@ -622,7 +741,6 @@ def log_vlm_result(
         "session_id": session_id,
         "source": source,
         "description_len": description_len,
-        "description_preview": description_preview[:150],
         "duration_ms": duration_ms,
     })
 
@@ -661,14 +779,11 @@ def log_secondary_llm_call(
     gen_kwargs: Dict[str, Any],
     session_id: str = "",
 ) -> None:
-    """Record the full prompt sent to a secondary LLM (non-streaming snapshots)."""
     _write(_SECONDARY_LLM_CALLS_LOG, "secondary_llm_call", {
         "role": role,
         "session_id": session_id,
         "model": model,
-        "gen_kwargs": gen_kwargs,
         "message_count": len(messages),
-        "messages": messages,
     })
 
 
@@ -679,12 +794,10 @@ def log_secondary_llm_response(
     session_id: str = "",
     duration_ms: int = 0,
 ) -> None:
-    """Record the raw text returned by a secondary LLM."""
     _write(_SECONDARY_LLM_RESPONSES_LOG, "secondary_llm_response", {
         "role": role,
         "session_id": session_id,
         "model": model,
-        "response": response,
         "char_count": len(response),
         "duration_ms": duration_ms,
     })
@@ -694,13 +807,8 @@ def log_secondary_llm_response(
 
 def log_ui_debug(prefix: str, msg: str, data: Dict[str, Any] = None,
                  level: str = "debug") -> None:
-    """Record a frontend debug event forwarded via POST /debug/ui_log."""
-    _write(_UI_DEBUG_LOG, "ui_debug", {
-        "level": level,
-        "prefix": prefix,
-        "msg": msg,
-        "data": data or {},
-    })
+    """Record occurrence only. Console messages and payloads are untrusted."""
+    _write(_UI_DEBUG_LOG, "ui_debug", {})
 
 
 # ── tools.log（工具输入/输出详情）────────────────────────────────────────────
@@ -722,7 +830,6 @@ def log_tool_timer(
     payload: Dict[str, Any] = {
         "action": action,
         "timer_id": timer_id,
-        "label": label,
         "seconds": seconds,
         "session_id": session_id,
     }
@@ -751,7 +858,6 @@ def log_tool_todo(
         "action": action,
         "session_id": session_id,
         "todo_id": todo_id,
-        "content_preview": content[:100],
     }
     if done is not None:
         payload["done"] = done
@@ -774,7 +880,6 @@ def log_tool_websearch_request(
     engine: serper | ddg
     """
     _write(_TOOLS_LOG, "tool_websearch_request", {
-        "query": query,
         "engine": engine,
         "max_results": max_results,
         "session_id": session_id,
@@ -789,22 +894,9 @@ def log_tool_websearch_result(
     duration_ms: float,
     error: str = "",
 ) -> None:
-    """写入 tools.log：WebSearch 搜索结果详情。
-    results_preview: 取前 3 条 [{title, snippet, url}]，snippet 截至 120 字。
-    """
-    trimmed = [
-        {
-            "title": r.get("title", "")[:80],
-            "snippet": r.get("snippet", "")[:120],
-            "url": r.get("url", "")[:200],
-        }
-        for r in results_preview[:3]
-    ]
     _write(_TOOLS_LOG, "tool_websearch_result", {
-        "query": query,
         "engine": engine,
         "result_count": result_count,
-        "results_preview": trimmed,
         "duration_ms": round(duration_ms, 1),
         "error": error,
     })
@@ -861,26 +953,10 @@ def log_tool_weather(
     _write(_TOOLS_LOG, "tool_weather", {
         "action": action,
         "profile_id": profile_id,
-        "city": city,
         "temp_c": temp_c,
-        "description": description,
         "error": error,
     })
 
 
 def log_affinity_entry(entry: Dict[str, Any]) -> None:
-    """写入 affinity.log：一行一个 JSON 对象。
-    建议字段：timestamp, session_id, turn_count；
-    之前：old_affinity, old_status, old_status_description；
-    输入：input_text（给 LLM 分析的对话文本）；
-    LLM 输出：delta（好感度加减）, reason（加减原因）；
-    之后：new_affinity, new_status, new_status_description。"""
-    try:
-        _ensure_dir(_AFFINITY_LOG)
-        _rotate(_AFFINITY_LOG)
-        if "timestamp" not in entry:
-            entry = {"timestamp": time.time(), **entry}
-        with open(_AFFINITY_LOG, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    _write(_AFFINITY_LOG, "affinity", entry)

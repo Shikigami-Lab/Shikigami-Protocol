@@ -53,8 +53,10 @@ class AppConfig:
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     raw = yaml.safe_load(f) or {}
-            except Exception as e:
-                logger.warning(f"[AppConfig] failed to load {path}: {e}")
+            except Exception:
+                # This also runs before server logging is installed. YAML errors
+                # can include the filename, offending line and credential values.
+                logger.warning("[AppConfig] configuration unreadable, using defaults")
 
         presets: Dict[str, Any] = raw.get("llm_presets", {})
 

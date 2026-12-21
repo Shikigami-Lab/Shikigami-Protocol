@@ -17,6 +17,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from src.memory.source_policy import SourcePolicy
+
 
 MAX_MESSAGES = 20
 MAX_HISTORY_OFFSET = 10000
@@ -130,17 +132,19 @@ def _error(code: str, message: str) -> dict:
 
 
 @contextmanager
-def _history_db(session):
+def _history_db(session, purpose="task"):
+    from src.usage.context import current
+
+    # Autonomous passes can use the same tools as a user-requested lookup.
+    if current.get()[1] in {"reflection", "tools_reflection", "proactive", "tools_proactive"}:
+        purpose = "automatic"
     # Do not access Session.conversation_store: its lazy accessor writes files.
     store = getattr(session, "_store", None)
     path = Path(store._db_path) if store is not None else Path(session.storage_root) / "chat_records.db"
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
-    try:
+    policy = SourcePolicy.for_session(session) or SourcePolicy(path.parent)
+    with policy.messages(path, "single", purpose) as db:
         db.row_factory = sqlite3.Row
-        db.execute("BEGIN")  # Anchor and surrounding messages share a snapshot.
         yield db
-    finally:
-        db.close()
 
 
 def _projection(db, content_start="1") -> str:
@@ -324,7 +328,7 @@ def _history_search(session, args: HistorySearchArgs) -> dict:
     if end is not None:
         clauses.append("timestamp < :end")
         values["end"] = end
-    with _history_db(session) as db:
+    with _history_db(session, "explicit") as db:
         values["offset"] = args.offset
         if args.order == "relevance":
             rows = _ranked_history(db, args, clauses, values)
@@ -347,7 +351,7 @@ def _history_search(session, args: HistorySearchArgs) -> dict:
 
 
 def _history_context(session, args: HistoryContextArgs) -> dict:
-    with _history_db(session) as db:
+    with _history_db(session, "explicit") as db:
         projection = _projection(db)
         anchor = db.execute(f"SELECT {projection} FROM messages WHERE id=?", (args.message_id,)).fetchone()
         if anchor is None:

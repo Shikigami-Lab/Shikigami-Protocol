@@ -195,14 +195,12 @@ class ConversationRecallTopicSource(TopicSource):
                 break
         return candidates
 
-    def _candidates_by_day(self, ctx, store, today, first_age, last_age, used_origins, occupied_days):
+    def _candidates_by_day(self, ctx, db, today, first_age, last_age, used_origins, occupied_days):
         for age in range(first_age, last_age + 1):
             day = today - timedelta(days=age)
             if day in occupied_days:
                 continue
-            # Use the existing connection for the bounded range query. Opening even
-            # a mode=ro SQLite connection can create WAL sidecar files on a cold DB.
-            rows = store._conn.execute(
+            rows = db.execute(
                 "SELECT id, timestamp, CASE WHEN length(CAST(content AS BLOB)) <= ? THEN content END "
                 "FROM messages "
                 "WHERE timestamp >= ? AND timestamp < ? AND role = 'user' "
@@ -227,18 +225,19 @@ class ConversationRecallTopicSource(TopicSource):
         today = date.today()
         used_origins, occupied_days = self._used_origins(ctx), set()
         try:
-            candidates = self._linked_candidates(ctx, store, today, used_origins, occupied_days)
-            recent = self._candidates_by_day(ctx, store, today, _MIN_AGE_DAYS, _RECENT_MAX_DAYS,
-                                             used_origins, occupied_days)
-            older = self._candidates_by_day(ctx, store, today, _RECENT_MAX_DAYS + 1, _MAX_AGE_DAYS,
-                                            used_origins, occupied_days)
-            # Alternate eligible recent and older days even when one window is sparse.
-            for pair in zip_longest(recent, older):
-                for candidate in pair:
-                    if candidate is not None:
-                        candidates.append(candidate)
-                        if len(candidates) == _MAX_CANDIDATES:
-                            return candidates
+            with store.model_messages() as db:
+                candidates = self._linked_candidates(ctx, store, today, used_origins, occupied_days)
+                recent = self._candidates_by_day(ctx, db, today, _MIN_AGE_DAYS, _RECENT_MAX_DAYS,
+                                                 used_origins, occupied_days)
+                older = self._candidates_by_day(ctx, db, today, _RECENT_MAX_DAYS + 1, _MAX_AGE_DAYS,
+                                                used_origins, occupied_days)
+                # Alternate eligible recent and older days even when one window is sparse.
+                for pair in zip_longest(recent, older):
+                    for candidate in pair:
+                        if candidate is not None:
+                            candidates.append(candidate)
+                            if len(candidates) == _MAX_CANDIDATES:
+                                return candidates
         except sqlite3.Error:
             logger.debug("[topics.conversation_recall] Could not read original history")
             return []

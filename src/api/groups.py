@@ -14,19 +14,21 @@ import logging
 import random
 import time
 import traceback
+from contextlib import nullcontext
 from dataclasses import asdict
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.config.effective_config import get_effective_max_history_turns
 from src.config.profile_loader import ProfileLoader
 from src.core.broadcast import broadcast
-from src.core.session import Session
+from src.core.session import chat_context
 from src.llm.registry import get_provider, preset_config_missing
 from src.llm.time_labels import without_time_labels
+from src.memory.merged_history import source_reader
+from src.memory.source_policy import SourcePolicy
 from src.prompt.pipeline import build_messages
 from src.utils.debug_logger import (
     log_chat_request,
@@ -52,11 +54,14 @@ class CreateGroupBody(BaseModel):
 class GroupChatRequest(BaseModel):
     message: str
     client_id: str = ""
+    request_id: str = Field(default="", max_length=128)
+    replay_only: bool = False
+    regenerate_turn_id: str = Field(default="", max_length=32)
 
 
 class UpdateGroupBody(BaseModel):
     display_name: str = ""
-    participants: List[dict] = []
+    participants: Optional[List[dict]] = None
     max_replies_per_turn: int = -1  # -1 表示不修改，0 = 不限制
     orchestrator: Optional[str] = None  # None 不修改，random | fixed
     system_hint: Optional[str] = None  # 群专用 system 规则，None 不修改
@@ -138,7 +143,9 @@ async def delete_group_messages_from(
     store = mgr.get_conversation_store(group_id)
     if store is None:
         raise HTTPException(status_code=404, detail=f"Group store '{group_id}' not available")
+    mgr.source_policy.revoke_group(group_id, store.message_ids_at(msg_idx, through_end=True))
     store.delete_from_index(msg_idx)
+    mgr.source_policy.resume_cleanup(f"group:{group_id}")
     return {"ok": True}
 
 
@@ -153,7 +160,9 @@ async def delete_group_message(
     store = mgr.get_conversation_store(group_id)
     if store is None:
         raise HTTPException(status_code=404, detail=f"Group store '{group_id}' not available")
+    mgr.source_policy.revoke_group(group_id, store.message_ids_at(msg_idx))
     store.delete_at_index(msg_idx)
+    mgr.source_policy.resume_cleanup(f"group:{group_id}")
     return {"ok": True}
 
 
@@ -170,8 +179,12 @@ async def delete_group_message_by_id(
     store = mgr.get_conversation_store(group_id)
     if store is None:
         raise HTTPException(status_code=404, detail=f"Group store '{group_id}' not available")
+    if not store.contains_message(msg_id):
+        raise HTTPException(status_code=404, detail="Message not found")
+    mgr.source_policy.revoke_group(group_id, [msg_id])
     if not store.delete_by_id(msg_id):
         raise HTTPException(status_code=404, detail="Message not found")
+    mgr.source_policy.resume_cleanup(f"group:{group_id}")
     await broadcast.push(f"group:{group_id}", {
         "type": "message_deleted",
         "message_id": msg_id,
@@ -188,7 +201,9 @@ async def clear_group_messages(request: Request, group_id: str):
     store = mgr.get_conversation_store(group_id)
     if store is None:
         raise HTTPException(status_code=404, detail=f"Group store '{group_id}' not available")
+    mgr.source_policy.revoke_group(group_id, store.message_ids_at(0, through_end=True))
     store.save_all([])
+    mgr.source_policy.resume_cleanup(f"group:{group_id}")
     return {"ok": True, "group_id": group_id}
 
 
@@ -292,57 +307,129 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
             detail=f"LLM not configured. Set {' and '.join(missing)} in config.",
         )
 
-    # 用户消息写入群 store 并广播
-    now = time.time()
-    user_message_id = store.append("user", body.message, sender=user_name)
+    from src.api.chat import _accept_turn, _replay_turn, _TurnResponse, _CONTEXT_CHANGED
+    from src.memory.v3.turns import TurnConflict, TurnLedger
+
     channel = f"group:{group_id}"
-    await broadcast.push(channel, {
-        "type": "new_message",
-        "message_id": user_message_id,
-        "role": "user",
-        "content": body.message,
-        "timestamp": now,
-        "client_id": body.client_id,
-        "sender": user_name,
-    })
-
-    # 群聊写入：每个参与人格的 last_user_message_time、cadence（与计划一致）
-    setattr(request.app.state, "last_user_message_time", now)
     sm = getattr(request.app.state, "session_manager", None)
-    cadence_tracker = getattr(request.app.state, "cadence_tracker", None)
+    # Keep the admitted sessions alive, including on-demand group members.
+    # Resolving a name again after a yield could select a recreated profile.
+    durable = hasattr(store, "_db_path")
+    members = {}
     for participant in participants:
-        profile_id = (participant.get("profile_id") or "").strip()
-        if not profile_id:
+        pid = participant["profile_id"]
+        if pid in members:
             continue
-        if sm:
-            session = sm.get_by_id(profile_id)
-            if session is not None:
-                session.last_user_message_time = now
-                session.save_runtime_state()
-        if cadence_tracker:
-            cadence_tracker.record(profile_id, now)
+        member = sm.get_by_id(pid)
+        context = chat_context(request.app, member, session_id=pid) if member else None
+        if context is None:
+            raise HTTPException(409, "Group member changed")
+        ledger = TurnLedger(member.conversation_store) if durable else None
+        policy = SourcePolicy.for_session(member)
+        members[pid] = (member, context, ledger, policy, policy.snapshot(channel) if policy else None)
 
-    # N = 本轮 AI 对话条数。按轮询交替（ABAB…）；orchestrator=fixed 不 shuffle，random 随机首序
-    order = list(participants)
-    if (cfg.get("orchestrator") or "random") == "random":
-        random.shuffle(order)
-    all_names = [_participant_display_name(p) for p in participants]
-    system_hint = (cfg.get("system_hint") or "").strip()
-    max_replies = int(cfg.get("max_replies_per_turn") or 0)
-    reply_count = max_replies if max_replies > 0 else len(order)  # 0 = 每人一条
-    reply_sequence = [order[i % len(order)] for i in range(reply_count)]
+    turn = None
+    if durable:
+        audience = {ledger.instance for _, _, ledger, _, _ in members.values()}
+        turn = _accept_turn(TurnLedger(store), channel, audience, body)
+        if turn.replay:
+            return _replay_turn(turn)
+    elif body.request_id or body.replay_only or body.regenerate_turn_id:
+        raise HTTPException(503, "Group store does not support turn receipts")
+    identity = turn.identity if turn else {}
+    outcome = "failed"
+
+    validated = {}
+    def valid_member(profile_id, *, check_store=True):
+        member, context, ledger, policy, version = members[profile_id]
+        if chat_context(request.app, member, session_id=profile_id) != context:
+            return False
+        stamp = mgr.config_stamp(group_id) if hasattr(mgr, "config_stamp") else None
+        stamps = (stamp, policy.stream_stamp() if policy else None)
+        if not check_store and stamp and validated.get(profile_id) == stamps:
+            return True
+        if version and not version.current():
+            return False
+        if check_store and ledger:
+            try:
+                # The ledger verifies the original DB identity without creating a new one.
+                with ledger.transaction(write=False):
+                    pass
+            except TurnConflict:
+                return False
+        latest = mgr.get_group(group_id)
+        allowed = any(isinstance(p, dict) and p.get("profile_id") == profile_id and not p.get("muted")
+                      for p in (latest or {}).get("participants") or ())
+        if allowed:
+            validated[profile_id] = stamps
+        return allowed
+
+    def cancel_turn():
+        nonlocal outcome
+        outcome = "cancelled"
+        if turn:
+            turn.finish(outcome)
+        return _CONTEXT_CHANGED
 
     async def generate():
-        yield f"data: {json.dumps({'message_id': user_message_id, 'message_role': 'user'})}\n\n"
+        nonlocal outcome
+        if not all(valid_member(pid) for pid in members):
+            yield cancel_turn()
+            return
+        user_message_id = turn.user_id if turn else None
+        if user_message_id is None:
+            # 用户消息写入群 store 并广播
+            now = time.time()
+            user_message_id = store.append("user", body.message, sender=user_name, turn=turn)
+            await broadcast.push(channel, {
+                "type": "new_message",
+                "message_id": user_message_id,
+                "role": "user",
+                "content": body.message,
+                "timestamp": now,
+                "client_id": body.client_id,
+                **identity,
+                "sender": user_name,
+            })
+
+            # 群聊写入：每个参与人格的 last_user_message_time、cadence（与计划一致）
+            if not all(valid_member(pid) for pid in members):
+                yield cancel_turn()
+                return
+            setattr(request.app.state, "last_user_message_time", now)
+            cadence_tracker = getattr(request.app.state, "cadence_tracker", None)
+            for profile_id, (session, *_) in members.items():
+                session.last_user_message_time = now
+                session.save_runtime_state()
+                if cadence_tracker:
+                    cadence_tracker.record(profile_id, now)
+
+        # N = 本轮 AI 对话条数。按轮询交替（ABAB…）；orchestrator=fixed 不 shuffle，random 随机首序
+        order = list(participants)
+        if (cfg.get("orchestrator") or "random") == "random":
+            random.shuffle(order)
+        all_names = [_participant_display_name(p) for p in participants]
+        system_hint = (cfg.get("system_hint") or "").strip()
+        max_replies = int(cfg.get("max_replies_per_turn") or 0)
+        reply_count = max_replies if max_replies > 0 else len(order)  # 0 = 每人一条
+        reply_sequence = [order[i % len(order)] for i in range(reply_count)]
+        yield f"data: {json.dumps(dict(identity, message_id=user_message_id, message_role='user'))}\n\n"
+        failed = False
         prev_sender: Optional[str] = None
         prev_content: Optional[str] = None
         for participant in reply_sequence:
             profile_id = participant.get("profile_id") or ""
+            if not valid_member(profile_id):
+                yield cancel_turn()
+                return
             display_name = _participant_display_name(participant)
-            session = sm.get_by_id(profile_id)
-            if session is None:
-                session = Session.from_profile(profile_id, display_name)
-                session.load_runtime_state()
+            session, _, _, policy, source_version = members[profile_id]
+            current = (policy.filter_content(channel, user_message_id, body.message, purpose="current")
+                       if policy else body.message)
+            if current is None:
+                yield cancel_turn()
+                return
+            reader = source_reader(session, store, channel, "automatic")
             n_turns = get_effective_max_history_turns(request.app, profile_id)
             extra_system = f"当前群聊参与者：{', '.join(all_names)}。你是 {display_name}，请以 {display_name} 的身份回复。"
             extra_system += '\n[Tool availability]\nNo tools are enabled in group chat. Do not claim to have executed operations.'
@@ -350,27 +437,31 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                 extra_system = system_hint + "\n\n" + extra_system
             last_override = None
             if prev_sender is not None and prev_content is not None:
-                last_override = {"role": "user", "content": f"[{prev_sender}]: {prev_content}"}
+                previous = (policy.filter_content(channel, assistant_message_id, prev_content, purpose="current")
+                            if policy else prev_content)
+                if previous:
+                    last_override = {"role": "user", "content": f"[{prev_sender}]: {previous}"}
             current_group_gname = (cfg.get("display_name") or group_id or "").strip() or group_id
-            messages = build_messages(
-                session,
-                body.message,
-                store,
-                n_history_turns=n_turns,
-                preset=preset,
-                app=request.app,
-                group_reply_as_sender=display_name,
-                group_user_name=user_name,
-                extra_system=extra_system,
-                last_message_override=last_override,
-                current_group_id=group_id,
-                current_group_gname=current_group_gname,
-            )
+            with source_version.capture() if source_version else nullcontext():
+                messages = build_messages(
+                    session,
+                    current,
+                    reader,
+                    n_history_turns=n_turns,
+                    preset=preset,
+                    app=request.app,
+                    group_reply_as_sender=display_name,
+                    group_user_name=user_name,
+                    extra_system=extra_system,
+                    last_message_override=last_override,
+                    current_group_id=group_id,
+                    current_group_gname=current_group_gname,
+                )
             llm = get_provider(preset)
             log_chat_request(
                 session_id=group_id,
                 session_name=f"group:{group_id}",
-                user_message=body.message,
+                user_message=current,
             )
             gen_kwargs = {
                 k: preset.get(k)
@@ -389,8 +480,14 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                 yield f"data: {json.dumps({'sender': display_name})}\n\n"
                 try:
                     from src.usage.context import attributed_stream
+                    if not valid_member(profile_id):
+                        yield cancel_turn()
+                        return
                     stream = attributed_stream(llm.stream_chat(messages), profile_id, "group")
-                    async for token in without_time_labels(stream, body.message):
+                    async for token in without_time_labels(stream, current):
+                        if not valid_member(profile_id, check_store=False):
+                            yield cancel_turn()
+                            return
                         if token.startswith("[LLM Error:"):
                             # Never show or store a provider error as the end of a reply.
                             full_response = token
@@ -398,10 +495,14 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                         full_response += token
                         yield f"data: {json.dumps({'token': token, 'done': False, 'sender': display_name})}\n\n"
                 except Exception as e:
+                    failed = True
                     logger.error("[group_chat] LLM error for %s: %s", display_name, e)
                     log_error("group_chat/generate", str(e), {"group_id": group_id, "reply_as": display_name}, traceback_str=traceback.format_exc())
                     yield f"data: {json.dumps({'error': str(e), 'done': True, 'sender': display_name})}\n\n"
                     continue
+                if not valid_member(profile_id):
+                    yield cancel_turn()
+                    return
                 full_response = full_response.replace("**", "").strip()
                 # 空或 LLM 错误串：真实错误写入 app.log + debug.log，不存为正常回复，前端显示固定提示
                 is_error_or_empty = not full_response or full_response.startswith("[LLM Error:")
@@ -422,13 +523,16 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                         actual_error,
                         {"group_id": group_id, "reply_as": display_name, "response_preview": (full_response or "(empty)")[:500], "reason": reason},
                     )
-                    assistant_message_id = store.append("assistant", "", sender=display_name)
+                    failed = True
+                    assistant_message_id = store.append("assistant", "", sender=display_name,
+                                                        turn=turn, speaker=profile_id, generation_status="failed")
                     log_llm_response(session_id=group_id, response=full_response or "(empty)", model=preset.get("model", ""))
                     await broadcast.push(channel, {
                         "type": "new_message",
                         "message_id": assistant_message_id,
                         "role": "assistant",
                         "content": "回复生成失败，请重试。",
+                        "turn_id": identity.get("turn_id"),
                         "timestamp": time.time(),
                         "client_id": body.client_id,
                         "sender": display_name,
@@ -437,25 +541,30 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                     prev_sender = display_name
                     prev_content = ""
                 else:
-                    assistant_message_id = store.append("assistant", full_response, sender=display_name)
+                    assistant_message_id = store.append("assistant", full_response, sender=display_name,
+                                                        turn=turn, speaker=profile_id)
                     log_llm_response(session_id=group_id, response=full_response, model=preset.get("model", ""))
                     await broadcast.push(channel, {
                         "type": "new_message",
                         "message_id": assistant_message_id,
                         "role": "assistant",
                         "content": full_response,
+                        "turn_id": identity.get("turn_id"),
                         "timestamp": time.time(),
                         "client_id": body.client_id,
                         "sender": display_name,
                     })
                 # 该 AI 回复后的好感度与情绪（仅当前人格）；仅成功回复时执行
                 if not is_error_or_empty:
+                    if not valid_member(profile_id):
+                        yield cancel_turn()
+                        return
                     affinity_engine = getattr(request.app.state, "affinity_engine", None)
                     if affinity_engine:
                         affinity_engine.increment_interaction(session)
                         from src.config.effective_config import get_effective_engine_config
                         freq = get_effective_engine_config(request.app, profile_id, "affinity").get("llm_adjust_frequency", 5)
-                        recent_turns = store.get_recent(freq)
+                        recent_turns = reader.get_recent(freq)
                         asyncio.create_task(_fire_task(
                             lambda: affinity_engine.maybe_llm_adjust(session, recent_turns, request.app),
                             "group_affinity_adjust",
@@ -471,7 +580,7 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                             cost = 2.0
                         if energy_cfg.get("enabled", True) is not False:
                             emotion_engine.apply_message_cost(session, cost=cost)
-                        recent_ai = store.get_recent_ai_messages(3)
+                        recent_ai = reader.get_recent_ai_messages(3)
                         asyncio.create_task(_fire_task(
                             lambda: emotion_engine.maybe_classify(session, recent_ai, request.app),
                             "group_emotion_classify",
@@ -489,19 +598,38 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                 logger.info("[group_chat] 流被客户端中断，停止后续回复")
                 raise
             except (ConnectionError, BrokenPipeError, OSError) as e:
+                failed = True
                 logger.info("[group_chat] 连接已关闭，停止后续回复: %s", e)
                 break
             except Exception as e:
+                failed = True
                 logger.warning("[group_chat] generate 异常（可能为客户端断开）: %s", e)
                 break
         # 全部回复结束
+        outcome = "failed" if failed else "completed"
+        if turn:
+            turn.finish(outcome)
         try:
             yield f"data: {json.dumps({'token': '', 'done': True})}\n\n"
         except (GeneratorExit, asyncio.CancelledError, ConnectionError, BrokenPipeError, OSError):
             pass
 
-    return StreamingResponse(
-        generate(),
+    async def tracked():
+        from contextlib import aclosing
+        try:
+            async with aclosing(generate()) as stream:
+                async for frame in stream:
+                    yield frame
+        except (GeneratorExit, asyncio.CancelledError):
+            if turn:
+                turn.finish("cancelled")
+            raise
+        finally:
+            if turn:
+                turn.finish(outcome)
+
+    return _TurnResponse(
+        tracked(), turn,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -537,8 +665,11 @@ async def update_group(request: Request, group_id: str, body: UpdateGroupBody):
     updates = {}
     if body.display_name is not None and (body.display_name or "").strip():
         updates["display_name"] = (body.display_name or "").strip()
-    if body.participants is not None and isinstance(body.participants, list) and len(body.participants) > 0:
-        updates["participants"] = [p for p in body.participants if isinstance(p, dict) and p.get("profile_id")]
+    if body.participants is not None:
+        if any(not isinstance(p.get("profile_id"), str) or not p["profile_id"].strip()
+               for p in body.participants):
+            raise HTTPException(status_code=422, detail="Invalid group participant")
+        updates["participants"] = body.participants
     if getattr(body, "max_replies_per_turn", -1) >= 0:
         updates["max_replies_per_turn"] = max(0, int(body.max_replies_per_turn))
     if getattr(body, "orchestrator", None) is not None:

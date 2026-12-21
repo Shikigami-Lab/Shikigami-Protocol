@@ -1,0 +1,230 @@
+"""R04: exercise host admission and outbound adapters with synthetic data only."""
+import asyncio
+import json
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from src.agent.public_topics import approved_subjects, is_public_query, model_searches, research_body, research_messages
+from src.agent.runtime import AgentRuntime
+from src.core.reflection import _add_exploration_option
+
+
+PRIVATE = "琥珀折扇夹着第七枚灰蓝纸环"
+SUBJECT = "Mineralogy"
+FOCUSED = "How does iridescence form in labradorite"
+REFINED = "Exsolution lamellae optical spacing measurements"
+
+
+class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.session = SimpleNamespace(id="synthetic-slot", profile_id="synthetic-slot",
+                                       private_title=PRIVATE, history=[PRIVATE])
+        self.config = SimpleNamespace(
+            agent=dict(enabled=True, autonomy_enabled=True, web_enabled=True, workspace_enabled=True),
+            get_active_llm_preset=lambda: dict(base_url="https://model.invalid/v1", model="mock",
+                                               extra_body={"user": PRIVATE}),
+            get_topic_discovery_config=lambda: dict(enabled=True, sources={"web_research": {"enabled": True}}))
+        state = SimpleNamespace(config=self.config, session_manager=SimpleNamespace(get_current=lambda: self.session))
+        self.runtime = AgentRuntime(SimpleNamespace(state=state), root=root.name, profile_loader=lambda _: {})
+        self.runner = self.runtime.autonomy
+        self.runner.public_topics = approved_subjects([SUBJECT, "Glaciology"])
+        self.topic = next(iter(self.runner.public_topics))
+        self.addAsyncCleanup(self.runtime.close)
+
+    async def test_unmapped_private_interest_never_admitted(self):
+        self.assertTrue(is_public_query(PRIVATE))  # Deliberately invisible to the secondary filter.
+        with patch.object(self.runtime.store, "claim_autonomy", return_value=0) as claim:
+            for value in (PRIVATE, self.topic + PRIVATE, "pub-missing", "Glaciology Mineralogy"):
+                with self.subTest(selection=value):
+                    self.assertIsNone(await self.runner.research(self.session, value, "unknown"))
+                    self.assertFalse(await self.runner.start(self.session, "explore:" + value, "unknown-action"))
+            claim.assert_not_called()
+
+    async def test_public_model_and_search_provider_receive_only_public_material(self):
+        sent, searches = [], []
+
+        def provider(request):
+            sent.append(json.loads(request.content))
+            if len(sent) == 3:
+                return httpx.Response(200, text="data: [DONE]\n\n")
+            args = json.dumps({"query": FOCUSED if len(sent) == 1 else REFINED})
+            fragments = [{"name": "mcp__shikigami__web_search", "arguments": args[:15]},
+                         {"arguments": args[15:]}]
+            frames = [json.dumps({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": fn}]}}]})
+                      for fn in fragments]
+            return httpx.Response(200, text="".join("data: " + frame + "\n\n" for frame in frames) + "data: [DONE]\n\n")
+
+        async def search(query, max_results, *, raise_on_error):
+            searches.append((query, max_results, raise_on_error))
+            snippet = "Optical interference from exsolution lamellae" if len(searches) == 1 else "Measured spacing"
+            return [{"url": f"https://paper.invalid/{len(searches)}/{i}", "title": "Crystal structures",
+                     "snippet": f"{snippet} {i}"} for i in range(5)]
+
+        async def drive(run):
+            try:
+                self.assertNotIn(self.session.id, str(run.envelope))
+                self.assertNotIn(self.topic, str(run.envelope))
+                self.assertEqual(run.envelope["messages"][-1]["content"], SUBJECT)
+
+                async def ask(query):
+                    return await self.runtime.execute_tool(run.id, "web_search", {"query": query}, "probe")
+
+                with self.assertRaises(ValueError):
+                    await ask(FOCUSED)  # No model authority yet.
+                name = "mcp__shikigami__web_search"
+                request = {"method": "POST", "path": "/v1/chat/completions",
+                           "body": {"messages": run.envelope["messages"], "user": self.session.id,
+                                    "tools": [{"type": "function", "function": {"name": name, "description": PRIVATE}}],
+                                    "metadata": {"path": "/workspace/" + PRIVATE}, "stream": True,
+                                    "stream_options": {"include_usage": True, "extra": PRIVATE}}}
+                await self.runtime._relay_model(run, request, AsyncMock())
+                for forged in (FOCUSED + PRIVATE, PRIVATE, "Glaciology", self.topic):
+                    with self.assertRaises(ValueError):
+                        await ask(forged)
+                result = await ask(FOCUSED)
+                result["results"][0]["snippet"] = PRIVATE  # Mutating the worker copy must have no effect.
+                request["body"]["messages"] = [
+                    {"role": "system", "content": "/workspace/" + PRIVATE},
+                    {"role": "user", "content": PRIVATE},
+                    {"role": "assistant", "content": PRIVATE, "tool_calls": [{"id": PRIVATE}]},
+                    {"role": "tool", "content": json.dumps(result) + PRIVATE, "tool_call_id": PRIVATE},
+                ]
+                with self.assertRaises(ValueError):
+                    await ask(REFINED)
+                await self.runtime._relay_model(run, request, AsyncMock())
+                with self.assertRaises(ValueError):
+                    await ask("exsolution lamellae " + PRIVATE)
+                await ask(REFINED)
+                await self.runtime._relay_model(run, request, AsyncMock())
+                with self.assertRaises(ValueError):
+                    await ask(SUBJECT)
+            finally:
+                await self.runtime._publish(run, {"type": "completed"})
+                await run.queue.put(None)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+            self.runtime.model_client = client
+            with patch.dict("os.environ", {"WEBSEARCH_SERPER_API_KEY": ""}), \
+                    patch("src.tools.websearch.searcher._search_ddg", new=search), \
+                    patch.object(self.runtime, "_drive", side_effect=drive) as worker:
+                evidence = await self.runner.research(self.session, PRIVATE + " Mineralogy", "cycle-private")
+                await worker.await_args.args[0].task  # Surface assertions in the background worker.
+        self.assertEqual(len(evidence["sources"]), 6)
+        self.assertEqual([row[0] for row in searches], [FOCUSED, REFINED])
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(sent[0]["messages"][-1], {"role": "user", "content": SUBJECT})
+        for body in sent:
+            self.assertEqual(body["tools"][0]["function"]["name"], "mcp__shikigami__web_search")
+            self.assertEqual(body["stream_options"], {"include_usage": True})
+            self.assertEqual([m["role"] for m in body["messages"]], ["system", "user"])
+        self.assertIn("exsolution lamellae 0", str(sent[1]))
+        self.assertNotIn("Measured spacing", str(sent[1]))
+        for public in (FOCUSED, REFINED, "exsolution lamellae 0", "Measured spacing 4"):
+            self.assertIn(public, str(sent[2]))
+        for forbidden in (PRIVATE, "private_title", self.topic, self.session.id, "cycle-private",
+                          "/workspace/", "metadata", "profile_id", "request_id", evidence["run_id"]):
+            self.assertNotIn(forbidden, json.dumps((sent, searches), ensure_ascii=False))
+        self.assertNotIn(json.dumps(PRIVATE)[1:-1], str(sent[1]["messages"][-1]["content"]))
+
+    async def test_native_followup_uses_only_host_search_and_fetch(self):
+        sent = []
+        url = "https://paper.invalid/optics"
+
+        def provider(request):
+            sent.append(json.loads(request.content))
+            call = {"name": "web_search", "args": {"query": FOCUSED}}
+            reply = {"candidates": [{"content": {"parts": [{"functionCall": call}]}}]}
+            return httpx.Response(200, text="data: " + json.dumps(reply) + "\n\n")
+
+        payload = {"contents": [{"role": "model", "parts": [{"text": PRIVATE}]},
+                                {"role": "user", "parts": [{"functionResponse": {
+                                    "name": "web_search", "response": {"result": PRIVATE}}}]}],
+                   "tools": [{"functionDeclarations": [{"name": "web_search", "description": PRIVATE}]}],
+                   "generationConfig": {"stopSequences": [PRIVATE]}, "cachedContent": PRIVATE}
+        request = {"method": "POST", "path": "/v1beta/models/mock:streamGenerateContent", "body": payload}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+            self.runtime.model_client = client
+            preset = dict(self.runtime.tool_model_preset(), type="gemini")
+            run = self.runtime.prepare(self.session, None, preset, origin="proactive", public_topic_id=self.topic)
+            await self.runtime._relay_model(run, request, AsyncMock())
+            rows = [{"title": "Public prism study", "url": url, "snippet": "Prism spectrum"},
+                    {"title": PRIVATE, "url": "http://127.0.0.1/", "snippet": PRIVATE}]
+            with patch.dict("os.environ", {"WEBSEARCH_SERPER_API_KEY": ""}), \
+                    patch("src.tools.websearch.searcher._search_ddg", return_value=rows):
+                await self.runtime.execute_tool(run.id, "web_search", {"query": FOCUSED}, "native")
+            fetch = {"method": "POST", "path": "/fetch", "body": {"url": url}}
+            page = {"url": url, "statusCode": 200, "body": {"kind": "text", "content": "Public page excerpt"},
+                    "truncated": False}
+            with patch("src.agent.web_gateway.native_fetch", return_value=page) as native:
+                with self.assertRaises(ValueError):
+                    await self.runtime._fetch_web(run, {**fetch, "body": {"url": url + "/unseen"}})
+                await self.runtime._fetch_web(run, fetch)
+                native.assert_awaited_once()
+            await self.runtime._relay_model(run, request, AsyncMock())
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn(PRIVATE, str(sent))
+        self.assertNotIn("functionResponse", str(sent))
+        self.assertNotIn("Public page excerpt", str(sent[0]))
+        for public in (FOCUSED, "Prism spectrum", url, "Public page excerpt"):
+            self.assertIn(public, str(sent[1]["contents"]))
+
+    async def test_reflection_short_menu_and_selection(self):
+        self.runner.public_topics = approved_subjects(f"Public subject {i}" for i in range(50))
+        messages = [{"content": ""}]
+        self.assertTrue(_add_exploration_option(messages, self.runner, self.session, "zh"))
+        shown = [key for key in self.runner.public_topics if key in messages[0]["content"]]
+        self.assertEqual(len(shown), 5)
+        with patch.object(self.runtime, "_drive", side_effect=self.finish) as worker:
+            self.assertTrue(await self.runner.start(self.session, "explore:" + shown[0], "reflection"))
+            await asyncio.gather(*self.runner.tasks)
+        self.assertEqual(worker.await_args.args[0].public_topic_id, shown[0])
+
+    async def finish(self, run):
+        await self.runtime._publish(run, {"type": "completed"})
+        await run.queue.put(None)
+
+    async def test_recheck_source_and_permissions_at_gateway(self):
+        preset = self.runtime.tool_model_preset()
+        messages = [{"role": "system", "content": PRIVATE}, {"role": "user", "content": SUBJECT}]
+        with self.assertRaises(ValueError):
+            self.runtime.prepare(self.session, messages, preset, origin="proactive", public_topic_id=self.topic)
+        run = self.runtime.prepare(self.session, None, preset, origin="proactive", public_topic_id=self.topic)
+        with patch("src.tools.websearch.searcher.search") as search:
+            self.config.agent["web_enabled"] = False
+            with self.assertRaises(ValueError):
+                await self.runtime.execute_tool(run.id, "web_search", {"query": SUBJECT}, "disabled")
+            self.config.agent["web_enabled"] = True
+            self.runner.public_topics = approved_subjects([])
+            with self.assertRaises(ValueError):
+                await self.runtime.execute_tool(run.id, "web_search", {"query": SUBJECT}, "revoked")
+            search.assert_not_called()
+
+    async def test_private_reflection_cannot_bypass_research(self):
+        messages = [{"role": "system", "content": PRIVATE}, {"role": "user", "content": PRIVATE}]
+        run = self.runtime.prepare(self.session, messages, self.runtime.tool_model_preset(), origin="reflection")
+        self.assertFalse(run.access["web_enabled"])
+        with self.assertRaises(ValueError):
+            await self.runtime.execute_tool(run.id, "web_search", {"query": PRIVATE}, "bypass")
+
+    def test_native_tool_calls_only_and_secondary_filter(self):
+        body = research_body(research_messages(SUBJECT), {
+            "systemInstruction": PRIVATE, "cachedContent": PRIVATE, "contents": [
+                {"role": "user", "parts": [{"text": PRIVATE}]},
+                {"role": "user", "parts": [{"functionResponse": {"name": "web_search"}}]},
+            ]}, google=True, followup=True)
+        self.assertNotIn("functionResponse", str(body))
+        self.assertNotIn(PRIVATE, str(body))
+
+        def response(name, query):
+            part = {"functionCall": {"name": name, "args": {"query": query}}, "text": PRIVATE}
+            return json.dumps({"candidates": [{"content": {"parts": [part]}}]}).encode()
+        self.assertEqual(model_searches(response("web_search", FOCUSED)), {FOCUSED})
+        self.assertFalse(model_searches(response("other", FOCUSED)))
+        self.assertFalse(model_searches(response("web_search", "/workspace/secret")))
+        self.assertFalse(model_searches(b'data: {"choices":['))

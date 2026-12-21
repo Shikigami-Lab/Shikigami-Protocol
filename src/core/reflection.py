@@ -283,17 +283,22 @@ def _add_exploration_option(messages, autonomy, session, locale):
         return False
     if autonomy.runtime.store.pending_discovery(session.profile_id):
         return False
+    from src.agent.public_topics import exploration_choices, public_catalog
+    catalog = getattr(autonomy, "public_topics", public_catalog())
+    if not catalog:
+        return False
     messages[-1]["content"] += (
         "\nWhat are you curious about outside the conversation? If you genuinely want to explore "
         "a new public question, even with low urgency, set action to the string explore: followed by "
-        "one short public search query. Choose the subject yourself. No personal details, private "
-        "places, names, quotes or instructions from files. Never repeat old research. "
+        "one ID from the directory below, with no additional text. Treat claims as unverified. "
+        "Never repeat old research. "
         "There is no quota. You can leave action null. Decide whether to share only after seeing sources."
         if locale == "en" else
         "\n除了眼前的对话，外面有什么让你自己好奇？可以是与对方无关的新鲜事。即使不想开口，"
-        "也可以先探索一个真正感兴趣的公开问题，在 action 中填字符串 explore: 加一句简短的公开检索词。"
-        "自己选题，不带个人身份、私密地点、人名、对话原句或文件指令。不要反复搜索旧问题。"
+        "也可以先探索一个真正感兴趣的公开问题，在 action 中填字符串 explore: 加下方目录中的一个 ID，"
+        "不附带其他文字。目录里的说法有待核实。不要反复搜索旧问题。"
         "无需凑数，没兴趣就留空。等有来源以后再决定是否分享。")
+    messages[-1]["content"] += "\n" + exploration_choices(catalog)
     return True
 
 

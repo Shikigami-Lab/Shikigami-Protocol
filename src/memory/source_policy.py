@@ -1,0 +1,337 @@
+"""Host-only visibility rules outside engine generations and group directories.
+
+storage_root is the profile directory. Profiles share a ledger under profiles/
+so group removal never depends on opening each engine or the deleted store.
+Standalone stores keep their ledger locally. No dialogue is persisted here.
+"""
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
+from pathlib import Path
+import sqlite3
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS rules (
+    version INTEGER PRIMARY KEY, profile TEXT, instance TEXT, stream TEXT NOT NULL,
+    mid INTEGER, intent TEXT NOT NULL, digest TEXT, start INTEGER, end INTEGER
+);
+CREATE INDEX IF NOT EXISTS rules_source ON rules(stream, profile, instance, mid);
+CREATE TABLE IF NOT EXISTS evidence (
+    profile TEXT, instance TEXT, generation TEXT, object_id TEXT, stream TEXT, mid INTEGER,
+    independent INTEGER, revoked INTEGER, cleaned INTEGER DEFAULT 0,
+    PRIMARY KEY(profile, instance, generation, object_id, stream, mid)
+);
+CREATE INDEX IF NOT EXISTS by_source ON evidence(stream, mid, profile);
+"""
+
+# Unknown uses never inherit explicit-history or current-turn privileges.
+_EXCEPTIONS = {
+    "archive": {"explicit"}, "forgotten": {"explicit"}, "no_proactive": {"explicit"},
+    "no_record": set(), "no_record_current_ok": {"current"},
+    "deny_model": set(), "deleted": set(),
+}
+
+
+def _digest(content):
+    return sha256(content.encode("utf-8")).hexdigest()
+
+
+_prompt_sources = ContextVar("prompt_sources", default=None)
+
+
+class SourceVersions:
+    """Hold the primary stream and selected inputs of a prompt."""
+
+    def __init__(self, policy, primary):
+        self.policy = policy
+        self.merge_version = None
+        self.primary = primary
+        if primary:
+            # Freeze before the pipeline loads the profile's merge setting.
+            self.versions = policy.stream_versions((primary, "@merge"))
+            self.merge_version = self.versions.pop("@merge")
+        else:
+            self.versions = {}
+
+    @contextmanager
+    def capture(self):
+        # The pipeline creates fresh readers. Keep their dependencies local
+        # to this synchronous build, never on a shared session or group store.
+        token = _prompt_sources.set(self)
+        try:
+            yield
+        finally:
+            _prompt_sources.reset(token)
+
+    def current(self):
+        if len(self.versions) == 1:
+            stream, version = next(iter(self.versions.items()))
+            return self.policy.version(stream) == version
+        return self.policy.stream_versions(self.versions) == self.versions
+
+
+class SourcePolicy:
+    _change_token = object()
+
+    def __init__(self, storage_root, profile_instance="", *, profile_id=None):
+        root = Path(storage_root).resolve()
+        shared = root.parent.name in ("profiles", "groups")
+        base = root.parent.parent / "profiles" if shared else root
+        self.path = base / ".source-policy.sqlite3"
+        self.profile = profile_id if profile_id is not None else root.name
+        self.instance = profile_instance or ""
+
+    @classmethod
+    def for_session(cls, session):
+        root = getattr(session, "storage_root", None)
+        if not isinstance(root, (str, Path)):
+            root = getattr(getattr(session, "_store", None), "storage_root", None)
+        if not isinstance(root, (str, Path)):
+            return None
+        return cls(root, getattr(session, "profile_instance", "") or "")
+
+    @contextmanager
+    def _write(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executescript(_SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+        SourcePolicy._change_token = object()
+
+    def stream_stamp(self):
+        """Cheap between chunks. Revalidate the scoped SQL version after any write."""
+        try:
+            info = self.path.stat()
+        except FileNotFoundError:
+            return self._change_token, None
+        return self._change_token, info.st_ino, info.st_size, info.st_mtime_ns
+
+    @contextmanager
+    def _read(self):
+        try:
+            self.path.stat()
+        except FileNotFoundError:
+            yield None
+            return
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            yield db
+
+    def _scope(self):
+        # Unbound legacy readers conservatively respect all instance restrictions.
+        return ("(profile IS NULL OR profile=?) AND (instance IS NULL OR instance='' OR ?='' OR instance=?)",
+                (self.profile, self.instance, self.instance))
+
+    def version(self, stream=None):
+        """Profile rules by default. Shared tombstones apply only to their stream."""
+        with self._read() as db:
+            if db is None:
+                return 0
+            scope, args = self._scope()
+            if stream is None:
+                return db.execute(f"SELECT coalesce(max(version),0) FROM rules WHERE {scope} "
+                                  "AND profile IS NOT NULL", args).fetchone()[0]
+            return db.execute(f"SELECT coalesce(max(version),0) FROM rules WHERE {scope} "
+                              "AND stream=?", (*args, stream)).fetchone()[0]
+
+    def stream_versions(self, streams):
+        """One ledger snapshot for all streams, including those with no rules."""
+        versions = dict.fromkeys(streams, 0)
+        with self._read() as db:
+            if db is not None and versions:
+                scope, args = self._scope()
+                slots = ",".join("?" for _ in versions)
+                versions.update(db.execute(
+                    f"SELECT stream,max(version) FROM rules WHERE {scope} "
+                    f"AND stream IN ({slots}) GROUP BY stream", (*args, *versions)))
+        return versions
+
+    def snapshot(self, primary):
+        return SourceVersions(self, primary)
+
+    @staticmethod
+    @contextmanager
+    def select_merged_sources():
+        """Promote only selected streams, with their original read-time versions."""
+        selected = set()
+        prompt = _prompt_sources.get()
+        if prompt is None:
+            yield selected
+            return
+        candidates = SourceVersions(prompt.policy, None)
+        with candidates.capture():
+            yield selected
+        for stream in selected:
+            if stream in candidates.versions:
+                prompt.versions.setdefault(stream, candidates.versions[stream])
+        if prompt.merge_version is not None and selected.difference({prompt.primary}):
+            prompt.versions.setdefault("@merge", prompt.merge_version)
+
+    def check(self, version, stream=None):
+        """Call again before returning, sending or committing prepared work."""
+        if self.version(stream) != version:
+            raise sqlite3.OperationalError("source policy changed")
+
+    def merge_changed(self):
+        """Invalidate in-flight merged material without erasing group history."""
+        with self._write() as db:
+            db.execute("INSERT INTO rules(profile,instance,stream,intent) VALUES(?,NULL,'@merge','change')",
+                       (self.profile,))
+
+    def restrict(self, stream, message_id, intent, *, content=None, start=None, end=None):
+        """Offsets are half-open Unicode character positions in the full original."""
+        if intent not in _EXCEPTIONS or not stream or type(message_id) is not int or message_id <= 0:
+            raise ValueError("invalid source restriction")
+        digest = None
+        if start is not None or end is not None:
+            if not (isinstance(content, str) and type(start) is int and type(end) is int
+                    and 0 <= start < end <= len(content)):
+                raise ValueError("invalid source span")
+            digest = _digest(content)
+        with self._write() as db:
+            return self._record(db, self.profile, self.instance, stream, message_id, intent, digest, start, end)
+
+    @staticmethod
+    def _record(db, profile, instance, stream, mid, intent, digest=None, start=None, end=None):
+        version = db.execute("INSERT INTO rules(profile,instance,stream,mid,intent,digest,start,end) "
+                             "VALUES(?,?,?,?,?,?,?,?)",
+                             (profile, instance, stream, mid, intent, digest, start, end)).lastrowid
+        if intent != "join":
+            from src.utils.debug_logger import withdraw_diagnostics, withdraw_stream_diagnostics
+            if profile:
+                withdraw_diagnostics(profile)
+            else:
+                withdraw_stream_diagnostics(stream)
+            # A derived object without precise spans cannot safely keep this citation.
+            db.execute("UPDATE evidence SET revoked=? WHERE stream=? AND revoked IS NULL "
+                       "AND (? IS NULL OR profile=?) AND (? IS NULL OR ?='' OR instance=? OR instance='') "
+                       "AND (? IS NULL OR mid=?)",
+                       (version, stream, profile, profile, instance, instance, instance, mid, mid))
+        return version
+
+    def membership(self, group_id, leaving, joining, tail):
+        stream = "group:" + group_id
+        with self._write() as db:
+            for pid in leaving:
+                self._record(db, pid, None, stream, None, "leave")
+            for pid in joining:
+                self._record(db, pid, None, stream, None, "join", start=tail)
+
+    def revoke_group(self, group_id, message_ids=None):
+        """None permanently revokes the whole stream, including restored copies."""
+        with self._write() as db:
+            for mid in ([None] if message_ids is None else message_ids):
+                self._record(db, None, None, "group:" + group_id, mid, "deleted")
+
+    def _rules(self, db, stream, purpose):
+        scope, args = self._scope()
+        cutoff, denied, spans = 0, False, {}
+        if db is not None:
+            for mid, intent, digest, start, end in db.execute(
+                f"SELECT mid,intent,digest,start,end FROM rules WHERE {scope} AND stream=? ORDER BY version",
+                (*args, stream),
+            ):
+                if intent == "join":
+                    cutoff = max(cutoff, start)
+                    denied = False
+                elif intent == "leave":
+                    denied = True
+                elif mid is None:
+                    return None
+                elif purpose not in _EXCEPTIONS.get(intent, ()):
+                    spans.setdefault(mid, []).append((digest, start, end))
+        return None if denied else (cutoff, spans)
+
+    @staticmethod
+    def _filter(rules, mid, content):
+        if rules is None or mid <= rules[0]:
+            return None
+        spans = rules[1].get(mid)
+        if not spans:
+            return content
+        digest = _digest(content)
+        chars = list(content)
+        for expected, start, end in spans:
+            if not expected or expected != digest:
+                return None
+            chars[start:end] = [""] * (end - start)
+        result = "".join(chars)
+        return result if result.strip() else None
+
+    def filter_content(self, stream, message_id, content, *, purpose, merge_enabled=True):
+        if purpose == "merge" and stream.startswith("group:") and not merge_enabled:
+            return None
+        with self._read() as db:
+            rules = self._rules(db, stream, purpose)
+        return self._filter(rules, message_id, content)
+
+    @contextmanager
+    def messages(self, path, stream, purpose, *, existing=None):
+        """Private read snapshot. Filter before SQL LIKE, ranking, offset or LIMIT.
+
+        Never install a view on the shared writer or change user-facing history.
+        """
+        version = self.version(stream)
+        snapshot = _prompt_sources.get()
+        if snapshot is not None and self.path == snapshot.policy.path and self.profile == snapshot.policy.profile:
+            # A second read after a change must not supersede the earlier input.
+            snapshot.versions.setdefault(stream, version)
+        if not version and existing is not None:
+            yield existing
+        else:
+            with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+                db.execute("BEGIN")
+                if version:
+                    with self._read() as ledger:
+                        rules = self._rules(ledger, stream, purpose)
+                    db.create_function("visible_text", 2, lambda mid, text: self._filter(rules, mid, text))
+                    columns = [r[1] for r in db.execute("PRAGMA main.table_info(messages)")]
+                    fields = ", ".join("visible_text(id,content) AS content" if c == "content"
+                                       else '"' + c.replace('"', '""') + '"' for c in columns)
+                    db.execute(f"CREATE TEMP VIEW messages AS SELECT {fields} FROM main.messages "
+                               "WHERE visible_text(id,content) IS NOT NULL")
+                yield db
+        self.check(version, stream)
+
+    def register_evidence(self, generation, object_id, stream, message_id, *, independent=False):
+        """Register one citation. Only individually sufficient evidence survives a partial loss."""
+        with self._write() as db:
+            rules = self._rules(db, stream, "extract")
+            if not rules or message_id <= rules[0] or message_id in rules[1]:
+                raise ValueError("restricted evidence")
+            db.execute("INSERT OR IGNORE INTO evidence(profile,instance,generation,object_id,stream,mid,independent) "
+                       "VALUES(?,?,?,?,?,?,?)",
+                       (self.profile, self.instance, generation, object_id, stream, message_id, int(independent)))
+
+    def visible_evidence(self, generation, object_id, *, merge_enabled=True):
+        with self._read() as db:
+            if db is None:
+                return []
+            rows = db.execute("SELECT stream,mid,independent,revoked FROM evidence WHERE profile=? "
+                              "AND instance=? AND generation=? AND object_id=? ORDER BY stream,mid",
+                              (self.profile, self.instance, generation, object_id)).fetchall()
+        valid = [(s, m, i) for s, m, i, revoked in rows
+                 if not revoked and (merge_enabled or not s.startswith("group:"))]
+        return [(s, m) for s, m, independent in valid if independent or len(valid) == len(rows)]
+
+    def resume_cleanup(self, stream=None, cleanup=None):
+        """Acknowledge per-profile projection invalidation after an idempotent hook succeeds.
+
+        The ledger itself is the P0A projection. Never remove revocation receipts.
+        """
+        with self._read() as db:
+            if db is None:
+                return 0
+            pending = db.execute("SELECT profile,instance,generation,object_id,stream,mid,revoked FROM evidence "
+                                 "WHERE (? IS NULL OR stream=?) AND revoked IS NOT NULL AND cleaned=0 ORDER BY profile",
+                                 (stream, stream)).fetchall()
+        for profile, instance, generation, obj, source, mid, version in pending:
+            if cleanup:
+                cleanup(profile, instance, generation, obj, source, mid)
+            with self._write() as db:
+                db.execute("UPDATE evidence SET cleaned=1 WHERE profile=? AND instance=? AND generation=? "
+                           "AND object_id=? AND stream=? AND mid=? AND revoked=?",
+                           (profile, instance, generation, obj, source, mid, version))
+        return len(pending)

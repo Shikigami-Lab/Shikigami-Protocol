@@ -10,9 +10,11 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timedelta
+import sqlite3
 from typing import Any, Dict, List, Optional
 
 from src.memory.conversation_store import ConversationStore
+from src.memory.source_policy import SourcePolicy
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +83,22 @@ def _merge_enabled_and_caps(profile: Dict[str, Any]) -> tuple:
     return True, max_utterances, max_groups, merged_cap
 
 
+def source_reader(session, store, stream, purpose):
+    """Never apply one participant's visibility to the shared group connection."""
+    if not isinstance(store, ConversationStore):
+        return store
+    if stream == "single" and not getattr(session, "profile_instance", None):
+        # The original store already applies all instance restrictions.
+        return store
+    policy = SourcePolicy.for_session(session)
+    if policy is None:
+        root = getattr(getattr(session, "conversation_store", None), "storage_root", None)
+        if root is None:
+            return store
+        policy = SourcePolicy(root)
+    return store.for_source(policy, stream, purpose)
+
+
 def memory_group_sources_allowed(app, profile_id, rows):
     """Recheck group membership when dialogue is about to be sent or committed."""
     cited = {row["source"][6:] for row in rows if row["source"].startswith("group:")}
@@ -94,16 +112,17 @@ def memory_extraction_sources(session, app, profile, group_id=None, group_store=
     """Separate physical source IDs for durable extraction cursors."""
     merge, _, max_groups, _ = _merge_enabled_and_caps(profile)
     if group_id is not None and not merge:
-        return {f"group:{group_id}": group_store}
-    sources = {"single": session.conversation_store}
+        stream = f"group:{group_id}"
+        return {stream: source_reader(session, group_store, stream, "extract")}
+    sources = {"single": source_reader(session, session.conversation_store, "single", "extract")}
     manager = getattr(app.state, "group_manager", None)
     if merge and manager:
         for gid in manager.get_group_ids_for_profile(session.profile_id)[:max_groups]:
             store = manager.get_conversation_store(gid)
             if store:
-                sources[f"group:{gid}"] = store
+                sources[f"group:{gid}"] = source_reader(session, store, f"group:{gid}", "extract")
     if group_id is not None and group_store is not None:
-        sources[f"group:{group_id}"] = group_store
+        sources[f"group:{group_id}"] = source_reader(session, group_store, f"group:{group_id}", "extract")
     return sources
 
 
@@ -122,7 +141,7 @@ def get_merged_recent_messages(
     返回每项: role, content, sender, timestamp, source('single'|'group'), gname(仅 group)，
     以及 id、agent_run_id、generation_status。保留未完成回复，由消费者决定如何呈现。
     """
-    store = session.conversation_store
+    store = source_reader(session, session.conversation_store, "single", "automatic")
     merge_enabled, max_utterances, max_groups, merged_cap_cfg = _merge_enabled_and_caps(profile)
     merged_cap = cap if cap is not None else (merged_cap_cfg if merged_cap_cfg > 0 else n_turns * 2)
     merged_cap = max(2, merged_cap)
@@ -141,62 +160,66 @@ def get_merged_recent_messages(
             for m in raw
         ]
 
-    try:
-        context_start_ts = store.get_context_start_ts(n_turns)
-    except Exception:
-        context_start_ts = 0.0
-    reset_cutoff = getattr(store, "context_since_ts", 0.0)
-    if isinstance(reset_cutoff, (int, float)):
-        context_start_ts = max(context_start_ts, reset_cutoff)
+    with SourcePolicy.select_merged_sources() as selected:
+        try:
+            context_start_ts = store.get_context_start_ts(n_turns)
+        except Exception:
+            context_start_ts = 0.0
+        reset_cutoff = getattr(store, "context_since_ts", 0.0)
+        if isinstance(reset_cutoff, (int, float)):
+            context_start_ts = max(context_start_ts, reset_cutoff)
 
-    combined: List[Dict[str, Any]] = []
-    single_msgs = store.get_recent_with_ts(n_turns)
-    for m in single_msgs:
-        combined.append({
-            "ts": float(m.get("timestamp") or 0),
-            "role": m.get("role") or "user",
-            "content": (m.get("content") or "").strip(),
-            "source": "single",
-            "sender": (m.get("sender") or "").strip(),
-            **_provenance(m),
-        })
+        combined: List[Dict[str, Any]] = []
+        single_msgs = store.get_recent_with_ts(n_turns)
+        for m in single_msgs:
+            combined.append({
+                "ts": float(m.get("timestamp") or 0),
+                "role": m.get("role") or "user",
+                "content": (m.get("content") or "").strip(),
+                "source": "single",
+                "sender": (m.get("sender") or "").strip(),
+                **_provenance(m),
+            })
 
-    group_manager = getattr(getattr(app, "state", None), "group_manager", None) if app else None
-    if group_manager:
-        profile_id = getattr(session, "profile_id", None) or (profile.get("id") if isinstance(profile.get("id"), str) else None)
-        if profile_id:
-            group_ids = group_manager.get_group_ids_for_profile(profile_id)
-            for gid in group_ids[:max_groups]:
-                cfg = group_manager.get_group(gid)
-                gname = (cfg.get("display_name") or gid).strip() or gid if cfg else gid
-                gstore = group_manager.get_conversation_store(gid)
-                if not gstore:
-                    continue
-                # 尊重该群自己的「短期重置」：只取该群 context_since_ts 之后的消息，否则重置后仍会看到旧群聊
-                group_since = getattr(gstore, "context_since_ts", 0.0) or 0.0
-                since_ts = max(context_start_ts, group_since)
-                try:
-                    group_msgs = gstore.get_recent_since_with_ts(since_ts, max_utterances)
-                except Exception:
-                    continue
-                for m in group_msgs:
-                    role = m.get("role") or "user"
-                    content = (m.get("content") or "").strip()
-                    if not content:
+        group_manager = getattr(getattr(app, "state", None), "group_manager", None) if app else None
+        if group_manager:
+            profile_id = getattr(session, "profile_id", None) or (profile.get("id") if isinstance(profile.get("id"), str) else None)
+            if profile_id:
+                group_ids = group_manager.get_group_ids_for_profile(profile_id)
+                for gid in group_ids[:max_groups]:
+                    cfg = group_manager.get_group(gid)
+                    gname = (cfg.get("display_name") or gid).strip() or gid if cfg else gid
+                    gstore = group_manager.get_conversation_store(gid)
+                    if not gstore:
                         continue
-                    sender = (m.get("sender") or "").strip() or ("用户" if role == "user" else "助手")
-                    combined.append({
-                        "ts": float(m.get("timestamp") or 0),
-                        "role": role,
-                        "content": content,
-                        "source": "group",
-                        "gname": gname,
-                        "sender": sender,
-                        **_provenance(m),
-                    })
+                    gstore = source_reader(session, gstore, f"group:{gid}", "merge")
+                    # 尊重该群自己的「短期重置」：只取该群 context_since_ts 之后的消息，否则重置后仍会看到旧群聊
+                    group_since = getattr(gstore, "context_since_ts", 0.0) or 0.0
+                    since_ts = max(context_start_ts, group_since)
+                    try:
+                        group_msgs = gstore.get_recent_since_with_ts(since_ts, max_utterances)
+                    except Exception:
+                        continue
+                    for m in group_msgs:
+                        role = m.get("role") or "user"
+                        content = (m.get("content") or "").strip()
+                        if not content:
+                            continue
+                        sender = (m.get("sender") or "").strip() or ("用户" if role == "user" else "助手")
+                        combined.append({
+                            "ts": float(m.get("timestamp") or 0),
+                            "role": role,
+                            "content": content,
+                            "source": "group",
+                            "_stream": f"group:{gid}",
+                            "gname": gname,
+                            "sender": sender,
+                            **_provenance(m),
+                        })
 
-    combined.sort(key=lambda x: x["ts"])
-    capped = combined[-merged_cap:] if len(combined) > merged_cap else combined
+        combined.sort(key=lambda x: x["ts"])
+        capped = combined[-merged_cap:] if len(combined) > merged_cap else combined
+        selected.update(m.get("_stream", "single") for m in capped)
 
     out: List[Dict[str, Any]] = []
     for m in capped:
@@ -212,6 +235,30 @@ def get_merged_recent_messages(
     return out
 
 
+class DayMessages(list):
+    """Keep the captured source revisions with a deferred day request."""
+
+    def __init__(self, policy=None):
+        super().__init__()
+        self.readers = []
+        self.policy = policy
+        self.merge_version = policy.version("@merge") if policy else None
+
+    def capture(self, reader):
+        if isinstance(reader, ConversationStore):
+            self.readers.append((reader, reader.source_revision))
+            return reader.summary_messages()
+        return reader.get_all()
+
+    def current(self):
+        try:
+            return ((not self.policy or self.policy.version("@merge") == self.merge_version)
+                    and all(store.source_revision == revision for store, revision in self.readers))
+        except (AttributeError, OSError, sqlite3.Error):
+            # The group may already have been closed or removed.
+            return False
+
+
 def get_merged_messages_for_date(
     session: Any,
     app: Any,
@@ -223,7 +270,7 @@ def get_merged_messages_for_date(
     当 group_chat_merge_into_history 为 False 时，仅返回单聊 store 该日消息（dict 列表，含 role, content, timestamp, sender），
     与 memory_manager 的 _msg_date / _msg_role 兼容。
     """
-    store = session.conversation_store
+    store = source_reader(session, session.conversation_store, "single", "summary")
     merge_enabled, _max_utterances, max_groups, _ = _merge_enabled_and_caps(profile)
 
     def to_dict(m: Any) -> Dict[str, Any]:
@@ -243,9 +290,9 @@ def get_merged_messages_for_date(
             **_provenance(m),
         }
 
-    day_list: List[Dict[str, Any]] = []
+    day_list = DayMessages(SourcePolicy.for_session(session) if merge_enabled else None)
     try:
-        all_single = store.get_all()
+        all_single = day_list.capture(store)
     except Exception:
         all_single = []
     for m in all_single:
@@ -275,7 +322,8 @@ def get_merged_messages_for_date(
         if not gstore:
             continue
         try:
-            all_group = gstore.get_all()
+            gstore = source_reader(session, gstore, f"group:{gid}", "summary")
+            all_group = day_list.capture(gstore)
         except Exception:
             continue
         for m in all_group:

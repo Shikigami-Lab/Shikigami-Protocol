@@ -755,6 +755,10 @@ class AseEngine:
         revision = getattr(getattr(runtime, "store", None), "revision", None)
         history_changing = getattr(runtime, "history_changing", None)
         history_revision = revision(session.profile_id) if callable(revision) else None
+        from src.core.session import chat_context
+        context = chat_context(app, session)
+        if context is None:
+            return
 
         def last_activity():
             return max(getattr(session, "last_user_message_time", 0) or 0,
@@ -778,7 +782,8 @@ class AseEngine:
                     answered_runs.add(run_id)
 
         def turn_valid():
-            return (getattr(manager, "view_revision", 0) == view_revision
+            return (chat_context(app, session) == context
+                    and getattr(manager, "view_revision", 0) == view_revision
                     and getattr(autonomy, "view_revision", 0) == group_revision
                     and not getattr(autonomy, "group_view", False)
                     and (not callable(history_changing) or not history_changing(session.profile_id))

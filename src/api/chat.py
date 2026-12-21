@@ -1,6 +1,6 @@
 from src.usage.context import attributed_stream
 import asyncio
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 import json
 import logging
 import time
@@ -16,9 +16,12 @@ from src.agent.projection import safe_text
 from src.config.effective_config import get_effective_max_history_turns
 from src.config.prompt_loader import get_locale
 from src.core.broadcast import broadcast
+from src.core.session import chat_context
 from src.prompt.pipeline import build_messages
 from src.llm.registry import get_provider, preset_config_missing
 from src.llm.time_labels import strip_time_labels, without_time_labels
+from src.memory.source_policy import SourcePolicy
+from src.memory.v3.turns import TurnConflict, TurnLedger
 from src.tools.todo.chat_progress import prepare_progress
 from src.tools.todo.review_reply import (
     complete_review_reply, find_review_reply, read_review_reply, replay_review_reply,
@@ -33,6 +36,7 @@ from src.utils.debug_logger import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_CONTEXT_CHANGED = 'data: {"done": true, "cancelled": true, "discard_partial": true}\n\n'
 
 
 async def _recover_character_reply(llm, messages, context_valid):
@@ -66,9 +70,53 @@ class ChatRequest(BaseModel):
     message: str
     client_id: str = ""   # sender UUID — other clients use this to skip duplicates
     request_id: str = Field(default="", max_length=128)
+    replay_only: bool = False
+    regenerate_turn_id: str = Field(default="", max_length=32)
     continue_run_id: str = Field(default="", max_length=128)
     conversation_only: bool = False
     session_id: str = Field(default="", max_length=256, pattern=r"^[^/\\:\x00-\x1f\x7f-\x9f]*$")
+
+
+def _accept_turn(ledger, source, instances, body):
+    if not body.message.strip():
+        raise HTTPException(422, "Empty user message")
+    if body.regenerate_turn_id and (body.message.lstrip().startswith("/") or
+                                    getattr(body, "continue_run_id", "")):
+        raise HTTPException(409, "Cannot regenerate commands or continue a task")
+    payload = body.model_dump(exclude={"client_id", "request_id", "session_id",
+                                       "regenerate_turn_id", "replay_only"})
+    try:
+        return ledger.accept(source, instances, body.request_id, payload,
+                             regenerate_turn_id=body.regenerate_turn_id, replay_only=body.replay_only)
+    except TurnConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+def _replay_turn(turn, task=False):
+    async def receipt():
+        data = dict(turn.identity, replay=True, turn_status=turn.status, done=True,
+                    message_id=turn.user_id, message_role="user")
+        if task:
+            data["error"] = "This task request already exists. Use Continue to resume it."
+        yield f"data: {json.dumps(data)}\n\n"
+    return StreamingResponse(receipt(), media_type="text/event-stream")
+
+
+class _TurnResponse(StreamingResponse):
+    """Close the producer even if transport send fails between generator yields."""
+    def __init__(self, stream, turn, **kwargs):
+        super().__init__(stream, **kwargs)
+        self.turn = turn
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                await self.body_iterator.aclose()
+            finally:
+                if self.turn:
+                    self.turn.finish("cancelled")
 
 
 @router.post("/chat")
@@ -84,13 +132,29 @@ async def chat_endpoint(request: Request, body: ChatRequest):
         raise HTTPException(400, 'Invalid character identity')
 
     session = sm.get_by_id(body.session_id) if body.session_id else sm.get_current()
+    context = chat_context(request.app, session) if session else None
+    if session and context is None:
+        raise HTTPException(409, "Conversation changed")
+    turn = None
+    if session:
+        ledger = TurnLedger(session.conversation_store)
+        turn = _accept_turn(ledger, "single", [ledger.instance], body)
+        if turn.replay:
+            return _replay_turn(turn, runtime and runtime.user_task_exists(session.profile_id, turn.request_id))
+        body = body.model_copy(update={"request_id": turn.request_id,
+                                      "conversation_only": body.conversation_only or bool(turn.user_id)})
 
     async def generate():
+        if session and chat_context(request.app, session) != context:
+            turn.finish("cancelled")
+            yield _CONTEXT_CHANGED
+            return
         session_id = session.id if session else None
         agent_run = None
         agent_runtime = getattr(request.app.state, "agent_runtime", None)
         full_response = ""
         response_saved = False
+        outcome = "failed"
         streaming_set = getattr(request.app.state, "chat_streaming_sessions", None)
         if streaming_set is None:
             request.app.state.chat_streaming_sessions = set()
@@ -101,7 +165,19 @@ async def chat_endpoint(request: Request, body: ChatRequest):
             request.app.state.chat_stream_counts = stream_counts = {}
         counted_stream = False
         plain_revision = None
-        def plain_context_valid():
+        policy = None
+        policy_stamp = None
+        source_version = None
+        def stream_context_valid():
+            nonlocal policy_stamp
+            if chat_context(request.app, session) != context:
+                return False
+            if policy is not None:
+                stamp = policy.stream_stamp()
+                if stamp != policy_stamp:
+                    if not source_version.current():
+                        return False
+                    policy_stamp = stamp
             return (plain_revision is None or (
                 not agent_runtime._mutations.get(session.profile_id, 0)
                 and agent_runtime.store.revision(session.profile_id) == plain_revision))
@@ -131,6 +207,21 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 return
 
             store = session.conversation_store
+            # Include group streams only if the pipeline reads them.
+            policy = SourcePolicy.for_session(session) or SourcePolicy(store.storage_root)
+            policy_stamp = policy.stream_stamp()
+            source_version = policy.snapshot("single")
+
+            def plain_context_valid():
+                return stream_context_valid() and source_version.current()
+
+            # The turn ledger verifies raw equality, not permission to resend.
+            # Reject a restricted retry before the raw body reaches any segment.
+            if turn.user_id is not None and policy.filter_content(
+                    "single", turn.user_id, body.message, purpose="automatic") != body.message:
+                turn.finish("cancelled")
+                yield _CONTEXT_CHANGED
+                return
             review = find_review_reply(agent_runtime, session) if use_agent and not body.continue_run_id else None
             if agent_runtime:
                 if agent_runtime.user_task_exists(session.profile_id, body.request_id):
@@ -142,30 +233,32 @@ async def chat_endpoint(request: Request, body: ChatRequest):
 
             n_turns = get_effective_max_history_turns(request.app, session.profile_id)
             prompt_extras = {}
-            messages = build_messages(
-                session,
-                body.message,
-                store,
-                out_extras=prompt_extras,
-                n_history_turns=n_turns,
-                preset=preset,
-                app=request.app,
-                # Tool capability / workspace catalog / tool guard are pipeline
-                # segments gated by these flags (formerly _inject_context calls).
-                extra_context={
-                    "include_tool_capability": True,
-                    "agent_origin": "user",
-                    "conversation_only": bool(body.conversation_only),
-                    "continue_run_id": bool(body.continue_run_id),
-                    "include_workspace_catalog": use_agent,
-                },
-            )
+            with source_version.capture():
+                messages = build_messages(
+                    session,
+                    body.message,
+                    store,
+                    out_extras=prompt_extras,
+                    n_history_turns=n_turns,
+                    preset=preset,
+                    app=request.app,
+                    # Tool capability / workspace catalog / tool guard are pipeline
+                    # segments gated by these flags (formerly _inject_context calls).
+                    extra_context={
+                        "include_tool_capability": True,
+                        "agent_origin": "user",
+                        "conversation_only": bool(body.conversation_only),
+                        "continue_run_id": bool(body.continue_run_id),
+                        "include_workspace_catalog": use_agent,
+                    },
+                )
             pinned_text = ""
             if (use_agent and prompt_extras.get("allow_pin_recall") and not body.continue_run_id
                     and session.id == session.profile_id):
                 from src.agent.pinned_recall import recall
                 pinned_text = await recall(agent_runtime, session.profile_id, user_msg)
                 if not plain_context_valid():
+                    turn.finish("cancelled")
                     yield f"data: {json.dumps({'done': True, 'cancelled': True})}\n\n"
                     return
             if body.continue_run_id and not use_agent:
@@ -180,7 +273,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
 
             # ── P4: 好感度计数（每条消息 +1，不调 LLM）────────────────────────────
             affinity_engine = getattr(request.app.state, "affinity_engine", None)
-            if affinity_engine:
+            if affinity_engine and not turn.user_id:
                 affinity_engine.increment_interaction(session)
 
             # Track last user message time (used by ReflectionEngine for silent_seconds)
@@ -192,32 +285,43 @@ async def chat_endpoint(request: Request, body: ChatRequest):
 
             # cadence 记录（同步写内存，极快）
             _cadence = getattr(request.app.state, "cadence_tracker", None)
-            if _cadence:
+            if _cadence and not turn.user_id:
                 _cadence.record(session.profile_id)
 
             # Record user message（带 sender，群聊防污染）
             user_name = getattr(config, "user_name", "用户") or "用户"
-            user_message_id = store.append("user", body.message, sender=user_name)
-            await broadcast.push(session.id, {
-                "type": "new_message",
-                "message_id": user_message_id,
-                "role": "user",
-                "content": body.message,
-                "timestamp": time.time(),
-                "client_id": body.client_id,
-                "request_id": body.request_id,
-                "sender": user_name,
-            })
-            yield f"data: {json.dumps({'message_id': user_message_id, 'message_role': 'user'})}\n\n"
+            user_message_id = turn.user_id
+            if user_message_id is None:
+                user_message_id = store.append("user", body.message, sender=user_name, turn=turn)
+                await broadcast.push(session.id, {
+                    "type": "new_message",
+                    "message_id": user_message_id,
+                    "role": "user",
+                    "content": body.message,
+                    "timestamp": time.time(),
+                    "client_id": body.client_id,
+                    **turn.identity,
+                    "sender": user_name,
+                })
+            yield f"data: {json.dumps(dict(turn.identity, message_id=user_message_id, message_role='user'))}\n\n"
 
             # Explicit commands retain their existing direct service path.
+            if not plain_context_valid():
+                turn.finish("cancelled")
+                yield _CONTEXT_CHANGED
+                return
             if user_msg.startswith("/"):
                 try:
                     from src.commands.base import dispatch_command
                     cmd_result = await dispatch_command(user_msg, session, request.app)
+                    if not plain_context_valid():
+                        turn.finish("cancelled")
+                        yield _CONTEXT_CHANGED
+                        return
                     if cmd_result.bypass_llm:
                         assistant_message_id = store.append('assistant', cmd_result.direct_response,
-                                                            sender=session.display_name or '')
+                                                            sender=session.display_name or '', turn=turn,
+                                                            speaker=session.profile_id, final_status="completed")
                         response_saved = True
                         await broadcast.push(session.id, {
                             "type": "new_message",
@@ -226,7 +330,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                             "content": cmd_result.direct_response,
                             "timestamp": time.time(),
                             "client_id": body.client_id,
-                            "request_id": body.request_id,
+                            **turn.identity,
                             "sender": session.display_name or "",
                         })
                         yield f"data: {json.dumps({'token': cmd_result.direct_response, 'done': False})}\n\n"
@@ -265,6 +369,10 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     progress = prepare_progress(agent_runtime, session, review) if use_agent else None
                     if progress:
                         _inject_context(chat_messages, progress.instruction)
+                    if not plain_context_valid():
+                        turn.finish("cancelled")
+                        yield _CONTEXT_CHANGED
+                        return
                     log_llm_call(messages=chat_messages, model=preset.get("model", ""),
                                  gen_kwargs=gen_kwargs, session_id=session.id)
                     review_decision = None
@@ -272,7 +380,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                             llm.stream_chat(chat_messages), body.message)) as tokens:
                         reply_tokens = tokens
                         if review:
-                            review_decision, review_text = await read_review_reply(tokens, plain_context_valid)
+                            review_decision, review_text = await read_review_reply(tokens, stream_context_valid)
                             reply_tokens = replay_review_reply(review_text)
                         if progress:
                             reply_tokens = progress.visible(reply_tokens)
@@ -280,7 +388,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                             # A label can also follow the private header.
                             reply_tokens = without_time_labels(reply_tokens, body.message)
                         async for token, goal in route_chat_reply(reply_tokens, enabled=use_agent):
-                            if not plain_context_valid():
+                            if not stream_context_valid():
                                 break
                             if token:
                                 full_response += token
@@ -324,6 +432,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         await broadcast.push(session.id, {"type": "todos_changed"})
 
                 if not plain_context_valid():
+                    turn.finish("cancelled")
                     yield f"data: {json.dumps({'done': True, 'cancelled': True, 'discard_partial': True})}\n\n"
                     return
 
@@ -350,11 +459,15 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     async for payload in agent_runtime.stream(agent_run):
                         if 'agent_event' in payload:
                             yield f"data: {json.dumps({'agent_event': payload['agent_event']}, ensure_ascii=False)}\n\n"
+                    if not plain_context_valid() or not agent_runtime.context_valid(agent_run):
+                        turn.finish("cancelled")
+                        yield _CONTEXT_CHANGED
+                        return
                     run_row = agent_runtime.store.get_run(agent_run.id)
-                    invalid_context = not agent_runtime.context_valid(agent_run)
                     run_state = run_row['state']
-                    if invalid_context or run_state == 'cancelled' or agent_run.cancel_requested:
-                        yield f"data: {json.dumps({'done': True, 'cancelled': True, 'discard_partial': invalid_context})}\n\n"
+                    if run_state == 'cancelled' or agent_run.cancel_requested:
+                        turn.finish("cancelled")
+                        yield f"data: {json.dumps({'done': True, 'cancelled': True, 'discard_partial': False})}\n\n"
                         return
 
                     result = agent_runtime.store.task_context(session.profile_id, agent_run.id)
@@ -409,15 +522,23 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                                       'Do not delegate again or quote the task protocol.')
                     log_debug("chat_task_reply", session_id=session.id, model=preset.get("model", ""),
                               run_id=agent_run.id, task_state=run_state)
-                    def task_reply_valid():
-                        return agent_runtime.context_valid(agent_run) and not agent_run.cancel_requested
+                    def task_stream_valid():
+                        return (stream_context_valid() and agent_runtime.context_valid(agent_run)
+                                and not agent_run.cancel_requested)
 
+                    def task_reply_valid():
+                        return task_stream_valid() and source_version.current()
+
+                    if not task_reply_valid():
+                        turn.finish("cancelled")
+                        yield _CONTEXT_CHANGED
+                        return
                     reply = ""
                     try:
                         async with aclosing(without_time_labels(
                                 llm.stream_chat(messages), body.message)) as tokens:
                             async for token, _ in route_chat_reply(tokens, allow_delegation=False):
-                                if not task_reply_valid():
+                                if not task_stream_valid():
                                     break
                                 if token:
                                     reply += token
@@ -429,6 +550,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         log_debug("chat_task_reply_recover", session_id=session.id, run_id=agent_run.id)
                         full_response = await _recover_character_reply(llm, messages, task_reply_valid)
                     if not task_reply_valid():
+                        turn.finish("cancelled")
                         yield f"data: {json.dumps({'done': True, 'cancelled': True, 'discard_partial': True})}\n\n"
                         return
                     if not full_response:
@@ -440,6 +562,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 elif not full_response.strip() and review is None and not user_msg.startswith('/'):
                     full_response = await _recover_character_reply(llm, messages, plain_context_valid)
                     if not plain_context_valid():
+                        turn.finish("cancelled")
                         yield f"data: {json.dumps({'done': True, 'cancelled': True, 'discard_partial': True})}\n\n"
                         return
                     if full_response:
@@ -485,7 +608,14 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     yield f"data: {json.dumps({'done': True, 'error': 'empty or error response'})}\n\n"
                     return
                 else:
+                    # Recovery may have yielded a visible SSE frame since the
+                    # last check. Revalidate directly before saving the reply.
+                    if not plain_context_valid():
+                        turn.finish("cancelled")
+                        yield _CONTEXT_CHANGED
+                        return
                     assistant_message_id = store.append("assistant", full_response, sender=session.display_name or "",
+                        turn=turn, speaker=session.profile_id, final_status=run_state,
                         **({'agent_run_id': agent_run.id, 'generation_status': run_state} if agent_run else {}))
                     if agent_run:
                         agent_runtime.store.bind_messages(agent_run.id, assistant_message_id=assistant_message_id)
@@ -495,6 +625,9 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         current = getattr(request.app.state, "memory_managers", {}).get(session.profile_id)
                         await asyncio.to_thread(commit_usage, current, prompt_extras, assistant_message_id,
                                                 full_response, body.message)
+                        if not plain_context_valid():
+                            yield _CONTEXT_CHANGED
+                            return
 
                 # ── P4: 情绪分类 + 好感度 LLM（fire-and-forget）──────────────────
                 if run_state == 'completed':
@@ -566,7 +699,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     "content": full_response,
                     "timestamp": time.time(),
                     "client_id": body.client_id,
-                    "request_id": body.request_id,
+                    **turn.identity,
                     "sender": session.display_name or "",
                     **({'agent_run_id': agent_run.id, 'generation_status': run_state,
                         'partial': run_state != 'completed'} if agent_run else {}),
@@ -585,9 +718,11 @@ async def chat_endpoint(request: Request, body: ChatRequest):
 
             except (GeneratorExit, asyncio.CancelledError):
                 logger.info("[chat] 流被客户端中断，停止生成")
-                if agent_run and full_response and not response_saved and agent_runtime.context_valid(agent_run):
+                if (agent_run and full_response and not response_saved and plain_context_valid()
+                        and agent_runtime.context_valid(agent_run)):
                     partial_id = store.append('assistant', full_response, sender=session.display_name or '',
-                        agent_run_id=agent_run.id, generation_status='cancelled')
+                        agent_run_id=agent_run.id, generation_status='cancelled',
+                        turn=turn, speaker=session.profile_id, final_status="cancelled")
                     agent_runtime.store.bind_messages(agent_run.id, assistant_message_id=partial_id)
                     response_saved = True
                 raise
@@ -595,6 +730,9 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 logger.error(f"[chat] generation error: {e}")
                 log_error("chat/generate", str(e), {"session_id": session.id}, traceback_str=traceback.format_exc())
                 yield f"data: {json.dumps({'error': str(e), 'done': True})}\n\n"
+        except (GeneratorExit, asyncio.CancelledError):
+            outcome = "cancelled"
+            raise
         except Exception as e:
             yield f"data: {json.dumps({'error': str(e), 'done': True})}\n\n"
         finally:
@@ -604,9 +742,12 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 stream_counts[session_id] = max(0, stream_counts.get(session_id, 1) - 1)
             if (counted_stream or owns_stream_marker) and not stream_counts.get(session_id, 0):
                 streaming_set.discard(session_id)
+            if turn:
+                turn.finish(outcome)
 
-    return StreamingResponse(
+    return _TurnResponse(
         attributed_stream(generate(), getattr(session, "profile_id", None), "chat"),
+        turn,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -667,29 +808,36 @@ async def system_trigger_endpoint(session_id: str, body: SystemTriggerRequest,
     session = sm.get_by_id(session_id)
     if session is None:
         session = sm.get_current()
+    context = chat_context(request.app, session) if session else None
 
     async def generate():
         if session is None:
             yield f"data: {json.dumps({'error': 'Session not found', 'done': True})}\n\n"
             return
 
+        if context is None or chat_context(request.app, session) != context:
+            yield _CONTEXT_CHANGED
+            return
         preset = config.get_active_llm_preset()
         if preset_config_missing(preset):
             yield f"data: {json.dumps({'error': 'LLM not configured', 'done': True})}\n\n"
             return
 
         store = session.conversation_store
+        policy = SourcePolicy.for_session(session)
+        source_version = policy.snapshot("single") if policy else None
 
         from src.api.memory import get_or_create_manager as _ensure_mem_mgr
         _ensure_mem_mgr(request, session.profile_id)
 
         n_turns = get_effective_max_history_turns(request.app, session.profile_id)
         # 构建历史上下文（空 user_msg），移除末尾空 user 占位
-        messages = build_messages(
-            session, "", store,
-            n_history_turns=n_turns,
-            preset=preset, app=request.app,
-        )
+        with source_version.capture() if source_version else nullcontext():
+            messages = build_messages(
+                session, "", store,
+                n_history_turns=n_turns,
+                preset=preset, app=request.app,
+            )
         if messages and messages[-1].get("role") == "user" and not messages[-1].get("content", "").strip():
             messages.pop()
         # 触发文本作为 user 消息追加到末尾，LLM 以此为基础生成回复
@@ -707,7 +855,13 @@ async def system_trigger_endpoint(session_id: str, body: SystemTriggerRequest,
         full_response = ""
         stream_failed = False
         try:
+            if source_version and not source_version.current():
+                yield _CONTEXT_CHANGED
+                return
             async for token in without_time_labels(llm.stream_chat(messages)):
+                if chat_context(request.app, session) != context:
+                    yield _CONTEXT_CHANGED
+                    return
                 if token.startswith("[LLM Error:"):
                     # Never show or store a provider error as the end of a reply.
                     full_response, stream_failed = token, True
@@ -715,6 +869,10 @@ async def system_trigger_endpoint(session_id: str, body: SystemTriggerRequest,
                 full_response += token
                 yield f"data: {json.dumps({'token': token, 'done': False})}\n\n"
 
+            if (chat_context(request.app, session) != context
+                    or (source_version and not source_version.current())):
+                yield _CONTEXT_CHANGED
+                return
             full_response = full_response.replace("**", "").strip()
             is_error_or_empty = stream_failed or not full_response
             if is_error_or_empty:
@@ -859,7 +1017,7 @@ def _fire_memory_tasks(session, store, app, *, group_id=None, user_message_id=No
                     _y0.timestamp(), (_y0 + timedelta(days=1)).timestamp()
                 )
             if has_yesterday:
-                _d, _s, _p, _a = yesterday, store, profile, app
+                _d, _s, _p, _a = yesterday, sources.get(source, store), profile, app
                 if merge_enabled:
                     _override = yesterday_msgs  # 上面已算过
                     asyncio.create_task(_fire_task(

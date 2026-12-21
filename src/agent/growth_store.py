@@ -20,6 +20,11 @@ class Journal:
             PRIMARY KEY(profile,kind,item,version))""")
         return db
 
+    def remove_profile(self, profile):
+        if self.path.exists():
+            with closing(self._open()) as db, db:
+                db.execute("DELETE FROM journal WHERE profile=? AND kind=?", (profile, self.kind))
+
     def items(self, profile):
         if not self.path.exists():
             return []

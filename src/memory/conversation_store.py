@@ -2,8 +2,13 @@ import logging
 import os
 import sqlite3
 import time
+from copy import copy
 from dataclasses import dataclass
+from functools import wraps
+from pathlib import Path
 from typing import Dict, List, Optional
+
+from .source_policy import SourcePolicy
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +39,19 @@ class Message:
 
     def to_llm_dict(self) -> Dict[str, str]:
         return {"role": self.role, "content": self.content}
+
+
+def _model_read(method):
+    """Scope SQL to this one reader. The UI and writer retain the original handle."""
+    @wraps(method)
+    def read(store, *args, **kwargs):
+        with store.model_messages() as db:
+            if db is store._conn:
+                return method(store, *args, **kwargs)
+            reader = copy(store)
+            reader._conn = db
+            return method(reader, *args, **kwargs)
+    return read
 
 
 class ConversationStore:
@@ -166,7 +184,11 @@ class ConversationStore:
     @property
     def source_revision(self) -> int:
         """Durable invalidation token; appends do not invalidate a captured prefix."""
-        return self._conn.execute("SELECT revision FROM memory_source_state").fetchone()[0]
+        revision = self._conn.execute("SELECT revision FROM memory_source_state").fetchone()[0]
+        policy, stream, _ = self._read_scope()
+        # Keep legacy revision numbers when no policy exists. A changed rule
+        # invalidates opaque rolling summaries even after an engine switch.
+        return revision + (policy.version(stream) << 64)
 
     def _invalidate_rolling(self):
         from src.memory.rolling_store import RollingSummaryStore
@@ -177,6 +199,8 @@ class ConversationStore:
         if ids:
             from src.memory.rolling_store import RollingSummaryStore
             from src.memory.source_guard import revoke
+            from src.utils.debug_logger import withdraw_diagnostics
+            withdraw_diagnostics(os.path.basename(os.path.normpath(self.storage_root)))
             revoke(self.storage_root)
             self._bump_source_revision()
             RollingSummaryStore(self.storage_root).invalidate(ids, self.source_revision)
@@ -198,16 +222,21 @@ class ConversationStore:
     # ── Write operations ─────────────────────────────────────────────────────
 
     def append(self, role: str, content: str, sender: str = "", *,
-               agent_run_id: Optional[str] = None, generation_status: str = "completed") -> int:
+               agent_run_id: Optional[str] = None, generation_status: str = "completed",
+               turn=None, speaker: str = "", final_status: Optional[str] = None) -> int:
         """Persist speech unchanged; provenance is metadata, never a speech prefix."""
         _validate_provenance(agent_run_id, generation_status)
         ts = time.time()
-        with self._conn:
-            cur = self._conn.execute(
+        if turn and turn.ledger.store is not self:
+            raise ValueError("Turn belongs to a different conversation")
+        with (turn.ledger.transaction() if turn else self._conn) as db:
+            cur = db.execute(
                 "INSERT INTO messages (role, content, timestamp, sender, agent_run_id, generation_status) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (role, content, ts, (sender or "").strip(), agent_run_id, generation_status)
             )
+            if turn:
+                turn.link(db, role, cur.lastrowid, speaker, final_status)
         message_id = int(cur.lastrowid)
         if self.max_turns > 0:
             limit = self.max_turns * 2
@@ -278,7 +307,7 @@ class ConversationStore:
             changed = {key for key in before if before[key] != after.get(key)}
             self._changed(changed, (rows[key][2] for rows in (before, after) for key in changed if key in rows))
 
-    def delete_from_index(self, idx: int) -> bool:
+    def delete_from_index(self, idx: int, *, removed_ids=None) -> bool:
         """Delete the idx-th message in time order (0-based, same order as get_all) and everything after it."""
         if idx < 0:
             return False
@@ -291,9 +320,11 @@ class ConversationStore:
             removed = dict(cur)
             ids = set(removed)
             self._changed(ids, removed.values())
+        if removed_ids is not None:
+            removed_ids.update(ids)
         return bool(ids)
 
-    def delete_at_index(self, idx: int) -> bool:
+    def delete_at_index(self, idx: int, *, removed_ids=None) -> bool:
         """Delete the idx-th message in time order (0-based, same order as get_all)."""
         if idx < 0:
             return False
@@ -306,10 +337,45 @@ class ConversationStore:
             removed = dict(cur)
             ids = set(removed)
             self._changed(ids, removed.values())
+        if removed_ids is not None:
+            removed_ids.update(ids)
         return bool(ids)
 
     # ── Read operations ──────────────────────────────────────────────────────
 
+    def for_source(self, policy, stream, purpose):
+        """Bind a reader without changing the group store cached for other members."""
+        reader = copy(self)
+        reader._policy_scope = (policy, stream, purpose)
+        return reader
+
+    def _read_scope(self):
+        if hasattr(self, "_policy_scope"):
+            return self._policy_scope
+        root = Path(self.storage_root)
+        stream = "group:" + root.name if root.parent.name == "groups" else "single"
+        return SourcePolicy(root), stream, "automatic"
+
+    def model_messages(self):
+        policy, stream, purpose = self._read_scope()
+        return policy.messages(self._db_path, stream, purpose, existing=self._conn)
+
+    def contains_message(self, message_id):
+        return self._conn.execute("SELECT 1 FROM messages WHERE id=?", (message_id,)).fetchone() is not None
+
+    def message_ids_at(self, index, *, through_end=False):
+        """Match the UI deletion order without copying message bodies."""
+        if index < 0:
+            return []
+        return [row[0] for row in self._conn.execute(
+            "SELECT id FROM messages ORDER BY timestamp,id LIMIT ? OFFSET ?",
+            (-1 if through_end else 1, index))]
+
+    @_model_read
+    def summary_messages(self):
+        return self.get_all()
+
+    @_model_read
     def get_recent(self, n_turns: int = 20) -> List[Dict]:
         """Return recent speech with IDs and structured generation metadata.
 
@@ -335,6 +401,7 @@ class ConversationStore:
         row = self._conn.execute("SELECT MAX(id) FROM messages").fetchone()
         return int(row[0] or 0)
 
+    @_model_read
     def rolling_batch_after(self, after_id: int, up_to_id: int, limit: int = 256) -> List[Dict]:
         """Bounded rolling input, respecting the prompt reset rather than durable cursors."""
         rows = self._conn.execute(
@@ -347,6 +414,7 @@ class ConversationStore:
         return [dict(zip(("id", "role", "content", "sender", "timestamp", "generation_status"), row))
                 for row in rows]
 
+    @_model_read
     def rolling_range(self, first: int, last: int) -> List[Dict]:
         """Rebuild a previously admitted block even after a prompt reset."""
         rows = self._conn.execute(
@@ -389,6 +457,7 @@ class ConversationStore:
     def extraction_backlog(self, after_id: int) -> int:
         return self._conn.execute("SELECT COUNT(*) FROM messages WHERE id > ?", (after_id,)).fetchone()[0]
 
+    @_model_read
     def memory_messages_after(self, after_id: int, limit: int) -> List[Dict]:
         """Durable extraction input; prompt resets do not discard pending facts."""
         rows = self._conn.execute(
@@ -399,6 +468,7 @@ class ConversationStore:
         return [dict(zip(("id", "role", "content", "sender", "timestamp", "generation_status"), row))
                 for row in rows]
 
+    @_model_read
     def memory_turn_batch_after(self, after_id: int, max_user_turns: int) -> List[Dict]:
         """Read durable user turns independently of the prompt-context cutoff."""
         boundary = self._conn.execute(
@@ -415,6 +485,7 @@ class ConversationStore:
         return [dict(zip(("id", "role", "content", "sender", "timestamp", "generation_status"), row))
                 for row in rows]
 
+    @_model_read
     def get_memory_source_message(self, message_id: int) -> Optional[Dict]:
         """Read a cited original even after a non-destructive context reset."""
         row = self._conn.execute(
@@ -425,6 +496,7 @@ class ConversationStore:
             return None
         return dict(zip(("id", "role", "content", "timestamp", "sender", "generation_status"), row))
 
+    @_model_read
     def has_memory_evidence(self, message: Dict) -> bool:
         row = self._conn.execute(
             "SELECT role, content, sender, timestamp, generation_status FROM messages WHERE id=?",
@@ -434,6 +506,7 @@ class ConversationStore:
                     message.get("generation_status", "completed"))
         return row is not None and tuple(row) == expected
 
+    @_model_read
     def get_recent_with_ts(self, n_turns: int = 20) -> List[Dict]:
         """Like get_recent but each dict includes 'timestamp' for merging with group messages."""
         since = self._context_since_ts
@@ -451,6 +524,7 @@ class ConversationStore:
             for r in rows
         ]
 
+    @_model_read
     def get_recent_by_sender(self, n: int = 10, sender: str = "") -> List[Dict]:
         """Return the last n messages where sender matches (e.g. 群聊按发言人召回)."""
         if not (sender and sender.strip()):
@@ -472,6 +546,7 @@ class ConversationStore:
         items = self.get_recent_since_with_ts(since_ts, limit)
         return [{k: v for k, v in m.items() if k != "timestamp"} for m in items]
 
+    @_model_read
     def get_recent_since_with_ts(self, since_ts: float, limit: int = 50) -> List[Dict]:
         """Like get_recent_since but each dict includes 'timestamp' for merging (单聊+群聊合并)."""
         if limit <= 0:
@@ -708,6 +783,7 @@ class ConversationStore:
             ).fetchone()
         return row[0] if row else 0
 
+    @_model_read
     def get_recent_ai_messages(self, n: int) -> List[str]:
         """Completed assistant contents for the legacy text-only emotion reader."""
         rows = self._conn.execute(
@@ -718,6 +794,7 @@ class ConversationStore:
         rows.reverse()
         return [r[0] for r in rows]
 
+    @_model_read
     def get_context_start_ts(self, n_turns: int) -> float:
         """Return the timestamp of the oldest message in the effective LLM context window.
 

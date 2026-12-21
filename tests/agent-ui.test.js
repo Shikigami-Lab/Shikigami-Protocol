@@ -577,9 +577,165 @@ test('group send remains on the group endpoint without autonomous task continuat
   await model.sendMessage();
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /\/groups\/g1\/chat$/);
-  assert.deepEqual(Object.keys(calls[0].body).sort(), ['client_id', 'message']);
+  const body = calls[0].body;
+  assert.deepEqual(Object.keys(body).sort(), ['client_id', 'message', 'request_id']);
+  assert.match(body.request_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(model.messages[0].request_id, body.request_id);
+  for (const key of ['continue_run_id', 'tools', 'tool_choice', 'include_tool_capability', 'include_workspace_catalog']) {
+    assert.equal(key in body, false);
+  }
   assert.equal(Object.keys(model.agentRuns).length, 0);
   assert.equal(model.currentAgentRuns.length, 0);
+});
+
+test('group discard_partial drops only the revoked reply and clears its sender', async () => {
+  const { model } = harness(async () => streamResponse([
+    { sender: 'p1', token: 'saved' },
+    { sender: 'p1', done: true, message_id: 8 },
+    { sender: 'p2', token: 'unfinished' },
+    { done: true, cancelled: true, discard_partial: true },
+  ]), { reactive: true });
+  model.currentGroupId = 'g1';
+  await model.sendMessage();
+  assert.deepEqual(Array.from(model.messages, m => m.content), ['hello', 'saved']);
+  assert.equal(model.messages[1].id, 8);
+  assert.equal(model.streamingText, '');
+  assert.equal(model.groupChatStreamingSender, '');
+  assert.equal(model.isStreaming, false);
+  assert.equal(model._groupChatAbortController, null);
+});
+
+test('leaving a streaming group releases the composer before a late read settles', async () => {
+  for (const reopen of [false, true]) {
+    const pending = [];
+    const { model } = harness(async (url, options) => {
+      const index = pending.length;
+      const request = { signal: options.signal };
+      pending.push(request);
+      const prefix = streamResponse([{ sender: 'p1', token: index ? 'new' : 'old' }]).body.getReader();
+      let first = true;
+      return { ok: true, body: { getReader: () => ({ read() {
+        if (first) { first = false; return prefix.read(); }
+        // Simulate a read that was queued before abort and resolves afterwards.
+        if (request.finish) return Promise.resolve({ done: true });
+        return new Promise(resolve => {
+          request.finish = () => resolve(streamResponse([
+            { done: true, sender: 'p1', message_id: 9 }, { done: true },
+          ]).body.getReader().read());
+        });
+      } }) } };
+    }, { reactive: true });
+    model.currentGroupId = 'g1';
+    model.currentSessionId = null;
+    model.loadSessions = async () => { model.currentSessionId = 'p1'; };
+    model.loadHistory = model.loadGroupHistory = async () => {};
+    model.subscribeEvents = model.fetchStatus = () => {};
+    const old = model.sendMessage();
+    await flushViewSync();
+    assert.equal(model.streamingText, 'old');
+    await model.leaveGroupChat();
+    assert.equal(pending[0].signal.aborted, true);
+    assert.equal(model.isStreaming, false);
+    assert.equal(model.groupChatStreamingSender, '');
+    assert.equal(model._groupChatAbortController, null);
+    if (reopen) await model.switchToGroup({ group_id: 'g1' });
+    model.inputText = 'next';
+    const next = model.sendMessage();
+    await flushViewSync();
+    assert.equal(model.streamingText, 'new');
+    pending[0].finish();
+    await old;
+    assert.equal(pending.length, 2, 'no receipt lookup for the abandoned stream');
+    assert.equal(model.isStreaming, true);
+    assert.equal(model.streamingText, 'new');
+    assert.equal(pending[1].signal.aborted, false);
+    assert.equal((reopen ? model._groupChatAbortController : model._chatAbortController).signal, pending[1].signal);
+    pending[1].finish();
+    await next;
+    assert.equal(model.isStreaming, false);
+    assert.deepEqual(Array.from(model.messages, m => m.content), ['next', 'new']);
+  }
+});
+
+test('leaving a streaming group cancels image preparation before the group POST', async () => {
+  let finish, signal;
+  const calls = [];
+  const { model } = harness((url, options) => {
+    calls.push(url);
+    if (!url.endsWith('/vlm')) return streamResponse([{ done: true }]);
+    signal = options.signal;
+    return new Promise(resolve => { finish = () => resolve({ ok: true, json: async () => ({ description: 'image' }) }); });
+  });
+  model.currentGroupId = 'g1';
+  model.currentSessionId = null;
+  model.pendingScreenshot = 'data:image/png;base64,AA==';
+  model.loadSessions = model.loadGroupHistory = async () => {};
+  model.subscribeEvents = () => {};
+  const old = model.sendMessage();
+  await flushViewSync();
+  await model.leaveGroupChat();
+  assert.equal(signal?.aborted, true);
+  assert.equal(model.isStreaming, false);
+  await model.switchToGroup({ group_id: 'g1' });
+  finish();
+  await old;
+  assert.equal(calls.length, 1);
+});
+
+test('late group receipt history cannot replace the reopened group', async () => {
+  let releaseHistory, historySignal;
+  const { model } = harness(async (url, options) => {
+    if (url.includes('/history?')) {
+      if (releaseHistory) return { ok: true, json: async () => ({ messages: [{ role: 'assistant', content: 'current' }] }) };
+      historySignal = options?.signal;
+      return { ok: true, json: () => new Promise(resolve => {
+        releaseHistory = () => resolve({ messages: [{ role: 'assistant', content: 'stale' }] });
+      }) };
+    }
+    const body = JSON.parse(options.body);
+    if (!body.replay_only) return streamResponse([{ token: 'prefix' }]);
+    const receipt = { request_id: body.request_id, turn_id: 'turn', turn_status: 'completed',
+      message_id: 7, replay: true, done: true };
+    return { ok: true, text: async () => 'data: ' + JSON.stringify(receipt) + '\n\n' };
+  });
+  model.currentGroupId = 'g1';
+  model.currentSessionId = null;
+  model.loadSessions = async () => {};
+  model.subscribeEvents = () => {};
+  const old = model.sendMessage();
+  await flushViewSync();
+  await model.leaveGroupChat();
+  await model.switchToGroup({ group_id: 'g1' });
+  releaseHistory();
+  await old;
+  assert.deepEqual(Array.from(model.messages, m => m.content), ['current']);
+  assert.equal(historySignal.aborted, true);
+  assert.equal(model.statusSource.key, 'statusGroupEntered');
+});
+
+test('interrupted chat checks the original receipt once without issuing another generation', async () => {
+  for (const group of [null, 'g1']) {
+    const calls = [];
+    const { model } = harness(async (url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push({ url, body });
+      if (calls.length === 1) return streamResponse([{ token: 'prefix' }]); // EOF without done
+      const receipt = { request_id: body.request_id, turn_id: 'turn', turn_status: 'completed',
+        message_id: 7, replay: true, done: true };
+      return { ok: true, text: async () => 'data: ' + JSON.stringify(receipt) + '\n\n' };
+    });
+    model.currentGroupId = group;
+    let refreshed;
+    model.loadHistory = model.loadGroupHistory = async id => { refreshed = id; };
+    await model.sendMessage();
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].url, calls[0].url);
+    assert.ok(calls[0].body.request_id);
+    assert.deepEqual(calls[1].body, { ...calls[0].body, replay_only: true });
+    assert.equal(refreshed, group || 'p1');
+    assert.equal(model.messages.length, 1);
+    assert.equal(model.isStreaming, false);
+  }
 });
 
 test('late tool-load and save errors are silent after a character switch', async () => {

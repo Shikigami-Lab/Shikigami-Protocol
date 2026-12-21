@@ -134,6 +134,15 @@ class MemoryManager:
             elif v is not None:
                 self._cfg[k] = v
 
+        from src.memory.engine import EngineRegistry
+        from src.memory.timeline_query import enabled as timeline_enabled
+        self.engine_registry = EngineRegistry(storage_root, profile_id, legacy_v2=timeline_enabled(self._cfg))
+        self.engine_version = self.engine_registry.inspect()
+        if self.engine_version.profile_instance:
+            self._cfg["memory_v2_enabled"] = self.engine_version.engine == "v2"
+        if self.engine_version.engine == "v3":
+            raise RuntimeError("No active storage adapter for this memory generation")
+
         # 初始化各子存储
         self.facts = LongTermStore(storage_root)
         self.reflections = ReflectionHistory(storage_root)
@@ -699,7 +708,7 @@ class MemoryManager:
                         if _msg_date(m) == date_str and _is_memory_turn(m)]
         else:
             try:
-                all_msgs = store.get_all()
+                all_msgs = getattr(store, "summary_messages", store.get_all)()
             except Exception as e:
                 logger.error("[MemoryManager] 读取对话历史失败: %s", e)
                 log_error("memory", str(e), {"profile_id": self._profile_id, "op": "read_history"}, traceback_str=traceback.format_exc())
@@ -737,6 +746,9 @@ class MemoryManager:
             _summary_model = preset.get("model", "unknown") if preset else "unknown"
             parts = []
             for number, batch in enumerate(batches, 1):
+                if (revision != getattr(store, "source_revision", None) or
+                        (hasattr(day_msgs_override, "current") and not day_msgs_override.current())):
+                    return None
                 diary_input = template.safe_substitute(date_str=date_str, conv_text=batch, **ctx)
                 if len(batches) > 1:
                     diary_input = (f"[Part {number}/{len(batches)}. Write only this part of the same day's "
@@ -767,7 +779,8 @@ class MemoryManager:
                 if not summary or "[LLM Error:" in summary:
                     return None
                 parts.append(summary)
-            if revision != getattr(store, "source_revision", None):
+            if (revision != getattr(store, "source_revision", None) or
+                    (hasattr(day_msgs_override, "current") and not day_msgs_override.current())):
                 return None
             summary = "\n\n".join(parts)
             if summary:
@@ -1071,6 +1084,9 @@ class MemoryManager:
         )
         if use_merged:
             from src.memory.merged_history import get_merged_messages_for_date
+            from src.memory.source_policy import SourcePolicy
+            merge_policy = SourcePolicy.for_session(session)
+            merge_epoch = merge_policy.version("@merge") if merge_policy else None
             date_to_count = {}
             for i in range(days):
                 d = base + timedelta(days=i)
@@ -1109,12 +1125,20 @@ class MemoryManager:
             day_msgs_override = None
             if use_merged:
                 day_msgs_override = get_merged_messages_for_date(session, app, profile, date_str)
+                if merge_policy and merge_policy.version("@merge") != merge_epoch:
+                    return {"cancelled": True, "reason": "merge_permission_changed",
+                            "generated": generated, "skipped": skipped, "no_messages": no_messages,
+                            "per_date": per_date}
             result = await self.generate_day_summary(
                 date_str, store, profile, app,
                 force=force,
                 ignore_enabled=True,
                 day_msgs_override=day_msgs_override,
             )
+            if use_merged and merge_policy and merge_policy.version("@merge") != merge_epoch:
+                return {"cancelled": True, "reason": "merge_permission_changed",
+                        "generated": generated, "skipped": skipped, "no_messages": no_messages,
+                        "per_date": per_date}
             if result is not None:
                 # result 现为 dict: summary / message_count / truncated
                 generated.append(date_str)

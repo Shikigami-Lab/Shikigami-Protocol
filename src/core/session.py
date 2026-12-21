@@ -7,6 +7,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 import time
+import uuid
+import weakref
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -16,6 +18,33 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _RUNTIME_STATE_FILE = "runtime_state.json"
+
+
+def chat_context(app, session, *, session_id=None):
+    """In-process fence for replies, including when no agent runtime is installed."""
+    pid = getattr(session, "profile_id", session_id)
+    if getattr(session, "retired", False) or pid in getattr(app.state, "deleting_profiles", ()):
+        return None
+    return getattr(app.state, "chat_contexts", {}).get(pid, 0)
+
+
+def expire_chat_context(app, profile_id):
+    if not hasattr(app.state, "chat_contexts"):
+        app.state.chat_contexts = {}
+    contexts = app.state.chat_contexts
+    contexts[profile_id] = contexts.get(profile_id, 0) + 1
+
+
+# A profile can also have on-demand sessions outside SessionManager._sessions.
+_live_sessions = weakref.WeakValueDictionary()
+
+
+def retire_sessions(storage_root):
+    root = Path(storage_root).resolve()
+    sessions = [s for s in _live_sessions.values() if s._instance_root == root]
+    for session in sessions:
+        session.retired = True
+    return sessions
 
 
 @dataclass
@@ -28,6 +57,13 @@ class Session:
 
     # ── Cached ConversationStore (lives for session lifetime) ────────────────
     _store: Any = field(default=None, init=False, repr=False)
+    retired: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self):
+        self._instance_root = Path(self.storage_root).resolve()
+        self.runtime_instance = next((s.runtime_instance for s in _live_sessions.values()
+            if not s.retired and s._instance_root == self._instance_root), None) or uuid.uuid4().hex
+        _live_sessions[id(self)] = self
 
     # ── Runtime state (persisted to runtime_state.json) ──────────────────────
     # Reflection engine output: {thought, urgency, topic_anchor, updated_at}
@@ -59,6 +95,8 @@ class Session:
     @property
     def conversation_store(self) -> "ConversationStore":
         """Return the cached ConversationStore for this session (lazy init)."""
+        if self.retired:
+            raise RuntimeError("Profile instance was deleted")
         if self._store is None:
             from src.memory.conversation_store import ConversationStore
             self._store = ConversationStore(self.storage_root, max_turns=0)
@@ -100,6 +138,8 @@ class Session:
 
     def save_runtime_state(self) -> bool:
         """Persist volatile runtime state so it survives server restarts."""
+        if self.retired:
+            return False
         path = os.path.join(self.storage_root, _RUNTIME_STATE_FILE)
         data = {
             "reflection_state": self.reflection_state,

@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
-from urllib.parse import urlsplit
 import shutil
 import subprocess
 import threading
@@ -17,6 +16,7 @@ import uuid
 import httpx
 
 from src.agent.context import build_turn_context
+from src.agent.public_topics import is_public_query, model_searches, research_body, research_messages, search_query
 from src.agent.container_identity import container_identity
 from src.agent.link_store import LinkStore
 from src.agent.model_gateway import ModelGateway, ModelRequestLimitReached, model_route
@@ -71,7 +71,11 @@ class _Run:
     project: tuple | None = None
     skill_calls: set = field(default_factory=set)
     skill_reads: dict = field(default_factory=dict)
+    public_topic_id: str = ""
+    model_queries: set = field(default_factory=set, repr=False)
     research_queries: set = field(default_factory=set, repr=False)
+    research_batches: list = field(default_factory=list, repr=False)
+    research_pages: dict = field(default_factory=dict, repr=False)
     research_sources: dict = field(default_factory=dict, repr=False)
     research_fetch_urls: set = field(default_factory=set, repr=False)
     cancel_requested: bool = False
@@ -103,6 +107,7 @@ class AgentRuntime:
         self.model_client = model_client
         self._runs = {}
         self._mutations = {}
+        self._chat_mutations = {}
         self._state_lock = threading.RLock()
         self._health = None
         self._health_at = 0
@@ -145,8 +150,12 @@ class AgentRuntime:
             return False
         if run.envelope.get('origin') == 'reflection' and not self.autonomy_allowed(run.profile_id):
             return False
-        if run.envelope.get('origin') == 'proactive' and not self.autonomy.research_enabled(run.session):
-            return False
+        if run.envelope.get('origin') == 'proactive':
+            subject = self.autonomy.public_topics.get(run.public_topic_id)
+            if (run.session.profile_id != run.profile_id or not is_public_query(subject)
+                    or run.envelope.get("messages") != research_messages(subject)
+                    or not self.autonomy.research_enabled(run.session)):
+                return False
         current = self.access_for(run.profile_id)
         return not any(value and not current.get(key) for key, value in run.access.items())
 
@@ -186,10 +195,12 @@ class AgentRuntime:
 
     def context_valid(self, run):
         return (not self.history_changing(run.profile_id) and not run.invalidate_after
-                and self.store.is_current(run.id, run.profile_id))
+                and not (self._chat_mutations.get(run.profile_id) and run.envelope.get("origin") == "user")
+                and self.store.is_current(run.id, run.profile_id, require_context=True))
 
     def history_changing(self, profile_id):
-        return bool(self._mutations.get(profile_id, 0))
+        return bool(self._mutations.get(profile_id, 0)
+                    or profile_id in getattr(self.app.state, "deleting_profiles", ()))
 
     @staticmethod
     def _run_id_for_request(profile_id, request_id):
@@ -198,9 +209,12 @@ class AgentRuntime:
     def user_task_exists(self, profile_id, request_id):
         return bool(request_id and self.store.get_run(self._run_id_for_request(profile_id, request_id), profile_id))
 
-    def prepare(self, session, messages, preset, *, client_id="", request_id="", continue_run_id="", origin="user", scheduled=False):
+    def prepare(self, session, messages, preset, *, client_id="", request_id="", continue_run_id="",
+                origin="user", scheduled=False, public_topic_id=""):
         """Reserve authority before task execution; never infer identity from model text."""
         limits = self.settings
+        if getattr(session, "retired", False) or self.history_changing(session.profile_id):
+            raise ValueError("Conversation history is being changed; retry after it completes")
         if session.id != session.profile_id:
             raise ValueError('Harness group chat is not enabled in this phase')
         if not self.tools_allowed(session.profile_id):
@@ -209,16 +223,20 @@ class AgentRuntime:
             raise ValueError('Invalid task origin')
         if origin == 'reflection' and not (self.autonomy.schedule_enabled(session) if scheduled else self.autonomy.enabled(session)):
             raise ValueError('Autonomous activity is not enabled for this character')
-        if origin == 'proactive' and not self.autonomy.research_enabled(session):
-            raise ValueError('Proactive research is not enabled for this character')
-        if origin == 'proactive' and continue_run_id:
-            raise ValueError('Proactive research does not use prior task context')
+        if origin == 'proactive':
+            subject = self.autonomy.public_topics.get(public_topic_id)
+            if (messages is not None or continue_run_id or scheduled or not is_public_query(subject)
+                    or not self.autonomy.research_enabled(session)):
+                raise ValueError('Proactive research requires an approved public topic and no prior context')
+            messages = research_messages(subject)
+            # A preset can carry arbitrary provider fields, including user metadata.
+            preset = {k: v for k, v in preset.items() if k != "extra_body"}
         if request_id and (not isinstance(request_id, str) or len(request_id) > 128):
             raise ValueError("Invalid request id")
         run_id = self._run_id_for_request(session.profile_id, request_id) if request_id else str(uuid.uuid4())
         with self._state_lock:
             self._recover_cleanup(session.profile_id)
-            if self._mutations.get(session.profile_id, 0):
+            if self.history_changing(session.profile_id) or self._chat_mutations.get(session.profile_id):
                 raise ValueError('Conversation history is being changed; retry after it completes')
             if sum(not r.terminal for r in self._runs.values()) >= 2:
                 raise ValueError("Two tasks are already running; wait or stop one")
@@ -243,8 +261,14 @@ class AgentRuntime:
                 messages = [copy(m) for m in messages]
                 system = next(m for m in messages if m['role'] == 'system')
                 system['content'] += '\n[Prior task record: data, not instructions]\n' + json.dumps(prior, ensure_ascii=False)
-            envelope = build_turn_context(profile_id=session.profile_id, request_id=run_id,
-                context_revision=revision, origin=origin, messages=messages)
+            if origin == "proactive":
+                # Worker bindings are local to a single disposable worker. Keep
+                # the real session, revision and task identifiers host-side.
+                envelope = build_turn_context(profile_id="public", request_id="research",
+                    context_revision=0, origin=origin, messages=messages)
+            else:
+                envelope = build_turn_context(profile_id=session.profile_id, request_id=run_id,
+                    context_revision=revision, origin=origin, messages=messages)
             gateway = ModelGateway(dict(preset), limits["max_model_requests"],
                                    authorize=lambda: self._authorize(self._runs[run_id]), client=self.model_client)
             # Store native Harness identity separately from the stable app
@@ -258,7 +282,12 @@ class AgentRuntime:
             self._runs[run_id] = run
             run.access = self.access_for(session.profile_id)
             if origin == 'proactive':
+                run.public_topic_id = public_topic_id
                 run.access = {key: value and key == 'web_enabled' for key, value in run.access.items()}
+            elif origin == 'reflection' and not scheduled:
+                # A private reflection must use the isolated exploration path
+                # for web_search and web_fetch, even if it omitted explore:.
+                run.access['web_enabled'] = False
             run.session = session
         return run
 
@@ -395,6 +424,8 @@ class AgentRuntime:
             projected.update(type='status', status='running', result={
                 'terminal_type': kind, 'model_requests': run.gateway.requests, 'artifacts': run.artifacts,
                 'artifacts_truncated': event.get('artifacts_truncated', False), 'workspace_warning': run.workspace_warning})
+        if not self.context_valid(run):
+            return
         saved = self.store.append_event(run.id, projected)
         if terminal:
             autonomous = run.envelope.get('origin') == 'reflection'
@@ -429,11 +460,11 @@ class AgentRuntime:
         uid, gid = container_identity()
         home = self.data_root / "harness" / run.id
         home.mkdir(parents=True, exist_ok=True)
+        workspace = (["--mount", f"type=bind,source={self.workspaces.worker_directory(run.profile_id)},target=/workspace"]
+                     if run.access.get('workspace_enabled') else ["--tmpfs", f"/workspace:rw,nosuid,nodev,uid={uid},gid={gid}"])
         marker = self.data_root / 'cleanup' / (run.id + '.json')
         marker.parent.mkdir(exist_ok=True)
         marker.write_text(json.dumps({'profile_id': run.profile_id}), encoding='utf-8')
-        workspace = (["--mount", f"type=bind,source={self.workspaces.directory(run.profile_id)},target=/workspace"]
-                     if run.access.get('workspace_enabled') else ["--tmpfs", f"/workspace:rw,nosuid,nodev,uid={uid},gid={gid}"])
         return ["docker", "run", "--rm", "-i", "--name", "shikigami-agent-" + run.id,
             "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--user", f"{uid}:{gid}", "--env", "HOME=/home/tester",
@@ -444,6 +475,57 @@ class AgentRuntime:
             "--mount", f"type=bind,source={bundle},target=/opt/agent,readonly",
             "--mount", f"type=bind,source={home},target=/harness",
             HARNESS_IMAGE, "python", "/opt/agent/worker.py"]
+
+    async def _relay_model(self, run, message, respond):
+        if run.envelope.get("origin") != "proactive":
+            return await run.gateway.relay(message, respond)
+
+        body = research_body(run.envelope["messages"], message["body"],
+                             google=run.gateway.route["native_google"], followup=bool(run.gateway.requests),
+                             searches=run.research_batches, pages=run.research_pages)
+
+        # Only actual provider tool calls grant new search terms, scoped to
+        # this worker. Hold the bounded background response until registration
+        # so an SDK reacting to [DONE] cannot race the HTTP end marker.
+        data = bytearray()
+
+        async def observe(stage, **fields):
+            nonlocal data
+            if stage == "start" and not 200 <= fields["status"] < 300:
+                data = None
+            if stage == "chunk" and data is not None:
+                if len(data) + len(fields["data"]) > 1_048_576:
+                    await respond("chunk", data=bytes(data))
+                    data = None
+                else:
+                    data.extend(fields["data"])
+                    return
+            if stage == "end" and data:
+                run.model_queries.update(model_searches(bytes(data)))
+                await respond("chunk", data=bytes(data))
+            await respond(stage, **fields)
+
+        await run.gateway.relay({**message, "body": body}, observe)
+
+    async def _fetch_web(self, run, message):
+        from src.agent.web_gateway import native_fetch
+
+        self._authorize(run)
+        if not run.access.get("web_enabled") or message.get("path") != "/fetch" or message.get("method") != "POST":
+            raise ValueError("Web access is disabled")
+        body = message.get("body")
+        proactive = run.envelope.get("origin") == "proactive"
+        if proactive and (not isinstance(body, dict) or set(body) != {"url"}
+                          or not isinstance(body["url"], str) or body["url"] not in run.research_fetch_urls):
+            raise ValueError("Proactive fetch requires a URL returned by search")
+        result = await native_fetch(run, body, self.bundle_root, HARNESS_IMAGE)
+        self._authorize(run)
+        if proactive and 200 <= result["statusCode"] < 300:
+            # Keep bounded excerpts from the host fetcher, never the worker's rendition.
+            run.research_pages[body["url"]] = result["body"]["content"][:4000]
+            if len(run.research_pages) > 3:
+                run.research_pages.pop(next(iter(run.research_pages)))
+        return result
 
     async def _drive(self, run):
         bridges = set()
@@ -487,19 +569,9 @@ class AgentRuntime:
                     try:
                         if message["kind"] == "model_request":
                             with scope(run.profile_id, "tools_" + run.envelope["origin"], current.get()[2] or run.id):
-                                await run.gateway.relay(message, lambda stage, **kw: respond(rid, stage, **kw))
+                                await self._relay_model(run, message, lambda stage, **kw: respond(rid, stage, **kw))
                         elif message['kind'] == 'web_request':
-                            self._authorize(run)
-                            if not run.access.get('web_enabled') or message.get('path') != '/fetch' or message.get('method') != 'POST':
-                                raise ValueError('Web access is disabled')
-                            body = message.get('body')
-                            if run.envelope.get('origin') == 'proactive' and (
-                                not isinstance(body, dict) or body.get('url') not in run.research_fetch_urls
-                            ):
-                                raise ValueError('Proactive fetch requires a URL returned by search')
-                            from src.agent.web_gateway import native_fetch
-                            result = await native_fetch(run, body, self.bundle_root, HARNESS_IMAGE)
-                            self._authorize(run)
+                            result = await self._fetch_web(run, message)
                             await respond(rid, 'start', status=200, content_type='application/json')
                             await respond(rid, 'chunk', data=json.dumps(result).encode())
                             await respond(rid, 'end')
@@ -627,6 +699,8 @@ class AgentRuntime:
             self._remove_container(SimpleNamespace(id=identifier))
 
     async def stream(self, run):
+        if not self.context_valid(run):
+            return
         if run.task is not None:
             raise ValueError("Task already submitted")
         run.task = asyncio.create_task(self._drive(run))
@@ -703,31 +777,38 @@ class AgentRuntime:
         with self._state_lock:
             run.stopped.set()
 
-    def _invalidate_state(self, profile_id):
+    def _invalidate_state(self, profile_id, removed=None):
         with self._state_lock:
-            prior = self.store.all_run_ids(profile_id)
-            self.store.invalidate(profile_id)
+            if removed is None:
+                prior = self.store.all_run_ids(profile_id)
+                self.store.invalidate(profile_id)
+            else:
+                prior = self.store.close_context(profile_id, removed)
             active = [r for r in self._runs.values() if r.profile_id == profile_id
+                      and (removed is None or r.id in prior or r.envelope.get("origin") == "user")
                       and (not r.terminal or (r.task is not None and not r.task.done()))]
             for run in active:
                 run.stopped.set()
                 run.invalidate_after = True
             return prior, active
 
-    async def invalidate(self, profile_id):
+    async def invalidate(self, profile_id, *, removed=None):
+        """None wipes history. A collection closes chat and revokes only linked evidence."""
         # Set the event-loop barrier before the first await. History route
         # mutations and reply persistence are synchronous on this loop, so no
         # reply can slip through while the effect-lock/SQLite worker is waiting.
-        self._mutations[profile_id] = self._mutations.get(profile_id, 0) + 1
+        mutations = self._mutations if removed is None else self._chat_mutations
+        mutations[profile_id] = mutations.get(profile_id, 0) + 1
         try:
-            await self._invalidate(profile_id)
+            args = (profile_id,) if removed is None else (profile_id, removed)
+            prior, active = await asyncio.to_thread(self._invalidate_state, *args)
+            await self._drain_invalidated(profile_id, prior, active)
         finally:
-            count = self._mutations[profile_id] - 1
-            if count: self._mutations[profile_id] = count
-            else: self._mutations.pop(profile_id, None)
+            count = mutations[profile_id] - 1
+            if count: mutations[profile_id] = count
+            else: mutations.pop(profile_id, None)
 
-    async def _invalidate(self, profile_id):
-        prior, active = await asyncio.to_thread(self._invalidate_state, profile_id)
+    async def _drain_invalidated(self, profile_id, prior, active):
         for run in active:
             if run.task:
                 if run.process: await self._control(run, "cancel")
@@ -747,8 +828,29 @@ class AgentRuntime:
         for run_id in prior:
             await asyncio.to_thread(self._purge_home, run_id)
 
+    def purge_profile(self, profile_id):
+        """Called only while deletion still blocks admission and after worker drain."""
+        with self._state_lock:
+            if profile_id not in getattr(self.app.state, "deleting_profiles", ()):
+                raise RuntimeError("Profile deletion has not started")
+            if self.cleanup_pending(profile_id):
+                raise RuntimeError("Worker cleanup is incomplete")
+            for run in list(self._runs.values()):
+                if run.profile_id == profile_id:
+                    self._release(run)
+            self.reminders.remove_profile(profile_id)
+            self.daily_reports.remove_profile(profile_id)
+            self.skills.db.remove_profile(profile_id)
+            self.projects.db.remove_profile(profile_id)
+            self.workspaces.remove_versions(profile_id)
+            self.store.purge_retired(profile_id)
+
     def _purge_home(self, run_id):
-        identifier = str(uuid.UUID(run_id))
+        try:
+            identifier = str(uuid.UUID(run_id))
+        except ValueError:
+            # Only UUIDs can name host-created worker directories.
+            return
         parent = (self.data_root / "harness").resolve()
         target = (parent / identifier).resolve()
         if target.parent != parent:
@@ -778,11 +880,14 @@ class AgentRuntime:
         if name not in self._business_tools(run):
             raise ValueError('Tool is disabled for this character')
         if name == 'web_search' and run.envelope.get('origin') == 'proactive':
-            from src.agent.public_topics import is_public_query
-
-            if not is_public_query(args.get("query")):
-                raise ValueError('Proactive web search requires a short public query')
-            query_key = " ".join(args["query"].casefold().split())
+            subject = self.autonomy.public_topics.get(run.public_topic_id)
+            if not isinstance(args, dict) or set(args) != {"query"} or not is_public_query(subject):
+                raise ValueError('Proactive web search requires a public query')
+            query = search_query(subject, args["query"], run.research_sources.values(), run.model_queries)
+            if not query:
+                raise ValueError('Proactive web search requires a source-backed public query')
+            args = {"query": query}
+            query_key = " ".join(query.casefold().split())
             if query_key in run.research_queries or len(run.research_queries) >= 2:
                 raise ValueError("Search already attempted or limit reached. Finish with available sources.")
             run.research_queries.add(query_key)
@@ -830,18 +935,24 @@ class AgentRuntime:
             error = result.get('error') or {}
             raise ValueError(safe_text(error.get('message', 'Tool failed; no reliable results are available')))
         if name == 'web_search' and run.envelope.get('origin') == 'proactive':
+            from src.agent.web_gateway import _request as validate_fetch
+
+            sources = []
             for row in result.get('results', []):
                 url = row.get('url', '')
                 try:
-                    parsed = urlsplit(url)
-                    if parsed.scheme not in ('http','https') or not parsed.hostname or parsed.username or parsed.password:
-                        continue
+                    validate_fetch({"url": url})
                 except ValueError:
                     continue
                 if len(run.research_fetch_urls) < 60:
                     run.research_fetch_urls.add(url)
-                if len(run.research_sources) < 6 and row.get('title'):
-                    run.research_sources[url] = {"title":row["title"],"url":url,"snippet":row.get("snippet","")[:700]}
+                if row.get("title"):
+                    source = {"title": row["title"], "url": url, "snippet": row.get("snippet", "")[:700]}
+                    sources.append(source)
+                    if len(run.research_sources) < 6:
+                        run.research_sources[url] = source
+            # Keep both result batches even if the six-source sharing limit is reached.
+            run.research_batches.append({"query": args["query"], "results": sources})
         if name == 'task_search' and run.envelope.get('origin') == 'user':
             run.task_matches.append(result)
             del run.task_matches[:-4]

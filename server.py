@@ -177,10 +177,17 @@ def _load_version_from_package_json() -> str:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from src.utils.asyncio_compat import install_windows_transport_fix
+    from src.utils.logging_config import setup_app_logging
     install_windows_transport_fix()
 
     _write_startup_progress(35, "Loading configuration...")
-    config = AppConfig.load()
+    try:
+        config = AppConfig.load()
+        setup_app_logging(config)
+    except Exception:
+        # Uvicorn reports lifespan failures through its own error handler.
+        setup_app_logging(AppConfig())
+        raise RuntimeError("Invalid application configuration") from None
     load_managed_preset_keys(config)
     from src.memory.embedding import bind_legacy_embedding_config
     embedding = config.get_memory_config()["embedding"]
@@ -188,9 +195,6 @@ async def lifespan(app: FastAPI):
     config.memory["embedding"] = embedding
     app.state.config = config
     app.state.version = _load_version_from_package_json()
-
-    from src.utils.logging_config import setup_app_logging
-    setup_app_logging(config)
 
     _write_startup_progress(40, "Initializing session...")
     sm = SessionManager(config)
@@ -470,6 +474,14 @@ if os.path.exists(static_dir):
 
 
 if __name__ == "__main__":
+    def _load_cli_config() -> AppConfig:
+        # A conversion error (e.g. int(port)) can echo its input in a traceback
+        # before Uvicorn has installed any handlers. Keep startup failure fatal.
+        try:
+            return AppConfig.load()
+        except Exception:
+            raise SystemExit("Invalid application configuration") from None
+
     # ── Electron 启动器：在常驻服务启动前跑一次性子任务（与主进程隔离，减轻 Windows 文件锁问题）
 
     def _wizard_stdout_utf8_line(line: str) -> None:
@@ -486,7 +498,7 @@ if __name__ == "__main__":
     if "--setup-status-json" in sys.argv:
         import json as _json
 
-        config = AppConfig.load()
+        config = _load_cli_config()
         load_managed_preset_keys(config)
         from src.api.setup_guide import build_setup_status_dict
 
@@ -512,7 +524,7 @@ if __name__ == "__main__":
 
         raise SystemExit(wizard_apply_stt_model_cli(_mp))
     if "--wizard-launch-gptsovits" in sys.argv:
-        config = AppConfig.load()
+        config = _load_cli_config()
         from src.api.setup_guide import wizard_launch_gptsovits_cli
 
         raise SystemExit(wizard_launch_gptsovits_cli(config))
@@ -552,7 +564,12 @@ if __name__ == "__main__":
         _wizard_stdout_utf8_line("SETUP_RESULT:" + _json.dumps({"ok": True}, ensure_ascii=False) + "\n")
         raise SystemExit(0)
 
-    config = AppConfig.load()
+    config = _load_cli_config()
+    # Uvicorn otherwise raises KeyError with the untrusted level as its value.
+    if config.log_level is not None and (
+        not isinstance(config.log_level, str) or config.log_level not in uvicorn.config.LOG_LEVELS
+    ):
+        raise SystemExit("Invalid application log level")
     from src.utils.websocket_protocol import websocket_protocol
     uvicorn.run(
         app,

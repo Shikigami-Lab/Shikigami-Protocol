@@ -163,6 +163,23 @@ function createChatRequestId() {
     (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
 }
 
+// A lost transport may already have started a tool. Ask only for the original
+// receipt, never for a new generation. Keep the frozen post-VLM payload in RAM.
+async function recoverChatReceipt(url, payload, signal) {
+  if (signal.aborted) return null;
+  try {
+    const response = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ ...payload, replay_only: true }),
+    });
+    if (!response.ok) return null;
+    const line = (await response.text()).split('\n').find(row => row.startsWith('data: '));
+    const data = JSON.parse(line.slice(6));
+    if (data.replay && data.request_id === payload.request_id && data.turn_id) return data;
+  } catch (_) { /* Keep the original transport error. */ }
+  return null;
+}
+
 // Configure marked
 marked.setOptions({ breaks: true, gfm: true });
 
@@ -188,34 +205,36 @@ document.addEventListener('click', (e) => {
 });
 
 // ── UI debug logger ───────────────────────────────────────────────────────────
-// Mirrors console output to data/logs/ui_debug.log via POST /debug/ui_log.
-// Fire-and-forget; never throws; never blocks the caller.
-function uiLog(prefix, msg, data) {
-  console.debug(`[${prefix}]`, msg, ...(data !== undefined ? [data] : []));
+// Only fixed actions may reach either sink. Never stringify caller-supplied details.
+const UI_LOG_ACTIONS = new Map([
+  ['VLM', [
+    'image pending, requesting description...', 'description received', 'description request failed',
+    'screen capture stopped', 'screen share ended by user', 'screen capture started',
+    'screen capture failed', 'grabFrame failed', 'screenshot captured', 'image attached',
+  ]],
+  ['heartbeat', [
+    'token stream done, TTS fired', 'screenshot_request received, capturing...',
+    'Electron screenshot captured', 'Electron capture failed', 'browser screenshot captured',
+    'no screenshot available (enable screen share in toolbar)', 'screenshot uploaded', 'screenshot upload error',
+  ]],
+  ['conv', ['barge-in monitor started', 'barge-in monitor failed (mic permission?)', 'barge-in: interrupting TTS']],
+  ['stt', ['wav convert failed']],
+  ['todos', ['addTodo failed', 'addTodo error']],
+]);
+
+function writeUiEvent(level, prefix, msg) {
+  if (level !== 'debug' && level !== 'warn') return;
+  if (!UI_LOG_ACTIONS.get(prefix)?.includes(msg)) return;
+  console[level](`[${prefix}]`, msg);
   fetch(getBaseUrl() + API_PATHS.debugUiLog(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      prefix,
-      level: 'debug',
-      msg: String(msg),
-      data: data !== undefined ? { extra: String(data) } : {},
-    }),
+    referrerPolicy: 'no-referrer',
+    body: JSON.stringify({ prefix, level, msg, data: {} }),
   }).catch(() => {});
 }
-function uiWarn(prefix, msg, data) {
-  console.warn(`[${prefix}]`, msg, ...(data !== undefined ? [data] : []));
-  fetch(getBaseUrl() + API_PATHS.debugUiLog(), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      prefix,
-      level: 'warn',
-      msg: String(msg),
-      data: data !== undefined ? { extra: String(data) } : {},
-    }),
-  }).catch(() => {});
-}
+function uiLog(prefix, msg) { writeUiEvent('debug', prefix, msg); }
+function uiWarn(prefix, msg) { writeUiEvent('warn', prefix, msg); }
 
 const App = {
   mixins: [SettingsMixin, AgentUIMixin, ComposeAssistMixin],
@@ -1029,7 +1048,7 @@ const App = {
         const data = await res.json();
         this.groups = data.groups || [];
       } catch (e) {
-        console.warn('[group] loadGroups failed', e);
+        console.warn('[group] loadGroups failed');
       }
     },
     isGroupPinned(groupId) {
@@ -1064,12 +1083,12 @@ const App = {
       if (this.selectedStatusProfileId) this.fetchStatus();
       if (this.selectedCadenceProfileId) this.fetchUserActivity();
     },
-    async loadGroupHistory(groupId) {
+    async loadGroupHistory(groupId, controller = null) {
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.groupHistory(groupId, 200));
+        const res = await fetch(getBaseUrl() + API_PATHS.groupHistory(groupId, 200), { signal: controller?.signal });
         if (!res.ok) return;
         const data = await res.json();
-        if (groupId !== this.currentGroupId) return;
+        if (groupId !== this.currentGroupId || (controller && this._groupChatAbortController !== controller)) return;
         const msgs = (data.messages || [])
           .filter(m => m.role === 'user' || m.role === 'assistant')
           .map(m => ({ id: m.id, role: m.role, content: m.content, timestamp: m.timestamp, sender: m.sender || '' }));
@@ -1079,10 +1098,11 @@ const App = {
         await this.$nextTick();
         requestAnimationFrame(() => this.scrollToBottom());
       } catch (e) {
-        console.warn('[group] loadGroupHistory failed', e);
+        if (!controller?.signal.aborted) console.warn('[group] loadGroupHistory failed');
       }
     },
     async leaveGroupChat() {
+      this.abortGroupChat();
       this.currentGroupId = null;
       this.currentGroup = null;
       this.selectedStatusProfileId = null;
@@ -1115,7 +1135,7 @@ const App = {
           this.createGroupProfiles = data.profiles || [];
         }
       } catch (e) {
-        console.warn('[group] load profiles failed', e);
+        console.warn('[group] load profiles failed');
         this.createGroupProfiles = [];
       }
     },
@@ -1642,7 +1662,7 @@ const App = {
           this.pendingImageType = 'screenshot';
         }
         try {
-          uiLog('VLM', 'image pending, requesting description...', { imageType });
+          uiLog('VLM', 'image pending, requesting description...');
           const vlmResp = await fetch(getBaseUrl() + API_PATHS.vlm(), {
             signal: controller.signal,
             method: 'POST',
@@ -1660,11 +1680,11 @@ const App = {
             if (quick && !vlmData.description) throw Error('No image description');
             if (vlmData.description) {
               messageToSend = `${messageToSend}\n[当前屏幕：${vlmData.description}]`;
-              uiLog('VLM', 'description received', vlmData.description.slice(0, 80));
+              uiLog('VLM', 'description received');
             }
           }
         } catch (e) {
-          uiLog('VLM', 'description request failed', e.message);
+          uiLog('VLM', 'description request failed');
           if (quick) {
             if (this.agentChatIsVisible(context)) {
               this.messages = this.messages.filter(m => m.request_id !== context.requestId);
@@ -1677,20 +1697,20 @@ const App = {
         }
       }
 
+      const url = getBaseUrl() + API_PATHS.chat();
+      const payload = {
+        message: messageToSend, client_id: CLIENT_ID, request_id: context.requestId,
+        continue_run_id: context.continueRunId, conversation_only: context.conversationOnly,
+        session_id: context.sessionId,
+      };
+      let receivedDone = false;
       try {
         if (controller.signal.aborted || !this.agentChatIsVisible(context)) throw new DOMException('Chat view changed or stopped', 'AbortError');
         this.agentPendingChatReplies[context.requestId] = context.sessionId;
-        const response = await fetch(getBaseUrl() + API_PATHS.chat(), {
+        const response = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: messageToSend,
-            client_id: CLIENT_ID,
-            request_id: context.requestId,
-            continue_run_id: context.continueRunId,
-            conversation_only: context.conversationOnly,
-            session_id: context.sessionId,
-          }),
+          body: JSON.stringify(payload),
           signal: controller.signal,
         });
 
@@ -1703,7 +1723,10 @@ const App = {
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            if (!receivedDone) throw new TypeError('Incomplete chat stream');
+            break;
+          }
 
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split('\n');
@@ -1713,6 +1736,7 @@ const App = {
             if (!line.startsWith('data: ')) continue;
             try {
               const data = JSON.parse(line.slice(6));
+              if (data.done) receivedDone = true;
               if (data.agent_event) {
                 this.receiveAgentEvent(data.agent_event, context);
                 continue;
@@ -1722,6 +1746,7 @@ const App = {
 
               if (data.message_role === 'user' && data.message_id != null) {
                 localUserMessage.id = data.message_id;
+                localUserMessage.turn_id = data.turn_id;
               }
 
               if (data.error) {
@@ -1776,6 +1801,20 @@ const App = {
           }
         }
       } catch (e) {
+        if (!receivedDone && e.name === 'TypeError' && this.agentChatIsVisible(context)) {
+          const receipt = await recoverChatReceipt(url, payload, controller.signal);
+          if (receipt?.message_id && !controller.signal.aborted && this.agentChatIsVisible(context)) {
+            localUserMessage.id = receipt.message_id;
+            localUserMessage.turn_id = receipt.turn_id;
+            if (receipt.turn_status === 'completed') {
+              context.replyDone = true;
+              this.streamingText = '';
+              await this.loadHistory(context.sessionId);
+              if (this.agentChatIsVisible(context)) this.setStatus('statusReady');
+              return;
+            }
+          }
+        }
         if (context.detached) this.receiveDetachedChatFrame(context, { error: e.message, generation_status: e.name === 'AbortError' ? 'cancelled' : 'failed' });
         if (!this.agentChatIsVisible(context)) return;
         this.preserveChatReply(context);
@@ -1805,10 +1844,20 @@ const App = {
       }
     },
 
+    releaseGroupChat(controller) {
+      if (this._groupChatAbortController !== controller) return;
+      this._groupChatAbortController = null;
+      this.isStreaming = false;
+      this.streamingText = '';
+      this.groupChatStreamingSender = '';
+    },
+
     abortGroupChat() {
-      if (this._groupChatAbortController) {
-        this._groupChatAbortController.abort();
-      }
+      const controller = this._groupChatAbortController;
+      if (!controller) return;
+      controller.abort();
+      this.releaseGroupChat(controller);
+      this.setStatus('statusAborted');
     },
 
     async abortChat() {
@@ -1832,54 +1881,65 @@ const App = {
 
     async sendGroupMessage(displayText, hasImage) {
       if (!this.currentGroupId || this.isStreaming) return;
+      const groupId = this.currentGroupId, requestId = createChatRequestId();
       const userSender = (this.currentGroup && this.currentGroup.user_name) || '用户';
       this.inputText = '';
       this.isStreaming = true;
       this.streamingText = '';
       this.groupChatStreamingSender = '';
-      this._groupChatAbortController = new AbortController();
+      const controller = this._groupChatAbortController = new AbortController();
+      // The user can return to this same group while an aborted read is still settling.
+      const ownsStream = () => this._groupChatAbortController === controller &&
+        this.currentGroupId === groupId && !controller.signal.aborted;
       this.setStatus('statusGroupReplying');
-      const localUserMessage = { role: 'user', content: displayText, timestamp: this._now(), sender: userSender };
+      const localUserMessage = { role: 'user', content: displayText, timestamp: this._now(), sender: userSender, request_id: requestId };
       this.messages.push(localUserMessage);
-      await this.$nextTick();
-      this.scrollToBottom();
-
-      let messageToSend = displayText;
-      if (hasImage && this.pendingScreenshot) {
-        const screenshotB64 = this.pendingScreenshot.split(',')[1];
-        this.pendingScreenshot = null;
-        try {
-          const vlmResp = await fetch(getBaseUrl() + API_PATHS.vlm(), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              session_id: this.currentSessionId || '',
-              image_b64: screenshotB64,
-              source: 'chat',
-              image_type: this.pendingImageType || 'screenshot',
-            }),
-          });
-          if (vlmResp.ok) {
-            const vlmData = await vlmResp.json();
-            if (vlmData.description) messageToSend = `${messageToSend}\n[当前屏幕：${vlmData.description}]`;
-          }
-        } catch (e) { console.warn('[group] VLM failed', e); }
-      }
-
+      const url = getBaseUrl() + API_PATHS.groupChat(groupId);
+      let payload;
       try {
-        const response = await fetch(getBaseUrl() + API_PATHS.groupChat(this.currentGroupId), {
+        await this.$nextTick();
+        if (!ownsStream()) return;
+        this.scrollToBottom();
+
+        let messageToSend = displayText;
+        if (hasImage && this.pendingScreenshot) {
+          const screenshotB64 = this.pendingScreenshot.split(',')[1];
+          this.pendingScreenshot = null;
+          try {
+            const vlmResp = await fetch(getBaseUrl() + API_PATHS.vlm(), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                session_id: this.currentSessionId || '',
+                image_b64: screenshotB64,
+                source: 'chat',
+                image_type: this.pendingImageType || 'screenshot',
+              }),
+            });
+            if (vlmResp.ok) {
+              const vlmData = await vlmResp.json();
+              if (vlmData.description) messageToSend = `${messageToSend}\n[当前屏幕：${vlmData.description}]`;
+            }
+          } catch (e) { if (!controller.signal.aborted) console.warn('[group] VLM failed'); }
+        }
+        if (!ownsStream()) return;
+        payload = { message: messageToSend, client_id: CLIENT_ID, request_id: requestId };
+        const response = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: messageToSend, client_id: CLIENT_ID }),
-          signal: this._groupChatAbortController.signal,
+          body: JSON.stringify(payload),
+          signal: controller.signal,
         });
+        if (!ownsStream()) return;
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '', failed = false;
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (!ownsStream()) return;
+          if (done) throw new TypeError('Incomplete group stream');
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split('\n');
           buffer = lines.pop();
@@ -1887,27 +1947,38 @@ const App = {
             if (!line.startsWith('data: ')) continue;
             try {
               const data = JSON.parse(line.slice(6));
+              if (data.discard_partial) {
+                this.streamingText = '';
+                this.groupChatStreamingSender = '';
+                if (data.done && !data.sender) {
+                  this.setStatus('statusAborted');
+                  return;
+                }
+                continue;
+              }
               if (data.message_role === 'user' && data.message_id != null) {
                 localUserMessage.id = data.message_id;
+                localUserMessage.turn_id = data.turn_id;
               }
               if (data.error) {
                 this.setStatus('statusError', {}, `: ${data.error}`);
                 this.streamingText = '';
                 this.groupChatStreamingSender = '';
                 if (data.sender) { failed = true; continue; } // Other members still reply.
-                this.isStreaming = false;
                 return;
               }
               // 仅 sender：后端在每条 AI 回复开始前先发，用于立即显示「正在说话的 AI」头像
               if (data.sender && data.token === undefined && !data.done) {
                 this.groupChatStreamingSender = data.sender;
                 await this.$nextTick();
+                if (!ownsStream()) return;
                 this.scrollToBottom();
               }
               if (data.token !== undefined) {
                 this.streamingText += data.token || '';
                 if (data.sender) this.groupChatStreamingSender = data.sender;
                 await this.$nextTick();
+                if (!ownsStream()) return;
                 this.scrollToBottom();
               }
               if (data.done) {
@@ -1922,31 +1993,37 @@ const App = {
                   this.streamingText = '';
                   this.groupChatStreamingSender = data.sender || '';
                   await this.$nextTick();
+                  if (!ownsStream()) return;
                   this.scrollToBottom();
                 }
                 if (!data.sender) {
-                  this.isStreaming = false;
                   if (!failed) this.setStatus('statusReady');
+                  return;
                 }
               }
             } catch (_) { /* ignore */ }
           }
         }
-        this.isStreaming = false;
-        this.streamingText = '';
-        this.groupChatStreamingSender = '';
-        if (!failed) this.setStatus('statusReady');
       } catch (e) {
+        if (!ownsStream()) return;
+        if (payload && e.name === 'TypeError') {
+          const receipt = await recoverChatReceipt(url, payload, controller.signal);
+          if (receipt?.message_id && ownsStream()) {
+            await this.loadGroupHistory(groupId, controller);
+            if (receipt.turn_status === 'completed' && ownsStream()) {
+              this.setStatus('statusReady');
+              return;
+            }
+          }
+        }
+        if (!ownsStream()) return;
         if (e.name === 'AbortError') {
           this.setStatus('statusAborted');
         } else {
           this.setStatus('statusGroupSendFailed', {}, `: ${e.message}`);
         }
-        this.isStreaming = false;
-        this.streamingText = '';
-        this.groupChatStreamingSender = '';
       } finally {
-        this._groupChatAbortController = null;
+        this.releaseGroupChat(controller);
       }
     },
 
@@ -2028,7 +2105,7 @@ const App = {
           if (dataUrl) b64 = dataUrl.split(',')[1];
           uiLog('heartbeat', 'Electron screenshot captured');
         } catch (e) {
-          uiLog('heartbeat', 'Electron capture failed', e.message);
+          uiLog('heartbeat', 'Electron capture failed');
           this._setCaptureErrorStatus('uiCaptureProactive');
         }
       } else if (this._screenStream) {
@@ -2051,7 +2128,7 @@ const App = {
         });
         uiLog('heartbeat', 'screenshot uploaded');
       } catch (e) {
-        uiLog('heartbeat', 'screenshot upload error', e.message);
+        uiLog('heartbeat', 'screenshot upload error');
       }
     },
 
@@ -2081,7 +2158,7 @@ const App = {
         uiLog('VLM', 'screen capture started');
       } catch (e) {
         this.screenShareActive = false;
-        uiLog('VLM', 'screen capture failed', e.message);
+        uiLog('VLM', 'screen capture failed');
         this._setCaptureErrorStatus('uiScreenShare');
       }
     },
@@ -2123,7 +2200,7 @@ const App = {
           setTimeout(() => resolve(null), 4000);
         });
       } catch (e) {
-        uiLog('VLM', 'grabFrame failed', e.message);
+        uiLog('VLM', 'grabFrame failed');
         return null;
       }
     },
@@ -2453,7 +2530,7 @@ const App = {
         }, 150);
         uiLog('conv', 'barge-in monitor started');
       } catch (e) {
-        uiLog('conv', 'barge-in monitor failed (mic permission?)', e.message);
+        uiLog('conv', 'barge-in monitor failed (mic permission?)');
       }
     },
 
@@ -2558,7 +2635,7 @@ const App = {
         audioBlob = await this._blobToWav(blob);
       } catch (e) {
         if (transcribeOnly) return '';
-        uiLog('stt', 'wav convert failed', e.message);
+        uiLog('stt', 'wav convert failed');
         this.showToastKey('uiAudioConversion', 'error');
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
         return;
@@ -2633,7 +2710,7 @@ const App = {
         // Store screenshot for VLM; description appended to next message automatically
         this.pendingScreenshot = dataUrl;
         this.pendingImageType = 'screenshot';
-        uiLog('VLM', 'screenshot captured', {size: dataUrl.length});
+        uiLog('VLM', 'screenshot captured');
         this.setStatus('statusScreenshotReady');
       } catch (e) {
         this._setCaptureErrorStatus('uiCaptureScreen');
@@ -2654,7 +2731,7 @@ const App = {
           this.pendingScreenshot = dataUrl;
           this.pendingImageType = imageType;
           this.setStatus('statusUploadReady');
-          uiLog('VLM', 'image attached', { type: file.type, imageType });
+          uiLog('VLM', 'image attached');
         }
       };
       reader.onerror = () => {
@@ -2994,11 +3071,11 @@ const App = {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ content: text, owner }),
         });
-        if (!res.ok) { uiWarn('todos', 'addTodo failed', res.status); return; }
+        if (!res.ok) { uiWarn('todos', 'addTodo failed'); return; }
         if (!this.workspaceProfileIsCurrent(context)) return;
         if (this.todoOwner === owner && this.newTodoText === draft) this.newTodoText = '';
         await this.refreshTodos(context);
-      } catch (e) { uiWarn('todos', 'addTodo error', e.message); }
+      } catch (e) { uiWarn('todos', 'addTodo error'); }
     },
 
     async toggleTodo(id) {

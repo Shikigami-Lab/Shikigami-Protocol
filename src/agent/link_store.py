@@ -199,6 +199,8 @@ class LinkStore:
                 columns = {row["name"] for row in db.execute("PRAGMA table_info(runs)")}
                 for name, declaration in (("user_message_id", "INTEGER"),
                                           ("assistant_message_id", "INTEGER"),
+                                          ("context_closed", "INTEGER NOT NULL DEFAULT 0"),
+                                          ("history_hidden", "INTEGER NOT NULL DEFAULT 0"),
                                           ("parent_run_id", "TEXT")):
                     if name not in columns:
                         db.execute(f"ALTER TABLE runs ADD COLUMN {name} {declaration}")
@@ -237,7 +239,7 @@ class LinkStore:
             raise ValueError("run does not exist")
         if current or active:
             revision = LinkStore._revision(db, row["profile_id"])
-            if row["stale"] or row["revision"] != revision:
+            if row["stale"] or row["history_hidden"] or row["revision"] != revision:
                 raise ValueError("run is stale")
         if active and row["state"] != "running":
             raise ValueError("run is terminal")
@@ -247,7 +249,12 @@ class LinkStore:
     def _decode_run(db, row):
         result = dict(row)
         result.pop("ordinal")
-        result["stale"] = bool(result["stale"])
+        result.pop("context_closed")
+        hidden = result.pop("history_hidden")
+        result["stale"] = bool(result["stale"] or hidden)
+        if hidden:
+            result.update(events=[], error=None)
+            return result
         events = db.execute("SELECT seq,payload FROM events WHERE run_id=? ORDER BY seq DESC LIMIT 100",
                             (row["run_id"],)).fetchall()
         result["events"] = [dict(json.loads(event["payload"]), seq=event["seq"])
@@ -300,7 +307,7 @@ class LinkStore:
                 LEFT JOIN events e ON e.run_id=r.run_id AND e.seq=r.last_seq
                 LEFT JOIN outbox o ON o.run_id=r.run_id AND o.event_key='task-finished'
                 WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision
-                  AND (r.origin IN ('reflection','proactive') OR (? AND r.origin='user'))
+                  AND r.history_hidden=0 AND (r.origin IN ('reflection','proactive') OR (? AND r.origin='user'))
                   AND r.state IN ('completed','cancelled','failed')
                 ORDER BY r.ordinal DESC LIMIT ?""",
                 (include_outcomes, include_outcomes, profile_id, include_user, limit)).fetchall()
@@ -341,7 +348,7 @@ class LinkStore:
             # A fresh run ID must not resurrect deleted context in an old session,
             # nor attach another profile to that session's private history.
             previous = db.execute("""SELECT 1 FROM runs WHERE session_id=?
-                AND (profile_id<>? OR revision<>? OR stale=1) LIMIT 1""",
+                AND (profile_id<>? OR revision<>? OR stale=1 OR context_closed=1 OR history_hidden=1) LIMIT 1""",
                                   (session_id, profile_id, revision)).fetchone()
             if previous:
                 raise ValueError("session belongs to a different profile or stale revision")
@@ -380,6 +387,8 @@ class LinkStore:
                 raise ValueError(f"{name} must be a positive SQLite integer or None")
         with self._transaction(write=True) as db:
             run = self._run(db, run_id, current=True)
+            if run["context_closed"]:
+                raise ValueError("Chat context was reset")
             for name, value in values.items():
                 if value is not None and run[name] is not None and run[name] != value:
                     raise ValueError(f"{name} is already bound")
@@ -403,6 +412,8 @@ class LinkStore:
         with self._transaction(write=True) as db:
             child = self._run(db, run_id, current=True)
             parent = self._run(db, parent_run_id, current=True)
+            if child["context_closed"] or parent["context_closed"]:
+                raise ValueError("Chat context was reset")
             if (parent["profile_id"] != child["profile_id"]
                     or parent["revision"] != child["revision"]):
                 raise ValueError("parent belongs to a different profile or revision")
@@ -442,11 +453,12 @@ class LinkStore:
                 run = self._run(db, run_id, current=True)
                 if run["profile_id"] != profile_id:
                     raise ValueError("run belongs to another profile")
-                if run["state"] not in _TERMINAL or run["origin"] != "user":
+                if run["context_closed"] or run["state"] not in _TERMINAL or run["origin"] != "user":
                     raise ValueError("run is not a terminal visible task")
             else:
                 run = db.execute("""SELECT r.* FROM runs r JOIN profiles p USING(profile_id)
                     WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision
+                        AND r.context_closed=0 AND r.history_hidden=0
                         AND r.state IN ('completed','cancelled','failed') AND r.origin='user'
                         AND (r.state IN ('cancelled','failed') OR r.parent_run_id IS NOT NULL
                             OR EXISTS (SELECT 1 FROM actions a WHERE a.run_id=r.run_id)
@@ -506,7 +518,7 @@ class LinkStore:
                        r.parent_run_id, e.payload AS terminal_event
                 FROM runs r JOIN profiles p USING(profile_id)
                 LEFT JOIN events e ON e.run_id=r.run_id AND e.seq=r.last_seq
-                WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision AND ("""
+                WHERE r.profile_id=? AND r.stale=0 AND r.history_hidden=0 AND r.revision=p.revision AND ("""
                 + " OR ".join(fields) + ")", args).fetchall()
         return [dict(r) for r in rows]
 
@@ -522,7 +534,7 @@ class LinkStore:
                 LEFT JOIN outbox o ON o.run_id=r.run_id AND o.event_key='task-finished'
                 WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision
                     AND r.state IN ('completed','cancelled','failed')
-                    AND (? IS NULL OR r.run_id=?)
+                    AND r.history_hidden=0 AND (? IS NULL OR r.run_id=?)
                     AND (r.origin IN ('reflection','proactive') OR r.state IN ('cancelled','failed')
                         OR r.parent_run_id IS NOT NULL
                         OR EXISTS (SELECT 1 FROM actions a WHERE a.run_id=r.run_id)
@@ -631,13 +643,57 @@ class LinkStore:
             row = db.execute("""SELECT d.evidence FROM discoveries d JOIN runs r ON d.run_id=r.run_id
                 JOIN profiles p ON p.profile_id=r.profile_id
                 WHERE d.profile_id=? AND r.profile_id=d.profile_id AND d.expires>?
-                  AND r.stale=0 AND r.revision=p.revision AND r.assistant_message_id IS NULL""",
+                  AND r.stale=0 AND r.history_hidden=0 AND r.revision=p.revision AND r.assistant_message_id IS NULL""",
                 (profile_id, time.time())).fetchone()
             return json.loads(row[0]) if row else None
 
     def forget_discovery(self, profile_id, run_id):
         with self._transaction(write=True) as db:
             db.execute("DELETE FROM discoveries WHERE profile_id=? AND run_id=?", (profile_id, run_id))
+
+    def close_context(self, profile_id, removed=()):
+        """Reset closes continuations. Deletion also withdraws unverifiable history projections."""
+        _id(profile_id, "profile_id")
+        with self._transaction(write=True) as db:
+            if not removed:
+                db.execute("""UPDATE runs SET context_closed=1 WHERE profile_id=? AND origin='user'
+                              AND stale=0 AND context_closed=0""", (profile_id,))
+            else:
+                # Reflection and legacy runs can summarize speech without an input
+                # binding. Do not replay these reports after a deletion. This alone
+                # does not disprove a learned method's independent source run.
+                db.execute("""
+                    WITH RECURSIVE unverified(id) AS (
+                        SELECT run_id FROM runs WHERE profile_id=? AND stale=0 AND history_hidden=0
+                            AND user_message_id IS NULL AND state<>'running'
+                        UNION
+                        SELECT r.run_id FROM runs r JOIN unverified ON r.parent_run_id=unverified.id
+                            WHERE r.profile_id=? AND r.stale=0 AND r.state<>'running'
+                    )
+                    UPDATE runs SET history_hidden=1 WHERE run_id IN unverified""",
+                    (profile_id, profile_id))
+            # A suffix deletion may exceed SQLite's parameter limit. Follow explicit
+            # continuation links, never a timestamp or a profile-wide revision.
+            db.execute("CREATE TEMP TABLE IF NOT EXISTS removed_messages(id INTEGER PRIMARY KEY)")
+            db.execute("DELETE FROM removed_messages")
+            db.executemany("INSERT INTO removed_messages VALUES (?)", ((mid,) for mid in removed))
+            affected = db.execute("""
+                WITH RECURSIVE lost(id) AS (
+                    SELECT run_id FROM runs WHERE profile_id=? AND stale=0 AND (
+                        (state='running' AND (origin='user' OR (? AND user_message_id IS NULL)))
+                        OR user_message_id IN removed_messages OR assistant_message_id IN removed_messages)
+                    UNION
+                    SELECT r.run_id FROM runs r JOIN lost ON r.parent_run_id=lost.id
+                        WHERE r.profile_id=? AND r.stale=0
+                )
+                UPDATE runs SET stale=1, state=CASE WHEN state='running' THEN 'cancelled' ELSE state END
+                WHERE run_id IN lost RETURNING run_id""", (profile_id, bool(removed), profile_id)).fetchall()
+            db.execute("DELETE FROM removed_messages")
+            if affected or removed:
+                db.execute("""DELETE FROM discoveries WHERE profile_id=? AND run_id IN
+                              (SELECT run_id FROM runs WHERE profile_id=? AND (stale=1 OR history_hidden=1))""",
+                           (profile_id, profile_id))
+            return {row[0] for row in affected}
 
     def invalidate(self, profile_id):
         """Advance revision and tombstone all previous runs in one transaction."""
@@ -655,13 +711,24 @@ class LinkStore:
             db.execute("UPDATE outbox SET acknowledged=1 WHERE profile_id=?", (profile_id,))
             return self._revision(db, profile_id), active
 
-    def is_current(self, run_id, profile_id):
+    def purge_retired(self, profile_id):
+        """Keep stale run IDs reserved against replay, without their payloads."""
+        _id(profile_id, "profile_id")
+        with self._transaction(write=True) as db:
+            for table in ("actions", "events", "outbox"):
+                db.execute(f"""DELETE FROM {table} WHERE run_id IN
+                    (SELECT run_id FROM runs WHERE profile_id=? AND stale=1)""", (profile_id,))
+            db.execute("""UPDATE runs SET error=NULL, user_message_id=NULL, assistant_message_id=NULL,
+                       parent_run_id=NULL, last_seq=0 WHERE profile_id=? AND stale=1""", (profile_id,))
+
+    def is_current(self, run_id, profile_id, *, require_context=False):
         _id(run_id, "run_id")
         _id(profile_id, "profile_id")
         with self._transaction() as db:
             row = db.execute("""SELECT 1 FROM runs r JOIN profiles p ON p.profile_id=r.profile_id
-                WHERE r.run_id=? AND r.profile_id=? AND r.stale=0 AND r.revision=p.revision""",
-                             (run_id, profile_id)).fetchone()
+                WHERE r.run_id=? AND r.profile_id=? AND r.stale=0 AND r.revision=p.revision
+                    AND (?=0 OR (r.context_closed=0 AND r.history_hidden=0))""",
+                             (run_id, profile_id, require_context)).fetchone()
             return row is not None
 
     def recover_interrupted(self):
@@ -750,7 +817,7 @@ class LinkStore:
                 JOIN runs r ON r.run_id=a.run_id
                 JOIN profiles p ON p.profile_id=r.profile_id
                 WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision
-                    AND a.status='done' AND a.tool_name='timer_create'
+                    AND r.history_hidden=0 AND a.status='done' AND a.tool_name='timer_create'
                 ORDER BY r.ordinal DESC""", (profile_id,))
             # Decode here to avoid requiring SQLite's optional JSON extension.
             for row in rows:
@@ -789,7 +856,7 @@ class LinkStore:
             return db.execute("""SELECT o.run_id FROM outbox o JOIN runs r USING(run_id)
                 JOIN profiles p ON p.profile_id=r.profile_id
                 WHERE o.profile_id=? AND o.acknowledged=0 AND o.event_key='task-finished'
-                AND r.state='completed' AND r.revision=p.revision AND r.stale=0
+                AND r.state='completed' AND r.revision=p.revision AND r.stale=0 AND r.history_hidden=0
                 ORDER BY o.id LIMIT 20""", (profile_id,)).fetchall()
 
     def peek_results(self, profile_id, limit=30):
@@ -799,7 +866,7 @@ class LinkStore:
         with self._transaction() as db:
             rows = db.execute("""SELECT o.id,o.payload FROM outbox o
                 JOIN runs r ON r.run_id=o.run_id JOIN profiles p ON p.profile_id=r.profile_id
-                WHERE o.profile_id=? AND o.acknowledged=0 AND r.stale=0 AND r.revision=p.revision
+                WHERE o.profile_id=? AND o.acknowledged=0 AND r.stale=0 AND r.history_hidden=0 AND r.revision=p.revision
                 ORDER BY o.id LIMIT ?""", (profile_id, limit)).fetchall()
             return [{"id": row["id"], "payload": json.loads(row["payload"])} for row in rows]
 

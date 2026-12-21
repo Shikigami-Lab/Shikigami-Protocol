@@ -1564,121 +1564,113 @@ async def upload_avatar(profile_id: str, file: UploadFile = File(...)):
 
 @router.delete("/profiles/{profile_id}")
 async def delete_profile(profile_id: str, request: Request):
-    sm = request.app.state.session_manager
+    from src.core.session import expire_chat_context, retire_sessions
+    from src.utils.debug_logger import withdraw_diagnostics
 
-    path = os.path.join(_PROFILES_DIR, f"{profile_id}.json")
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
+    _validate_profile_id(profile_id)
+    path = Path(_PROFILES_DIR, f"{profile_id}.json")
+    data_dir = Path(_PROFILES_DIR, profile_id)
+    state = request.app.state
+    if not hasattr(state, "deleting_profiles"):
+        state.deleting_profiles = set()
+    if profile_id in state.deleting_profiles:
+        raise HTTPException(409, "Profile deletion in progress")
+    if not path.is_file():
+        raise HTTPException(404, f"Profile '{profile_id}' not found")
+    card_stat = path.stat()
 
-    runtime = getattr(request.app.state, "agent_runtime", None)
-
-    # If profile is active, switch away first (so periodic engines won't keep references)
-    # If deleting the active profile, switch to another one first
-    if sm._current_id == profile_id:
-        other = next((sid for sid in sm._sessions if sid != profile_id), None)
-        if other:
-            sm.switch(other)
-        else:
-            sm._current_id = None
-            sm._save_meta()
-
-    # Best-effort: stop background loops and close cached DB handles first
-    ase_engine = getattr(request.app.state, "ase_engine", None)
-    if ase_engine and hasattr(ase_engine, "stop_session"):
-        try:
-            await ase_engine.stop_session(profile_id)
-        except Exception:
-            pass
-
-    if runtime:
-        # Wait for in-flight effects, then purge before this ID can be reused.
-        # There is no await between the purge and removing the profile card.
-        await runtime.invalidate(profile_id)
-        runtime.reminders.remove_profile(profile_id)
-        if getattr(runtime, 'daily_reports', None) is not None:
-            runtime.daily_reports.remove_profile(profile_id)
-
-    session_obj = None
+    sm = state.session_manager
+    runtime = getattr(state, "agent_runtime", None)
+    state.deleting_profiles.add(profile_id)
     try:
-        session_obj = sm._sessions.get(profile_id)
-    except Exception:
-        session_obj = None
-    if session_obj and hasattr(session_obj, "shutdown"):
-        try:
-            session_obj.shutdown()
-        except Exception:
-            pass
+        # Fence even delayed generators and on-demand sessions before yielding.
+        withdraw_diagnostics(profile_id)
+        expire_chat_context(request.app, profile_id)
+        groups = getattr(state, "group_manager", None)
+        if groups is not None:
+            groups.remove_profile(profile_id)
+        original_sessions = retire_sessions(data_dir)
+        if sm._current_id == profile_id:
+            other = next((sid for sid in sm._sessions if sid != profile_id), None)
+            if other:
+                sm.switch(other)
+            else:
+                sm._current_id = None
+                sm._save_meta()
 
-    # Deregister session so cached stores can be garbage-collected.
-    sm.remove_session(profile_id)
+        if runtime:
+            await runtime.invalidate(profile_id)
+        ase = getattr(state, "ase_engine", None)
+        if ase and hasattr(ase, "stop_session"):
+            await ase.stop_session(profile_id)
 
-    # Best-effort shutdown memory manager to release ChromaDB file handles.
-    managers = getattr(request.app.state, "memory_managers", None)
-    mgr = managers.pop(profile_id, None) if isinstance(managers, dict) else None
-    if mgr and hasattr(mgr, "shutdown"):
-        try:
+        # A card can be replaced outside this request while workers drain.
+        _validate_profile_id(profile_id)
+        if not path.is_file() or not os.path.samestat(card_stat, path.stat()):
+            for session in original_sessions:
+                session.shutdown()
+            raise HTTPException(409, "Profile changed during deletion")
+
+        # Close grants opened during the drain only after verifying the old card.
+        # Never revoke by name in delayed cleanup after the name can be reused.
+        withdraw_diagnostics(profile_id)
+        if groups is not None:
+            groups.remove_profile(profile_id)
+        # Include any ephemeral handles acquired during the drain.
+        for session in retire_sessions(data_dir):
+            session.shutdown()
+        sm.remove_session(profile_id)
+        managers = getattr(state, "memory_managers", None)
+        mgr = managers.pop(profile_id, None) if isinstance(managers, dict) else None
+        if mgr and hasattr(mgr, "shutdown"):
             mgr.shutdown()
-        except Exception:
-            pass
+        if runtime:
+            runtime.purge_profile(profile_id)
 
-    # Remove profile json
-    os.remove(path)
-
-    # Remove profile data directory (chat history etc.) with retries.
-    data_dir = os.path.join(_PROFILES_DIR, profile_id)
-    if os.path.isdir(data_dir):
-        last_err = None
-        remaining: list[str] = []
-        for attempt in range(10):
-            # Another request can recreate the profile while this retry waits.
-            if os.path.lexists(path):
-                return {"ok": True}
-            _contained_path(_PROFILES_DIR, profile_id)
-            try:
-                # Give OS/GC a moment to release file locks.
+        if not data_dir.is_dir():
+            path.unlink()
+            return {"ok": True}
+        try:
+            shutil.rmtree(data_dir)
+        except OSError:
+            # Never let a replacement inherit old files. If Windows won't
+            # detach the directory, keep the card reserved and fail closed.
+            if any(data_dir.iterdir()):
+                import uuid
+                detached = data_dir.with_name(".retired-" + uuid.uuid4().hex)
                 try:
-                    import gc
-                    gc.collect()
-                except Exception:
-                    pass
-                shutil.rmtree(data_dir)
-                last_err = None
-                break
-            except Exception as e:
-                last_err = e
-                # Windows may take a moment to release file locks.
-                try:
-                    remaining = sorted(os.listdir(data_dir))
-                except Exception:
-                    remaining = []
-                if attempt < 9:
-                    await asyncio.sleep(0.5)
-        if last_err is not None:
-            logger.error(
-                "[delete_profile] cleanup_failed profile=%s dir=%s err=%s remaining=%s",
-                profile_id, data_dir, last_err, remaining[:20],
-            )
-            # 后台继续重试，给 ChromaDB GC 更多时间释放句柄
-            async def _deferred_rmtree() -> None:
-                for delay in (3, 8, 20):
-                    await asyncio.sleep(delay)
-                    if os.path.lexists(path):
-                        return
-                    try:
-                        _contained_path(_PROFILES_DIR, profile_id)
-                    except HTTPException:
-                        return
-                    try:
-                        shutil.rmtree(data_dir)
-                        logger.info("[delete_profile] deferred cleanup ok: %s", data_dir)
-                        return
-                    except Exception:
-                        pass
-                logger.warning("[delete_profile] deferred cleanup gave up: %s", data_dir)
-            asyncio.create_task(_deferred_rmtree())
-            return {"ok": True, "cleanup_failed": True, "remaining": remaining}
+                    data_dir.rename(detached)
+                except OSError as exc:
+                    raise HTTPException(409, "Profile files are busy. Retry deletion.") from exc
+            else:
+                detached = None
+                empty_stat = data_dir.stat()
+        else:
+            path.unlink()
+            return {"ok": True}
+        path.unlink()
+    finally:
+        state.deleting_profiles.discard(profile_id)
 
-    return {"ok": True}
+    # Retries only recurse into the detached instance. An empty locked
+    # directory may be reused; never recurse into its live name again.
+    for delay in (0.5, 1, 2):
+        await asyncio.sleep(delay)
+        try:
+            if detached is None:
+                if path.exists() or not os.path.samestat(empty_stat, data_dir.stat()):
+                    return {"ok": True}
+                data_dir.rmdir()
+            else:
+                _contained_path(_PROFILES_DIR, detached.name)
+                shutil.rmtree(detached)
+            return {"ok": True}
+        except FileNotFoundError:
+            return {"ok": True}
+        except OSError:
+            continue
+    logger.warning("[delete_profile] cleanup incomplete for %s", profile_id)
+    return {"ok": True, "cleanup_failed": True, "remaining": [(detached or data_dir).name]}
 
 
 # ── Profile Wizard (LLM-based profile generation) ────────────────────────────
@@ -3665,6 +3657,7 @@ async def save_profile_memory_config(profile_id: str, body: ProfileMemoryConfigB
         card = json.load(f)
 
     mc = card["memory_config"] = profile_memory_settings(card.get("memory_config"))
+    merged_before = mc.get("group_chat_merge_into_history") is not False
     updates = body.model_dump(exclude_unset=True)
     if "embedding_provider" in updates:
         provider = updates.pop("embedding_provider")
@@ -3694,6 +3687,10 @@ async def save_profile_memory_config(profile_id: str, body: ProfileMemoryConfigB
         mc["group_chat_self_recap_max_groups"] = max(1, min(20, int(mc["group_chat_self_recap_max_groups"])))
     if mc.get("merged_history_max_messages") is not None:
         mc["merged_history_max_messages"] = max(2, min(500, int(mc["merged_history_max_messages"])))
+
+    if merged_before != (mc.get("group_chat_merge_into_history") is not False):
+        from src.memory.source_policy import SourcePolicy
+        SourcePolicy(os.path.join(_PROFILES_DIR, profile_id)).merge_changed()
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(card, f, ensure_ascii=False, indent=2)

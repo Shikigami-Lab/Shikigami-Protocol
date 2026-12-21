@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from src.core.broadcast import broadcast
+from src.core.session import chat_context, expire_chat_context
 from src.utils.debug_logger import log_session_switch, log_session_create, log_backup, log_error
 
 logger = logging.getLogger(__name__)
@@ -91,25 +92,39 @@ async def _prune_proactive_message(session, store):
 _RESET_STEP_LIMIT = 12
 
 
-async def _reset_with_progress(request, session, mgr, profile, boundary, revision, reset_ts):
-    """One click, one fixed boundary. Only completed steps consume the resume cursor."""
-    store = session.conversation_store
+async def _invalidate_history(request, profile_id, removed):
+    expire_chat_context(request.app, profile_id)
+    runtime = getattr(request.app.state, "agent_runtime", None)
+    if runtime:
+        if removed is None:
+            await runtime.invalidate(profile_id)
+        else:
+            await runtime.invalidate(profile_id, removed=removed)
 
+
+async def _reset_with_progress(request, session, mgr, profile, boundary, revision, reset_ts, context=None):
+    """One click, one fixed boundary. Only completed steps consume the resume cursor."""
     def frame(**payload):
         return json.dumps(payload, ensure_ascii=False) + "\n"
 
+    if context is None:
+        context = chat_context(request.app, session)
+    if context is None or chat_context(request.app, session) != context:
+        yield frame(ok=False, reason="compression_changed")
+        return
+    store = session.conversation_store
     try:
         total = store.rolling_remaining(mgr.rolling_data_for(store) or {}, boundary)
         steps = 0
         while True:
-            if store.source_revision != revision:
+            if chat_context(request.app, session) != context or store.source_revision != revision:
                 yield frame(ok=False, reason="compression_changed")
                 return
             data = mgr.rolling_data_for(store) or {}
             remaining = store.rolling_remaining(data, boundary)
             yield frame(processed=max(0, total - remaining), total=total, steps=steps,
                         limit=_RESET_STEP_LIMIT, merging=bool(data.get("merge_pending") and not remaining))
-            if store.source_revision != revision:
+            if chat_context(request.app, session) != context or store.source_revision != revision:
                 yield frame(ok=False, reason="compression_changed")
                 return
             if mgr.rolling_covers(store, boundary):
@@ -119,6 +134,9 @@ async def _reset_with_progress(request, session, mgr, profile, boundary, revisio
                 return
             advanced = await mgr.maybe_update_rolling_summary(
                 store, profile, request.app, force_all=True, up_to_id=boundary, single_step=True)
+            if chat_context(request.app, session) != context:
+                yield frame(ok=False, reason="compression_changed")
+                return
             if not advanced and not mgr.rolling_covers(store, boundary):
                 reason = "compression_changed" if store.source_revision != revision else "compression_failed"
                 yield frame(ok=False, reason=reason)
@@ -129,9 +147,7 @@ async def _reset_with_progress(request, session, mgr, profile, boundary, revisio
         logger.exception("[sessions] Streaming context reset failed")
         yield frame(ok=False, reason="compression_failed")
         return
-    runtime = getattr(request.app.state, "agent_runtime", None)
-    if runtime:
-        await runtime.invalidate(session.profile_id)
+    await _invalidate_history(request, session.profile_id, ())
     yield frame(ok=True, compacted=bool(steps))
 
 
@@ -150,6 +166,10 @@ async def clear_session_history(
     session = sm.get_by_id(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+    profile_id = getattr(session, "profile_id", session_id)
+    context = chat_context(request.app, session, session_id=session_id)
+    if context is None:
+        raise HTTPException(409, "Profile is being deleted")
     store = session.conversation_store
     if type == "recent":
         # Capture before yielding: later speech remains visible and pending.
@@ -175,14 +195,15 @@ async def clear_session_history(
         if mgr and mgr.rolling_compaction_enabled():
             if "application/x-ndjson" in getattr(request, "headers", {}).get("accept", ""):
                 return StreamingResponse(
-                    _reset_with_progress(request, session, mgr, profile or {}, boundary, revision, reset_ts),
+                    _reset_with_progress(request, session, mgr, profile or {}, boundary, revision, reset_ts, context),
                     media_type="application/x-ndjson",
                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
                 )
             try:
                 compacted = await mgr.maybe_update_rolling_summary(
                     store, profile or {}, request.app, force_all=True, up_to_id=boundary)
-                if store.source_revision != revision or not mgr.rolling_covers(store, boundary):
+                if (chat_context(request.app, session) != context or store.source_revision != revision
+                        or not mgr.rolling_covers(store, boundary)):
                     return JSONResponse(status_code=409, content={"ok": False, "compacted": False,
                         "reason": "compression_incomplete",
                         "detail": "Compression is incomplete. Context was kept; retry to continue."})
@@ -191,14 +212,13 @@ async def clear_session_history(
                 return JSONResponse(status_code=502, content={"ok": False, "compacted": False,
                     "reason": "compression_failed", "detail": "Compression failed. Context was kept."})
         store.reset_context(up_to_id=boundary, since_ts=reset_ts)
+        await _invalidate_history(request, profile_id, ())
         # Shared group stores have their own reset action; changing them here
         # would also reset the prompt context of unrelated group members.
     else:
         store.clear()
+        await _invalidate_history(request, profile_id, None)
         await _prune_proactive_message(session, store)
-    runtime = getattr(request.app.state, "agent_runtime", None)
-    if runtime:
-        await runtime.invalidate(session.profile_id)
     return {"ok": True, "compacted": compacted if type == "recent" else False}
 
 
@@ -210,11 +230,10 @@ async def delete_messages_from(session_id: str, msg_idx: int, request: Request):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     store = session.conversation_store
-    store.delete_from_index(msg_idx)
-    await _prune_proactive_message(session, store)
-    runtime = getattr(request.app.state, "agent_runtime", None)
-    if runtime:
-        await runtime.invalidate(session.profile_id)
+    removed = set()
+    if store.delete_from_index(msg_idx, removed_ids=removed):
+        await _invalidate_history(request, session.profile_id, removed)
+        await _prune_proactive_message(session, store)
     return {"ok": True}
 
 
@@ -227,10 +246,8 @@ async def delete_message_by_id(session_id: str, msg_id: int, request: Request):
         raise HTTPException(status_code=404, detail="Session not found")
     store = session.conversation_store
     if hasattr(store, "delete_by_id") and store.delete_by_id(msg_id):
+        await _invalidate_history(request, session.profile_id, {msg_id})
         await _prune_proactive_message(session, store)
-        runtime = getattr(request.app.state, "agent_runtime", None)
-        if runtime:
-            await runtime.invalidate(session.profile_id)
         await broadcast.push(session_id, {
             "type": "message_deleted",
             "message_id": msg_id,
@@ -247,11 +264,10 @@ async def delete_message(session_id: str, msg_idx: int, request: Request):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     store = session.conversation_store
-    store.delete_at_index(msg_idx)
-    await _prune_proactive_message(session, store)
-    runtime = getattr(request.app.state, "agent_runtime", None)
-    if runtime:
-        await runtime.invalidate(session.profile_id)
+    removed = set()
+    if store.delete_at_index(msg_idx, removed_ids=removed):
+        await _invalidate_history(request, session.profile_id, removed)
+        await _prune_proactive_message(session, store)
     return {"ok": True}
 
 

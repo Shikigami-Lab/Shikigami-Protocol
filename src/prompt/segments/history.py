@@ -20,7 +20,8 @@ from typing import Any, Dict, List
 
 from src.config.prompt_loader import get_locale
 from src.llm.time_labels import strip_time_labels
-from src.memory.merged_history import get_merged_recent_messages
+from src.memory.merged_history import get_merged_recent_messages, source_reader
+from src.memory.source_policy import SourcePolicy
 from src.prompt.base import HISTORY_PRIORITY, BuildContext, PromptSegment, SegmentResult
 from src.prompt.registry import register
 
@@ -267,6 +268,14 @@ class HistorySegment(PromptSegment):
     default_trigger_mode = "always"
 
     def build(self, ctx: BuildContext) -> SegmentResult:
+        policy = SourcePolicy.for_session(ctx.session)
+        version = policy.version() if policy else None
+        result = self._build_history(ctx)
+        if policy:
+            policy.check(version)
+        return result
+
+    def _build_history(self, ctx: BuildContext) -> SegmentResult:
         extras = ctx.extras or {}
         reply_as = extras.get("group_reply_as_sender")
         user_name = extras.get("group_user_name") or "用户"
@@ -289,7 +298,9 @@ class HistorySegment(PromptSegment):
                 msgs = _format_merged_for_group_chat(merged, reply_as, user_name, current_group_gname)
                 return _result_with_time_sources(msgs, merged, ctx.user_msg, now=now, already_stored=True,
                                                  proactive_ids=_proactive_ids(ctx.session))
-            msgs = ctx.store.get_recent_with_ts(ctx.n_history_turns)
+            gid = extras.get("current_group_id")
+            store = source_reader(ctx.session, ctx.store, f"group:{gid}", "automatic") if gid else ctx.store
+            msgs = store.get_recent_with_ts(ctx.n_history_turns)
             formatted = _transform_for_group_chat(msgs, reply_as, user_name)
             return _result_with_time_sources(formatted, msgs, ctx.user_msg, now=now, already_stored=True)
         merged = get_merged_recent_messages(

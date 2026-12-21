@@ -1594,7 +1594,7 @@ const SettingsMixin = {
         }
         return true;
       } catch (e) {
-        console.error('[settings] loadLLMPresets:', e);
+        console.error('[settings] loadLLMPresets failed');
         return false;
       }
     },
@@ -1916,7 +1916,7 @@ const SettingsMixin = {
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.settingsTtsConfig());
         if (!res.ok) {
-          console.warn('[settings] loadTTSConfig: server returned', res.status, res.statusText);
+          console.warn('[settings] loadTTSConfig request failed');
           return;
         }
         const text = await res.text();
@@ -1979,7 +1979,7 @@ const SettingsMixin = {
         if (this.ttsForm.engine === 'edge_tts') this.loadTTSVoices();
         this.$nextTick(() => { this._ttsFormLoaded = true; });
       } catch (e) {
-        console.error('[settings] loadTTSConfig:', e);
+        console.error('[settings] loadTTSConfig failed');
       }
     },
 
@@ -2088,7 +2088,7 @@ const SettingsMixin = {
           this.disconnectTTS();
           setTimeout(() => this.connectTTS(), 150);
         } catch (e) {
-          console.warn('[settings] TTS reconnect:', e);
+          console.warn('[settings] TTS reconnect failed');
         }
       }
     },
@@ -2110,7 +2110,7 @@ const SettingsMixin = {
         this.ttsTestState = 'ok';
       } catch (e) {
         this.ttsTestState = 'error';
-        console.error('[testTTS]', e);
+        console.error('[testTTS] failed');
         const msg = (e && e.message) ? String(e.message) : String(e);
         if (this.showToast) this.showToast(msg, 'error');
       }
@@ -2729,7 +2729,7 @@ const SettingsMixin = {
         this.profileEnginesFormProfileId = profileId;
         this._profileEnginesFormLoaded = true;
       } catch (e) {
-        console.error('[settings] loadProfileEngineConfig:', e);
+        console.error('[settings] loadProfileEngineConfig failed');
       }
     },
 
@@ -3365,7 +3365,7 @@ const SettingsMixin = {
         ).map(c => ({ ...c }));
         this.segmentFormProfileId = profileId;
       } catch (e) {
-        if (current()) console.error('[settings] loadSegmentConfig:', e);
+        if (current()) console.error('[settings] loadSegmentConfig failed');
       }
     },
 
@@ -3963,7 +3963,7 @@ const SettingsMixin = {
         ao.max_tokens          = data.analysis_max_tokens         ?? 512;
         ao.max_tokens_enabled  = data.analysis_max_tokens         != null;
       } catch (e) {
-        console.error('[settings] loadEnginesConfig:', e);
+        console.error('[settings] loadEnginesConfig failed');
       }
       this.$nextTick(() => { this._enginesFormLoaded = true; });
     },
@@ -4007,7 +4007,7 @@ const SettingsMixin = {
         this.userPersonaForm.name         = data.name         || '';
         this.userPersonaForm.introduction = data.introduction || '';
       } catch (e) {
-        console.error('[settings] loadUserPersona:', e);
+        console.error('[settings] loadUserPersona failed');
       }
       this.$nextTick(() => { this._userPersonaFormLoaded = true; });
     },
@@ -4105,7 +4105,7 @@ const SettingsMixin = {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(profileId)}/user_portrait`);
         if (res.ok) data = await res.json();
       } catch (e) {
-        console.error('[settings] loadUserPortrait:', e);
+        console.error('[settings] loadUserPortrait failed');
       }
       const loaded = !!data && data.ok !== false;
       // A failed load maps an empty payload, so every field below gets its default and nothing from
@@ -4185,7 +4185,7 @@ const SettingsMixin = {
         else { if (silent) this.setAutoSaveState('portraitConfig', 'error', pid); }
       } catch (e) {
         if (silent) this.setAutoSaveState('portraitConfig', 'error', pid);
-        console.error('[settings] saveUserPortraitConfig:', e);
+        console.error('[settings] saveUserPortraitConfig failed');
       }
     },
 
@@ -4249,7 +4249,7 @@ const SettingsMixin = {
         const data = await res.json();
         this.userPortraitChangelog = data.entries || [];
       } catch (e) {
-        console.error('[settings] loadUserPortraitChangelog:', e);
+        console.error('[settings] loadUserPortraitChangelog failed');
       }
     },
 
@@ -4374,7 +4374,7 @@ const SettingsMixin = {
         };
         this.memoryGlobalFormLoaded = true;
       } catch (e) {
-        console.error('[settings] loadMemoryGlobalConfig:', e);
+        console.error('[settings] loadMemoryGlobalConfig failed');
       }
     },
 
@@ -4474,7 +4474,7 @@ const SettingsMixin = {
         this.embeddingForm.device      = d.device      ?? 'auto';
         this.embeddingForm.offline     = d.offline     ?? false;
       } catch (e) {
-        console.error('[settings] loadEmbeddingConfig:', e);
+        console.error('[settings] loadEmbeddingConfig failed');
       }
       this.$nextTick(() => { this._embeddingFormLoaded = true; });
     },
@@ -4672,7 +4672,7 @@ const SettingsMixin = {
         this.memoryTabFormProfileId = profileId;
         this.memoryTabProfileLoaded = true;
       } catch (e) {
-        console.error('[settings] loadMemoryTabProfileConfig:', e);
+        console.error('[settings] loadMemoryTabProfileConfig failed');
       }
     },
 
@@ -5756,7 +5756,7 @@ const SettingsMixin = {
         const data = await res.json();
         if (current() && res.ok) this.memoryChangelog = data.changelog || [];
       } catch (e) {
-        console.warn('[memory] loadMemoryChangelog:', e);
+        console.warn('[memory] loadMemoryChangelog failed');
       } finally {
         if (current()) this.memoryChangelogLoading = false;
       }
@@ -5863,7 +5863,7 @@ const SettingsMixin = {
         }
         this._reflectionFormLoaded = true;
       } catch (e) {
-        console.warn('[reflection] load config failed:', e);
+        console.warn('[reflection] load config failed');
       }
     },
 
@@ -6051,7 +6051,7 @@ const SettingsMixin = {
         this.reflectionFormProfileId = profileId;
         this._reflectionProfileFormLoaded = true;
       } catch (e) {
-        console.error('[settings] loadReflectionProfileConfig:', e);
+        console.error('[settings] loadReflectionProfileConfig failed');
       }
     },
 
@@ -6134,7 +6134,7 @@ const SettingsMixin = {
         };
         this.$nextTick(() => { this._personaEvolutionFormLoaded = true; });
       } catch (e) {
-        console.error('[settings] loadPersonaEvolution:', e);
+        console.error('[settings] loadPersonaEvolution failed');
       }
     },
 
@@ -6175,7 +6175,7 @@ const SettingsMixin = {
         }
       } catch (e) {
         this.setAutoSaveState('evolution', 'error', profileId);
-        console.error('[settings] savePersonaEvolutionData:', e);
+        console.error('[settings] savePersonaEvolutionData failed');
       }
     },
 

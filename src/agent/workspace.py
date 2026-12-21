@@ -1,6 +1,6 @@
 """Bounded host storage, not model filesystem tools.
 
-Mount ONLY directory(profile_id) into the worker. Profile metadata and the
+Mount ONLY worker_directory(profile_id) into the worker. Profile metadata and the
 legacy root's versions.sqlite3 must stay outside that mount. Call snapshot before and after a task;
 the runtime must serialize writers for a profile (including upload/restore).
 read_file returns a validated Path, not a durable capability: consumers that
@@ -183,7 +183,10 @@ class WorkspaceStore:
         # None retains the opaque standalone layout for existing callers.
         self.profiles_root = None if profiles_root is None else Path(os.path.abspath(profiles_root))
         self.migration_allowed = migration_allowed
+        from src.agent.workspace_policy import WorkspacePolicy
+        self.policy = WorkspacePolicy(self)
         self._lock = threading.RLock()
+        self._snapshot_local = threading.local()
         with _directory(self.root, create=True):
             pass
         with self._database() as db:
@@ -223,6 +226,8 @@ class WorkspaceStore:
                 db.close()
 
     def directory(self, profile_id):
+        if profile_id is not None and profile_id == getattr(self._snapshot_local, "profile", None):
+            return self._snapshot_local.base
         key = hashlib.sha256(validate_profile_id(profile_id).encode("utf-8")).hexdigest()
         legacy = self.root / "files" / key
         if self.profiles_root is None:
@@ -310,20 +315,19 @@ class WorkspaceStore:
         return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
                 info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
-    @classmethod
-    def _migration_bytes(cls, path):
+    def _migration_bytes(self, path):
         with _open_file(path) as (stream, before):
+            self.policy.check_ordinary(before)
             data = stream.read(MAX_FILE_BYTES + 1)
             after = os.fstat(stream.fileno())
             _regular(after)
             if len(data) > MAX_FILE_BYTES:
                 raise WorkspaceLimitError("Legacy workspace file exceeds migration byte limit")
-            if len(data) != before.st_size or cls._migration_stamp(before) != cls._migration_stamp(after):
+            if len(data) != before.st_size or self._migration_stamp(before) != self._migration_stamp(after):
                 raise WorkspaceChangedError("Legacy workspace changed during migration")
-            return data, cls._migration_stamp(after)
+            return data, self._migration_stamp(after)
 
-    @classmethod
-    def _migration_tree(cls, base):
+    def _migration_tree(self, base):
         """Complete, strict inventory: migration must never silently omit an entry."""
         contents, identities = {}, {}
         pending = [base]
@@ -332,7 +336,7 @@ class WorkspaceStore:
             directory = pending.pop()
             with _directory(directory) as fd:
                 info = directory.stat() if fd is None else os.fstat(fd)
-                identities[directory.relative_to(base).as_posix()] = cls._migration_stamp(info)
+                identities[directory.relative_to(base).as_posix()] = self._migration_stamp(info)
                 with os.scandir(directory if fd is None else fd) as scan:
                     for entry in scan:
                         entries += 1
@@ -355,12 +359,12 @@ class WorkspaceStore:
                             total += info.st_size
                             if count > MAX_FILES or total > MAX_WORKSPACE_BYTES:
                                 raise WorkspaceLimitError("Legacy workspace exceeds migration file or byte limit")
-                            data, stamp = cls._migration_bytes(path)
+                            data, stamp = self._migration_bytes(path)
                             # Windows path stat may expose creation time as
                             # ctime, while fstat reports the actual change time.
                             # Compare their shared fields here; all read/copy
                             # stability checks compare handle stamps in full.
-                            if stamp[:-1] != cls._migration_stamp(info)[:-1]:
+                            if stamp[:-1] != self._migration_stamp(info)[:-1]:
                                 raise WorkspaceChangedError("Legacy workspace changed during migration")
                             contents[relative] = ["file", len(data), hashlib.sha256(data).hexdigest()]
                             identities[relative] = stamp
@@ -455,18 +459,26 @@ class WorkspaceStore:
                         except FileNotFoundError:
                             pass
 
+    def worker_directory(self, profile_id):
+        base = self.directory(profile_id)
+        self.policy.check_mount(base)
+        return base
+
     def _path(self, profile_id, path):
         parts = _parts(path)
         return self.directory(profile_id).joinpath(*parts)
 
     def read_file(self, profile_id, path):
         target = self._path(profile_id, path)
-        with _open_file(target):
+        with _open_file(target) as (_, info):
+            self.policy.check_ordinary(info)
             return target
 
     def read_bytes(self, profile_id, path):
         """Read from the validated handle; never hand an unchecked path to ASGI."""
-        with _open_file(self._path(profile_id, path)) as (stream, before):
+        target = self._path(profile_id, path)
+        with _open_file(target) as (stream, before):
+            self.policy.check_ordinary(before, db=getattr(self._snapshot_local, "db", None))
             content = stream.read(MAX_FILE_BYTES + 1)
             after = os.fstat(stream.fileno())
             _regular(after)
@@ -476,6 +488,8 @@ class WorkspaceStore:
                     (before.st_size, before.st_mtime_ns, before.st_ctime_ns) !=
                     (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                 raise WorkspaceChangedError("Workspace file changed while reading; retry when the task stops")
+            if not os.path.samestat(after, target.lstat()):
+                raise WorkspaceChangedError("Workspace file replaced while reading")
             return content
 
     def list_files(self, profile_id):
@@ -489,6 +503,7 @@ class WorkspaceStore:
         """Bounded metadata scan. Limits truncate; unsafe I/O still fails closed."""
         with self._lock:
             base = self.directory(profile_id)
+            protected = self.policy.protected_ids(db=getattr(self._snapshot_local, "db", None))
             rows = []
             entries = 0
             reasons = set()
@@ -523,6 +538,8 @@ class WorkspaceStore:
                                     continue
                                 pending.append((directory / entry.name, depth + 1))
                             elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                                if self.policy.identity(info) in protected:
+                                    continue
                                 _regular(info, check_size=False)
                                 if len(rows) >= MAX_FILES:
                                     reasons.add("file_count_limit")
@@ -536,6 +553,23 @@ class WorkspaceStore:
             return {"files": sorted(rows, key=lambda row: row["path"]),
                     "truncated": bool(reasons), "truncation_reasons": sorted(reasons)}
 
+    @contextmanager
+    def _snapshot_batch(self, profile_id):
+        # Pin the validated workspace once. Other threads (including ordinary
+        # reads outside _lock) never borrow this connection or directory.
+        local = self._snapshot_local
+        if hasattr(local, "db"):
+            raise RuntimeError("Nested workspace snapshot")
+        base = self.directory(profile_id)
+        with self._database() as db, _directory(base) as fd:
+            local.profile, local.base, local.db = profile_id, base, db
+            try:
+                yield db
+                if fd is not None and not os.path.samestat(os.fstat(fd), base.lstat()):
+                    raise WorkspaceChangedError("Workspace replaced during snapshot")
+            finally:
+                del local.profile, local.base, local.db
+
     def snapshot(self, profile_id, run_id):
         """Save a bounded subset; inspect snapshot_manifest for explicit omissions.
 
@@ -544,7 +578,9 @@ class WorkspaceStore:
         """
         if not isinstance(run_id, str) or not run_id or len(run_id) > 256:
             raise ValueError("Invalid workspace run identity")
-        with self._lock:
+        # One connection, no read transaction spanning the scan. Each open
+        # handle must see staging registrations committed since inventory.
+        with self._lock, self._snapshot_batch(profile_id) as db:
             inventory = self.inventory(profile_id)
             rows = inventory["files"]
             contents = []
@@ -573,22 +609,26 @@ class WorkspaceStore:
                         "inventory_complete": not inventory["truncated"],
                         "truncation_reasons": inventory["truncation_reasons"]}
             snapshot_id = uuid.uuid4().hex
-            with self._database() as db:
-                db.execute("BEGIN IMMEDIATE")
-                existing = db.execute("SELECT id FROM snapshots WHERE profile=? ORDER BY created DESC, rowid DESC",
-                                      (profile_id,)).fetchall()
-                for old in existing[MAX_SNAPSHOTS - 1:]:
-                    db.execute("DELETE FROM snapshots WHERE id=?", (old["id"],))
-                while True:
-                    count, size = db.execute("SELECT count(*), coalesce(sum(size), 0) FROM snapshots").fetchone()
-                    if count < MAX_GLOBAL_SNAPSHOTS and size + total <= MAX_VERSION_BYTES:
-                        break
-                    db.execute("DELETE FROM snapshots WHERE id=(SELECT id FROM snapshots ORDER BY created, rowid LIMIT 1)")
-                db.execute("INSERT INTO snapshots (id,profile,run_id,created,size,manifest) VALUES (?, ?, ?, ?, ?, ?)",
-                           (snapshot_id, profile_id, run_id, time.time(), total, json.dumps(manifest)))
-                db.executemany("INSERT INTO files VALUES (?, ?, ?, ?, ?)",
-                               [(snapshot_id, row["path"], row["modified"], len(data), data) for row, data in contents])
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT id FROM snapshots WHERE profile=? ORDER BY created DESC, rowid DESC",
+                                  (profile_id,)).fetchall()
+            for old in existing[MAX_SNAPSHOTS - 1:]:
+                db.execute("DELETE FROM snapshots WHERE id=?", (old["id"],))
+            while True:
+                count, size = db.execute("SELECT count(*), coalesce(sum(size), 0) FROM snapshots").fetchone()
+                if count < MAX_GLOBAL_SNAPSHOTS and size + total <= MAX_VERSION_BYTES:
+                    break
+                db.execute("DELETE FROM snapshots WHERE id=(SELECT id FROM snapshots ORDER BY created, rowid LIMIT 1)")
+            db.execute("INSERT INTO snapshots (id,profile,run_id,created,size,manifest) VALUES (?, ?, ?, ?, ?, ?)",
+                       (snapshot_id, profile_id, run_id, time.time(), total, json.dumps(manifest)))
+            db.executemany("INSERT INTO files VALUES (?, ?, ?, ?, ?)",
+                           [(snapshot_id, row["path"], row["modified"], len(data), data) for row, data in contents])
             return snapshot_id
+
+    def remove_versions(self, profile_id):
+        validate_profile_id(profile_id)
+        with self._lock, self._database() as db:
+            db.execute("DELETE FROM snapshots WHERE profile=?", (profile_id,))
 
     def snapshot_manifest(self, profile_id, snapshot_id):
         """Durable, profile-scoped completeness metadata; contains no file bodies."""
@@ -629,6 +669,12 @@ class WorkspaceStore:
         if not isinstance(version_id, str) or not re.fullmatch(r"[0-9a-f]{32}", version_id):
             raise ValueError("Invalid workspace version identity")
         with self._lock:
+            # Reject a displaced original before an API restore creates a
+            # before-snapshot and potentially evicts an older version.
+            target = self._entry_info(self._path(profile_id, path))
+            if target is not None:
+                _regular(target, check_size=False)
+                self.policy.check_ordinary(target)
             with self._database() as db:
                 row = db.execute("""SELECT f.data FROM files f JOIN snapshots s ON s.id=f.snapshot
                                   WHERE s.profile=? AND s.id=? AND f.path=?""",
@@ -657,20 +703,30 @@ class WorkspaceStore:
             if len(remaining) + 1 > MAX_FILES or sum(r["size"] for r in remaining) + len(content) > MAX_WORKSPACE_BYTES:
                 raise WorkspaceLimitError("Workspace exceeds its budget")
             with _directory(target.parent, create=True) as fd:
-                try:
-                    _regular(_lstat(target, fd), check_size=False)
-                except FileNotFoundError:
-                    pass
+                def current():
+                    try:
+                        info = _lstat(target, fd)
+                    except FileNotFoundError:
+                        return None
+                    _regular(info, check_size=False)
+                    self.policy.check_ordinary(info)
+                    return self._migration_stamp(info)
+
+                before = current()
                 temp_name = ".upload-" + uuid.uuid4().hex
                 temp_path = target.parent / temp_name
                 temp_fd = os.open(temp_path if fd is None else temp_name,
                                   os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
                                   0o600, **({} if fd is None else {"dir_fd": fd}))
+                staged = None
                 try:
                     with os.fdopen(temp_fd, "wb") as stream:
+                        staged = os.fstat(stream.fileno())
                         stream.write(content)
                         stream.flush()
                         os.fsync(stream.fileno())
+                    if current() != before or not os.path.samestat(staged, _lstat(temp_path, fd)):
+                        raise WorkspaceChangedError("Workspace target changed while writing")
                     if fd is None:
                         os.replace(temp_path, target)
                     else:
@@ -678,7 +734,8 @@ class WorkspaceStore:
                         os.fsync(fd)
                 finally:
                     try:
-                        os.unlink(temp_path if fd is None else temp_name, **({} if fd is None else {"dir_fd": fd}))
+                        if staged is not None and os.path.samestat(staged, _lstat(temp_path, fd)):
+                            os.unlink(temp_path if fd is None else temp_name, **({} if fd is None else {"dir_fd": fd}))
                     except FileNotFoundError:
                         pass
             return {"path": path, "size": len(content), "modified": target.stat().st_mtime,

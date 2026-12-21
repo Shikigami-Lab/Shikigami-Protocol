@@ -6,6 +6,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
@@ -32,7 +33,7 @@ def _errors():
         raise HTTPException(409, "Workspace file is unavailable or changed; retry when the task stops") from None
 
 
-def _profile(request, profile_id):
+def _resolve_profile(request, profile_id):
     workspace.validate_profile_id(profile_id)
     session = request.app.state.session_manager.get_by_id(profile_id)
     if session is None or session.profile_id != profile_id:
@@ -40,7 +41,11 @@ def _profile(request, profile_id):
     runtime = _runtime(request)
     if getattr(runtime, "workspaces", None) is None:
         raise HTTPException(503, "Workspace storage is not initialized")
-    return runtime
+    return runtime, session
+
+
+def _profile(request, profile_id):
+    return _resolve_profile(request, profile_id)[0]
 
 
 @contextmanager
@@ -54,7 +59,7 @@ def _mutation(runtime, profile_id):
         if any(run.profile_id == profile_id and
                (not run.terminal or (getattr(run, "task", None) is not None and not run.task.done())
                 or (getattr(run, "process", None) is not None and run.process.returncode is None))
-               for run in runtime._runs.values()):
+               for run in tuple(runtime._runs.values())):
             raise HTTPException(409, "Stop this character's workspace task before changing files")
         yield
 
@@ -162,6 +167,23 @@ async def _upload_form(request):
             handle.close()
 
 
+def _file_operation(request, profile_id):
+    # Resolve on the event loop. Keep this session even if the same profile
+    # name is reused while reading the upload or waiting for a worker.
+    runtime, session = _resolve_profile(request, profile_id)
+    state = request.app.state
+
+    def perform(action=None):
+        # Both lock acquisition and release belong to the same worker thread.
+        with _mutation(runtime, profile_id):
+            if getattr(session, "retired", False) or profile_id in getattr(state, "deleting_profiles", ()):
+                raise HTTPException(409, "Workspace profile is no longer active")
+            if action is not None:
+                return action(runtime.workspaces)
+
+    return perform
+
+
 def _versioned_write(store, profile_id, path, data, operation, *, snapshot_before):
     """Caller holds the runtime mutation lock through both snapshots and write."""
     operation_id = operation + '-' + uuid.uuid4().hex
@@ -182,25 +204,27 @@ async def upload(request: Request):
     with _errors():
         async with _upload_form(request) as form:
             profile_id, file = form["profile_id"], form["file"]
-            runtime = _profile(request, profile_id)
+            perform = _file_operation(request, profile_id)
             target = form.get("path", file.filename)
             workspace._parts(target)
             # Reject busy before reading, and check again after the await.
-            with _mutation(runtime, profile_id):
-                pass
+            await run_in_threadpool(perform)
             data = await file.read(workspace.MAX_FILE_BYTES + 1)
             if len(data) > workspace.MAX_FILE_BYTES:
                 raise workspace.WorkspaceLimitError("File exceeds 10 MB workspace limit")
-            with _mutation(runtime, profile_id):
+
+            def write(store):
                 try:
-                    runtime.workspaces.read_file(profile_id, target)
+                    store.read_file(profile_id, target)
                     exists = True
                 except FileNotFoundError:
                     exists = False
                 except workspace.WorkspaceLimitError:
                     exists = True  # Oversized current files remain repairable.
-                return _versioned_write(runtime.workspaces, profile_id, target, data,
+                return _versioned_write(store, profile_id, target, data,
                                         'upload', snapshot_before=exists)
+
+            return await run_in_threadpool(perform, write)
 
 
 @router.get("/versions")
@@ -219,12 +243,15 @@ class Restore(BaseModel):
 @router.post("/restore")
 async def restore(request: Request, body: Restore):
     with _errors():
-        runtime = _profile(request, body.profile_id)
-        with _mutation(runtime, body.profile_id):
+        perform = _file_operation(request, body.profile_id)
+
+        def write(store):
             # Pin the bytes before the before-snapshot prunes old versions.
-            data = runtime.workspaces.read_version(body.profile_id, body.path, body.version_id)
-            return _versioned_write(runtime.workspaces, body.profile_id, body.path, data,
+            data = store.read_version(body.profile_id, body.path, body.version_id)
+            return _versioned_write(store, body.profile_id, body.path, data,
                                     'restore', snapshot_before=True)
+
+        return await run_in_threadpool(perform, write)
 
 
 class GrowthControl(BaseModel):

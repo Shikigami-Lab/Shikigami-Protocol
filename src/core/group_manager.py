@@ -10,6 +10,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from src.utils.paths import get_project_root
+from src.memory.source_policy import SourcePolicy
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +25,10 @@ def _groups_root(project_root: str) -> str:
 class GroupManager:
     """群组 CRUD 与群会话 store 访问。"""
 
-    def __init__(self, config: Any = None):
+    def __init__(self, config: Any = None, *, storage_root=None):
         self.config = config
-        self._root = get_project_root()
+        self._root = os.fspath(storage_root) if storage_root is not None else get_project_root()
+        self.source_policy = SourcePolicy(os.path.join(self._root, "profiles"))
         self._groups_dir = _groups_root(self._root)
         self._store_cache: Dict[str, Any] = {}  # group_id -> ConversationStore
 
@@ -73,6 +75,32 @@ class GroupManager:
                     out.append(gid)
                     break
         return out
+
+    def config_stamp(self, group_id: str):
+        try:
+            stat = os.stat(self._config_path(group_id))
+        except OSError:
+            return None
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    def remove_profile(self, profile_id: str) -> None:
+        """Withdraw even muted memberships before a profile name can be reused."""
+        if not os.path.isdir(self._groups_dir):
+            return
+        # list_groups tolerates unreadable cards for display. Deletion cannot
+        # safely skip one and hand its existing grant to a replacement.
+        for gid in os.listdir(self._groups_dir):
+            if not os.path.isfile(self._config_path(gid)):
+                continue
+            cfg = self.get_group(gid)
+            if cfg is None:
+                raise OSError("Cannot verify group membership")
+            members = cfg.get("participants") or []
+            remaining = [p for p in members if (p.get("profile_id") or "").strip() != profile_id]
+            if len(remaining) != len(members):
+                # update_group persists the leave rule before changing the card.
+                if self.update_group(gid, {"participants": remaining}) is None:
+                    raise OSError("Cannot withdraw group membership")
 
     def get_group(self, group_id: str) -> Optional[Dict[str, Any]]:
         """获取单个群配置，不存在返回 None。"""
@@ -125,12 +153,23 @@ class GroupManager:
         cfg = self.get_group(group_id)
         if not cfg:
             return None
+        if "participants" in updates:
+            def members(rows):
+                return {p["profile_id"].strip() for p in rows if p.get("profile_id")}
+
+            before = members(cfg.get("participants") or [])
+            after = members(updates["participants"])
+            if before != after:
+                tail = self.get_conversation_store(group_id).memory_tail_id() if after - before else 0
+                self.source_policy.membership(group_id, before - after, after - before, tail)
         for k in ("display_name", "user_name", "participants", "orchestrator", "max_replies_per_turn", "system_hint"):
             if k in updates:
                 cfg[k] = updates[k]
         path = self._config_path(group_id)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
+        if "participants" in updates:
+            self.source_policy.resume_cleanup("group:" + group_id)
         return cfg
 
     def delete_group(self, group_id: str) -> bool:
@@ -138,6 +177,7 @@ class GroupManager:
         group_path = self._group_path(group_id)
         if not os.path.isdir(group_path):
             return False
+        self.source_policy.revoke_group(group_id)
         store = self._store_cache.pop(group_id, None)
         if store is not None and hasattr(store, "close"):
             try:
@@ -147,11 +187,12 @@ class GroupManager:
         try:
             import shutil
             shutil.rmtree(group_path)
-            logger.info("[GroupManager] 已删除群组 id=%s", group_id)
-            return True
         except Exception as e:
             logger.warning("[GroupManager] delete_group %s 失败: %s", group_id, e)
             return False
+        self.source_policy.resume_cleanup("group:" + group_id)
+        logger.info("[GroupManager] 已删除群组 id=%s", group_id)
+        return True
 
     def get_conversation_store(self, group_id: str):
         """获取该群的 ConversationStore（复用接口，storage_root=groups/<group_id>/）。"""

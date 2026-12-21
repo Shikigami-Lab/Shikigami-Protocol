@@ -110,6 +110,7 @@
 !src/agent/tool_registry.py
 !src/agent/web_gateway.py
 !src/agent/workspace.py
+!src/agent/workspace_policy.py
 !src/agent/workspace_catalog.py
 !src/agent/pinned_recall.py
 !src/api/__init__.py
@@ -195,6 +196,11 @@
 !src/lorebooks/entry_utils.py
 !src/lorebooks/store.py
 !src/memory/__init__.py
+!src/memory/engine.py
+!src/memory/source_policy.py
+!src/memory/v3/__init__.py
+!src/memory/v3/identity.py
+!src/memory/v3/turns.py
 !src/memory/topic_catalog.py
 !src/memory/timeline_query.py
 !src/memory/source_guard.py
