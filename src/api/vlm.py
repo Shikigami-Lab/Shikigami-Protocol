@@ -52,6 +52,20 @@ class ScreenshotUploadRequest(BaseModel):
     triggered_by: str = "user"   # "user" | "ase"
 
 
+@router.get("/sessions/{session_id}/screen-status")
+async def screen_status(session_id: str, request: Request, details: bool = False):
+    """Read-only: never capture, query the foreground window, or invoke a provider."""
+    from src.core.screen_observation import observer
+    headers = {"Cache-Control": "no-store"}
+    if not request.client or request.client.host not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return JSONResponse({"state": "local_only"}, headers=headers)
+    session = request.app.state.session_manager.get_current()
+    if not session or session.id != session_id or session.profile_id != session_id:
+        return JSONResponse({"state": "inactive"}, headers=headers)
+    data = observer(request.app).status(session, details)
+    return JSONResponse(data, headers=headers)
+
+
 @router.post("/vlm")
 async def describe_image(body: VlmRequest, request: Request):
     """Describe a screenshot image using the configured vision LLM.

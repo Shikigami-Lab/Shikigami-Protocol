@@ -18,9 +18,28 @@ def settings(app):
     return getter() if callable(getter) else {}
 
 
-def active(app):
+def screen_mode(app, profile_id, profile=None):
+    """One effective policy for reflection, proactive speech and the tool."""
     cfg = settings(app)
-    return bool(cfg.get("enabled") and cfg.get("for_reflection"))
+    if not cfg.get("enabled"):
+        return "off"
+    if profile is None:
+        runtime = getattr(app.state, "agent_runtime", None)
+        loader = getattr(runtime, "profile_loader", None)
+        try:
+            profile = loader(profile_id) if callable(loader) else {}
+        except Exception:
+            return "off"
+    override = ((profile or {}).get("tool_configs") or {}).get("agent") or {}
+    if override.get("screen_sensing") is False:
+        return "off"
+    if cfg.get("for_reflection"):
+        return "smart"
+    legacy = getattr(app.state.config, "get_ase_config", lambda: {})()
+    mode = legacy.get("vlm_mode", "random")
+    if mode == "never" or cfg.get("for_ase") is False:
+        return "smart" if override.get("screen_sensing") is True else "off"
+    return "legacy" if mode in ("always", "random") else "off"
 
 
 def fingerprint(encoded):
@@ -70,6 +89,8 @@ class ScreenObserver:
 
     def reset(self):
         self.owner = self.window = self.sample = self.last = None
+        self.reason = "idle"
+        self.last_success = None
         self.since = self.seen = self.checked = 0
         self.previous = ""
         if self.pending:
@@ -99,25 +120,82 @@ class ScreenObserver:
         finally:
             self.pending = None
 
-    def _identity(self, session):
+    def _identity(self, session, mode="smart"):
         state = self.app.state
         manager = state.session_manager
         runner = getattr(getattr(state, "agent_runtime", None), "autonomy", None)
         from src.core.session import chat_context
         context = chat_context(self.app, session)
-        if (context is None or not active(self.app) or session.id != session.profile_id or manager.get_current() is not session
+        if (context is None or screen_mode(self.app, session.profile_id) != mode or session.id != session.profile_id or manager.get_current() is not session
                 or getattr(runner, "group_view", False)):
             return None
         preset = state.config.get_vlm_model_preset()
         if not preset or not preset.get("api_key"):
             return None
         cfg = settings(self.app)
-        return (id(session), context, session.profile_id, getattr(manager, "view_revision", 0),
+        return (id(session), context, session.profile_id, mode, getattr(manager, "view_revision", 0),
                 getattr(runner, "view_revision", 0), id(preset), cfg.get("model_preset"),
                 cfg.get("screen_exclusions", ""))
 
+    def reset_profile(self, profile_id):
+        if self.owner and self.owner[2] == profile_id:
+            self.reset()
+
+    def _prune(self, now):
+        while self.calls and now - self.calls[0] >= 3600:
+            self.calls.popleft()
+
+    def status(self, session, details=False):
+        """Inspect the most recent observation without sampling the desktop."""
+        from src.core.screen_window import supported
+        now = self.clock()
+        self._prune(now)
+        mode = screen_mode(self.app, session.profile_id)
+        cfg = settings(self.app)
+        data = {"mode": mode, "calls": len(self.calls), "limit": cfg.get("screen_hourly_limit", 8)}
+        if mode == "off":
+            return dict(data, state="off")
+        identity = self._identity(session, mode)
+        if not identity:
+            return dict(data, state="unavailable")
+        if mode == "smart" and self.focus is foreground and not supported():
+            return dict(data, state="unsupported")
+        if self.owner != identity:
+            return dict(data, state="idle")
+        data["state"] = self.reason
+        if self.window:
+            data["app"] = self.window.app
+        if self.last_success is not None:
+            data["age"] = max(0, int(now-self.last_success))
+        if self.last and now-self.seen >= 60 * cfg.get("screen_ttl_minutes", 20):
+            data["state"] = "expired"
+        elif self.last and self.reason in ("fresh", "cached"):
+            data["has_description"] = True
+            if details:
+                data["description"] = self.last
+        return data
+
+    def legacy_event(self, session, state, description=None):
+        if not hasattr(self.app.state, "session_manager") or not hasattr(session, "profile_id"):
+            return
+        identity = self._identity(session, "legacy")
+        if not identity:
+            return
+        if self.owner != identity:
+            self.reset()
+            self.owner = identity
+        self.reason = state
+        self.last = None
+        if state == "recognizing":
+            self.calls.append(self.clock())
+            self._prune(self.clock())
+        if description:
+            self.last_success = self.seen = self.clock()
+            self.last = description[:1200]
+
     async def observe(self, session, *, valid=lambda: True):
         """Never block a normal turn on unavailable desktop capture or VLM errors."""
+        identity = None
         try:
             identity = self._identity(session)
             if not identity or not valid():
@@ -130,7 +208,10 @@ class ScreenObserver:
                     self.owner = identity
                 return await self._sample(session, identity, valid)
         except Exception as error:
+            reason = "timeout" if isinstance(error, asyncio.TimeoutError) else "failed"
+            last_success = self.last_success if self.owner == identity else None
             self.reset()
+            self.owner, self.reason, self.last_success = identity, reason, last_success
             logger.debug("Foreground observation unavailable (%s)", type(error).__name__)
             return None
 
@@ -138,7 +219,11 @@ class ScreenObserver:
         cfg = settings(self.app)
         window = self.focus(identity[-1])
         if not window:
+            from src.core.screen_window import unavailable_reason
+            last_success = self.last_success
             self.reset()
+            self.owner, self.last_success = identity, last_success
+            self.reason = unavailable_reason() if self.focus is foreground else "unavailable"
             return None
         def current():
             return (self.owner == identity == self._identity(session) and valid()
@@ -153,9 +238,13 @@ class ScreenObserver:
         limit = int(cfg.get("screen_hourly_limit", 8))
         reuse = self.last and now - self.seen < ttl
         if not reuse or now - self.checked >= 5:
+            self.reason = "checking"
             raw = await self.capture(session, window, max(1, min(10, int(cfg.get("ase_wait_seconds", 3)))))
             if not raw or not current():
+                last_success = self.last_success
                 self.reset()
+                self.owner, self.last_success = identity, last_success
+                self.reason = "changed" if raw else "unavailable"
                 return None
             sample = await asyncio.to_thread(fingerprint, raw)
             if not current():
@@ -164,11 +253,12 @@ class ScreenObserver:
             now = self.checked = self.clock()
             if changed(self.sample, sample) or now - self.seen >= ttl:
                 self.last = self.sample = None
-                while self.calls and now - self.calls[0] >= 3600:
-                    self.calls.popleft()
+                self._prune(now)
+                self.reason = "limit" if len(self.calls) >= limit else "cooldown"
                 if len(self.calls) < limit and (not self.calls or now - self.calls[-1] >= cooldown):
                     from src.api.vlm import _call_vlm
                     preset = self.app.state.config.get_vlm_model_preset()
+                    self.reason = "recognizing"
                     self.calls.append(now)
                     description = await asyncio.wait_for(
                         _call_vlm(preset, raw, session_id=session.id, automatic=True), timeout=30)
@@ -177,6 +267,13 @@ class ScreenObserver:
                         return None
                     if description and description.strip() and not description.startswith("[LLM Error:"):
                         self.seen, self.sample, self.last = now, sample, description.strip()[:1200]
+                        self.last_success, self.reason = now, "fresh"
+                    else:
+                        self.reason = "failed"
+            else:
+                self.reason = "cached"
+        else:
+            self.reason = "cached"
         now = self.clock()
         result = {"app": window.app, "window_seconds": int(now-self.since)}
         if self.previous:

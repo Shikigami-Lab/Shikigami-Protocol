@@ -30,6 +30,7 @@ class WindowsFocus:
     def __init__(self):
         from ctypes import wintypes as w
         self.lit = False
+        self.reason = "unavailable"
         self.generation = 0
         user, kernel = c.WinDLL("user32"), c.WinDLL("kernel32")
         def bind(lib, name, result, *args):
@@ -77,10 +78,13 @@ class WindowsFocus:
 
     def foreground(self, excluded):
         from ctypes import wintypes as w
+        self.reason = "unavailable"
         if not self.lit:
+            self.reason = "display_off"
             return None
         desk = self.OpenInputDesktop(0, False, 0x0001)
         if not desk:
+            self.reason = "locked"
             return None
         try:
             label = c.create_unicode_buffer(256)
@@ -88,6 +92,7 @@ class WindowsFocus:
             if not self.GetUserObjectInformationW(desk, 2, label, c.sizeof(label), c.byref(needed)):
                 return None
             if label.value.casefold() != "default":
+                self.reason = "locked"
                 return None
         finally:
             self.CloseDesktop(desk)
@@ -110,7 +115,10 @@ class WindowsFocus:
         length = self.GetWindowTextW(hwnd, title, len(title))
         if not length or length >= len(title)-1 or not self.lit:
             return None
-        return eligible(hwnd, name, f"{self.generation}:{pid.value}:{title.value}", excluded)
+        result = eligible(hwnd, name, f"{self.generation}:{pid.value}:{title.value}", excluded)
+        if not result and name:
+            self.reason = "excluded"
+        return result
 
 
 @lru_cache(maxsize=1)
@@ -118,8 +126,18 @@ def _windows():
     return WindowsFocus()
 
 
+def supported():
+    return sys.platform == "win32" and os.environ.get("SHIKIGAMI_DESKTOP_CAPTURE") == "1"
+
+
+def unavailable_reason():
+    if not supported():
+        return "unsupported"
+    return _windows().reason if _windows.cache_info().currsize else "unavailable"
+
+
 def foreground(excluded):
-    if sys.platform != "win32" or os.environ.get("SHIKIGAMI_DESKTOP_CAPTURE") != "1":
+    if not supported():
         return None
     try:
         return _windows().foreground(excluded)

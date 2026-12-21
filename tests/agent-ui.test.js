@@ -375,8 +375,8 @@ test('profile permission truth table preserves overrides independently of global
   assert.ok(!model.agentCapabilities.includes('screen_enabled'));
   Object.assign(model.reflectionForm, { vlm_enabled: true, vlm_for_reflection: true });
   const keys = ['enabled', 'autonomy_enabled', ...model.agentCapabilities];
-  assert.equal(keys.length, 12);
-  assert.ok(keys.includes("screen_enabled"));
+  assert.equal(keys.length, 11);
+  assert.ok(!keys.includes("screen_enabled"));
   assert.ok(keys.includes("memory_write_enabled"));
   assert.ok(keys.includes('skills_enabled') && keys.includes('projects_enabled'));
   assert.ok(keys.includes('memory_enabled'));

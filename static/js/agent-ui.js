@@ -7,7 +7,7 @@
     const nativeName = String(name || '').replace(/^mcp__shikigami__/, '');
     return Object.prototype.hasOwnProperty.call(actions, nativeName) ? actions[nativeName] : '';
   };
-  const capabilityKeys = ['workspace_enabled', 'code_enabled', 'web_enabled', 'history_enabled', 'memory_enabled', 'memory_write_enabled', 'todo_enabled', 'skills_enabled', 'projects_enabled', 'screen_enabled'];
+  const capabilityKeys = ['workspace_enabled', 'code_enabled', 'web_enabled', 'history_enabled', 'memory_enabled', 'memory_write_enabled', 'todo_enabled', 'skills_enabled', 'projects_enabled'];
   const workspaceTabs = ['files', 'plans', 'reminders', 'tasks'];
   const memoryHeader = 'X-Memory-Version';
   const commitmentActions = {
@@ -104,10 +104,7 @@
       agentTaskQuery: '', agentTaskSearch: null, agentTaskSearchBusy: false,
       agentTaskSearchError: '', agentTaskSearchSequence: 0, agentTaskRevision: null }; },
     computed: {
-      agentCapabilities() {
-        return this.reflectionForm?.vlm_enabled && this.reflectionForm?.vlm_for_reflection
-          ? capabilityKeys : capabilityKeys.filter(key => key !== 'screen_enabled');
-      },
+      agentCapabilities() { return capabilityKeys; },
       agentActiveTaskCount() { return this.currentAgentRuns.filter(run => !terminal(run.state)).length; },
       agentMessageTasks() {
         const groups = new Map();

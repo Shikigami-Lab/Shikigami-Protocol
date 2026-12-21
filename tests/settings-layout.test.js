@@ -14,12 +14,17 @@ test('proactive topic sources and screenshot controls live together in Behavior'
   const models = panel('llm', 'tts');
   const behavior = panel('behavior', 'system');
   for (const field of ['topic_discovery.enabled', 'topic_discovery.sources.web_research.enabled',
-    'vlm_for_reflection', 'vlm_ase_wait_seconds', 'ase_vlm_mode']) {
+    'vlm_ase_wait_seconds', 'ase_vlm_mode']) {
     assert.ok(behavior.includes(`reflectionForm.${field}`), field);
     assert.ok(!models.includes(`reflectionForm.${field}`), field);
   }
   assert.ok(models.includes('reflectionForm.vlm_model_preset'));
   assert.doesNotMatch(behavior, /reflectionForm\.vlm_for_(?:ase|chat)\b/);
+  const screen = behavior.indexOf("v-if=\"behaviorSubTab === 'screen'\"");
+  assert.ok(screen > 0);
+  assert.doesNotMatch(behavior.slice(0, screen), /behavior-screenshot-settings|ase_vlm_mode/);
+  assert.match(behavior.slice(screen), /behavior-screenshot-settings/);
+  assert.match(models, /'behavior-screenshot-settings', 'screen'/);
   assert.ok(!behavior.includes('sources.random_api.http_url'));
   assert.ok(!behavior.includes("'user_life'"));
   assert.ok(!panel('tools', 'behavior').includes('manualTrendFetch'));

@@ -2077,7 +2077,7 @@
             </div>
 
             <button type="button" class="s-btn s-btn-secondary"
-                    @click="openSettingsSection('behavior', 'behavior-screenshot-settings', 'proactive')">{{ t('gotoScreenshotBehavior') }}</button>
+                    @click="openSettingsSection('behavior', 'behavior-screenshot-settings', 'screen')">{{ t('gotoScreenshotBehavior') }}</button>
 
         </collapsible-section>
 
@@ -4462,6 +4462,7 @@
           <button type="button" :aria-pressed="behaviorSubTab === 'protagonist'" :class="{ active: behaviorSubTab === 'protagonist' }" @click="behaviorSubTab = 'protagonist'">{{ locale === 'en' ? 'My profile' : '我的资料' }}</button>
           <button type="button" :aria-pressed="behaviorSubTab === 'reflection'" :class="{ active: behaviorSubTab === 'reflection' }" @click="behaviorSubTab = 'reflection'">{{ locale === 'en' ? 'Reflection' : '自省' }}</button>
           <button type="button" :aria-pressed="behaviorSubTab === 'proactive'" :class="{ active: behaviorSubTab === 'proactive' }" @click="behaviorSubTab = 'proactive'">{{ t('secAseEngine') }}</button>
+          <button type="button" :aria-pressed="behaviorSubTab === 'screen'" :class="{ active: behaviorSubTab === 'screen' }" @click="behaviorSubTab = 'screen'">{{ t('screenshotBehaviorTitle') }}</button>
           <button type="button" :aria-pressed="behaviorSubTab === 'emotion'" :class="{ active: behaviorSubTab === 'emotion' }" @click="behaviorSubTab = 'emotion'">{{ t('characterEngineDefaults') }}</button>
         </div>
 
@@ -4664,47 +4665,95 @@
             <div class="hint-block" style="margin-top:10px;font-size:11px;">{{ t('hintTopicDiscovery') }}</div>
         </collapsible-section>
 
-        <!-- Memory extraction model (collapsible) — per-profile -->
+        </div>
+
+        <div v-if="behaviorSubTab === 'screen'" class="reflection-ase-tab screen-settings">
           <div id="behavior-screenshot-settings" tabindex="-1" class="s-card">
-            <div class="s-card-title"><pref-fold></pref-fold>{{ t('screenshotBehaviorTitle') }}</div>
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('screenshotBehaviorTitle') }}
+              <settings-save-status :state="settingsSaveState('reflection')"></settings-save-status>
+            </div>
             <template v-if="!reflectionForm.vlm_enabled">
               <p class="form-hint">{{ t('hintAseScreenshotRequiresVlm') }}</p>
-              <button type="button" class="s-btn s-btn-secondary"
-                      @click="openSettingsSection('llm', 'model-vision-settings')">{{ t('gotoVisionModel') }}</button>
+              <button type="button" class="s-btn s-btn-secondary" @click="openSettingsSection('llm', 'model-vision-settings')">{{ t('gotoVisionModel') }}</button>
             </template>
             <template v-else>
-              <toggle-row :label="t('screenObserve')" :title="t('screenObserveHint')"
-                          v-model="reflectionForm.vlm_for_reflection"></toggle-row>
-              <p class="form-hint">{{ t('screenObserveHint') }}</p>
-              <div v-if="reflectionForm.vlm_for_reflection" class="settings-param-block">
-                <label class="param-row" v-for="field in ['screen_cooldown_minutes','screen_ttl_minutes','screen_hourly_limit']" :key="field">
-                  <span class="param-label">{{ t(field) }}</span>
-                  <input type="number" class="seg-num-input" min="1" :max="field === 'screen_ttl_minutes' ? 180 : 60"
-                         v-model.number="reflectionForm[field]" style="width:68px;" />
-                </label>
-                <label class="param-label" for="screen-exclusions">{{ t('screenExclude') }}</label>
-                <textarea class="form-input" id="screen-exclusions" rows="2" maxlength="2000"
-                          :placeholder="t('screenExcludeExample')"
-                          v-model="reflectionForm.screen_exclusions"></textarea>
-                <p class="form-hint">{{ t('screenLimitsHint') }}</p>
-              </div>
-              <div v-else-if="reflectionForm.ase_enabled" class="param-row">
-                <span class="param-label" :title="t('titleAseScreenshotPolicy')">{{ t('lblAseScreenshotPolicy') }}</span>
-                <select class="form-select" style="font-size:12px;padding:3px 6px;" v-model="reflectionForm.ase_vlm_mode">
-                  <option value="never">{{ t('optAseScreenshotNever') }}</option>
+              <label class="param-row">
+                <span class="param-label">{{ t('screenDefault') }}</span>
+                <select class="form-select" :value="screenMode" @change="changeScreenMode($event.target.value)">
+                  <option v-for="mode in ['off','legacy','smart']" :key="mode" :value="mode">{{ t('screenMode_'+mode) }}</option>
+                </select>
+              </label>
+              <p class="form-hint">{{ t('screenHint_'+screenMode) }}</p>
+              <label v-if="screenMode === 'legacy'" class="param-row">
+                <span class="param-label">{{ t('lblAseScreenshotPolicy') }}</span>
+                <select class="form-select" v-model="reflectionForm.ase_vlm_mode">
                   <option value="random">{{ t('optAseScreenshotRandom') }}</option>
                   <option value="always">{{ t('optAseScreenshotAlways') }}</option>
                 </select>
-              </div>
-              <div v-if="reflectionForm.vlm_for_reflection || (reflectionForm.ase_enabled && reflectionForm.ase_vlm_mode !== 'never')" class="param-row">
+              </label>
+              <template v-if="screenHasSmart">
+                <div class="section-divider">{{ t('screenLimits') }}</div>
+                <label class="param-row" v-for="field in ['screen_cooldown_minutes','screen_ttl_minutes','screen_hourly_limit']" :key="field">
+                  <span class="param-label">{{ t(field) }}</span>
+                  <input type="number" class="seg-num-input" min="1" :max="field === 'screen_ttl_minutes' ? 180 : 60"
+                         v-model.number="reflectionForm[field]" />
+                </label>
+                <label class="param-label" for="screen-exclusions">{{ t('screenExclude') }}</label>
+                <textarea class="form-input" id="screen-exclusions" rows="2" maxlength="2000"
+                          :placeholder="t('screenExcludeExample')" v-model="reflectionForm.screen_exclusions"></textarea>
+                <p class="form-hint">{{ t('screenLimitsHint') }}</p>
+                <toggle-row :label="t('screenDefaultTool')" :model-value="agentSettingsForm.screen_enabled"
+                  :disabled="agentSettingsBusy || !agentSettingsLoaded"
+                  @update:model-value="saveAgentSettings({screen_enabled:$event})"></toggle-row>
+                <p v-if="agentSettingsError" class="agent-error" role="alert">{{ agentSettingsError }}</p>
+              </template>
+              <label v-if="screenHasSmart || screenMode === 'legacy'" class="param-row">
                 <span class="param-label" :title="t('titleVlmWaitSeconds')">{{ t('lblVlmWaitSeconds') }}</span>
-                <input type="number" class="seg-num-input" min="1" max="10"
-                       v-model.number="reflectionForm.vlm_ase_wait_seconds"
-                       style="width:60px;" />
-              </div>
+                <input type="number" class="seg-num-input" min="1" max="10" v-model.number="reflectionForm.vlm_ase_wait_seconds" />
+              </label>
             </template>
           </div>
-
+          <div v-if="reflectionForm.vlm_enabled && screenRole" class="s-card">
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('screenProfile') }}</div>
+            <label class="param-row"><span class="param-label">{{ t('screenRoleLabel') }}</span>
+              <select class="form-select" :value="screenRole.profile_id" @change="screenRoleId=$event.target.value">
+                <option v-for="role in profiles" :key="role.profile_id" :value="role.profile_id">{{ role.display_name || role.profile_id }}</option>
+              </select>
+            </label>
+            <fieldset class="param-row" :disabled="toolsSaving.agent">
+              <span class="param-label">{{ t('screenAuto') }}</span>
+              <tri-toggle :model-value="screenPermission('screen_sensing')" :default-value="screenMode !== 'off'"
+                @update:model-value="saveScreenPermission('screen_sensing', $event)"></tri-toggle>
+            </fieldset>
+            <p class="form-hint">{{ t('screenEffective') }} · {{ t('screenMode_'+screenRoleMode) }}<br>{{ t('screenOverrideHint') }}</p>
+            <template v-if="screenRoleMode === 'smart'">
+              <fieldset class="param-row" :disabled="toolsSaving.agent || !agentSettingsLoaded">
+                <span class="param-label">{{ t('screenTool') }}</span>
+                <tri-toggle :model-value="screenPermission('screen_enabled')" :default-value="agentSavedSettings?.screen_enabled"
+                  @update:model-value="saveScreenPermission('screen_enabled', $event)"></tri-toggle>
+              </fieldset>
+              <p class="form-hint">{{ t('screenToolHint') }}</p>
+            </template>
+          </div>
+          <div v-if="reflectionForm.vlm_enabled" class="s-card" id="screen-status">
+            <div class="s-card-title"><pref-fold></pref-fold>{{ t('screenStatusTitle') }}</div>
+            <p v-if="!screenSession" class="form-hint">{{ t('screenState_inactive') }}</p>
+            <template v-else>
+              <div class="param-row"><span class="param-label">{{ t('screenStatus') }}</span>
+                <span role="status">{{ screenSnapshot ? t('screenState_'+screenSnapshot.state) : t('loading') }}</span>
+              </div>
+              <template v-if="screenSnapshot?.mode && screenSnapshot.mode !== 'off'">
+                <div class="param-row" v-if="screenSnapshot.mode === 'smart'"><span class="param-label">{{ t('screenLastApp') }}</span><span>{{ screenSnapshot.app || '—' }}</span></div>
+                <div class="param-row"><span class="param-label">{{ t('screenLast') }}</span><span>{{ screenAge(screenSnapshot.age) }}</span></div>
+                <div class="param-row"><span class="param-label">{{ t('screenUsage') }}</span>
+                  <span>{{ screenSnapshot.calls }}<template v-if="screenSnapshot.mode === 'smart'"> / {{ screenSnapshot.limit }}</template></span>
+                </div>
+                <button v-if="screenSnapshot.has_description" type="button" class="s-btn s-btn-secondary s-btn-small"
+                        :aria-expanded="screenDetails" @click="toggleScreenDetails()">{{ t(screenDetails ? 'screenHide' : 'screenShow') }}</button>
+                <p v-if="screenDetails && screenSnapshot.description" class="form-hint screen-description">{{ screenSnapshot.description }}</p>
+              </template>
+            </template>
+          </div>
         </div>
 
         <!-- ── 情绪 sub-tab ── -->

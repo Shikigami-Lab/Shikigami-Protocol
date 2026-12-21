@@ -1855,3 +1855,11 @@ html, body {
     transform: none !important;
   }
 }
+
+.screen-settings fieldset.param-row { min-width:0; border:0; padding:0; margin-inline:0; }
+.screen-settings .param-row { flex-wrap:wrap; row-gap:6px; }
+.screen-settings .form-select { max-width:100%; min-width:0; }
+.screen-settings .seg-num-input { width:72px; }
+.screen-settings .section-divider { margin:var(--space-3) 0; color:var(--text-secondary); font-size:var(--fs-sm); }
+.screen-settings .screen-description { white-space:pre-wrap; overflow-wrap:anywhere; }
+.screen-settings #screen-status .param-row { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }

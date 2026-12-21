@@ -1647,3 +1647,44 @@ test('diary loads older saved entries beyond the first thirty, newest first', as
   await model.summariesLoadMore();
   assert.equal(model.displayedMemorySummaries.at(-1).date, 0);
 });
+
+test('screen settings keep the role override separate from the global mode and tool', async () => {
+  const calls = [];
+  const {model} = harness(async (url, options) => {
+    if (options.body) calls.push([url, JSON.parse(options.body)]);
+    return response({ok:true});
+  });
+  model.profiles = [{profile_id:'alpha'}, {profile_id:'beta'}];
+  model.screenRoleId = 'beta';
+  model.selectedProfileId = 'alpha';
+  model.reflectionForm.vlm_enabled = true;
+  model.changeScreenMode('off');
+  assert.equal(model.screenRoleMode, 'off');
+  await model.saveScreenPermission('screen_sensing', true);
+  assert.equal(calls[0][0], '/api/profiles/beta/tool_configs');
+  assert.equal(calls[0][1].config.screen_sensing, true);
+  assert.equal(model.screenMode, 'off');
+  assert.equal(model.screenRoleMode, 'smart');
+  assert.equal(model.screenPermission('screen_enabled'), null);
+  model.changeScreenMode('legacy');
+  assert.equal(model.screenRoleMode, 'legacy');
+  model.changeScreenMode('smart');
+  await model.saveScreenPermission('screen_sensing', false);
+  assert.equal(model.screenRoleMode, 'off');
+  await model.saveScreenPermission('screen_sensing', null);
+  assert.equal(model.screenRoleMode, 'smart');
+  assert.equal(model.profiles[0].tool_configs, undefined);
+});
+
+test('a delayed screen description cannot cross chat or role changes', async () => {
+  let finish;
+  const {model} = harness(() => new Promise(resolve => { finish=resolve; }));
+  Object.assign(model,{settingsOpen:true,activeTab:'behavior',behaviorSubTab:'screen',
+    currentSessionId:'alpha',profiles:[{profile_id:'alpha'}, {profile_id:'beta'}],screenDetails:true});
+  model.reflectionForm.vlm_enabled=true;
+  const waiting=model.loadScreenStatus();
+  model.screenRoleId='beta';
+  finish(response({state:'cached',description:'first role'}));
+  await waiting;
+  assert.equal(model.screenSnapshot,null);
+});

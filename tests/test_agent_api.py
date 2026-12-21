@@ -124,6 +124,11 @@ class AgentAPITests(unittest.IsolatedAsyncioTestCase):
             await self.runtime.execute_tool(a.id, "observe_screen", {"profile_id": "beta"}, "b")
         result = await self.runtime.execute_tool(a.id, "observe_screen", {}, "c")
         self.assertEqual(result["observation"]["app"], "Editor")
+        self.runtime.profile_loader = lambda _: {"tool_configs": {"agent": {
+            "screen_enabled": True, "screen_sensing": False}}}
+        with self.assertRaises(ValueError):
+            await self.runtime.execute_tool(a.id, "observe_screen", {}, "override")
+        self.runtime.profile_loader = lambda _: {"tool_configs": {"agent": {"screen_enabled": True}}}
         self.config.get_vlm_config = lambda: {"enabled": True, "for_reflection": False}
         with self.assertRaises(ValueError):
             await self.runtime.execute_tool(a.id, "observe_screen", {}, "d")
@@ -333,6 +338,28 @@ class AgentAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(status.json()['enabled'])
         self.assertTrue(status.json()['effective_enabled'])
         self.assertEqual(status.json()['state'], 'ready')
+
+    async def test_screen_mode_overrides_roundtrip_independently_of_tool_permission(self):
+        import json
+        from src.api.tools import router as tools_router
+        from src.core.screen_observation import screen_mode
+        self.app.include_router(tools_router)
+        folder = self.root / "vision-roles"
+        folder.mkdir()
+        path = folder / "alpha.json"
+        path.write_text(json.dumps({"tool_configs": {"agent": {"screen_enabled": True}}}))
+        self.config.get_vlm_config = lambda: {"enabled": True}
+        self.config.get_ase_config = lambda: {"vlm_mode": "never"}
+        self.runtime.profile_loader = lambda p: json.loads(path.read_text()) if p == "alpha" else {}
+        with patch("src.api.tools._PROFILES_DIR", str(folder)):
+            for choice, mode in ((True, "smart"), (False, "off"), (None, "off")):
+                result = await self.client.patch("/api/profiles/alpha/tool_configs", json={
+                    "tool_id": "agent", "config": {"screen_sensing": choice}})
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(screen_mode(self.app, "alpha"), mode)
+                self.assertEqual(screen_mode(self.app, "beta"), "off")
+                self.assertEqual(self.runtime.access_for("alpha")["screen_enabled"], mode == "smart")
+                self.assertTrue(json.loads(path.read_text())["tool_configs"]["agent"]["screen_enabled"])
 
     async def test_persona_null_roundtrip_inherits_global_and_rechecks_running_task(self):
         import json

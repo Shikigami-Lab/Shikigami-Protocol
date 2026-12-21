@@ -3624,10 +3624,10 @@ async def save_reflection_config(request: Request, body: ReflectionConfigBody):
 
     # ── Hot-reload ─────────────────────────────────────────────────────────
     config.reflection = dict(ref)
-    config.ase        = dict(ase)
     observation = getattr(request.app.state, "screen_observer", None)
-    if observation and dict(vlm) != config.vlm:
+    if observation and (dict(vlm) != config.vlm or ase.get("vlm_mode") != config.ase.get("vlm_mode")):
         observation.reset()
+    config.ase        = dict(ase)
     config.vlm        = dict(vlm)
     config.topic_discovery = dict(td)
     config.secondary_models["reflection"] = dict(sec_ref)

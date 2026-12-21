@@ -788,8 +788,8 @@ class ReflectionEngine:
             logger.debug("[reflection] no reflection preset available, skipping")
             return
 
-        from src.core.screen_observation import active, as_context, observer
-        if active(self._app):
+        from src.core.screen_observation import as_context, observer, screen_mode
+        if screen_mode(self._app, session.profile_id) == "smart":
             captured = session.reflection_state
             scene = await observer(self._app).observe(session)
             if session.reflection_state is not captured or store.last_user_message_time() != last_user_message_time:

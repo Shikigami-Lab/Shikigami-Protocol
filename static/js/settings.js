@@ -336,7 +336,9 @@ const SettingsMixin = {
       updatePercent: 0,
 
       // ── 行为 tab 子 tab ──
-      behaviorSubTab: 'protagonist',   // 'protagonist' | 'reflection' | 'emotion'
+      behaviorSubTab: 'protagonist',
+      screenRoleId: '', screenSnapshot: null, screenDetails: false,
+      screenPoll: null, screenSequence: 0,
       // ── Engines Config (P4) ──
       enginesForm: { emotion_enabled: true, emotion_freq: 5, emotion_decay_enabled: true, emotion_decay_full_secs: 14400, emotion_decay_skip_if_active: 300, emotion_neutral: 'calm', affinity_enabled: true, affinity_freq: 5, affinity_delta_clamp: 15, energy_enabled: true, energy_interval: 300 },
       enginesSaving: false,
@@ -614,6 +616,31 @@ const SettingsMixin = {
   },
 
   computed: {
+    screenVisible() {
+      return this.settingsOpen && this.activeTab === 'behavior' && this.behaviorSubTab === 'screen';
+    },
+    screenSession() {
+      return this.screenVisible && this.reflectionForm.vlm_enabled && !this.currentGroupId &&
+        (!this.screenRole || this.screenRole.profile_id === this.currentSessionId)
+        ? this.currentSessionId || '' : '';
+    },
+    screenRole() {
+      return this.profiles.find(p => p.profile_id === this.screenRoleId) ||
+        this.profiles.find(p => p.profile_id === this.currentSessionId) || this.profiles[0];
+    },
+    screenMode() {
+      if (this.reflectionForm.vlm_for_reflection) return 'smart';
+      return this.reflectionForm.ase_vlm_mode === 'never' ? 'off' : 'legacy';
+    },
+    screenRoleMode() {
+      const choice = this.screenPermission('screen_sensing');
+      if (choice === false) return 'off';
+      return choice && this.screenMode === 'off' ? 'smart' : this.screenMode;
+    },
+    screenHasSmart() {
+      return this.screenMode === 'smart' || (this.screenMode === 'off' &&
+        this.profiles.some(p => p.tool_configs?.agent?.screen_sensing === true));
+    },
     settingsDialogName() {
       if (this.showLorebookCreateModal) return 'lorebookCreate';
       if (this.showLorebookDeleteConfirm) return 'lorebookDelete';
@@ -879,6 +906,20 @@ const SettingsMixin = {
   },
 
   watch: {
+    screenVisible(open) {
+      this.screenRoleId = '';
+      if (open) this.loadAgentSettings(false, false);
+    },
+    screenSession(id) {
+      clearInterval(this.screenPoll);
+      this.screenSequence++;
+      this.screenDetails = false;
+      this.screenSnapshot = null;
+      if (id) {
+        this.loadScreenStatus();
+        this.screenPoll = setInterval(() => this.loadScreenStatus(), 5000);
+      }
+    },
     settingsDialogName: {
       flush: 'sync',
       handler: 'updateSettingsDialogFocus',
@@ -1099,11 +1140,61 @@ const SettingsMixin = {
     window.addEventListener('memory-v3-invalidated', this.invalidateMemorySettings);
   },
   beforeUnmount() {
+    clearInterval(this.screenPoll);
+    this.screenSequence++;
     window.removeEventListener('memory-v3-invalidated', this.invalidateMemorySettings);
     document.removeEventListener('keydown', this.handleSettingsDialogKeydown);
   },
 
   methods: {
+    changeScreenMode(mode) {
+      const f = this.reflectionForm;
+      if (mode === 'off') f.ase_vlm_mode = 'never';
+      if (mode === 'legacy' && f.ase_vlm_mode === 'never') f.ase_vlm_mode = 'random';
+      f.vlm_for_reflection = mode === 'smart';
+      this.screenDetails = false;
+      this.screenSnapshot = null;
+      this.screenSequence++;
+    },
+    screenPermission(key) {
+      const value = this.screenRole?.tool_configs?.agent?.[key];
+      return typeof value === 'boolean' ? value : null;
+    },
+    async saveScreenPermission(key, value) {
+      const pid = this.screenRole?.profile_id;
+      if (!pid || this.toolsSaving.agent) return;
+      if (await this.saveToolConfig('agent', { [key]: value }, pid, true)) {
+        this.screenDetails = false;
+        this.loadScreenStatus();
+      }
+    },
+    async loadScreenStatus() {
+      const id = this.screenSession;
+      if (!id) return;
+      const seq = ++this.screenSequence;
+      const current = () => this.screenSession === id && seq === this.screenSequence;
+      try {
+        const res = await fetch(getBaseUrl() + API_PATHS.screenStatus(id, this.screenDetails), { cache: 'no-store' });
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        if (!current()) return;
+        this.screenSnapshot = data;
+        if (!data.has_description) this.screenDetails = false;
+      } catch {
+        if (current()) { this.screenSnapshot = { state:'failed' }; this.screenDetails = false; }
+      }
+    },
+    toggleScreenDetails() {
+      this.screenDetails = !this.screenDetails;
+      if (!this.screenDetails && this.screenSnapshot) delete this.screenSnapshot.description;
+      this.loadScreenStatus();
+    },
+    screenAge(seconds) {
+      if (seconds == null) return '—';
+      const unit = seconds >= 3600 ? 'hour' : seconds >= 60 ? 'minute' : 'second';
+      const n = Math.floor(seconds / (unit === 'hour' ? 3600 : unit === 'minute' ? 60 : 1));
+      return new Intl.RelativeTimeFormat(this.locale === 'en' ? 'en' : 'zh-CN').format(-n, unit);
+    },
     /**
      * 用户文档链接（随 locale 选 *.zh.md / *.en.md）。
      * 参数可为 STEM（如 GETTING_STARTED）或旧名 GETTING_STARTED.md（自动去后缀与语言段）。
@@ -6109,6 +6200,7 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (res.ok && data.ok) {
+          if (this.screenSession) this.loadScreenStatus();
           if (silent) this.setAutoSaveState('reflection', 'saved'); else this.showToastKey('settingsSaved', 'success');
         } else {
           if (silent) this.setAutoSaveState('reflection', 'error');
@@ -6729,11 +6821,12 @@ const SettingsMixin = {
       }
     },
 
-    async saveToolConfig(toolId, config, profileId) {
+    async saveToolConfig(toolId, config, profileId, screenPanel = false) {
       const pid = profileId || this.selectedProfileId;
       if (!pid) return false;
       const sequence = this.toolsLoadSequence;
-      const isCurrent = () => pid === this.selectedProfileId && sequence === this.toolsLoadSequence;
+      const isCurrent = () => screenPanel ? this.screenRole?.profile_id === pid :
+        pid === this.selectedProfileId && sequence === this.toolsLoadSequence;
       this.toolsSaving = { ...this.toolsSaving, [toolId]: true };
       try {
         const res = await fetch(getBaseUrl() + `/api/profiles/${encodeURIComponent(pid)}/tool_configs`, {
@@ -6748,7 +6841,14 @@ const SettingsMixin = {
         return false;
       }
       try {
-        if (isCurrent()) {
+        if (screenPanel) {
+          const role = this.profiles.find(p => p.profile_id === pid);
+          if (role) {
+            role.tool_configs ||= {};
+            role.tool_configs.agent = { ...role.tool_configs.agent, ...config };
+          }
+          if (isCurrent()) this.showToastKey('savedOk', 'success');
+        } else if (isCurrent()) {
           this.showToastKey('savedOk', 'success');
           if (toolId === 'agent' || toolId === 'timer' || toolId === 'todo') await this.loadProfiles();
           if (isCurrent()) await this.loadToolsConfig(pid);

@@ -94,7 +94,7 @@ async def patch_tool_config(profile_id: str, body: ToolConfigPatch, request: Req
     cfg = body.config
     if tool_id == 'agent':
         from src.agent.capabilities import KEYS
-        if any(key not in (*KEYS, 'enabled', 'autonomy_enabled') or (value is not None and type(value) is not bool) for key, value in cfg.items()):
+        if any(key not in (*KEYS, 'enabled', 'autonomy_enabled', 'screen_sensing') or (value is not None and type(value) is not bool) for key, value in cfg.items()):
             raise HTTPException(status_code=422, detail='Agent settings must be known boolean or null (inherit) fields')
     if tool_id in ('timer', 'todo') and 'enabled' in cfg and cfg['enabled'] is not None and type(cfg['enabled']) is not bool:
         raise HTTPException(status_code=422, detail='Tool permission must be a boolean or null (inherit)')
@@ -116,6 +116,10 @@ async def patch_tool_config(profile_id: str, body: ToolConfigPatch, request: Req
     watch = tool_id == "agent" and "enabled" in cfg and host.is_v3(manager)
     before = watch and host.chat_tools_allowed(runtime, profile_id)
     _save_profile(profile_id, data)
+    if tool_id == "agent" and "screen_sensing" in cfg:
+        service = getattr(request.app.state, "screen_observer", None)
+        if service:
+            service.reset_profile(profile_id)
     if watch and before != host.chat_tools_allowed(runtime, profile_id):
         host.tracking_changed(manager)
     if tool_id == 'agent' or (tool_id == 'todo' and cfg.get('enabled') is False):

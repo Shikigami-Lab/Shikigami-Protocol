@@ -750,7 +750,6 @@ class AseEngine:
         app = self._app
         config = app.state.config
         ase_cfg = config.get_ase_config()
-        vlm_cfg = config.get_vlm_config()
         runtime = getattr(app.state, "agent_runtime", None)
         autonomy = getattr(runtime, "autonomy", None)
         manager = getattr(app.state, "session_manager", None)
@@ -798,15 +797,16 @@ class AseEngine:
                     and session.id not in getattr(app.state, "chat_streaming_sessions", set()))
 
         # ── Optional VLM screenshot ───────────────────────────────────────────
+        from src.core.screen_observation import as_context, observer, screen_mode
         vlm_description = ""
-        if vlm_cfg.get("enabled"):
-            if vlm_cfg.get("for_reflection"):
-                from src.core.screen_observation import as_context, observer
-                vlm_description = as_context(await observer(app).observe(session, valid=turn_valid))
+        policy = screen_mode(app, session.profile_id)
+        if policy == "smart":
+            vlm_description = as_context(await observer(app).observe(session, valid=turn_valid))
+        elif policy == "legacy":
+            if ase_cfg.get("vlm_mode") == "always" or random.random() < 0.4:
+                vlm_description = await self._request_screenshot_and_describe(session)
             else:
-                mode = ase_cfg.get("vlm_mode", "random")
-                if mode == "always" or (mode == "random" and random.random() < 0.4):
-                    vlm_description = await self._request_screenshot_and_describe(session)
+                observer(app).legacy_event(session, "skipped")
         if not turn_valid():
             return
 
@@ -1175,12 +1175,24 @@ class AseEngine:
         config = app.state.config
         vlm_cfg = config.get_vlm_config()
         preset = config.get_vlm_model_preset()
-        if (not vlm_cfg.get("enabled") or vlm_cfg.get("for_reflection")
-                or config.get_ase_config().get("vlm_mode") == "never" or not preset or not preset.get("api_key")):
+        from src.core.screen_observation import screen_mode, observer
+        pid = getattr(session, "profile_id", session.id)
+        if screen_mode(app, pid) != "legacy" or not preset or not preset.get("api_key"):
             return ""
         wait_secs = int(vlm_cfg.get("ase_wait_seconds", 3))
 
-        # Clear old screenshot first
+        service = observer(app)
+        service.legacy_event(session, "checking")
+        # Discard a response if the character or capture policy changes while waiting.
+        manager = getattr(app.state, "session_manager", None)
+        view = getattr(manager, "view_revision", None)
+        def valid():
+            return (screen_mode(app, pid) == "legacy" and config.get_vlm_model_preset() is preset
+                    and getattr(manager, "view_revision", None) == view
+                    and (manager is None or manager.get_current() is session))
+
+        if not valid():
+            return ""
         session.last_screenshot_b64 = None
 
         # Ask frontend to take a screenshot
@@ -1191,23 +1203,25 @@ class AseEngine:
         await asyncio.sleep(wait_secs)
 
         b64 = getattr(session, "last_screenshot_b64", None)
+        session.last_screenshot_b64 = None
         if not b64:
+            service.legacy_event(session, "timeout")
             logger.debug("[ASE] no screenshot received within %ds, proceeding without VLM", wait_secs)
             return ""
 
         # Describe the screenshot
         try:
-            current_vlm = app.state.config.get_vlm_config()
-            if (not current_vlm.get("enabled") or current_vlm.get("for_reflection")
-                    or config.get_ase_config().get("vlm_mode") == "never"
-                    or app.state.config.get_vlm_model_preset() is not preset):
+            if not valid():
                 return ""
-
             from src.api.vlm import _call_vlm
+            service.legacy_event(session, "recognizing")
             description = await _call_vlm(preset, b64, session_id=session.id)
-            logger.debug("[ASE] VLM description: %s", description[:80])
+            if not valid():
+                return ""
+            service.legacy_event(session, "fresh" if description else "failed", description)
             return description
         except Exception as e:
+            service.legacy_event(session, "failed")
             logger.warning("[ASE] VLM call failed: %s", e)
             return ""
 

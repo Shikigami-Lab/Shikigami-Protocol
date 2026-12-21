@@ -194,8 +194,8 @@ class AgentRuntime:
         autonomous = not chat and autonomy_allowed(settings, profile, self.app.state.config)
         access = capabilities(settings, profile, autonomous=autonomous)
         if access.get("screen_enabled"):
-            from src.core.screen_observation import active
-            access["screen_enabled"] = active(self.app)
+            from src.core.screen_observation import screen_mode
+            access["screen_enabled"] = screen_mode(self.app, profile_id, profile) == "smart"
         if (not chat and not autonomous) or profile_instance(self.app.state, profile_id) is None:
             return dict.fromkeys(access, False)
         if access['memory_enabled']:

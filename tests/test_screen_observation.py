@@ -168,3 +168,62 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         with patch("src.core.broadcast.broadcast.push", side_effect=respond):
             self.assertIsNone(await self.observe())
         self.send.assert_not_awaited()
+
+    async def test_policy_overrides_and_tool_block(self):
+        from src.core.screen_observation import screen_mode
+        role = {}
+        self.app.state.agent_runtime = NS(profile_loader=lambda _: {"tool_configs": {"agent": role}})
+        for master, policy, effective in [
+                (False, "never", ["off", "off", "smart"]),
+                (False, "always", ["legacy", "off", "legacy"]),
+                (True, "random", ["smart", "off", "smart"])]:
+            self.cfg["for_reflection"] = master
+            self.app.state.config.get_ase_config = lambda: {"vlm_mode": policy}
+            for flag, expected in zip((None, False, True), effective):
+                role["screen_sensing"] = flag
+                self.assertEqual(screen_mode(self.app, "a"), expected)
+        role["screen_sensing"] = False
+        self.assertIsNone(await self.observe())
+        self.service.capture.assert_not_awaited()
+        role["screen_sensing"] = True
+        self.cfg["enabled"] = False
+        self.assertEqual(screen_mode(self.app, "a"), "off")
+
+    async def test_observation_status_is_local_scoped_passive_and_details_opt_in(self):
+        import json
+        from src.api.vlm import screen_status
+        self.app.state.screen_observer = self.service
+        local = NS(app=self.app, client=NS(host="127.0.0.1"))
+        remote = NS(app=self.app, client=NS(host="192.0.2.1"))
+        async def status(request=local, profile="a", details=False):
+            response = await screen_status(profile, request, details)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            return json.loads(response.body)
+        self.assertEqual((await status())["state"], "idle")
+        self.service.capture.assert_not_awaited()
+        await self.observe()
+        self.now += 12
+        first = await status()
+        self.assertEqual((first["app"], first["calls"], first["age"]), ("Editor", 1, 12))
+        self.assertNotIn("description", first)
+        self.assertEqual((await status(details=True))["description"], "Editing")
+        self.assertEqual(await status(remote, details=True), {"state": "local_only"})
+        self.assertEqual(await status(profile="b", details=True), {"state": "inactive"})
+        self.service.capture.assert_awaited_once()
+        await self.observe()
+        self.assertEqual((await status())["state"], "cached")
+        self.manager.view_revision += 1
+        self.assertNotIn("description", await status(details=True))
+        self.send.assert_awaited_once()
+
+    async def test_stale_description_unavailable_and_reason_visible(self):
+        await self.observe()
+        self.now += 12
+        self.service.capture.return_value = frame(230)
+        await self.observe()
+        result = self.service.status(self.session, details=True)
+        self.assertEqual(result["state"], "cooldown")
+        self.assertNotIn("description", result)
+        self.service.capture.return_value = ""
+        await self.observe()
+        self.assertEqual(self.service.status(self.session)["state"], "unavailable")
