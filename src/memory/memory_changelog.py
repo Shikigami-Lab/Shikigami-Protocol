@@ -22,7 +22,8 @@ MAX_MEMORY_CHANGELOG = 20
 
 
 def _path(storage_root: str) -> str:
-    return os.path.join(storage_root, _CHANGELOG_FILE)
+    from .engine import projection_root
+    return os.path.join(projection_root(storage_root), _CHANGELOG_FILE)
 
 
 def get_changelog(storage_root: str) -> List[Dict[str, Any]]:

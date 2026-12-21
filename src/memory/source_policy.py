@@ -260,9 +260,18 @@ class SourcePolicy:
         marker = root / ".memory-instance"
         if instance and marker.is_file() and (marker.is_symlink() or marker.read_text("ascii") != instance):
             return
+        from .engine import projection_root
+        selected = projection_root(root)
         revoke(root)
         generations = withdraw_sources(root, stream, ids, span=span, instance=instance, retire=retire)
-        for folder in [root, *generations]:
+        legacy = selected == root or selected.parent.name == "memory_legacy"
+        if legacy and (selected / "long_term_facts.json").is_file():
+            from .long_term_store import LongTermStore
+            LongTermStore(selected, profile_root=root).invalidate_sources(
+                stream, ids, preserve_manual=dates is not None and selected == root)
+        if legacy:
+            generations.append(selected)
+        for folder in generations:
             file = folder / "day_summaries.json"
             if not file.is_file() or file.is_symlink():
                 continue

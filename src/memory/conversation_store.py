@@ -192,7 +192,8 @@ class ConversationStore:
 
     def _invalidate_rolling(self):
         from src.memory.rolling_store import RollingSummaryStore
-        RollingSummaryStore(self.storage_root).clear()
+        from .engine import projection_root
+        RollingSummaryStore(projection_root(self.storage_root)).clear()
 
     def _changed(self, ids, timestamps=(), *, edits=None):
         """Invalidate only summaries built from the changed rows, in this write transaction."""
@@ -206,7 +207,9 @@ class ConversationStore:
             # Preserve unaffected blocks only across this exact ledger transition.
             # Never restamp them with a later, possibly unrelated restriction.
             local = self._conn.execute("SELECT revision FROM memory_source_state").fetchone()[0]
-            rolling = RollingSummaryStore(self.storage_root)
+            from .engine import projection_root
+            folder = projection_root(self.storage_root)
+            rolling = RollingSummaryStore(folder)
             checkpoint = rolling.get()
             if checkpoint and previous and "source_revision" not in checkpoint:
                 # An unversioned prefix cannot prove it obeyed earlier denials.
@@ -218,12 +221,7 @@ class ConversationStore:
                 if remaining and remaining.get("source_revision") == transition:
                     remaining["source_revision"] = local + (current << 64)
                     rolling.update(**remaining)
-            # Only explicit changes to existing speech invalidate its derivatives.
-            # Never sweep other profiles, group evidence, or an ordinary context reset.
-            from src.memory.long_term_store import LongTermStore
-
-            if os.path.isfile(os.path.join(self.storage_root, "long_term_facts.json")):
-                LongTermStore(self.storage_root).invalidate_single_sources(ids)
+            # SourcePolicy.changed already withdrew linked facts in the selected generation.
 
     def _bump_source_revision(self):
         self._conn.execute("UPDATE memory_source_state SET revision=revision+1")

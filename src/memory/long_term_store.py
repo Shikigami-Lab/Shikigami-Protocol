@@ -350,7 +350,9 @@ def _restore_fields(version, fact):
 class LongTermStore:
     """持久化事实库，原子写入，永久保存。"""
 
-    def __init__(self, storage_root: str):
+    def __init__(self, storage_root: str, *, profile_root=None, registry=None, version=None):
+        self._profile_root = profile_root or storage_root
+        self._binding = (registry, version) if registry else None
         self._path = os.path.join(storage_root, "long_term_facts.json")
         self._facts: List[LongTermFact] = []
         self._cursors: dict[str, int] = {}
@@ -495,11 +497,14 @@ class LongTermStore:
 
     def invalidate_single_sources(self, ids):
         """Withdraw unsupported derived statements without discarding original versions."""
-        changed_ids = set(ids)
+        self.invalidate_sources("single", ids, preserve_manual=True)
+
+    def invalidate_sources(self, stream, ids, *, preserve_manual=False):
+        changed_ids = None if ids is None else set(ids)
 
         def affected(refs):
-            return any(isinstance(ref, dict) and ref.get("source") == "single"
-                       and ref.get("id") in changed_ids for ref in refs)
+            return any(isinstance(ref, dict) and ref.get("source") == stream
+                       and (changed_ids is None or ref.get("id") in changed_ids) for ref in refs)
 
         for _ in range(2):
             revision, cursors, facts = self.extraction_snapshot()
@@ -509,7 +514,8 @@ class LongTermStore:
                     if isinstance(version, dict) and affected(version.get("evidence") or []):
                         version["source_changed"] = True
                         changed = True
-                if not fact.archived and not fact.timeline and (fact.pinned or fact.is_manual or fact.curation_protected):
+                if (preserve_manual and not fact.archived and not fact.timeline
+                        and (fact.pinned or fact.is_manual or fact.curation_protected)):
                     continue
                 if not affected(fact.evidence):
                     continue
@@ -531,7 +537,8 @@ class LongTermStore:
         if not removed:
             return False
         from src.memory.source_guard import revoke, exclude_diaries
-        revoke(os.path.dirname(self._path))
+        self._check_binding()
+        revoke(self._profile_root)
         exclude_diaries(state, removed)
         remaining = [f for f in facts if f.id != fact_id]
         if self.apply_curation(revision, remaining, cursors, state):
@@ -648,7 +655,8 @@ class LongTermStore:
         state.pop("event_groups", None)
         from src.memory.source_guard import revoke, exclude_diaries
         exclude_diaries(state, facts)
-        revoke(os.path.dirname(self._path))
+        self._check_binding()
+        revoke(self._profile_root)
         state["legacy_vectors_cleared"] = True
         state["index_cleanup_pending"] = uuid.uuid4().hex
         if not self.apply_curation(revision, [], cursors, state):
@@ -692,7 +700,16 @@ class LongTermStore:
                 return f
         return None
 
+    def _check_binding(self):
+        if self._binding:
+            from .engine import legacy_root
+            legacy_root(*self._binding)
+
     def _refresh(self):
+        # A retained original can still be inspected after a switch. Returned
+        # copies always require their live binding, including on cached reads.
+        if self._binding and self._binding[1].generation != "legacy":
+            self._check_binding()
         try:
             current = _disk_stamp(os.stat(self._path))
         except FileNotFoundError:
@@ -729,6 +746,7 @@ class LongTermStore:
                 *, expected_revision: Optional[int] = None, curation: Optional[dict] = None,
                 offsets: Optional[dict] = None) -> bool:
         """Atomically replace only the version this store instance loaded."""
+        self._check_binding()
         with _WRITE_LOCK:
             if expected_revision is not None and self._revision != expected_revision:
                 return False

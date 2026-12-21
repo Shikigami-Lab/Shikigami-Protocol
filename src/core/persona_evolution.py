@@ -271,7 +271,8 @@ def _get_recent_facts_text(storage_root: str, max_facts: int = 50,
     """
     try:
         from src.memory.long_term_store import LongTermStore
-        store = LongTermStore(storage_root)
+        from src.memory.engine import selected_legacy
+        store = LongTermStore(selected_legacy(storage_root))
         # Public API in LongTermStore is get_all(); keep a small compatibility fallback.
         if hasattr(store, "get_all"):
             facts = store.get_recallable()

@@ -72,6 +72,10 @@
 .mv3 summary { color: var(--highlight); cursor: pointer; padding: 5px 0; }
 .mv3 blockquote { padding-inline-start: 12px; border-inline-start: 2px solid var(--highlight); }
 .mv3 .mv3-log { border-top: 1px solid var(--line); padding-top: 10px; }
+.mv3 .mv3-vectors { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+.mv3 .mv3-vectors input { flex: none; margin: 0; accent-color: var(--highlight); }
+.mv3 .mv3-trial { border-block-start: 1px solid var(--line); padding-block: 10px; margin-top: 8px; }
+.mv3 .mv3-trial :focus-visible { outline: 2px solid var(--highlight); outline-offset: 2px; }
 .mv3 .mv3-pages { justify-content: center; }
 .mv3 .mv3-warn { color: color-mix(in srgb, var(--text-primary) 50%, #da8a0a); }
 .mv3 .mv3-ok { color: color-mix(in srgb, var(--text-primary) 40%, var(--green)); }

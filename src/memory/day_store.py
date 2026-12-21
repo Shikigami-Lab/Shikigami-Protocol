@@ -27,7 +27,8 @@ def diary_batches(lines, max_messages, max_chars):
 class DaySummaryStore:
 
     def __init__(self, storage_root: str):
-        self._path = os.path.join(storage_root, "day_summaries.json")
+        from .engine import projection_root
+        self._path = os.path.join(projection_root(storage_root), "day_summaries.json")
         self._summaries: List[Dict] = []
         self._load()
 

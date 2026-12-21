@@ -110,6 +110,7 @@ def catalog(db, allowed):
 def fact_item(f):
     state = f.archive_reason or "active"
     return dict(id=f.id, revision=visibility.revision(f), content=f.content,
+                legacy_uncited=not f.evidence and not f.is_manual,
                 date=f.event_date, event_id=topics._event(f) or f.id, subject=f.subject,
                 kind=f.kind, pinned=f.pinned, related_ids=f.related_ids, state=state,
                 reason=state if state != "active" else "pinned" if f.pinned else "eligible")

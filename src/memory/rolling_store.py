@@ -11,7 +11,8 @@ logger = logging.getLogger(__name__)
 class RollingSummaryStore:
 
     def __init__(self, storage_root: str):
-        self._path = os.path.join(storage_root, "rolling_summary.json")
+        from .engine import projection_root
+        self._path = os.path.join(projection_root(storage_root), "rolling_summary.json")
         self._data: Optional[Dict] = None
         self._load()
 

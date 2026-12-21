@@ -29,7 +29,9 @@ class EngineVersion:
             if not re.fullmatch('[0-9a-f]{32}', self.generation):
                 raise ValueError('Invalid generation')
         elif self.generation != 'legacy':
-            raise ValueError('Invalid legacy generation')
+            if not (re.fullmatch('[0-9a-f]{32}', self.generation)
+                    and re.fullmatch('[0-9a-f]{32}', self.profile_instance)):
+                raise ValueError('Invalid legacy generation')
 
     def validate(self, expected):
         if not self.profile_instance or expected != self:
@@ -107,7 +109,8 @@ class EngineRegistry:
             raise StaleEngine("Invalid memory control location")
         if self.path.exists():
             return False
-        if self.marker.exists() or self.fence.exists() or (self.root / 'memory_v3').exists():
+        if self.marker.exists() or self.fence.exists() or any(
+                os.path.lexists(self.root / name) for name in ('memory_v3', 'memory_legacy')):
             raise StaleEngine("Memory control missing; restore a verified snapshot")
         return True
 
@@ -161,21 +164,125 @@ class EngineRegistry:
             self._read(db).validate(expected)
             yield db
 
-    def activate(self, expected, engine, generation):
+    def generation_epoch(self, version):
+        """A compensating switch renews the UI fence, not the generation identity."""
+        if not version.profile_instance:
+            return version.epoch
+        with closing(self._connect("ro")) as db:
+            self._read(db).validate(version)
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='restored_epoch'").fetchone():
+                return version.epoch
+            row=db.execute("SELECT original FROM restored_epoch WHERE generation=? AND epoch=?",
+                           (version.generation,version.epoch)).fetchone()
+            return row[0] if row else version.epoch
+
+    def activate(self, expected, engine, generation, *, restoring_epoch=None):
         """Internal CAS primitive. The migration service verifies the recovery point first."""
         with self.transaction(expected) as db:
             updated = EngineVersion(self.profile_id, expected.profile_instance,
                                     engine, generation, expected.epoch + 1)
+            if engine != 'v3':
+                _legacy_path(self, updated)
+            if restoring_epoch is not None:
+                if not 0 <= restoring_epoch < expected.epoch:
+                    raise StaleEngine("Invalid compensation")
+                db.execute("CREATE TABLE IF NOT EXISTS restored_epoch(generation TEXT, epoch INTEGER PRIMARY KEY, original INTEGER)")
+                db.execute("INSERT INTO restored_epoch VALUES(?,?,?)",(generation,updated.epoch,restoring_epoch))
             db.execute('UPDATE engine_pointer SET engine=?, generation=?, epoch=? WHERE singleton=1',
                        (engine, generation, updated.epoch))
             db.execute('UPDATE barrier.epoch_guard SET epoch=? WHERE singleton=1', (updated.epoch,))
             return updated
 
 
+def _check_projection(folder, names):
+    try:
+        if folder.resolve() != folder:
+            raise StaleEngine('Indirect memory directory')
+        for name in names:
+            item = folder / name
+            if item.is_symlink() or item.resolve() != item or (
+                    item.is_file() and item.stat().st_nlink != 1):
+                raise StaleEngine('Indirect memory storage')
+    except OSError as exc:
+        raise StaleEngine('Invalid memory storage') from exc
+    return folder
+
+
+_PROJECTIONS = tuple(name + suffix
+                     for name in ('day_summaries.json', 'rolling_summary.json',
+                                  'memory_meta.json', 'memory_changelog.json')
+                     for suffix in ('', '.tmp'))
+
+
+def _legacy_path(registry, version):
+    if version.engine == 'v3' or version.profile_id != registry.profile_id:
+        raise StaleEngine('Not a legacy profile')
+    if version.generation == 'legacy':
+        return registry.root
+    folder = registry.root / 'memory_legacy' / version.generation
+    marker = folder / '.legacy-instance'
+    _check_projection(folder, (*_PROJECTIONS, marker.name, 'long_term_facts.json',
+                               'chroma_db', 'chroma_db/chroma.sqlite3'))
+    try:
+        if not marker.is_file():
+            raise StaleEngine('Invalid legacy directory')
+        with marker.open('rb') as stream:
+            if stream.read(33) != version.profile_instance.encode('ascii'):
+                raise StaleEngine('Wrong legacy instance')
+    except OSError as exc:
+        raise StaleEngine('Invalid legacy storage') from exc
+    return folder
+
+
+def legacy_root(registry, version):
+    """Resolve only the active legacy generation, including unbound old profiles."""
+    if registry.inspect() != version:
+        raise StaleEngine('Memory version changed')
+    return _legacy_path(registry, version)
+
+
+def v3_projection_root(registry, version):
+    if version.engine != 'v3' or version.profile_id != registry.profile_id:
+        raise StaleEngine('Not a V3 profile')
+    folder = registry.root / 'memory_v3' / version.generation
+    return _check_projection(folder, (*_PROJECTIONS, 'memory.sqlite3'))
+
+
+def _storage_version(storage_root):
+    """Canonical profiles bind by name. Standalone stores have no directory ID."""
+    root = Path(storage_root).absolute()
+    registry = EngineRegistry(root, root.name)
+    if root.parent.name in ('profiles', 'groups') or registry._never_initialized():
+        return registry, registry.inspect()
+    # Discover the ID and verify marker and epoch in the same read transaction.
+    with closing(registry._connect('ro')) as db:
+        db.execute('BEGIN')
+        row = db.execute('SELECT profile_id FROM engine_pointer WHERE singleton=1').fetchone()
+        if not row or not isinstance(row[0], str) or not row[0].strip():
+            raise StaleEngine('Missing profile identity')
+        registry.profile_id = row[0]
+        return registry, registry._read(db)
+
+
+def projection_root(storage_root):
+    """For profile-only callers without a manager. Chat stays at storage_root."""
+    registry, version = _storage_version(storage_root)
+    if version.engine != 'v3':
+        return _legacy_path(registry, version)
+    return v3_projection_root(registry, version)
+
+
+def selected_legacy(storage_root):
+    return _legacy_path(*_storage_version(storage_root))
+
+
 def inspect_legacy(registry):
     """Preview only the fact source. No store constructors, reindex or implicit recovery."""
     token = registry.inspect()
-    path = registry.root / 'long_term_facts.json'
+    if token.engine == 'v3':
+        # Recovery also checks the pointer on V3. No legacy inventory applies.
+        return dict(version=token.token())
+    path = legacy_root(registry, token) / 'long_term_facts.json'
     if path.is_symlink():
         raise ValueError('Indirect fact source')
     try:

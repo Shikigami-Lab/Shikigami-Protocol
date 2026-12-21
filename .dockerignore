@@ -146,6 +146,7 @@
 !src/api/workspace.py
 !src/api/commitments.py
 !src/api/cognition.py
+!src/api/trial.py
 !src/api/memory_v3.py
 !src/api/memory_v3_settings.py
 !src/api/ws_tts.py
@@ -217,6 +218,9 @@
 !src/memory/v3/transport.py
 !src/memory/v3/decision.py
 !src/memory/v3/host.py
+!src/memory/v3/importer.py
+!src/memory/v3/snapshot.py
+!src/memory/v3/return_path.py
 !src/memory/v3/cognition.py
 !src/memory/v3/diary.py
 !src/memory/v3/management.py

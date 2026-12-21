@@ -605,7 +605,8 @@ def _get_recent_day_summaries_text(storage_root: str, n_days: int = 7) -> str:
     """从 DaySummaryStore 取最近 n_days 天的日记摘要。"""
     try:
         from src.memory.day_store import DaySummaryStore
-        store = DaySummaryStore(storage_root)
+        from src.memory.engine import selected_legacy
+        store = DaySummaryStore(selected_legacy(storage_root))
         recent = store.get_recent(n_days)
         if not recent:
             return ""
@@ -625,7 +626,8 @@ def _get_facts_text(storage_root: str, max_facts: int = 30) -> str:
     """从 LongTermStore 取高权重 facts。"""
     try:
         from src.memory.long_term_store import LongTermStore
-        store = LongTermStore(storage_root)
+        from src.memory.engine import selected_legacy
+        store = LongTermStore(selected_legacy(storage_root))
         facts = [fact for fact in store.get_recallable()
                  if fact.subject == "user" and not fact.character_only and fact.kind in ("", "stable", "address")
                  and fact.category != "ai_insight" and fact.source != "reflection"]

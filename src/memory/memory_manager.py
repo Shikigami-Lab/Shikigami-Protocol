@@ -134,7 +134,7 @@ class MemoryManager:
             elif v is not None:
                 self._cfg[k] = v
 
-        from src.memory.engine import EngineRegistry
+        from src.memory.engine import EngineRegistry, legacy_root, v3_projection_root
         from src.memory.timeline_query import enabled as timeline_enabled
         self.engine_registry = EngineRegistry(storage_root, profile_id, legacy_v2=timeline_enabled(self._cfg))
         self.engine_version = self.engine_registry.inspect()
@@ -143,35 +143,37 @@ class MemoryManager:
             self._cfg["memory_v2_enabled"] = self.engine_version.engine in ("v2", "v3")
         if managed:
             from src.memory.v3.store import V3Store
+            projection_root = str(v3_projection_root(self.engine_registry, self.engine_version))
             self.facts = V3Store(self.engine_registry, self.engine_version)
-            projection_root = str(self.facts.path.parent)
         else:
-            self.facts = LongTermStore(storage_root)
-            projection_root = storage_root
+            projection_root = str(legacy_root(self.engine_registry, self.engine_version))
+            self.facts = LongTermStore(projection_root, profile_root=storage_root,
+                                       registry=self.engine_registry, version=self.engine_version)
+        self._projection_root = projection_root
         self.reflections = ReflectionHistory(storage_root)
         self.day_store = DaySummaryStore(projection_root)
-        self.rolling = RollingSummaryStore(storage_root)
+        self.rolling = RollingSummaryStore(projection_root)
 
         # Search is optional. The old index can still be migrated and cleaned locally.
         memory_enabled = self._cfg.get("enabled")
         self.vectors: Optional[VectorMemoryStore] = None
         if not managed and memory_enabled and self._cfg.get("vector_enabled"):
             embed_cfg = self._cfg.get("embedding", {})
-            self.vectors = VectorMemoryStore(storage_root, embed_cfg)
+            self.vectors = VectorMemoryStore(projection_root, embed_cfg)
         self._offline_index: Optional[VectorMemoryStore] = None
         if not managed and memory_enabled and not (self.vectors and self.vectors.is_available()) and os.path.isfile(
-            os.path.join(storage_root, "chroma_db", "chroma.sqlite3"),
+            os.path.join(projection_root, "chroma_db", "chroma.sqlite3"),
         ):
-            self._offline_index = VectorMemoryStore(storage_root, {}, existing_only=True)
+            self._offline_index = VectorMemoryStore(projection_root, {}, existing_only=True)
 
         # BM25 关键词检索（可选依赖 rank_bm25，缺失时静默降级）
         self.bm25 = BM25Retriever()
 
         # turn_counter（用于 auto_extract 频率控制）
-        self._meta_path = os.path.join(storage_root, "memory_meta.json")
+        self._meta_path = os.path.join(projection_root, "memory_meta.json")
         self._extraction_lock = asyncio.Lock()
         self._rolling_lock = asyncio.Lock()
-        index_path = os.path.normcase(os.path.realpath(storage_root))
+        index_path = os.path.normcase(os.path.realpath(projection_root))
         self._fact_index_lock = _FACT_INDEX_LOCKS.setdefault(index_path, asyncio.Lock())
         # Unlinked legacy rows require explicit migration, never import on open.
 
@@ -856,7 +858,7 @@ class MemoryManager:
                                            experience_ids=sorted(experience_links_by_day(self.facts.get_all()).get(date_str, ())))
                 # The legacy diary store logs write errors instead of raising.
                 # Verify its commit before daily scheduling can mark this job done.
-                persisted = DaySummaryStore(self._storage_root)
+                persisted = DaySummaryStore(self._projection_root)
                 if not any(row["date"] == date_str and row["summary"] == summary
                            for row in persisted.get_all()):
                     self.day_store = persisted

@@ -5,9 +5,9 @@ const MemoryV3 = window.MemoryV3 = (() => {
   const enc = encodeURIComponent;
   const base = pid => getBaseUrl() + '/memory/' + enc(pid);
   const eventName = 'memory-v3-invalidated';
-  const notify = profileId => {
+  const notify = (profileId,receipt) => {
     if (typeof profileId === 'string' && profileId)
-      window.dispatchEvent(new CustomEvent(eventName, {detail:{profileId}}));
+      window.dispatchEvent(new CustomEvent(eventName, {detail:{profileId,receipt}}));
   };
   let channel, migrationPreview;
   try {
@@ -18,8 +18,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
       if (event.key === eventName && event.newValue) notify(event.newValue);
     });
   }
-  function invalidate(profileId) {
-    notify(profileId);
+  function invalidate(profileId,receipt) {
+    notify(profileId,receipt);
     if (channel) channel.postMessage(profileId);
     else try {
       localStorage.setItem(eventName,profileId);
@@ -58,7 +58,11 @@ const MemoryV3 = window.MemoryV3 = (() => {
       },
       memoryInvalidated({detail}) {
         if (this.memoryProfileId !== detail.profileId) return;
+        const reviewing = !!this.$refs?.memoryCenter?.migration;
         this.selectMemoryProfile(detail.profileId,true);
+        if (reviewing && detail.receipt?.binding)
+          this.memoryStart = detail.receipt.vectorStart || 'migration';
+        if (detail.receipt?.message) this.showToast(detail.receipt.message,detail.receipt.type);
         if (this.settingsOpen && this.isMemoryBrowser)
           this.$nextTick(() => {
             if (this.settingsOpen && this.isMemoryBrowser && this.memoryProfileId === detail.profileId)
@@ -84,7 +88,26 @@ const MemoryV3 = window.MemoryV3 = (() => {
     denied:['未获授权或内容不可用。','Access denied or content unavailable.'],
     unavailable:['暂时无法核验结果，请刷新。','Cannot verify the result. Please refresh.'],
     invalid:['请检查输入。','Check your input.'],unpriced:['未配置计价','Pricing not configured'],
-    migrate:['迁移预览','Migration preview'],rollback:['回退影响','Rollback impact'],restore:['恢复预览','Restore preview'],
+    migrate:['迁移预览','Migration preview'],rollback:['回退影响','Rollback impact'],restore:['恢复演练','Restore drill'],
+    blockers:['阻止切换的原因','Switch blocked by'],backup:['普通备份','Ordinary backup'],
+    create:['创建完整恢复点','Create full restore point'],verify:['演练并核验','Rehearse and verify'],
+    verified:['演练通过','Drill passed'],unverified:['尚未通过演练','Drill not verified'],
+    trial:['切换到 V3 试用','Switch to V3'],returnEngine:['切回原引擎','Return to original engine'],
+    rehearsal_required:['请先创建恢复点并通过演练。','Create a restore point and pass the drill first.'],
+    incomplete_inventory:['清点不完整，无法安全切换。','Inventory incomplete. Switching is blocked.'],
+    incomplete_backup:['普通备份不完整，请核查后重试。','The ordinary backup is incomplete. Check it before retrying.'],
+    unbound_profile:['首次创建恢复点将绑定当前人格，并刷新已打开的记忆页面。','The first restore point binds this profile and refreshes open memory pages.'],
+    legacy_uncovered:['旧版仍有未处理的输入。','Some input remains unprocessed by the previous engine.'],
+    legacy_vector_inventory_unavailable:['无法核验旧向量清单。','The old vector index could not be verified.'],
+    legacy_vector_mismatch:['部分旧记忆没有匹配的有效向量。','Some old memories have no matching valid vector.'],
+    unattributed:['部分旧记忆没有附带原话。','Some old memories have no original messages attached.'],
+    removed:['包含已移除的记录。','Includes removed records.'],
+    pending_action:['仍有操作待核实。','Some actions still await verification.'],
+    manual_cognition:['手动修改的认知尚未核对。','Manual cognition edits need review.'],
+    restricted_edit:['部分修改受来源权限限制。','Source permissions restrict some edits.'],
+    unverified_edit:['部分更正尚未核实。','Some corrections remain unverified.'],
+    legacy_changed:['旧库已变化，无法直接回退。','The original store changed. Rollback is blocked.'],
+    unverified_return:['无法核实回退所需的记录。','The records required for rollback could not be verified.'],
     scope:['影响范围','Scope'],consequences:['后果','Consequences'],warnings:['警告','Warnings'],
     undo:['撤销变更','Undo change'],undoRun:['撤销整次整理','Undo run'],merge:['合并主题','Merge topics'],
     restoreVersion:['恢复旧版','Restore version'],recover:['恢复记忆','Recover memory'],
@@ -155,7 +178,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
     mounted() {
       this.scope.signal.addEventListener('abort',this.expire,{once:true});
       if (this.scope.version.engine !== 'v3') {
-        if (['migration','advanced'].includes(this.start)) this.migrate('migrate');
+        const vectors=this.start==='migration-vectors:'+this.scope.key;
+        if (vectors || ['migration','advanced'].includes(this.start)) this.migrate('migrate',null,vectors);
         return;
       }
       if (this.start === 'migration') {
@@ -324,6 +348,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         return this.write(item.path,expected_revision,{...params,signature:item.result.signature});
       },
       cancel() {
+        if (this.saving) return;
         this.controller?.abort();
         this.confirmation=this.migration=null;
         this.busy=false;
@@ -354,42 +379,181 @@ const MemoryV3 = window.MemoryV3 = (() => {
         } catch(e) {this.fail(e,signal);}
         finally {if (this.current(signal)) this.busy=this.saving=false;}
       },
-      async migrate(mode) {
+      pointId(point) { return typeof point?.id==='string' && point.id.trim(); },
+      diagnostic(section,line) {
+        if (section==='warnings' && line==='pending') return this.lang('存在待处理记录。','Some records are pending.');
+        if (section==='warnings' && line==='denied') return this.lang('部分来源未通过校验。','Some sources failed verification.');
+        return this.label(line);
+      },
+      canSwitch(item) {
+        const d=item?.data, point=d?.restore_point;
+        return item===this.migration && item?.key===this.scope.key && !this.scope.signal.aborted &&
+          !this.busy && !this.saving && item.mode===(this.scope.version.engine==='v3'?'rollback':'migrate') &&
+          d?.mode===item.mode && d.simulation===false && d.can_apply===true && !d.blockers.length &&
+          (item.mode!=='migrate' || d.legacy_vector_authoritative===item.vectors) &&
+          !!this.pointId(point) && point.verified===true && !!point.verified_at &&
+          typeof d.signature==='string' && !!d.signature.trim();
+      },
+      async trialRequest(path,body,signal) {
+        const {key,version}=this.scope;
+        // Once sent, a switch may finish even after the drawer closes. Still notify other tabs.
+        const res=await fetch(base(version.profile_id)+'/v3/'+path,{
+          method:'POST',cache:'no-store',signal,headers:{[header]:key,'Content-Type':'application/json'},
+          body:JSON.stringify(body)
+        });
+        if (!res.ok) throw Error(({403:'denied',409:'stale',422:'invalid'})[res.status] || 'unavailable');
+        if (res.headers.get(header)!==key) throw Error('stale');
+        const data=await res.json();
+        if (data.switched===true) {
+          const next=data.version;
+          const valid=next?.profile_id===version.profile_id && next.profile_instance &&
+            data.version_key && data.version_key!==key;
+          const binding=valid && path==='recovery-points/create' && next.engine===version.engine;
+          const switched=valid && data.ok===true && data.simulation===false &&
+            next.profile_instance===version.profile_instance && next.epoch>version.epoch &&
+            ((path==='migration/apply' && next.engine==='v3') ||
+             (path==='migration/rollback' && ['classic','v2'].includes(next.engine)));
+          const message=binding ? this.lang('已创建恢复点，请继续演练。','Restore point created. Run the drill next.') :
+            switched ? this.lang('已切换至 ','Switched to ')+(next.engine==='v3'?'V3':next.engine) : this.label('unavailable');
+          // Only carry the user's filter into the freshly bound instance. Always fetch a new signature.
+          const vectorStart=binding && !this.scope.signal.aborted && this.migration?.vectors
+            ? 'migration-vectors:'+data.version_key : null;
+          invalidate(version.profile_id,{binding,vectorStart,message,type:binding||switched?'success':'warning'});
+          return null; // Resolve a fresh scope from /version, never install a receipt as a scope.
+        }
+        return data;
+      },
+      async migrate(mode,receipt=null,vectors=this.migration?.vectors ?? false) {
         if (this.saving || this.scope.signal.aborted || !this.discard()) return;
-        this.focusOrigin=typeof document!=='undefined'?document.activeElement:null;
+        if (!this.migration) this.focusOrigin=typeof document!=='undefined'?document.activeElement:null;
         const signal=this.begin();
-        this.migration={mode,loading:true};
+        this.migration={mode,loading:true,receipt,vectors};
         this.focus('migration');
         try {
-          const data=await migrationPreview?.({version:this.scope.version,key:this.scope.key,signal,mode});
+          const {version,key}=this.scope;
+          const provider=migrationPreview;
+          const direction=version.engine==='v3'?'rollback':'migrate';
+          const body={mode:direction,locale:this.locale};
+          if (mode==='migrate') body.legacy_vector_authoritative=vectors;
+          const data=provider ? await provider({version,key,signal,mode}) :
+            await this.trialRequest('migration/preview',body,signal);
           if (!this.current(signal)) return;
-          const valid=data && ['scope','consequences','warnings'].every(k=>Array.isArray(data[k]) && data[k].every(v=>typeof v==='string'));
-          this.migration={mode,data:valid?data:null};
-        } catch {if (this.current(signal)) this.migration={mode,data:null};}
+          const fields=['scope','consequences','warnings'];
+          if (!provider) fields.push('blockers');
+          if (!data || !fields.every(k=>Array.isArray(data[k]) && data[k].every(v=>typeof v==='string')) ||
+              (!provider && (data.mode!==direction || (mode==='migrate' &&
+                data.legacy_vector_authoritative!==vectors)))) throw Error('unavailable');
+          this.migration={mode,data,receipt,vectors,key:provider?null:key};
+          if (!provider && this.route.kind==='advanced' && this.result) {
+            this.result.restore_point=data.restore_point;
+            if (receipt?.action==='backup') this.result.backup=receipt;
+          }
+        } catch(e) {await this.trialError(e,signal,mode,receipt);}
         finally {if (this.current(signal)) this.busy=false;}
+      },
+      async trialError(error,signal,mode,receipt) {
+        if (!this.current(signal)) return;
+        const reason=['denied','stale','invalid'].includes(error.message)?error.message:'unavailable';
+        this.migration={mode,error:reason,receipt,vectors:this.migration?.vectors};
+        if (reason==='stale') {
+          try {
+            const fresh=await resolve(this.scope.version.profile_id,signal);
+            if (this.current(signal) && fresh.key!==this.scope.key) invalidate(this.scope.version.profile_id);
+          } catch { /* Keep the failed preview closed to writes. */ }
+        }
+      },
+      async trialAction(item,action) {
+        if (!item || item!==this.migration || item.key!==this.scope.key || this.busy ||
+            this.saving || this.scope.signal.aborted) return;
+        const switching=action==='switch';
+        const id=this.pointId(item.data.restore_point);
+        if (switching ? !item.confirming || !this.canSwitch(item) :
+            !['create','verify','backup'].includes(action) || (action==='verify' && !id)) return;
+        const path=switching ? 'migration/'+(item.mode==='rollback'?'rollback':'apply') : 'recovery-points/'+action;
+        const signal=this.begin();
+        this.saving=true;
+        this.migration={mode:item.mode,loading:true,vectors:item.vectors};
+        this.focus('migration');
+        try {
+          const body={request_id:crypto.randomUUID()};
+          if (switching) Object.assign(body,{signature:item.data.signature,confirm:true});
+          if (switching && item.mode==='migrate') body.legacy_vector_authoritative=item.vectors;
+          if (action==='verify') body.point_id=id;
+          const data=await this.trialRequest(path,body);
+          if (!this.current(signal) || !data) return;
+          if (switching || data.ok===false || (action==='backup' ? data.ok!==true :
+              !this.pointId(data.restore_point) || (action==='verify' && this.pointId(data.restore_point)!==id)))
+            throw Error('unavailable');
+          const warnings=data.warnings || [];
+          if (!Array.isArray(warnings) || warnings.some(v=>typeof v!=='string')) throw Error('unavailable');
+          const status=action==='verify' ? (data.restore_point.verified===true && data.restore_point.verified_at ?
+            'verified':'unverified') : action==='backup' && warnings.length?'warnings':'completed';
+          this.saving=false;
+          return await this.migrate(item.mode,{action,status,warnings});
+        } catch(e) {await this.trialError(e,signal,item.mode);}
+        finally {if (this.current(signal)) this.busy=this.saving=false;}
       },
     },
     template:`
 <section class="mv3" @keydown.esc="(confirmation || migration) && cancel()">
   <template v-if="scope.version.engine !== 'v3'">
-    <button data-v3-action="migrate" type="button" @click="migrate('migrate')">V3 · {{ label('migrate') }}</button>
+    <button data-v3-action="migrate" type="button" :disabled="saving" @click="migrate('migrate')">V3 · {{ label('migrate') }}</button>
   </template>
   <nav v-else :aria-label="lang('记忆中心','Memory center')">
     <button type="button" v-for="page in pages" :key="page" :data-v3-page="page"
       :aria-current="route.page===page?'page':null" :disabled="saving" @click="go(page)">{{ label(page) }}</button>
   </nav>
   <section class="mv3-review" v-if="migration" ref="migration" data-v3-review="migration" tabindex="-1" @keydown.esc.stop="cancel()">
-    <h3>{{ label(migration.mode) }}</h3>
-    <p v-if="migration.loading" role="status">{{ lang('正在读取…','Loading…') }}</p>
+    <h3>{{ label(migration.mode) }} · {{ scope.version.engine }}</h3>
+    <p>{{ lang('仅对当前人格生效，不会自动升级。普通备份不能用于切换。','Only this profile changes. No automatic upgrade. An ordinary backup cannot authorize a switch.') }}</p>
+    <div v-if="migration.mode==='migrate'" class="mv3-trial">
+      <label class="mv3-vectors">
+        <input type="checkbox" :checked="migration.vectors" :disabled="saving"
+          @change="migrate('migrate',null,$event.target.checked)">
+        {{ lang('旧系统曾用删除向量表示遗忘，仅迁移仍有有效向量的记忆','The old system used vector deletion to forget memories. Migrate only memories with valid vectors.') }}
+      </label>
+      <p>{{ lang('默认关闭。符合条件的旧记忆即使没有原话，也可以直接继承。更改选项后请重新核对预览。','Off by default. Eligible memories can be inherited directly without the original messages. Review the new preview after changing this option.') }}</p>
+    </div>
+    <div v-if="migration.receipt" role="status" :class="{'mv3-warn':migration.receipt.warnings.length || migration.receipt.status==='unverified'}">
+      {{ label(migration.receipt.action) }} · {{ label(migration.receipt.status) }}
+      <p v-for="warning in migration.receipt.warnings">{{ label(warning) }}</p>
+    </div>
+    <p v-if="migration.loading" role="status">{{ saving ? lang('正在提交…','Submitting…') : lang('正在读取…','Loading…') }}</p>
     <template v-else-if="migration.data">
-      <div v-for="k in ['scope','consequences','warnings']" :key="k">
+      <div v-if="migration.key" class="mv3-trial">
+        <strong>{{ lang('完整恢复点','Full restore point') }}</strong>
+        <p v-if="migration.data.restore_point?.verified===true && migration.data.restore_point.verified_at">
+          {{ label('verified') }} · {{ when(migration.data.restore_point.verified_at) }}
+        </p>
+        <p v-else>{{ label('unverified') }}</p>
+        <p>{{ lang('先创建恢复点，再在隔离目录演练。演练不覆盖当前数据。','Create a point, then rehearse in isolation. The drill leaves current data intact.') }}</p>
+        <div class="mv3-row" v-if="!migration.confirming">
+          <button v-for="action in ['create','verify','backup']" type="button" :data-v3-action="action"
+            :disabled="busy || (action==='verify' && !pointId(migration.data.restore_point))"
+            @click="trialAction(migration,action)">{{ label(action) }}</button>
+        </div>
+      </div>
+      <div v-for="k in (migration.mode==='restore'?['scope']:['scope','consequences','warnings','blockers'])" :key="k" :class="{'mv3-warn': k==='blockers' && migration.data[k]?.length}">
         <strong>{{ label(k) }}</strong>
-        <p v-for="line in migration.data[k]">{{ line }}</p>
-        <p v-if="!migration.data[k].length">—</p>
+        <p v-for="line in migration.data[k]">{{ diagnostic(k,line) }}</p>
+        <p v-if="!migration.data[k]?.length">—</p>
+      </div>
+      <div v-if="canSwitch(migration)" class="mv3-trial">
+        <button v-if="!migration.confirming" type="button" data-v3-action="switch"
+          @click="migration.confirming=true;focus('switchConfirm')">{{ label(migration.mode==='rollback'?'returnEngine':'trial') }}…</button>
+        <template v-else>
+          <p ref="switchConfirm" tabindex="-1">{{ lang('确认后立即切换引擎，其他标签页的未提交操作将失效。','Switching now invalidates pending edits in other tabs.') }}</p>
+          <button type="button" class="mv3-primary" data-v3-action="confirm-switch" @click="trialAction(migration,'switch')">
+            {{ lang('确认','Confirm') }} · {{ label(migration.mode==='rollback'?'returnEngine':'trial') }}
+          </button>
+        </template>
       </div>
     </template>
-    <p v-else>{{ lang('暂时无法读取预览，未执行任何更改。','Preview unavailable. No changes made.') }}</p>
-    <button data-v3-action="cancel" type="button" @click="cancel">{{ lang('取消','Cancel') }}</button>
+    <p v-else role="alert" class="mv3-warn">{{ label(migration.error) }}</p>
+    <div class="mv3-row">
+      <button v-if="!busy && !migration.confirming" data-v3-action="refresh-preview" type="button" @click="migrate(migration.mode)">{{ lang('刷新预览','Refresh preview') }}</button>
+      <button data-v3-action="cancel" type="button" :disabled="saving" @click="cancel">{{ lang('取消','Cancel') }}</button>
+    </div>
   </section>
   <template v-if="scope.version.engine==='v3'">
     <p v-if="error" role="alert" ref="alert" tabindex="-1" class="mv3-warn">{{ label(error) }}
@@ -501,6 +665,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <small>{{ item.date }} · {{ route.kind==='versions'?'#'+item.index:label(item.state) }} {{ item.subject }}
               <span v-if="item.pinned"> · {{ label('pinned') }}</span></small>
             <p>{{ item.content }}</p>
+            <small v-if="item.legacy_uncited">{{ lang('旧版记忆 · 未附原话','Legacy memory · No transcript') }}</small>
             <p v-if="item.related_ids?.length">{{ lang('关联','Related') }} · {{ relatedText(item.related_ids) }}</p>
             <p v-if="item.reason"><small>{{ lang('当前召回依据','Current recall eligibility') }} · {{ label(item.reason) }}</small></p>
             <memory-v3-sources :sources="item.sources" :locale="locale"></memory-v3-sources>
@@ -591,7 +756,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <p>{{ lang('普通备份','Ordinary backup') }} · {{ label(result.backup?.warnings?.length?'warnings':result.backup?.status || 'unknown') }}</p>
             <p>{{ lang('完整恢复点','Full restore point') }} · {{ result.restore_point?.verified===true && result.restore_point?.verified_at ? lang('验证通过','Verified')+' · '+when(result.restore_point.verified_at) : lang('尚未核验','Not verified') }}</p>
             <div class="mv3-row">
-              <button :data-v3-action="mode" v-for="mode in ['migrate','rollback','restore']" type="button" @click="migrate(mode)">{{ label(mode) }}</button>
+              <button :data-v3-action="mode" v-for="mode in ['rollback','restore']" type="button" @click="migrate(mode)">{{ label(mode) }}</button>
             </div>
           </article>
         </template>

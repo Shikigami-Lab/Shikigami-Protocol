@@ -204,8 +204,22 @@ def blocked_digests(db, facts, *, management=False):
     return blocked
 
 
+def is_legacy_inherited(fact):
+    """Presentation hint on an authorized copy only. Never a write credential."""
+    return getattr(fact, "_legacy_inherited", False) is True
+
+
+def _inherited(store, version, rules, stamp):
+    with store._connection(write=False) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_legacy_inheritance'").fetchone():
+            return {}
+        return dict(db.execute("""SELECT fact_id,revision FROM v3_legacy_inheritance
+            WHERE instance=? AND generation=? AND epoch=? AND policy_version=? AND source_epoch=?""",
+            (version.profile_instance, version.generation, store.registry.generation_epoch(version), rules, stamp)))
+
+
 def authorized(manager, *, active=False, history=False):
-    """The only model-facing fact projection. Missing proof never grants access."""
+    """The only model-facing fact projection, including scoped legacy grants."""
     from .host import is_v3
     from .store import V3Store
 
@@ -231,22 +245,33 @@ def authorized(manager, *, active=False, history=False):
         token, facts = store.read_snapshot()
     else:
         facts = store.get_all()
+    grants = {}
+    if isinstance(store, V3Store) and any(not f.evidence and not f.is_manual for f in facts):
+        rules = policy.version()
+        grants = _inherited(store, version, rules, stamp)
     allowed = {"consolidated", "archived"} if history and not active else {"consolidated"}
     now = time.time()
     candidates = [f for f in facts if not f.merged_into and not f.timeline.get("hidden")
                   and (f.expires_at is None or f.expires_at > now)
-                  and (f.evidence or (f.is_manual and f.source == "manual"))
+                  and (f.evidence or (f.is_manual and f.source == "manual")
+                       or (not f.archived and not f.is_manual and f.id in grants
+                           and (f.source != "reflection" or settings[2])
+                           and grants[f.id] == fact_action_revision(f)))
                   and ((not f.archived and not f.archive_reason)
                        or (not active and f.archived and f.archive_reason in allowed))]
 
     def current():
         return (manager.engine_version == version and manager.facts is store and manager._profile_id == profile
                 and manager._storage_root == root and epoch(root) == stamp and permissions() == settings
-                and policy.permits_projection()
+                and policy.permits_projection() and (not grants or policy.version() == rules)
                 and (not isinstance(store, V3Store) or store.snapshot_current(token)))
 
     def verify(evidence):
         return _verify(manager, policy, evidence, current, stamp)
 
     visible = verify({f.id: f.evidence for f in candidates})
-    return _Projection((_project(f, visible) for f in candidates if f.id in visible), verify)
+    projected = _Projection((_project(f, visible) for f in candidates if f.id in visible), verify)
+    for f in projected:
+        if not f.evidence and not f.is_manual and f.id in grants:
+            f._legacy_inherited = True
+    return projected

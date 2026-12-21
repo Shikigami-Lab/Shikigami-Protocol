@@ -28,6 +28,7 @@ def trace_for(ctx, manager):
             "estimated_tokens": 0,
             "chosen": [],
             "skipped": [],
+            "reasons": {},
             "links": {},
             "journals": [],
         },
@@ -307,6 +308,9 @@ def _render(trace, facts, summaries, locale, reserve=0):
     for f in facts:
         ref = next(iter(f.evidence), None)
         source = f" [{ref['source']}:{ref['id']}]" if ref else ""
+        if not ref and not f.is_manual:
+            source = (" [Legacy memory; no transcript. Do not quote.]" if en
+                      else " [旧版记忆，未附原话，不可当作原话引用]")
         line = " ".join(filter(None, (f.event_date, f.contextual_content()))) + source
         lines.append((f, line, trace["reasons"][f.id]))
     digests = [(None, ("Summary " if en else "总结 ") + name + " · " + body, tid)

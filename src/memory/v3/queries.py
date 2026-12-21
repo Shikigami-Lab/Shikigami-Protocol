@@ -44,6 +44,7 @@ def item(f):
     refs = [{k: r[k] for k in ("source", "id", "timestamp", "speaker_role", "start_char", "end_char")
              if k in r} for r in f.evidence]
     return dict(id=f.id, revision=visibility.revision(f), content=f.content[:1200],
+                legacy_uncited=not f.evidence and not f.is_manual,
                 truncated=len(f.content) > 1200, subject=f.subject, kind=f.kind, category=f.category,
                 event_id=topics._event(f) or f.id, topic=f.timeline.get("topic", ""),
                 activity=f.timeline.get("activity", ""), date=f.event_date, event_date=f.event_date,

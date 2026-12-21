@@ -39,6 +39,11 @@ def _entries(manager, session, source):
     from src.memory.v3.visibility import authorized
 
     v3 = is_v3(manager)
+    from src.memory.engine import projection_root, StaleEngine
+    from pathlib import Path
+    folder = projection_root(session.storage_root)
+    if hasattr(manager, "_projection_root") and Path(manager._projection_root) != folder:
+        raise StaleEngine("Stale diary manager")
     if v3:
         stamp = epoch(session.storage_root)
         if stamp is None:
@@ -60,7 +65,7 @@ def _entries(manager, session, source):
         # tool adapters only expose a session store and still require linked facts.
         store = getattr(manager, "day_store", None) if v3 else None
         if store is None:
-            store = DaySummaryStore(session.storage_root)
+            store = DaySummaryStore(folder)
         for row in store.get_all():
             if v3 and (row["date"] in excluded or row.get("memory_generation", "") != stamp
                        or not row.get("experience_ids") or not active.issuperset(row["experience_ids"])):
