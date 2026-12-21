@@ -178,7 +178,7 @@ def memory_read(manager, session, request, *, work=None):
 
 
 async def process(app, session, *, reason="auto", work=None, decide=None, now=None, ledger=None,
-                  transport=None, expected_job=None):
+                  transport=None, expected_job=None, maintenance=True):
     """Process a sealed page. A minute tick can pick up the next page after restart."""
     from . import runner, scheduler
     m = current_manager(app, session)
@@ -192,9 +192,21 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
             return {"status":"conflict","reason":"stale_page"}
         if not work:
             result = {"status":"idle"}
-            if m._cfg.get("vector_enabled") and (
+            if maintenance and m._cfg.get("vector_enabled") and (
                     reason == "daily" or time.monotonic() >= getattr(m,"v3_next_index_check",0)):
-                sync = await m.repair_v3_index()
+                def permitted():
+                    return (current_manager(app, session) is m and _enabled(m, session)
+                            and m._cfg.get("v3_auto_rebuild") is True)
+
+                if reason in ("auto", "daily") and permitted():
+                    # Claim the idle slot before yielding to another wake-up.
+                    if time.monotonic() < getattr(m, "v3_next_index_check", 0):
+                        return result
+                    m.v3_next_index_check = time.monotonic() + 300
+                    sync = await m.repair_v3_index(allow_remote=True, automatic=permitted)
+                    result["requests"] = sync.get("requests", 0)
+                else:
+                    sync = await m.repair_v3_index()
                 result.update(index_pending=sync["status"] not in ("ready", "disabled"),
                               vector_status=sync["status"], facts_indexed=sync["facts_indexed"])
             return result
@@ -289,7 +301,8 @@ def schedule(app, session, reason, *, boundary=None):
 
     async def run():
         try:
-            await process(app, session, reason=reason, work=work)
+            # Chat and reset wake-ups may index their own changes, never the backlog.
+            await process(app, session, reason=reason, work=work, maintenance=False)
         except Exception as exc:
             log.warning("Memory job stopped (%s)", type(exc).__name__)
         finally:

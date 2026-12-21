@@ -3,14 +3,25 @@
   'use strict';
   const labels = {
     legacySettings: ['旧版设置（自动保存）', 'Legacy settings (autosave)'],
-    review: ['定期审阅', 'Scheduled review'],
-    reviewHint: ['超过活跃上限时重新审阅符合条件的记忆，不按数量自动删除。审阅时间留空沿用上级或每日时间。', 'Exceeding the limit triggers another review of eligible memories without deleting by count. Blank times follow global or daily settings.'],
+    scheduleReview: ['定期审阅', 'Scheduled review'],
+    scheduleReviewHint: ['超过活跃上限时重新审阅符合条件的记忆，不按数量自动删除。审阅时间留空沿用上级或每日时间。', 'Exceeding the limit triggers another review of eligible memories without deleting by count. Blank times follow global or daily settings.'],
     curation_active_limit: ['触发审阅的记忆条数', 'Active memory limit (review threshold)'],
     curation_interval_days: ['审阅间隔（1–30 天）', 'Days between reviews (1–30)'],
     curation_batch_size: ['每轮审阅条数（1–100）', 'Items per review (1–100)'],
     curation_run_at_hour: ['审阅小时（0–23）', 'Review hour (0–23)'],
     curation_run_at_minute: ['审阅分钟（0–59）', 'Review minute (0–59)'],
-    recall: ['聊天时引用的记忆', 'Memories used in chat'],
+    recall: ['记忆召回', 'Memory recall'],
+    recallHint: ['每天从昨天向前计算完整随记，不足时不补更早的日期。填 0 关闭对应引用，留空恢复继承或默认值。', 'Full diary days count back from yesterday. Missing days are skipped. Enter 0 to omit a category or clear to inherit.'],
+    diary_recent_days: ['完整引用最近几天的随记（0–365）', 'Recent days with full diary entries (0–365)'],
+    diary_older_limit: ['更早随记的精选句数（0–50）', 'Selected sentences from older entries (0–50)'],
+    reflection_fact_limit: ['自省事实条数（0–100）', 'Reflection facts (0–100)'],
+    topic_summary_limit: ['主题摘要数（0–50）', 'Topic summaries (0–50)'],
+    topic_directory_limit: ['主题目录条数（0–500）', 'Topic directory entries (0–500)'],
+    vectors: ['向量索引', 'Vector index'],
+    v3_auto_rebuild: ['自动补齐历史向量', 'Automatically rebuild missing historical vectors'],
+    rebuildHint: ['默认不自动向远程服务发送。开启后，系统可将有效记忆、主题及摘要发送给当前嵌入服务，自动补齐历史向量，可能产生费用。全局设置适用于所有继承该项的人格。', 'Automatic remote sending is off by default. Enabling it allows active memories, topics and summaries to be sent to the current embedding service to fill historical gaps. Charges may apply. Global changes affect all profiles that inherit this setting.'],
+    rebuild: ['重建索引…', 'Rebuild index…'],
+    singleProfile: ['手动重建请进入单个人格的记忆设置确认。', 'To rebuild manually, review one profile at a time in its memory settings.'],
     max_facts_in_prompt: ['每次最多引用的事实条数', 'Maximum facts per reply'],
     recent_days: ['近期天数（1–30）', 'Recent days (1–30)'],
     recent_fact_quota: ['近期事实条数（0–20）', 'Recent facts (0–20)'],
@@ -43,8 +54,7 @@
     automation: ['整理与遗忘', 'Organization and forgetting'], budget: ['请求与费用', 'Requests and cost'],
     cognition: ['画像与每日摘要', 'Profile and daily summary'], prompts: ['记忆系统', 'Memory'],
     enabled: ['记忆总开关', 'Memory'], vector_enabled: ['按含义查找记忆', 'Search by meaning'],
-    vectorHint: ['开启后，只有本地索引会在整理旧记忆主题后自动重建。远程索引需在维护中手动重建。远程嵌入服务会在重建时收到有效记忆、主题及总结，在检索时收到查询文本，两者均可能产生费用。', 'With vector search enabled, only local indexes rebuild automatically after organization. Rebuild remote indexes manually in Maintenance. A remote embedding service receives active memories, topics and summaries for indexing and query text for search. Both may incur charges.'],
-    recall_budget: ['引用记忆的长度上限（词元）', 'Recall budget (tokens)'],
+    vectorHint: ['本地索引可在整理后自动重建。远程索引可在维护中手动重建。远程嵌入服务会收到查询文本，可能产生费用。', 'Local indexes can rebuild automatically after organization. Review remote rebuilds in Maintenance. Remote embedding services receive query text and may incur charges.'],
     extraction_llm_preset: ['记忆模型', 'Memory model'], active: ['当前模型', 'Active model'],
     v3_auto_enabled: ['自动整理', 'Automatic maintenance'], v3_min_turns: ['最低轮数', 'Minimum turns'],
     v3_idle_minutes: ['空闲分钟', 'Idle minutes'], v3_force_turns: ['强制整理轮数', 'Force after turns'],
@@ -145,6 +155,8 @@
       }
       else {
         if (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v))) throw Error('invalid');
+        const range = snapshot.recall_bounds?.[k];
+        if (range && (Number(v)<range[0] || Number(v)>range[1])) throw Error('invalid');
         updates[k] = Number(v);
       }
     }
@@ -165,7 +177,7 @@
 
   const component = {
     props: {pid: String, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
-    emits: ['advanced','preview','saved','invalidated'],
+    emits: ['advanced','preview','rebuild','saved','invalidated'],
     data: () => ({snapshot:null, draft:{}, prompts:{}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
     computed: {
       l() { return strings[this.locale === 'en' ? 'en' : 'zh']; },
@@ -181,10 +193,12 @@
       },
       groups() {
         return {
-          basics:['enabled',preset,'vector_enabled','recall_budget'],
+          basics:['enabled',preset],
+          recall:['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',
+            'topic_summary_limit','topic_directory_limit','recent_days','recent_fact_quota'],
+          vectors:['vector_enabled','v3_auto_rebuild'],
           automation:['v3_auto_enabled','v3_min_turns','v3_idle_minutes','v3_force_turns','v3_allow_forget'],
-          review:['curation_active_limit','curation_interval_days','curation_batch_size','curation_run_at_hour','curation_run_at_minute'],
-          recall:['max_facts_in_prompt','recent_days','recent_fact_quota'],
+          scheduleReview:['curation_active_limit','curation_interval_days','curation_batch_size','curation_run_at_hour','curation_run_at_minute'],
           history:['max_history_turns','reflection_history_enabled','rolling_summary_enabled',
             ...this.pid ? ['group_chat_merge_into_history','group_chat_self_recap_max_groups'] : []],
           budget:['v3_max_requests','v3_daily_calls','v3_daily_cost',
@@ -240,7 +254,7 @@
       },
       dependency(k) {
         const cfg = this.snapshot.effective;
-        if (k.startsWith('semantic_') && !cfg.vector_enabled) return this.l.vectorOff;
+        if ((k.startsWith('semantic_') || k==='v3_auto_rebuild') && !cfg.vector_enabled) return this.l.vectorOff;
         if (k.startsWith('rolling_summary_') && k !== 'rolling_summary_enabled' && !cfg.rolling_summary_enabled) return this.l.rollingOff;
         if (k.startsWith('day_summary_max_') && !cfg.day_summary_enabled) return this.l.summaryOff;
         if (k.startsWith('curation_') && !cfg.v3_allow_forget) return this.l.forgetOff;
@@ -336,21 +350,23 @@
           <component v-for="(keys,group) in groups" :key="group" :is="group==='technical' ? 'details' : 'div'" class="settings-param-block">
             <summary v-if="group==='technical'" class="block-header">{{ l[group] }}</summary>
             <div v-else class="block-header">{{ l[group] }}</div>
-            <template v-if="group==='review'">
-              <p class="form-hint">{{ l.reviewHint }}</p>
+            <template v-if="group==='scheduleReview'">
+              <p class="form-hint">{{ l.scheduleReviewHint }}</p>
               <p v-if="!snapshot.effective.v3_allow_forget" class="form-hint">{{ l.forgetOff }}</p>
             </template>
             <p v-if="group==='budget'" class="form-hint">{{ l.cost }}</p>
+            <p v-if="group==='recall'" class="form-hint">{{ l.recallHint }}</p>
             <p v-if="group==='cognition' && pid" class="form-hint">{{ l.schedule }} · {{ String(snapshot.effective.daily_run_at_hour).padStart(2,'0') }}:{{ String(snapshot.effective.daily_run_at_minute).padStart(2,'0') }}</p>
             <label v-for="k in keys" :key="k" class="param-row mem-cfg-item">
               <span class="param-label">{{ l[k] }}
                 <small v-if="k==='extraction_llm_preset'" class="form-hint">{{ snapshot.model.model || l.unknown }} · {{ snapshot.model.strict ? l.strict : l.count }} · {{ l.pricing }} {{ snapshot.model.pricing_configured ? l.ready : l.unknown }}</small>
                 <small v-if="k==='enabled'" class="form-hint">{{ l.hint }}</small>
                 <small class="form-hint">{{ l.effective }} · {{ format(k) }} · {{ l[snapshot.sources[k]] }}</small>
-                <small v-if="group!=='review' && dependency(k)" class="form-hint">{{ dependency(k) }}</small>
+                <small v-if="group!=='scheduleReview' && dependency(k)" class="form-hint">{{ dependency(k) }}</small>
                 <small v-if="k==='reflection_history_enabled'" class="form-hint">{{ l.reflectionHint }}</small>
                 <small v-if="k==='group_chat_merge_into_history'" class="form-hint">{{ l.groupHint }}</small>
                 <small v-if="k==='vector_enabled'" class="form-hint" style="display:block">{{ l.vectorHint }}</small>
+                <small v-if="k==='v3_auto_rebuild'" class="form-hint" style="display:block">{{ l.rebuildHint }}</small>
               </span>
               <select v-if="k==='extraction_llm_preset'" class="form-select" :name="k" v-model="draft[k]">
                 <option :value="null">{{ pid ? l.inherit : l.default }}</option>
@@ -364,6 +380,10 @@
               </select>
               <input v-else class="seg-num-input" :name="k" :inputmode="cost(k) || k==='semantic_distance' ? 'decimal':'numeric'" v-model="draft[k]" :placeholder="pid && !k.startsWith('group_chat_') ? l.inherit : l.default">
             </label>
+            <template v-if="group==='vectors'">
+              <button v-if="pid" type="button" class="s-btn s-btn-secondary" @click="canLeave() && $emit('rebuild')">{{ l.rebuild }}</button>
+              <p v-else class="form-hint">{{ l.singleProfile }}</p>
+            </template>
           </component>
           <div v-show="dirty || status" class="memory-settings-actions">
           <button type="button" class="s-btn s-btn-primary" :disabled="!dirty || status==='conflict'" @click="save">{{ l.save }}</button>

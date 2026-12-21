@@ -1,6 +1,8 @@
-"""Assemble the two independently enabled memory segments under one request budget."""
+"""V3 uses record counts. Only the legacy engine uses token-based packing."""
 
 import re
+import time
+from datetime import timedelta
 
 from src.config.prompt_loader import get_locale
 from src.memory.consolidation import render
@@ -20,11 +22,10 @@ def estimate(text):
 
 
 def trace_for(ctx, manager):
-    return ctx.extras.setdefault(
+    trace = ctx.extras.setdefault(
         "memory_trace",
         {
             "profile": ctx.session.profile_id,
-            "budget": int(manager._cfg.get("recall_budget") or 384),
             "estimated_tokens": 0,
             "chosen": [],
             "skipped": [],
@@ -33,6 +34,9 @@ def trace_for(ctx, manager):
             "journals": [],
         },
     )
+    if getattr(getattr(manager, "engine_version", None), "engine", None) != "v3":
+        trace.setdefault("budget", int(manager._cfg.get("recall_budget") or 384))
+    return trace
 
 
 def pack(trace, header, rows, *, reserve=0):
@@ -54,7 +58,9 @@ def pack(trace, header, rows, *, reserve=0):
     return content
 
 
-def journal_rows(manager, query, *, permitted=None, entries=None):
+def journal_rows(manager, query, *, permitted=None, entries=None, limit=3, before=None):
+    if limit <= 0:
+        return
     qt = terms(query)
     # V3 passes only the model-visible projection. Applying the legacy date
     # filter again would discard unrelated entries on an expired fact's day.
@@ -76,6 +82,8 @@ def journal_rows(manager, query, *, permitted=None, entries=None):
     matches = []
     for pos, row in enumerate(days):
         day = row["date"]
+        if before and day >= before:
+            continue
         if requested and day not in requested:
             continue
         for part in re.split(r"(?<=[。！？!?])|(?<=\. )|\n", row["summary"]):
@@ -84,18 +92,20 @@ def journal_rows(manager, query, *, permitted=None, entries=None):
                 continue
             common = terms(text) & qt
             score = len(common) + 3 * any(t[0].isdigit() for t in common) + 6 * (day in query or day in requested)
-            if score or (not qt and pos >= len(days) - 3):
-                matches.append((score, day, text))
+            if score or (entries is None and not qt and pos >= len(days) - 3):
+                matches.append((score, day, text, row.get("field", "")))
     matches.sort(key=lambda row: (row[0], row[1]), reverse=True)
     seen = set()
-    for score, day, text in matches:
-        if day in seen or text in seen:
+    count = 0
+    for score, day, text, field in matches:
+        if (day, field) in seen or text in seen:
             continue
         if matches[0][0] and not score:
             break
-        seen.update((day, text))
-        yield None, f"{day} {text}", day
-        if len(seen) >= 6:
+        seen.update(((day, field), text))
+        yield None, f"{day} {field}{text}", day
+        count += 1
+        if count >= limit:
             return
 
 
@@ -207,22 +217,46 @@ def _private(ctx, manager, build, *args):
 
 def _journal(ctx, manager, trace):
     from .v3.diary import prompt_rows
-    if manager._cfg.get("day_summary_enabled"):
-        days = prompt_rows(manager)
-        parts = []
-        for field, title in (("summary", ("Daily summary","当日摘要")),
-                             ("diary", ("Impressions only","随记 · 主观感受"))):
-            selected = [dict(date=d["date"],summary=d[field]) for d in days if d.get(field)]
-            if not selected:
-                continue
-            header = "[" + title[0] + "]" if get_locale()=="en" else "【" + title[1] + "】"
-            rows = journal_rows(manager, ctx.user_msg, entries=selected)
-            text = pack(trace, ("\n" if parts else "") + header, rows)
-            if text:
-                parts.append(text)
-        if parts:
-            return "".join(parts)
-    return ""
+    from .v3.decision import _local_time
+    if not manager._cfg.get("day_summary_enabled"):
+        return ""
+    recent = int(manager._cfg.get("diary_recent_days", 7))
+    older = int(manager._cfg.get("diary_older_limit", 3))
+    if not recent and not older:
+        return ""
+    today = _local_time(time.time(), manager._cfg.get("timezone")).date()
+    first = (today - timedelta(days=recent)).isoformat()
+    english = get_locale() == "en"
+    days = prompt_rows(manager)
+    lines = []
+    snippets = []
+    for row in days:
+        day = row["date"]
+        if day >= today.isoformat():
+            continue
+        bodies = []
+        for key, label in (("summary","Summary · " if english else "摘要 · "), ("diary","")):
+            if body := row.get(key):
+                snippets.append({"date": day, "summary": body, "field": label})
+                bodies.append(label + body)
+        if bodies and first <= day:
+            lines.append(day + " " + "\n".join(bodies))
+            trace["journals"].append(day)
+    parts = []
+    if lines:
+        header = "[Recent diaries · personal impressions]" if english else "【近期完整随记 · 主观感受】"
+        parts.append("\n".join([header, *lines]))
+    excerpts = []
+    for _, line, day in journal_rows(manager, ctx.user_msg, entries=snippets, limit=older, before=first):
+        excerpts.append(line)
+        if day not in trace["journals"]:
+            trace["journals"].append(day)
+    if excerpts:
+        header = "[Earlier diary excerpts · personal impressions]" if english else "【往日随记摘录 · 主观感受】"
+        parts.append("\n".join([header, *excerpts]))
+    text = "\n".join(parts)
+    trace["estimated_tokens"] += estimate(text)
+    return text
 
 
 def directory_context(ctx, manager):
@@ -230,21 +264,6 @@ def directory_context(ctx, manager):
 
 
 def _directory(ctx, manager, trace):
-    # Exact journal questions should not lose their excerpt to a list of topic names.
-    if (manager._cfg.get("day_summary_enabled") and not trace.get("journals")
-            and re.search(r"\d{4}-\d{2}-\d{2}|\d{1,2}\s*月\s*\d{1,2}\s*[日号]", ctx.user_msg or "")):
-        if trace["estimated_tokens"] + trace["budget"] // 3 >= trace["budget"]:
-            return ""
-        remaining = trace["budget"]
-        trace["budget"] -= trace["budget"] // 3
-        try:
-            return _directory_text(ctx, manager, trace)
-        finally:
-            trace["budget"] = remaining
-    return _directory_text(ctx, manager, trace)
-
-
-def _directory_text(ctx, manager, trace):
     from .v3 import topics, visibility
     allowed = visibility.authorized(manager)
     with manager.facts._connection(write=False) as db:
@@ -252,7 +271,8 @@ def _directory_text(ctx, manager, trace):
     app, guard = ctx.extras["app"], ctx.extras.get("read_guard")
     words = terms(ctx.user_msg or "")
     entries.sort(key=lambda e: -len(words & terms(" ".join([e["name"], *e["aliases"]]))))
-    directory = _names([(e["id"], e["name"]) for e in entries], trace, get_locale(), app, ctx.session)
+    directory = _names([(e["id"], e["name"]) for e in entries], trace, get_locale(), app, ctx.session,
+                       limit=manager._cfg.get("topic_directory_limit", 40))
     if not guard or not ctx.user_msg or ctx.extras.get("local_preview"):
         return directory
     import json
@@ -269,15 +289,13 @@ def _directory_text(ctx, manager, trace):
         excerpt = json.dumps({k:item[k] for k in ("object_type","title","state")}, ensure_ascii=False)
         line = (label if not guard.activities else "") + excerpt.replace("{{","{ {")
         cost = estimate(line) + 1
-        if trace["estimated_tokens"] + cost > trace["budget"]:
-            break
         lines.append(line)
         guard.activities.append(item)
         trace["estimated_tokens"] += cost
     return "\n".join(lines)
 
 
-def _names(entries, trace, locale, app, session):
+def _names(entries, trace, locale, app, session, *, limit=40):
     from .v3 import host
     active = host.get_mandates(app, session) if app and session else []
     jobs = [m for m in active if m.get("status", "active") == "active"]
@@ -291,19 +309,10 @@ def _names(entries, trace, locale, app, session):
     if jobs:
         title += ("*Assignments " if en else "*委托") + str(len(jobs)) + " "
     suffix = " …(partial)" if en else "…未全载"
-    # Leave room for the facts themselves even after a large import.
-    free = min(trace["budget"] - trace["estimated_tokens"], trace["budget"] // 3)
-    text = title
-    count = 0
-    for name in names:
-        line = text + (" / " if count else "") + name
-        if estimate(line + (suffix if count+1 < len(names) else "")) > free:
-            text += suffix
-            break
-        count += 1
-        text = line
-    if estimate(text) > free:
-        text, count = (suffix if estimate(suffix) <= free else ""), 0
+    count = min(len(names), max(0, int(limit)))
+    text = title + " / ".join(names[:count]) if count or jobs else ""
+    if text and count < len(names):
+        text += suffix
     trace["directory"] = dict(shown=count, total=len(names), commitments=len(jobs))
     trace["estimated_tokens"] += estimate(text)
     return text
@@ -319,10 +328,10 @@ def _facts(ctx, manager, trace, limit):
         allow_remote=ctx.extras.get("allow_remote_memory") is True and ctx.extras.get("agent_origin") == "user",
         preview=ctx.extras.get("local_preview"), exclude=ctx.extras.get("current_address_fact_ids") or ())
     trace.update(info)
-    return _render(trace, facts, summaries, get_locale(), reserve=trace["budget"] // 3)
+    return _render(trace, facts, summaries, get_locale(), summary_limit=manager._cfg.get("topic_summary_limit", 2))
 
 
-def _render(trace, facts, summaries, locale, reserve=0):
+def _render(trace, facts, summaries, locale, *, summary_limit=2):
     en = locale == "en"
     title = "[Memories · plans are tentative]" if en else "【记忆·计划不等于完成】"
     lines = []
@@ -335,7 +344,7 @@ def _render(trace, facts, summaries, locale, reserve=0):
         line = " ".join(filter(None, (f.event_date, f.contextual_content()))) + source
         lines.append((f, line, trace["reasons"][f.id]))
     digests = [(None, ("Summary " if en else "总结 ") + name + " · " + body, tid)
-               for tid, name, body in summaries[:2]]
+               for tid, name, body in summaries[:summary_limit]]
     rows = ([r for r in lines if r[2] == "exact"] + digests + [r for r in lines if r[2] != "exact"])
     text = ""
     seen = set()
@@ -343,9 +352,6 @@ def _render(trace, facts, summaries, locale, reserve=0):
         if line in seen:
             continue
         candidate = (text or title) + "\n" + line
-        if estimate(candidate) + trace["estimated_tokens"] > trace["budget"] - reserve:
-            trace["skipped"].append({"id": f.id if f else reason, "reason": "budget"})
-            continue
         seen.add(line)
         if f:
             trace["chosen"].append(dict(id=f.id, reason=reason, version=semantic_version(f)))
@@ -366,14 +372,16 @@ def reflection_context(ctx, manager):
         turns = [t["content"][:300] for t in ctx.recent_turns if t.get("role") == "user"]
         directory = []
         facts, summaries, trace = ranked(manager, turns[-1] if turns else "", context="\n".join(turns[-3:-1]),
-                                         limit=4, proactive=True, details=True, directory=directory)
+                                         limit=manager._cfg.get("reflection_fact_limit", 4),
+                                         proactive=True, details=True, directory=directory)
         if trace.get("invalidated"):
             return "", trace
-        trace.update(chosen=[], budget=int(manager._cfg.get("recall_budget") or 384), estimated_tokens=0)
+        trace.update(chosen=[], estimated_tokens=0)
         body = _render(trace, [f for f in facts if f.weight >= .6], summaries, ctx.locale,
-                       reserve=trace["budget"] // 3)
+                       summary_limit=manager._cfg.get("topic_summary_limit", 2))
         trace["estimated_tokens"] += int(bool(body))
-        names = _names(directory, trace, ctx.locale, ctx.app, ctx.session)
+        names = _names(directory, trace, ctx.locale, ctx.app, ctx.session,
+                       limit=manager._cfg.get("topic_directory_limit", 40))
         return "\n".join(filter(None, [names, body])), trace
 
     result = guarded(manager, read, session=ctx.session, app=ctx.app)

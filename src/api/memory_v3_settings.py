@@ -13,7 +13,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config.memory_v3 import (DEFAULTS, GLOBAL_ONLY, PROFILE_ONLY, REVIEW_CLOCK, check_turns, overrides,
+from src.config.memory_v3 import (DEFAULTS, GLOBAL_ONLY, PROFILE_ONLY, RECALL_BOUNDS, REVIEW_CLOCK, check_turns, overrides,
                                   prompt_preview, resolve_settings, update_settings)
 from src.memory.engine import EngineRegistry, StaleEngine
 from src.memory.timeline_query import enabled
@@ -124,7 +124,7 @@ def _view(state, card, version, locale):
     token = version.token() if version else None
     previews = {lang: prompt_preview(memory, local, lang, profile=bool(version)) for lang in ("zh", "en")}
     return dict(values=values, effective=cfg, sources=sources, version=token, model=model,
-                shared_revision=shared_revision(memory),
+                shared_revision=shared_revision(memory), recall_bounds=RECALL_BOUNDS,
                 presets=list(state.config.llm_presets), paused_reason=reason,
                 prompts=previews[locale], prompts_by_locale=previews,
                 revision=_hash([token, values, cfg, sources, model, raw.get("day_summary_enabled"),

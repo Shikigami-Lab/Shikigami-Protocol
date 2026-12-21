@@ -433,14 +433,16 @@ class MemoryManager:
                 count += int(await self._write_fact_vector(fact_id))
             return count
 
-    async def reconcile_v3_index(self, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=None, expected_scope=None):
-        """Recoverable, local-only projection. Never repeat a committed model operation."""
+    async def reconcile_v3_index(self, *, allow_remote=False, changed_ids=None, max_requests=None,
+                                 job_id=None, expected_scope=None, automatic=None):
+        """Serialize incremental indexing and repairs for the same storage root."""
         from .v3 import vectors
         async with self._fact_index_lock:
             try:
                 result = await asyncio.to_thread(vectors.sync, self, allow_remote=allow_remote,
                                                  changed_ids=changed_ids, max_requests=max_requests,
-                                                 job_id=job_id, expected_scope=expected_scope)
+                                                 job_id=job_id, expected_scope=expected_scope,
+                                                 automatic=automatic)
             except Exception:
                 result = {"facts_indexed": 0, "status": "degraded"}
             self.v3_vector_status = "pending" if result["status"] == "conflict" else result["status"]
@@ -448,16 +450,19 @@ class MemoryManager:
             self.v3_next_index_check = time.monotonic() + 300
             return result
 
-    async def repair_v3_index(self, *, allow_remote=False, expected_scope=None):
-        """Unattended maintenance stays local. Explicit repairs can use the configured endpoint."""
+    async def repair_v3_index(self, *, allow_remote=False, expected_scope=None, automatic=None):
+        """Remote maintenance requires confirmation or a live opt-in guard."""
         from .v3 import vectors
         info = await asyncio.to_thread(vectors.status, self)
         self.v3_next_index_check = time.monotonic() + 300
+        if automatic is not None and info.get("vector_auto_paused"):
+            return dict(status="pending", facts_indexed=0, reason="manual_repair_required")
         if ((info["vector_provider"] == "local" or allow_remote) and info.get("vector_pending")
                 and info["vector_status"] in ("pending", "degraded", "paused_budget", "max_requests", "ready")):
             from .v3.host import options
             return await self.reconcile_v3_index(allow_remote=allow_remote,
-                                                 max_requests=options(self)["max_requests"], expected_scope=expected_scope)
+                                                 max_requests=options(self)["max_requests"],
+                                                 expected_scope=expected_scope, automatic=automatic)
         return {"status": info["vector_status"], "facts_indexed": 0}
 
     def get_address_facts(self):

@@ -220,6 +220,11 @@ const MemoryV3 = window.MemoryV3 = (() => {
         if (vectors || ['migration','advanced'].includes(this.start)) this.migrate('migrate',null,vectors);
         return;
       }
+      if (this.start === 'repair') {
+        return this.go('advanced').then(() => {
+          if (this.route.kind==='advanced' && this.result) this.reviewRepair(true);
+        });
+      }
       if (this.start === 'migration') {
         this.go('advanced').then(() => {
           if (this.route.kind==='advanced' && this.result) this.migrate('rollback');
@@ -256,11 +261,11 @@ const MemoryV3 = window.MemoryV3 = (() => {
       repairLabel(provider) {
         return this.label(provider==='local'?'localRepair':!provider || provider==='none'?'rebuild':'repair');
       },
-      reviewRepair() {
+      reviewRepair(requireReview=false) {
         const {can_repair,revision,vector_provider:provider}=this.result || {};
         if (!can_repair || !revision || !provider || provider==='none' || this.confirmation ||
             this.saving || this.busy || this.scope.signal.aborted) return;
-        if (provider==='local') return this.write('advanced/repair',revision);
+        if (provider==='local' && requireReview!==true) return this.write('advanced/repair',revision);
         this.focusOrigin=typeof document!=='undefined'?document.activeElement:null;
         this.confirmation={action:'repair',revision,provider};
         this.focus('confirm');
@@ -806,17 +811,18 @@ const MemoryV3 = window.MemoryV3 = (() => {
       <span v-if="notice.status==='paused_budget' && !notice.reason"> · {{ lang('请在总览检查剩余额度和计价设置。','Check remaining limits and pricing in Overview.') }}</span>
     </p>
     <section class="mv3-review" v-if="confirmation" ref="confirm" data-v3-review="confirmation" tabindex="-1" @keydown.esc.stop="cancel()">
-      <h3>{{ label(confirmation.action) }} · {{ lang('确认前预览','Review before applying') }}</h3>
+      <h3>{{ confirmation.action==='repair' ? repairLabel(confirmation.provider) : label(confirmation.action) }} · {{ lang('确认前预览','Review before applying') }}</h3>
       <template v-if="confirmation.action==='repair'">
-        <p>{{ label(confirmation.provider) }} · {{ label('remoteDisclosure') }}</p>
+        <p v-if="confirmation.provider!=='local'">{{ label(confirmation.provider) }} · {{ label('remoteDisclosure') }}</p>
+        <p>{{ lang('待建总数','Total pending') }} · {{ result.vector_pending ?? '—' }} · {{ lang('预计远程请求','Estimated remote requests') }} · {{ result.vector_estimated_requests ?? '—' }}</p>
         <div class="mv3-row">
           <button type="button" @click="cancel">{{ lang('取消','Cancel') }}</button>
-          <button type="button" class="mv3-primary" data-v3-action="confirm-repair" @click="confirmRepair">{{ lang('确认发送并重建','Confirm and rebuild') }}</button>
+          <button type="button" class="mv3-primary" data-v3-action="confirm-repair" @click="confirmRepair">{{ confirmation.provider==='local' ? label('localRepair') : lang('确认发送并重建','Confirm and rebuild') }}</button>
         </div>
       </template>
       <template v-else-if="confirmation.action==='organize'">
         <p>{{ lang('将把人格设定、主题目录和待整理的旧记忆分批发送给配置的记忆模型。外部服务会收到这些内容，可能产生费用。本次可能请求多次，暂停后继续需再次确认。','This run will send persona details, the topic list and old memories to the configured memory model in batches. External services receive this data and may incur charges. A run may make multiple requests. Resuming requires confirmation.') }}</p>
-        <p>{{ lang('开启向量检索后，本地索引会在整理后自动重建。远程向量需在维护中手动重建，本次整理不会向远程嵌入服务发送数据。','With vector search enabled, local indexes rebuild automatically after organization. Rebuild remote indexes manually in Maintenance. This run sends no data to a remote embedding service.') }}</p>
+        <p>{{ lang('开启向量检索后，本地索引会在整理后自动重建。远程向量可在维护中手动重建，开启自动补齐后也会在空闲时补建，本次整理不会向远程嵌入服务发送数据。','With vector search enabled, local indexes rebuild automatically after organization. Remote indexes can be rebuilt manually in Maintenance or automatically when idle if enabled. This run sends no data to a remote embedding service.') }}</p>
         <p>{{ label('needsReview') }} · {{ result.overview.organization.pending }}</p>
         <p>{{ lang('今日剩余额度','Remaining daily budget') }} · {{ result.overview.budget?.daily_cost!=null && result.overview.budget.pricing_configured ? amount(result.overview.budget,'remaining_cost') : lang('费用未知，请先核对预算','Cost unknown. Check your budget.') }}</p>
         <div class="mv3-row">
@@ -943,10 +949,13 @@ const MemoryV3 = window.MemoryV3 = (() => {
                 <dt>{{ label(k) }}</dt><dd>{{ result[k] ?? '—' }}</dd>
               </template>
               <dt>{{ lang('索引','Index') }}</dt><dd>{{ label(result.vector_provider) }} · {{ result.vector_status==='pending'?lang('待重建','Rebuild pending'):label(result.vector_status) }}</dd>
-              <dt>{{ lang('向量数','Vectors') }}</dt><dd>{{ result.vector_count ?? '—' }}</dd>
-              <dt>{{ lang('待处理','Pending') }}</dt><dd>{{ result.vector_pending ?? '—' }}</dd>
+              <dt>{{ lang('有效事实向量','Valid fact vectors') }}</dt><dd>{{ result.vector_count ?? '—' }}</dd>
+              <dt>{{ lang('待建总数（事实、主题、总结）','Total pending (facts, topics, summaries)') }}</dt><dd>{{ result.vector_pending ?? '—' }}</dd>
+              <dt>{{ lang('预计远程请求','Estimated remote requests') }}</dt><dd>{{ result.vector_estimated_requests ?? '—' }}</dd>
             </dl>
-            <p v-if="result.vector_status==='max_requests'">{{ lang('确认继续重建，只处理剩余索引。','Confirm another rebuild to process only the remaining entries.') }}</p>
+            <p class="mv3-warn" v-if="result.vector_auto_paused">{{ lang('自动补齐已暂停。上次发送未完成，请核对服务和用量后手动重建。','Automatic indexing paused. Check the service and usage before manually rebuilding an incomplete batch.') }}</p>
+            <p v-else-if="result.vector_auto_rebuild && result.vector_pending && result.vector_provider!=='local'">{{ lang('空闲时将自动补齐。','Missing entries will be indexed automatically when idle.') }} {{ label('remoteDisclosure') }}</p>
+            <p v-else-if="result.vector_status==='max_requests'">{{ lang('确认继续重建，只处理剩余索引。','Confirm another rebuild to process only the remaining entries.') }}</p>
             <p class="mv3-warn" v-if="['degraded','unavailable_index','untrusted_remote','paused_budget'].includes(result.vector_status)">
               {{ lang('语义搜索可能漏掉记忆，仍可用关键词搜索。','Semantic search may miss memories. Keyword search remains available.') }}
               {{ result.vector_status==='paused_budget' ? lang('请检查预算。','Check your budget.') : result.vector_provider==='local' ? lang('请检查本地模型并重建索引。','Check the local model and rebuild the index.') : lang('请检查远程向量服务配置和授权。','Check the remote embedding service settings and permissions.') }}

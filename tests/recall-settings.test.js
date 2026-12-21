@@ -5,7 +5,8 @@ const read = (file) => fs.readFileSync(file, 'utf8');
 test('event recall: scoped controls and a local-only preview', () => {
   const html = read('static/index.html');
   const settings = read('static/js/settings.js');
-  for (const name of ['memory_v2_enabled', 'recall_budget','recall_feedback']) {
+  assert.doesNotMatch(html,/memTokenCap|\.recall_budget/);
+  for (const name of ['memory_v2_enabled','recall_feedback']) {
     for (const form of ['memoryGlobalForm','memoryTabProfileForm']) {
       assert.ok(html.includes(form + '.' + name), name);
     }

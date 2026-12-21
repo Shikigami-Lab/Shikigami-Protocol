@@ -173,7 +173,8 @@ test('settings directory distinguishes legacy controls from the V3 basics', () =
   const html = read('index.html');
   assert.equal(strings.zh.basics,'基础设置');
   assert.equal(strings.en.basics,'Basic settings');
-  assert.ok(view().groups.basics.includes('recall_budget'));
+  assert.ok(!Object.values(view().groups).flat().includes('recall_budget'));
+  assert.match(html, /@rebuild="openMemoryAdvanced\(memoryProfileId, 'repair'\)"/);
   for (const key of ['memSectLtm','memSectExtractLimits','memSectDailyForgetting']) {
     const heading = html.split('\n').find(line => line.includes("t('" + key + "')"));
     assert.match(heading, /旧版/);
@@ -248,6 +249,10 @@ test('one V3 editor per scope, sparse recall overrides and no legacy thresholds'
   }
   assert.deepEqual(diff({values:{recent_days:2}}, {recent_days:'',semantic_distance:'0.35',recent_fact_quota:'0'}, {}),
     {recent_days:null,semantic_distance:0.35,recent_fact_quota:0});
+  const snapshot={values:{diary_older_limit:2,recall_budget:512}, recall_bounds:{diary_recent_days:[0,365]}};
+  assert.deepEqual(diff(snapshot,{diary_recent_days:'0',diary_older_limit:'',v3_auto_rebuild:false},{}),
+    {diary_recent_days:0,diary_older_limit:null,v3_auto_rebuild:false});
+  assert.throws(()=>diff(snapshot,{diary_recent_days:'366'},{}),/invalid/);
 });
 
 test('switching editors refreshes shared state, and scheduled review follows permission', async () => {
@@ -296,6 +301,8 @@ test('global and profile V3 forms render a single save and fold technical fields
     visit(render(ctx, []));
     assert.equal(saves, 1);
     assert.equal(fields.get('curation_active_limit'), false);
+    for (const k of ['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',
+        'topic_summary_limit','topic_directory_limit','v3_auto_rebuild']) assert.equal(fields.get(k),false);
     assert.equal(fields.get('semantic_distance'), true);
     assert.equal(fields.has('group_chat_merge_into_history'), !!pid);
     assert.equal(fields.has('daily_run_at_hour'), !pid);

@@ -8,6 +8,8 @@ DEFAULTS = {
     "curation_interval_days": 1, "curation_run_at_hour": None, "curation_run_at_minute": None,
     "recent_days": 3, "recent_fact_quota": 3, "semantic_fact_quota": 2, "semantic_distance": 0.45,
     "max_facts_in_prompt": 8, "max_history_turns": 60, "reflection_history_enabled": False,
+    "diary_recent_days": 7, "diary_older_limit": 3, "reflection_fact_limit": 4,
+    "topic_summary_limit": 2, "topic_directory_limit": 40, "v3_auto_rebuild": False,
     "rolling_summary_enabled": False, "rolling_summary_interval_turns": 60,
     "rolling_summary_keep_turns": 60, "rolling_summary_max_chars": 800,
     "day_summary_max_messages": 100, "day_summary_max_conv_chars": 12000,
@@ -30,7 +32,12 @@ LEGACY_TASKS = {"review": "review_prompt", "daily_summary": "day_summary_prompt"
 PARTS = ("write", "topics", "maintenance")
 TEMPLATES = (*EDITABLE, *PARTS, "portrait", "evolution", "anchor", "day", "diary")
 MAX_SAFE = 2**53 - 1
-BOUNDS = {"recall_budget": (96, 4096), "daily_run_at_hour": (0, 23),
+RECALL_BOUNDS = {
+    "max_facts_in_prompt": (0, MAX_SAFE), "diary_recent_days": (0, 365),
+    "diary_older_limit": (0, 50), "reflection_fact_limit": (0, 100),
+    "topic_summary_limit": (0, 50), "topic_directory_limit": (0, 500),
+}
+BOUNDS = {**RECALL_BOUNDS, "daily_run_at_hour": (0, 23),
           "curation_active_limit": (1, 1_000_000), "curation_batch_size": (1, MAX_CURATION_BATCH_SIZE),
           "curation_interval_days": (1, 30), "curation_run_at_hour": (0, 23), "curation_run_at_minute": (0, 59),
           "recent_days": (1, 30), "recent_fact_quota": (0, 20), "semantic_fact_quota": (0, 20),
@@ -138,6 +145,8 @@ def resolve_settings(global_memory, card):
             cfg[key] = global_memory[key]
         if key not in GLOBAL_ONLY and local.get(key) is not None:
             cfg[key] = local[key]
+    # Only an explicit boolean may authorize automatic remote indexing.
+    cfg["v3_auto_rebuild"] = cfg["v3_auto_rebuild"] is True
     for key, daily in REVIEW_CLOCK.items():
         if cfg[key] is None:
             cfg[key] = cfg[daily]
@@ -232,7 +241,7 @@ def update_settings(memory, changes, *, profile):
                 else:
                     prompts.pop(name, None)
             value = prompts or None
-        elif key not in DEFAULTS or key in (GLOBAL_ONLY if profile else PROFILE_ONLY):
+        elif key == "recall_budget" or key not in DEFAULTS or key in (GLOBAL_ONLY if profile else PROFILE_ONLY):
             raise ValueError("unknown setting")
         elif value is not None:
             if key == "extraction_llm_preset":

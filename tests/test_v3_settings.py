@@ -54,8 +54,49 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, status, res.text)
         return res.json()
 
+    async def test_recall_counts_and_rebuild_inheritance(self):
+        defaults = dict(max_facts_in_prompt=8, diary_recent_days=7, diary_older_limit=3,
+                        reflection_fact_limit=4, topic_summary_limit=2, topic_directory_limit=40,
+                        v3_auto_rebuild=False)
+        view = await self.read(PROFILE)
+        self.assertEqual({k: view["effective"][k] for k in defaults}, defaults)
+        self.assertEqual(view["recall_bounds"]["diary_recent_days"], [0, 365])
+        await self.save(PROFILE, {"recall_budget": 512}, 422)
+        zero = dict.fromkeys(defaults, 0)
+        zero["v3_auto_rebuild"] = False
+        await self.save(GLOBAL, dict(defaults, v3_auto_rebuild=True))
+        self.assertIs((await self.read(PROFILE))["effective"]["v3_auto_rebuild"], True)
+        view = await self.save(PROFILE, zero)
+        for k in defaults:
+            self.assertEqual(view["effective"][k], zero[k])
+            self.assertEqual(view["sources"][k], "profile")
+        view = await self.save(PROFILE, dict.fromkeys(defaults))
+        self.assertIs(view["effective"]["v3_auto_rebuild"], True)
+        await self.save(GLOBAL, zero)
+        view = await self.read(PROFILE)
+        for k in defaults:
+            self.assertEqual(view["effective"][k], zero[k])
+            self.assertEqual(view["sources"][k], "global")
+        await self.save(GLOBAL, dict.fromkeys(defaults))
+        self.assertEqual((await self.read(PROFILE))["effective"]["diary_recent_days"], 7)
+
+    async def test_count_bounds(self):
+        limits = dict(diary_recent_days=365, diary_older_limit=50, reflection_fact_limit=100,
+                      topic_summary_limit=50, topic_directory_limit=500)
+        await self.save(PROFILE, limits)
+        for k, limit in limits.items():
+            await self.save(GLOBAL, {k: limit + 1}, 422)
+        for bad in (True, -1, 0.5, "7"):
+            await self.save(PROFILE, {"diary_recent_days": bad}, 422)
+        await self.save(GLOBAL, {"v3_auto_rebuild": 1}, 422)
+
     def test_runtime_resolution(self):
         from src.config.memory_v3 import resolve_settings
+        from src.config.memory_v3 import update_settings
+        legacy = {"recall_budget": 512, "v3_auto_rebuild": "false"}
+        update_settings(legacy, {"topic_summary_limit": 0}, profile=False)
+        self.assertEqual(legacy["recall_budget"], 512)
+        self.assertIs(resolve_settings(legacy, {})["v3_auto_rebuild"], False)
         cfg = resolve_settings({"v3_prompts": {"day": "A", "write": "B"}}, self.original)
         self.assertEqual(cfg["v3_prompts"], {"day": "Calendar", "write": "B"})
         self.assertFalse(cfg["v3_portrait_enabled"])
@@ -302,7 +343,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
     async def test_review_bounds_and_legacy_only(self):
         for key, value in dict(curation_active_limit=1000001, curation_interval_days=31,
                                curation_batch_size=True, recent_days=0, semantic_fact_quota=-1,
-                               semantic_distance=1.01, recent_fact_quota=21, max_facts_in_prompt=0,
+                               semantic_distance=1.01, recent_fact_quota=21, max_facts_in_prompt=-1,
                                extraction_weight_threshold=0.3, vector_dedup_distance_threshold=0.2).items():
             await self.save(PROFILE, {key: value}, 422)
 

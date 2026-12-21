@@ -5790,7 +5790,7 @@
               <span>{{ locale === 'en' ? 'Legacy ' : '旧版' }}{{ t('memSectLtm') }}</span>
 
             </div>
-            <p class="form-hint">{{ locale === 'en' ? 'The memory, vector search and daily summary switches, recall budget and daily time also apply to V3.' : '记忆总开关、向量检索和日摘要开关、召回预算及每日时刻与 V3 共用。' }}</p>
+            <p class="form-hint">{{ locale === 'en' ? 'The memory, vector search and daily summary switches and daily time also apply to V3.' : '记忆总开关、向量检索和日摘要开关及每日时刻与 V3 共用。' }}</p>
             <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEnableLtm') }}</p>
 
             <toggle-row :label="t('lblEnableLtm')" v-model="memoryGlobalForm.enabled"></toggle-row>
@@ -5798,10 +5798,6 @@
               <toggle-row :label="t('memEventMode')" v-model="memoryGlobalForm.memory_v2_enabled"></toggle-row>
               <p class="form-hint">{{ t('memEventHint') }}</p>
               <template v-if="memoryGlobalForm.memory_v2_enabled">
-                <div class="param-row">
-                  <span class="param-label">{{ t('memTokenCap') }}</span>
-                  <input type="number" class="seg-num-input" min="96" max="4096" :aria-label="t('memTokenCap')" v-model.number="memoryGlobalForm.recall_budget" />
-                </div>
                 <toggle-row :label="t('memFeedback')" v-model="memoryGlobalForm.recall_feedback"></toggle-row>
               </template>
             </div>
@@ -6061,6 +6057,7 @@
                                 ref="v3Settings" :pid="memoryProfileId" :locale="locale"
                                 :generation="memoryViewGeneration" :expected-key="memorySettingsKey"
                                 @advanced="openMemoryAdvanced(memoryProfileId)"
+                                @rebuild="openMemoryAdvanced(memoryProfileId, 'repair')"
                                 @preview="openMemoryMigrationPreview(memoryProfileId)"
                                 @saved="applyMemoryV3Settings"></memory-v3-settings>
 
@@ -6090,11 +6087,6 @@
                 </select>
               </div>
               <template v-if="memoryV2Active">
-                <div class="param-row">
-                  <span class="param-label">{{ t('memTokenCap') }}</span>
-                  <input type="number" min="96" max="4096" class="seg-num-input" v-model="memoryTabProfileForm.recall_budget"
-                         :aria-label="t('memTokenCap')" :placeholder="memoryGlobalForm.recall_budget ?? 384" />
-                </div>
                 <div class="param-row">
                   <span class="param-label">{{ t('memFeedback') }}</span>
                   <select class="form-select" :aria-label="t('memFeedback')" v-model="memoryTabProfileForm.recall_feedback">
@@ -6614,12 +6606,12 @@
 <script src="js/components.js?v=layout1"></script>
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=memoryRules1"></script>
+<script src="js/memory-v3-settings.js?v=recallCounts1"></script>
 <script src="js/settings.js?v=memoryRules1"></script>
 <script src="js/memory-entries.js?v=1"></script>
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=1"></script>
-<script src="js/memory-v3.js?v=2"></script>
+<script src="js/memory-v3.js?v=repairReview1"></script>
 <script src="js/agent-ui.js?v=20261218status"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>

@@ -43,6 +43,32 @@ function setup(locale,receipt) {
 }
 for (const locale of ['zh','en']) {
   const zh=locale==='zh';
+  test(locale+' settings shortcut only opens a single-profile review',async()=>{
+    for(const provider of ['local','openai_compat']){
+      const {view,posts}=setup(locale);
+      view.start='repair';
+      view.go=async page=>{
+        assert.equal(page,'advanced');
+        view.route={page,kind:page};
+        view.result={vector_provider:provider,can_repair:true,revision:'a'};
+      };
+      await center.mounted.call(view);
+      assert.equal(posts.length,0);
+      assert.equal(view.confirmation?.provider,provider);
+      assert.ok(screen(view).actions['confirm-repair']);
+    }
+  });
+  test(locale+' distinguishes valid facts, all pending documents and remote requests',()=>{
+    const {view}=setup(locale);
+    view.route={page:'advanced',kind:'advanced'};
+    view.result={vector_provider:'gemini',can_repair:true,revision:'r',vector_count:13,
+      vector_pending:65,vector_estimated_requests:2,vector_auto_paused:true};
+    const page=screen(view);
+    assert.match(page.text,zh?/有效事实向量\s+13.*待建总数.*65.*预计远程请求.*2/s:/Valid fact vectors\s+13.*Total pending.*65.*Estimated remote requests.*2/s);
+    assert.match(page.text,zh?/自动补齐已暂停/:/Automatic indexing paused/);
+    page.actions.repair();
+    assert.match(screen(view).text,zh?/费用.*预计远程请求.*2/s:/charges.*Estimated remote requests.*2/s);
+  });
   test(locale+' confirms remote rebuild only and reports unknown usage',async()=>{
     const {view,posts}=setup(locale,{status:'completed'});
     view.route={page:'advanced',kind:'advanced'};

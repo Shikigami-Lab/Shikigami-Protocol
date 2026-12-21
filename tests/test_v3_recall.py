@@ -301,13 +301,13 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         with patch.object(visibility, "authorized", side_effect=replace):
             self.assertFalse(UserLifeTopicSource().get_candidates(ctx))
 
-    def test_directory_remains_visible_with_tight_budget(self):
+    def test_directory_independent_of_legacy_budget(self):
         from src.memory.recall_service import estimate
         self.fact("Fold " + "x" * 96)
         self.m._cfg["recall_budget"] = 48
         text, trace = self.prompt("fold")
         self.assertIn("Paper", text)
-        self.assertLessEqual(estimate(text), trace["budget"])
+        self.assertIn("x"*96,text)
 
     def test_visibility_transitions_and_delivery_guard(self):
         from src.memory.long_term_store import fact_action_revision
@@ -376,7 +376,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Round", text)
         self.assertNotIn("Hexagonal", text)
 
-    def test_date_question_reserves_space_before_the_topic_directory(self):
+    def test_date_question_and_directory_have_independent_counts(self):
         from src.memory import recall_service as service
         self.m._cfg["recall_budget"]=180
         self.m.day_store.add_summary("2024-05-04","The kiln fired successfully.")
@@ -387,7 +387,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
                 dict(id=str(i), name="long topic label "+str(i),aliases=[]) for i in range(25)]):
             service.directory_context(ctx,self.m)
         self.assertIn("kiln",service.journal_context(ctx,self.m))
-        self.assertLessEqual(trace["estimated_tokens"],trace["budget"])
+        self.assertEqual(trace["directory"]["shown"],25)
 
     def test_independent_switches_and_diary_epoch(self):
         f = self.fact("Lattice red")
@@ -427,7 +427,17 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             stub.side_effect = lambda *_: (SourcePolicy(self.root).restrict("single", 1, "deny_model") or [f.id], [])
             self.assertNotIn("triangle", self.prompt("Hollow")[0])
 
-    def test_large_pool_budget_exact_and_no_forced_eviction(self):
+    def test_thirty_whole_facts_reach_chat_even_with_legacy_cap(self):
+        self.m._cfg.update(max_facts_in_prompt=30, recall_budget=1)
+        for n in range(32):
+            self.fact(f"Notebook color {chr(65+n)} entry {n} " + "例"*80)
+        text,trace=self.prompt("Notebook color")
+        self.assertEqual(len(trace["chosen"]),30)
+        self.assertEqual(text.count("例"*80),30)
+        self.m._cfg.update(max_facts_in_prompt=2)
+        self.assertEqual(len(self.prompt("Notebook color")[1]["chosen"]),2)
+
+    def test_large_pool_count_exact_and_no_forced_eviction(self):
         f = self.fact("Kirigami width 731 mm", pinned=True, updated_at=1)
         self.rows.extend(LongTermFact(f"Width sample {i}", id=f"other_{i}") for i in range(1100, 2101))
         self.save()
@@ -438,6 +448,6 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertIn("731 mm", text)
         self.assertIn("未全载", text)
         self.assertEqual(f.id, trace["chosen"][0]["id"])
-        self.assertLessEqual(trace["estimated_tokens"], 112)
+        self.assertEqual(trace["directory"]["shown"], 40)
         self.assertNotIn("Kirigami", str(trace))
         self.assertEqual(1002, len(self.m.facts.get_active()))

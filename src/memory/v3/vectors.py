@@ -16,6 +16,14 @@ from .queries import read_stamp
 from .transport import BudgetTransport
 
 
+REMOTE_BATCH = 64
+
+
+def _paused(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_index_guard'").fetchone()
+                and db.execute("SELECT 1 FROM v3_index_guard").fetchone())
+
+
 class _Offline(embedding.EmbeddingProvider):
     def _try_init_local(self):
         # The legacy path loader does not pass local_files_only for directories.
@@ -213,9 +221,14 @@ def status(manager):
         state = getattr(m, "v3_vector_status", "ready")
         if not _permitted(m, route, True):
             state = "untrusted_remote" if route[0] != "local" else "degraded"
-        elif state in ("ready", "disabled") or (route[0] == "local" and state != "degraded"):
+        elif state in ("ready", "disabled", "untrusted_remote") or (route[0] == "local" and state != "degraded"):
             state = "pending" if missing else "ready"
+        remote = route[0] != "local"
+        with m.facts._connection(write=False) as db:
+            paused = remote and bool(missing) and _paused(db)
         return dict(vector_ok=state == "ready" and bool(docs), vector_count=count, vector_pending=len(missing),
+                    vector_auto_paused=paused, vector_auto_rebuild=m._cfg.get("v3_auto_rebuild") is True,
+                    vector_estimated_requests=math.ceil(len(missing) / REMOTE_BATCH) if remote else 0,
                     vector_provider=route[0], vector_status=state)
     except Exception:
         return dict(vector_ok=False, vector_count=0, vector_provider="none",
@@ -242,7 +255,8 @@ def prune(manager):
     return _maintenance(manager, True)
 
 
-def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=None, expected_scope=None):
+def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=None,
+         expected_scope=None, automatic=None):
     """Remote only: None selects full repair, an empty ID set sends nothing.
 
     max_requests is the remaining allowance for this invocation.
@@ -250,6 +264,8 @@ def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=N
     result = dict(indexed=0, facts_indexed=0, removed=0, requests=0)
     state = "disabled"
     try:
+        if automatic is not None and not automatic():
+            return dict(result, status="disabled")
         if host.is_v3(m):
             scope, docs, missing, result["removed"], size = _inventory(m, True)
             if expected_scope and upgrade_scope(m, docs=docs) != expected_scope:
@@ -264,7 +280,12 @@ def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=N
                         ids = {changed_ids} if isinstance(changed_ids, str) else set(changed_ids)
                         selected = {k: doc for k, doc in missing.items() if k[0] == "fact" and k[1] in ids}
                     state = "degraded" if route[0] == "local" else "pending"
-                    _project(m, scope, selected, size, result, max_requests, job_id, expected_scope)
+                    if automatic is not None and route[0] != "local":
+                        with m.facts._connection(write=False) as db:
+                            if _paused(db) and missing:
+                                return dict(result, status="pending", reason="manual_repair_required")
+                    _project(m, scope, selected, size, result, max_requests, job_id, expected_scope,
+                             automatic, manual=automatic is None and changed_ids is None and allow_remote)
                     state = result.get("reason") or ("ready" if result["indexed"] == len(missing) else "pending")
     except BudgetDenied:
         state = "paused_budget"
@@ -278,12 +299,12 @@ def sync(m, *, allow_remote=False, changed_ids=None, max_requests=None, job_id=N
     return dict(result, status=state)
 
 
-def _project(m, scope, missing, size, result, max_requests, job_id, expected_scope):
+def _project(m, scope, missing, size, result, max_requests, job_id, expected_scope, automatic, *, manual):
     route = scope[-1]
     items = list(missing.items())
     # SentenceTransformer.encode already batches locally. Revalidate once per
     # local job, and before each separately authorized remote dispatch.
-    step = max(1, len(items)) if route[0] == "local" else 64
+    step = max(1, len(items)) if route[0] == "local" else REMOTE_BATCH
     for i in range(0, len(items), step):
         if route[0] != "local" and max_requests is not None:
             if type(max_requests) is not int or result["requests"] >= max_requests:
@@ -291,7 +312,11 @@ def _project(m, scope, missing, size, result, max_requests, job_id, expected_sco
                 return
         batch = items[i:i + step]
 
+        claimed = False
+
         def valid():
+            if automatic is not None and not automatic():
+                return False
             if not _enabled(m) or _scope(m) != scope:
                 if expected_scope:
                     result["reason"] = "scope_changed"
@@ -302,7 +327,20 @@ def _project(m, scope, missing, size, result, max_requests, job_id, expected_sco
                 return False
             return all(current.get(k) == doc for k, doc in batch)
 
-        values = _embed(m, route, [doc[1] for _, doc in batch], "index", valid,
+        def admit():
+            # Persist before HTTP. A timeout or crash must also block a differently
+            # packed automatic batch after restart. Incremental updates stay independent.
+            nonlocal claimed
+            if not valid():
+                return False
+            with m.facts.transaction() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS v3_index_guard(id INTEGER PRIMARY KEY)")
+                claimed = bool(db.execute("INSERT OR IGNORE INTO v3_index_guard VALUES(1)").rowcount)
+                if automatic is not None and not claimed:
+                    return False
+            return automatic is None or automatic()
+
+        values = _embed(m, route, [doc[1] for _, doc in batch], "index", admit,
                         progress=result, job_id=job_id)
         size = size or 4 * len(values[0])
         if not valid() or any(4 * len(v) != size for v in values):
@@ -318,6 +356,8 @@ def _project(m, scope, missing, size, result, max_requests, job_id, expected_sco
                                      (*key, _stamp(route, key, doc, value), value)).rowcount
                 if written:
                     added.append(key[0])
+            if route[0] != "local" and (claimed or (manual and i + step >= len(items) and _paused(db))):
+                db.execute("DELETE FROM v3_index_guard")
         result["indexed"] += len(added)
         result["facts_indexed"] += added.count("fact")
 

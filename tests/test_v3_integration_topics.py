@@ -91,7 +91,7 @@ class Integration(IsolatedAsyncioTestCase):
         trace=dict(budget=384,estimated_tokens=0)
         _names(entries,trace,"en",None,self.session)
         self.assertGreater(trace['directory']['shown'],0)
-        self.assertLessEqual(trace['estimated_tokens'],128)
+        self.assertEqual(trace['directory']['shown'],40)
 
     def test_non_destructive_summary(self):
         f=self.seed("Kiln","Blue glaze")

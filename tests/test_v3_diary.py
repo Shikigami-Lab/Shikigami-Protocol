@@ -63,7 +63,28 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         from src.memory.recall_service import journal_context
         return journal_context(NS(session=self.session, extras={}, user_msg=query), self.m)
 
-    async def test_imported_days_in_mixed_journal(self):
+    def test_recent_days_are_complete_and_older_snippets_are_separate(self):
+        self.m._cfg.update(recall_budget=1, diary_older_limit=1)
+        for n in range(1, 10):
+            self.m.day_store.add_summary(f"2092-02-{n:02}", f"Prism {n}。Full text {n}。")
+        with patch("time.time",return_value=at(9,8)):
+            text = self.recall("Prism")
+            for n in range(2,9):
+                self.assertEqual(text.count(f"Prism {n}。Full text {n}。"),1)
+            self.assertIn("Prism 1。",text)
+            self.assertNotIn("Full text 1。",text)
+            self.assertNotIn("Prism 9",text)
+            self.m._cfg.update(diary_recent_days=2,diary_older_limit=0)
+            self.m.day_store.invalidate(["2092-02-07"])
+            text = self.recall("Unrelated")
+            self.assertIn("Full text 8。",text)
+            self.assertNotIn("Full text 7。",text)
+            self.assertNotIn("Full text 6。",text)
+            self.m._cfg["diary_recent_days"]=0
+            self.assertFalse(self.recall("Prism"))
+
+    @patch("time.time", return_value=at(22))
+    async def test_imported_days_in_mixed_journal(self, _clock):
         for n in range(1, 8):
             self.m.day_store.add_summary(f"2092-02-0{n}", f"Prism {n}")
         before = Path(self.m.day_store._path).read_bytes()
@@ -74,7 +95,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row["legacy"], row["summary"], row["sources"]), (True, "", []))
         self.assertIn("Prism 2", self.recall("2092-02-02"))
         self.m._cfg["recall_budget"] = 1
-        self.assertFalse(self.recall("Prism"))
+        self.assertIn("Prism", self.recall("Prism"))
         self.m._cfg["recall_budget"] = 384
         self.policy.restrict("single", 1, "no_record")
         self.assertFalse(self.recall("Prism"))
@@ -145,7 +166,8 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         row = diary.preview(self.app, self.session, self.m, day, day)["items"][0]
         self.assertEqual((row["user_count"], row["assistant_count"]), (0, 1))
 
-    async def test_unrelated_expiry_forgotten_and_missing_fact_evidence_do_not_hide_diary(self):
+    @patch("time.time", return_value=at(22))
+    async def test_unrelated_expiry_forgotten_and_missing_fact_evidence_do_not_hide_diary(self, _clock):
         from src.memory.long_term_store import LongTermFact
         from src.memory.v3 import management
         from src.memory.v3.store import save_facts
@@ -177,7 +199,8 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.policy.restrict("single", 501, "deleted")
         self.assertIsNone(diary.get_day(self.m, days[1])["diary"])
 
-    async def test_import_authority_change_blocks_even_linked_note(self):
+    @patch("time.time", return_value=at(22))
+    async def test_import_authority_change_blocks_even_linked_note(self, _clock):
         from src.memory.long_term_store import LongTermFact
         from src.memory.v3.store import save_facts
         day = "2092-02-02"
@@ -190,7 +213,8 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(diary.get_day(self.m, day)["diary"])
         self.assertFalse(self.recall(day))
 
-    async def test_manual_api(self):
+    @patch("time.time", return_value=at(22))
+    async def test_manual_api(self, _clock):
         from fastapi import FastAPI
         from src.api.v3_diary import router
         from src.api.memory_v3 import router as center
