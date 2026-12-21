@@ -135,6 +135,46 @@ def _organization(request, *, expected_prompt=None):
     return counts
 
 
+def _labels(m, visible):
+    from src.memory.v3 import topics as topic_store
+    labels = {}
+    with m.facts._connection(write=False) as db:
+        roots = topic_store._roots(db)
+        names = dict(db.execute("SELECT id,name FROM topic"))
+        members = [(fid, tid) for fid, tid in db.execute(
+            "SELECT fact_id,topic_id FROM topic_member ORDER BY position") if fid in visible]
+        available = {tid for _, tid in members}
+        for fid, tid in members:
+            root = roots[tid] if roots[tid] in available else tid
+            labels.setdefault(fid, {})[root] = names[root]
+        inherited = set()
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_legacy_topics'").fetchone():
+            inherited = {name for fid, name in db.execute(
+                "SELECT fact_id,label FROM v3_legacy_topics WHERE basis='category'")
+                if fid in labels and name in labels[fid].values()}
+    return labels, inherited
+
+
+def _library_item(f, labels, readonly):
+    item = mg.fact_item(f)
+    item["topics"] = list(labels.get(f.id, {}).values())
+    if f.id in readonly:
+        item.update(read_only=True, state="archived" if f.archived else "expired",
+                    reason=f.archive_reason or "expired", revision=None, related_ids=[])
+    return item
+
+
+def _library(request):
+    from src.api.trial import _vault
+    from src.memory.recovery import RecoveryError
+    try:
+        _vault(request.app.state, create=False)
+    except (RecoveryError, OSError):
+        # No verified origin, so only the normal authorized rows can be displayed.
+        pass
+    return owner_facts.library(request.app, request.state.session, request.state.manager)
+
+
 @router.get("/overview")
 def overview(request: Request):
     m = request.state.manager
@@ -144,7 +184,8 @@ def overview(request: Request):
         data = mg.overview(m, request.state.session, db, allowed, organization=counts,
                            fingerprint=request.state.organization_key)
     from src.memory.v3.organize import upgrade_config
-    return dict(data, upgrade=upgrade_config(request.app, m))
+    return dict(data, upgrade=upgrade_config(request.app, m),
+                inventory=owner_facts.counts(*_library(request)))
 
 
 @router.get("/topics")
@@ -174,31 +215,48 @@ def merge_history(request: Request, offset: int = Query(0, ge=0), limit: int = Q
 @router.get("/facts")
 def facts(request: Request, q: str = Query("", max_length=256), offset: int = Query(0, ge=0),
           limit: int = Query(20, ge=1, le=100), snapshot: str = "",
-          category: str = "", date_from: str = "", date_to: str = "",
+          topic: str = "", category: str = "", date_from: str = "", date_to: str = "",
           min_weight: float | None = Query(None, allow_inf_nan=False),
           max_weight: float | None = Query(None, allow_inf_nan=False),
           emotional: bool | None = None, experience: bool | None = None,
           sort: Literal["date", "updated_at", "weight", "category", "emotional", "experience"] = "date",
           order: Literal["asc", "desc"] = "desc",
-          state: Literal["all", "active", "consolidated", "archived", "pinned"] = "all"):
+          state: Literal["all", "active", "consolidated", "archived", "expired", "pinned"] = "all"):
     m = request.state.manager
     if (any(day and not mg._is_iso_date(day) for day in (date_from, date_to))
             or date_to and date_from > date_to
             or min_weight is not None and max_weight is not None and min_weight > max_weight):
         raise ValueError("Invalid range")
-    allowed = owner_facts.history(m)
+    allowed, extra, restricted = _library(request)
+    inventory = owner_facts.counts(allowed, extra, restricted)
+    readonly = {f.id for f in extra}
+    records = [*allowed, *extra]
+    visible = {f.id for f in records}
+    labels, inherited = _labels(m, visible)
+    options = {k:v for row in labels.values() for k,v in row.items()}
     tid = request.path_params.get("topic_id")
-    if tid:
-        with m.facts._connection(write=False) as db:
-            entries, membership = mg.catalog(db, allowed)
-        if tid not in entries:
-            raise Blocked("not_found")
+    if tid and tid not in options:
+        raise Blocked("not_found")
+
+    def matches(f):
+        group = labels.get(f.id, {})
+        if tid and tid not in group:
+            return False
+        if topic == "unassigned":
+            return not group
+        return not topic or topic in group
+
+    def status(f):
+        if f.archived:
+            return "archived"
+        return "expired" if f.id in readonly else "active"
+
     def overlaps(f):
         start = f.occurred_from or f.event_date or f.occurred_to
         end = f.occurred_to or f.event_date or f.occurred_from
         return (not date_from or end and end >= date_from) and (not date_to or start and start <= date_to)
 
-    scope = [f for f in allowed if not tid or f.id in membership[tid]]
+    scope = [f for f in records if matches(f)]
     selected = {f.id: f for f in scope if (not category or category == f.category)
                 and overlaps(f)
                 and (min_weight is None or f.weight >= min_weight)
@@ -206,7 +264,8 @@ def facts(request: Request, q: str = Query("", max_length=256), offset: int = Qu
                 and (emotional is None or bool(f.emotional_note.strip()) == emotional)
                 and (experience is None or (f.kind == "experience") == experience)
                 and q.strip().casefold() in f.content.casefold()
-                and (state == "all" or state == (f.archive_reason or "active") or state == "pinned" and f.pinned)}
+                and (state == "all" or state == status(f) or state == "pinned" and f.pinned
+                     or state == "consolidated" and f.archive_reason == state)}
 
     def sort_key(row):
         if sort == "date":
@@ -217,20 +276,32 @@ def facts(request: Request, q: str = Query("", max_length=256), offset: int = Qu
             return bool(row["emotional_note"].strip()), row["id"]
         return row[sort], row["id"]
 
-    rows = sorted(map(mg.fact_item, selected.values()), key=sort_key, reverse=order == "desc")
-    page = _page(request, rows, offset, limit, snapshot, q, state, category, date_from, date_to,
+    rows = [_library_item(f, labels, readonly) for f in selected.values()]
+    rows.sort(key=sort_key, reverse=order == "desc")
+    # Do not expose restricted text, identifiers, or membership through filters.
+    if (restricted and state in ("all", "archived") and not (tid or topic or category or date_from or date_to or q.strip())
+            and all(v is None for v in (min_weight, max_weight, emotional, experience))):
+        rows.extend(dict(state="archived", reason="source_denied", read_only=True, restricted=True)
+                    for _ in range(restricted))
+    page = _page(request, rows, offset, limit, snapshot, q, state, topic, category, date_from, date_to,
                  min_weight, max_weight, emotional, experience, sort, order)
-    page.update(categories=sorted({f.category for f in scope}), revision=mg.digest(request.state.stamp))
+    page.update(categories=sorted({f.category for f in scope}), revision=mg.digest(request.state.stamp),
+                inventory=inventory, restricted=sum(bool(row.get("restricted")) for row in rows),
+                topics=[dict(id=k, name=options[k], from_category=options[k] in inherited) for k in sorted(options,key=lambda k:options[k].casefold())])
     for item in page["items"]:
-        item["sources"] = mg.sources(m, selected[item["id"]].evidence)
+        item["sources"] = [] if item.get("read_only") else mg.sources(m, selected[item["id"]].evidence)
     return page
 
 
 @router.get("/facts/{key}")
 def fact_detail(key: str, request: Request):
     m = request.state.manager
-    f = mg.find(owner_facts.history(m), key)
-    return dict(mg.fact_item(f), sources=mg.sources(m, f.evidence))
+    allowed, extra, _ = _library(request)
+    rows = [*allowed, *extra]
+    f = mg.find(rows, key)
+    labels, _ = _labels(m, {r.id for r in rows})
+    return _library_item(f, labels, {r.id for r in extra}) | {
+        "sources": [] if f in extra else mg.sources(m, f.evidence)}
 
 
 @router.get("/vectors")
@@ -328,7 +399,7 @@ def _validate(action, body, preview):
     fields = {"expected_revision": str, **_PARAMS.get(action, {})}
     if action == "create_fact":
         fields["content"] = str
-        for name in ("category", "event_date", "kind", "emotional_note"):
+        for name in ("category", "topic", "event_date", "kind", "emotional_note"):
             if name in body:
                 fields[name] = str
         if "weight" in body:

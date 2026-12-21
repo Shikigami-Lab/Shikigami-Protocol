@@ -51,3 +51,14 @@
   .mv3-entries .me-actions button { min-height: 42px; min-width: 42px; }
 }
 .mv3-entries button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+
+.mv3 .mv3-inventory {display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center}
+.mv3 .mv3-inventory button {font-size:14px;padding:4px 8px;border:0;min-height:30px;background:transparent;color:var(--text-secondary)}
+.mv3 .mv3-inventory button[aria-pressed=true] {background:var(--accent-dim);color:var(--highlight)}
+.mv3 .mv3-inventory b {margin-left:3px;font-weight:600;font-variant-numeric:tabular-nums}
+.mv3 .me-tools .me-topic, .mv3 .me-extra select {max-width:min(220px,100%)}
+.mv3 .me-meta .mem-cat-badge {white-space:normal;overflow-wrap:anywhere}
+@media(max-width:600px){
+  .mv3 .mv3-inventory {width:100%;display:grid;grid-template-columns:repeat(2,1fr)}
+  .mv3 .mv3-inventory button {text-align:left;min-height:36px}
+}

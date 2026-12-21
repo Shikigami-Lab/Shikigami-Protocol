@@ -77,7 +77,9 @@ const MemoryV3 = window.MemoryV3 = (() => {
     overview:['整理状态','Activity'],vectors:['语义向量','Vectors'],old:['遗忘审阅','Review'],audits:['审阅历史','Reviews'],topics:['主题记忆','Topics'],days:['随记','Diary'],jobs:['整理历史','Runs'],advanced:['维护','Maintenance'],
     delete:['删除','Delete'],prune:['清理失效索引','Clean obsolete entries'],unarchive:['恢复','Unarchive'],audit:['审阅详情','Review details'],empty:['没有符合条件的记忆','No eligible entries'],
     events:['事实','Facts'],pinned:['珍藏','Pinned'],diaries:['随记篇数','Diary entries'],facts:['事实库','Facts'],
-    active:['普通召回','Active'],consolidated:['归纳明细','Consolidated'],archived:['档案','Archived'],all:['全部','All'],
+    low_value:['旧版审阅归档','Archived by prior review'],legacy_forgotten:['旧版遗忘','Legacy exclusion'],
+    merged:['已合并','Merged'],
+    active:['活跃','Active'],consolidated:['归纳明细','Consolidated'],archived:['已归档','Archived'],all:['全部','All'],
     applied:['已应用','Applied'],completed:['已完成','Completed'],idle:['没有待处理内容','Nothing pending'],
     partial:['部分完成','Partially complete'],paused_budget:['预算暂停','Budget paused'],paused_no_progress:['无进展，已暂停','Paused without progress'],
     pending:['未运行','Not run'],running:['处理中','Running'],interrupted:['已中断','Interrupted'],failed:['失败','Failed'],
@@ -148,7 +150,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
     invalid_entry:['记录无效','Invalid entry'],ambiguous_entry:['记录不明确','Ambiguous entry'],
     group_conflict:['分组冲突','Group conflict'],outside_scope:['超出范围','Outside scope'],
     missing_disposition:['缺少处理决定','Missing decision'],stale_entry:['记录已更改','Entry changed'],
-    expired:['过期','Expired'],forgotten:['已遗忘','Forgotten'],allowed:['获准','Allowed'],eligible:['可召回','Eligible'],
+    expired:['已到期','Expired'],forgotten:['已遗忘','Forgotten'],allowed:['获准','Allowed'],eligible:['可召回','Eligible'],
   };
   const pages = ['facts','topics','vectors','days','history','advanced'];
   const lists = ['old','audits','vectors','topics','merges','timeline','facts','versions','jobs','days','recovery','history'];
@@ -204,7 +206,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
           const overview=await this.request('overview',signal);
           if (this.current(signal) && page===this.result) {
             page.overview=overview;
-            this.stats=overview.counts;
+            this.stats={...overview.counts,...overview.inventory};
           }
         } catch(e) {
           if (!this.current(signal) || page!==this.result) return;
@@ -257,7 +259,12 @@ const MemoryV3 = window.MemoryV3 = (() => {
       },
       relatedText(items) { return items.map(v=>v.name||v.id||v).join(' · '); },
       amount(budget,key) { return this.money(budget.pricing_configured ? budget[key] : null); },
-      showFacts(state) { return this.load({page:'facts',kind:'facts',path:'facts',state}); },
+      showFacts(state) {
+        if(this.saving || this.busy || !this.discard())return;
+        this.backstack=[];
+        this.mergeSource=null;
+        return this.load({page:'facts',kind:'facts',path:'facts',state});
+      },
       repairLabel(provider) {
         return this.label(provider==='local'?'localRepair':!provider || provider==='none'?'rebuild':'repair');
       },
@@ -393,11 +400,12 @@ const MemoryV3 = window.MemoryV3 = (() => {
           if (lists.includes(kind) && (!Array.isArray(data.items) || data.offset!==offset ||
               (snapshot && snapshot!==data.snapshot))) throw Error('stale');
           this.result=data;
-          if (kind==='overview') this.stats=data.counts;
+          if (data.inventory) this.stats={...this.stats,...data.inventory};
+          if (kind==='overview') this.stats={...data.counts,...data.inventory};
           if (kind==='days') this.date='';
-          if (['facts','days'].includes(kind) && (!this.stats || keepNotice)) {
+          if (['facts','days'].includes(kind) && (this.stats?.topics==null || keepNotice)) {
             this.request('overview',signal).then(info=>{
-              if (this.current(signal)) this.stats=info.counts;
+              if (this.current(signal)) this.stats={...info.counts,...info.inventory};
             }).catch(e=>{if (['stale','denied'].includes(e.message)) this.fail(e,signal);});
           }
           if (kind==='day') this.date=data.date;
@@ -663,7 +671,15 @@ const MemoryV3 = window.MemoryV3 = (() => {
   </template>
   <template v-else>
     <div v-if="stats" class="mem-status-row">
-      <span class="mem-stat-badge" v-for="k in ['events','topics','pinned','diaries']" :key="k">
+      <div class="mv3-inventory" v-if="stats.all!=null">
+        <button v-for="key in ['all','active','archived','expired']" :key="key" type="button"
+          :data-v3-filter="key" :aria-pressed="route.kind==='facts' && state===key"
+          :disabled="busy || saving" @click="showFacts(key)">
+          {{ label(key) }} <b>{{stats[key]}}</b>
+        </button>
+      </div>
+      <button v-if="stats.pinned!=null" type="button" class="mv3-link" :aria-pressed="route.kind==='facts' && state==='pinned'" :disabled="busy || saving" @click="showFacts('pinned')">{{label('pinned')}} {{stats.pinned}}</button>
+      <span class="mem-stat-badge" v-for="k in ['topics','diaries']" :key="k">
         {{ label(k) }} {{ stats[k] ?? '—' }}
       </span>
       <div class="mv3-identities">

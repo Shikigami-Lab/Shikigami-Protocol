@@ -47,6 +47,64 @@ def history(m):
     return allowed
 
 
+def library(app, session, m):
+    """Read-only owner inventory. Never feed historical rows into recall or writes."""
+    from . import legacy_topics, return_path
+
+    allowed = history(m)
+    if not hasattr(allowed, "verify"):
+        return allowed, [], 0
+    shown = {f.id for f in allowed}
+    now = time.time()
+    extra = [f for f in m.facts.get_all() if f.id not in shown and not f.timeline.get("hidden")
+             and (f.archived or f.expires_at is not None and f.expires_at <= now)
+             and (f.source != "reflection" or m._cfg.get("reflection_history_enabled"))]
+    if not extra:
+        return allowed, [], 0
+
+    # A migration exclusion and a subsequent user deletion can both have reason
+    # "forgotten". Only the former is part of this library, with its signed proof.
+    prior, proofs, clean = {}, {}, False
+    try:
+        if session and hasattr(app.state, "memory_snapshot_key"):
+            prior, archive, _ = legacy_topics._origin(app, session, m)
+            proofs = archive["rows"]
+            policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
+            with m.facts._connection(write=False) as db:
+                clean = (not archive["stamp"] and not archive["rules"] and not policy.version()
+                         and clean_boundary(db, epoch(m._storage_root)))
+    except legacy_topics._INVALID:
+        prior, proofs, clean = {}, {}, False
+
+    verified = allowed.verify({f.id: f.evidence for f in extra if f.evidence})
+    historical = []
+    restricted = 0
+    for fact in extra:
+        if not fact.archived:
+            if (fact.id in verified or (not fact.evidence and fact.is_manual and fact.source == "manual")):
+                historical.append(fact)
+            continue
+        proof = proofs.get(fact.id)
+        original = prior.get(fact.id)
+        if (not original or not proof or proof != [fact.archive_reason, visibility.revision(fact)]
+                or fact.archive_reason not in {"low_value", "legacy_forgotten", "forgotten",
+                                               "merged", "source_changed", "archived", "consolidated", ""}):
+            continue
+        # Apply the same source checks as rollback, on a disposable copy.
+        if return_path._archive(replace(fact), original, proof, clean, fact.id in verified, []) is None:
+            restricted += 1
+        else:
+            historical.append(fact)
+    return allowed, historical, restricted
+
+
+def counts(allowed, historical, restricted):
+    active = sum(not f.archived for f in allowed)
+    expired = sum(not f.archived for f in historical)
+    total = len(allowed) + len(historical) + restricted
+    return dict(all=total, active=active, archived=total-active-expired, expired=expired)
+
+
 def transition(f, allowed, action):
     excluded = getattr(allowed, "excluded", {}).get(f.id)
     if excluded:

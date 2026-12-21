@@ -16,6 +16,39 @@ class OwnerFacts(IsolatedAsyncioTestCase):
     seed = api.CenterTests.seed
     write = api.CenterTests.write
 
+    async def test_inventory_counts_are_records_and_do_not_restore_recall(self):
+        from src.memory.v3.store import load_facts
+        from src.memory.v3 import topics
+        a=self.seed("Paper","Blue paper")
+        b=self.seed("Paper","Green paper")
+        c=self.seed("Stone","Old stone")
+        with self.m.facts.transaction() as db:
+            rows=load_facts(db)
+            rows[1].timeline["id"]=rows[0].timeline["id"]
+            rows[2].expires_at=1
+            topics.assign(db,rows[1],"Paper",["Design"])
+            save_facts(db,rows)
+        await self.confirm("facts/"+a.id+"/archive",await self.call("facts/"+a.id))
+        view=await self.call("facts")
+        self.assertEqual(view["inventory"],dict(all=3,active=1,archived=1,expired=1))
+        self.assertEqual(view["total"],3)
+        expired,=(await self.call("facts?state=expired"))["items"]
+        self.assertEqual(expired["content"],"Old stone")
+        self.assertTrue(expired["read_only"])
+        tid=next(i["id"] for i in view["topics"] if i["name"]=="Design")
+        self.assertEqual([r["id"] for r in (await self.call("facts?topic="+tid))["items"]],[b.id])
+        self.assertEqual([f.id for f in visibility.authorized(self.m,active=True)],[b.id])
+        self.assertEqual((await self.call("overview"))["inventory"],view["inventory"])
+
+    async def test_manual_topic_can_differ_from_category(self):
+        page=await self.call("facts")
+        await self.call("facts", self.write(page,content="A sample",topic="Ceramics",category="hobby"))
+        result=await self.call("facts")
+        self.assertEqual(result["items"][0]["topics"],["Ceramics"])
+        self.assertEqual(result["items"][0]["category"],"hobby")
+        self.assertEqual((await self.call("facts?topic=unassigned"))["total"],0)
+        self.assertEqual(result["inventory"]["active"],1)
+
     async def confirm(self, path, item):
         body = self.write(item)
         plan = await self.call(path + "/preview", {"expected_revision": item["revision"]})

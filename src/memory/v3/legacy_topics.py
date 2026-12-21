@@ -59,7 +59,7 @@ def verify(db, facts, plan):
         raise StaleEngine("Invalid legacy topic coverage")
 
 
-def _origin_ids(app, session, m):
+def _origin(app, session, m):
     """Authenticate the same origin as return_path, without preparing a replay."""
     v = m.engine_version
     _, path, key = return_path._context(app, session, m, v.generation)
@@ -83,7 +83,12 @@ def _origin_ids(app, session, m):
     ids = {row["id"] for row in rows}
     if len(ids) != len(rows) or not all(isinstance(i, str) and i.strip() for i in ids):
         raise StaleEngine("Invalid migration IDs")
-    return ids, sealed[:32]
+    return {row["id"]: row for row in rows}, json.loads(archives), sealed[:32]
+
+
+def _origin_ids(app, session, m):
+    rows, _, signature = _origin(app, session, m)
+    return set(rows), signature
 
 
 def _has_ids(db):

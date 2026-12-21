@@ -420,6 +420,36 @@ class RoundTrip(IsolatedAsyncioTestCase):
         self.assertFalse(service.active(*owner))
         self.assertEqual(service.list_tasks(*owner)[0]["status"],"paused")
 
+    async def test_authenticated_archive_is_owner_only_and_revocation_hides_text(self):
+        from src.api import memory_v3
+        from src.memory.v3 import visibility
+        from src.memory.source_guard import revoke
+        from src.memory.long_term_store import LongTermFact
+        self.app.include_router(memory_v3.router)
+        old = json.loads(self.initial)
+        for reason in ("legacy_forgotten", "low_value", "merged", "source_changed"):
+            old["facts"].append(LongTermFact("Past "+reason, id="past_"+reason, source="auto",
+                is_manual=False, archived=True, archive_reason=reason).to_dict())
+        self.facts.write_text(json.dumps(old))
+        self.initial = self.facts.read_bytes()
+        m = await self.flip("migrate")
+        headers={"X-Memory-Version":self.token}
+        async def fetch(path):
+            r = await self.http.get(self.base+path,headers=headers)
+            self.assertEqual(r.status_code,200)
+            return r.json()
+        page = await fetch("facts")
+        self.assertEqual(page["inventory"],dict(all=5,active=1,archived=4,expired=0))
+        self.assertEqual(page["restricted"],1)
+        archive = await fetch("facts?state=archived")
+        self.assertEqual(len([r for r in archive["items"] if r.get("content")]),3)
+        self.assertTrue(all(r["read_only"] for r in archive["items"]))
+        self.assertNotIn("Past source_changed",json.dumps(page))
+        self.assertEqual((await fetch("facts?q=source_changed"))["total"],0)
+        self.assertEqual([f.id for f in visibility.authorized(m,active=True)],["ink"])
+        revoke(self.s.storage_root)
+        self.assertNotIn("Past ",json.dumps(await fetch("facts")))
+
     async def test_switching_back_selects_original_prompt_rules(self):
         cfg = self.app.state.config.memory
         cfg["task_prompts"] = {"extraction_prompt":"Classic capture", "day_summary_prompt":"Classic diary",

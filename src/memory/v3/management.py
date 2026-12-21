@@ -437,7 +437,10 @@ def create_fact(db, data):
     fact = LongTermFact(text, id="f_" + uuid4().hex, category=category, weight=float(weight),
                         kind=kind, event_date=day, recorded_at=time.time(), curation_protected=True,
                         emotional_note=data.get("emotional_note", "").strip())
-    topics.assign(db, fact, category, [])
+    topic = data.get("topic")
+    if topic or category != "other":
+        topics.assign(db, fact, topic or category, [])
+        fact.timeline["topic"] = topics.for_fact(db, fact.id)[0]
     save_facts(db, [*load_facts(db), fact])
     return dict(status="applied", reason="", changed_ids=[fact.id])
 
