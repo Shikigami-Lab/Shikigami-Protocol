@@ -138,25 +138,28 @@ class MemoryManager:
         from src.memory.timeline_query import enabled as timeline_enabled
         self.engine_registry = EngineRegistry(storage_root, profile_id, legacy_v2=timeline_enabled(self._cfg))
         self.engine_version = self.engine_registry.inspect()
+        managed = self.engine_version.engine == "v3"
         if self.engine_version.profile_instance:
-            self._cfg["memory_v2_enabled"] = self.engine_version.engine == "v2"
-        if self.engine_version.engine == "v3":
-            raise RuntimeError("No active storage adapter for this memory generation")
-
-        # 初始化各子存储
-        self.facts = LongTermStore(storage_root)
+            self._cfg["memory_v2_enabled"] = self.engine_version.engine in ("v2", "v3")
+        if managed:
+            from src.memory.v3.store import V3Store
+            self.facts = V3Store(self.engine_registry, self.engine_version)
+            projection_root = str(self.facts.path.parent)
+        else:
+            self.facts = LongTermStore(storage_root)
+            projection_root = storage_root
         self.reflections = ReflectionHistory(storage_root)
-        self.day_store = DaySummaryStore(storage_root)
+        self.day_store = DaySummaryStore(projection_root)
         self.rolling = RollingSummaryStore(storage_root)
 
         # Search is optional. The old index can still be migrated and cleaned locally.
         memory_enabled = self._cfg.get("enabled")
         self.vectors: Optional[VectorMemoryStore] = None
-        if memory_enabled and self._cfg.get("vector_enabled"):
+        if not managed and memory_enabled and self._cfg.get("vector_enabled"):
             embed_cfg = self._cfg.get("embedding", {})
             self.vectors = VectorMemoryStore(storage_root, embed_cfg)
         self._offline_index: Optional[VectorMemoryStore] = None
-        if memory_enabled and not (self.vectors and self.vectors.is_available()) and os.path.isfile(
+        if not managed and memory_enabled and not (self.vectors and self.vectors.is_available()) and os.path.isfile(
             os.path.join(storage_root, "chroma_db", "chroma.sqlite3"),
         ):
             self._offline_index = VectorMemoryStore(storage_root, {}, existing_only=True)
@@ -472,6 +475,8 @@ class MemoryManager:
     async def auto_extract(self, sources: Dict[str, Any], profile: Dict, app,
                            emotion_context: Optional[Dict] = None, *, first_message=None) -> None:
         """Extract each source's new messages once, committing facts and cursors together."""
+        if self.engine_version.engine == "v3":
+            return
         if not self._cfg.get("enabled") or self._cfg.get("extraction_llm_preset") == "__none__":
             return
 
@@ -687,6 +692,8 @@ class MemoryManager:
         quiet=True: 当日无对话时仍生成一篇安静日记。
         day_msgs_override: 若传入（如按日合并的单聊+群聊消息列表），则不再从 store 读取，直接用该列表。
         """
+        if self.engine_version.engine == "v3":
+            return None
         if not self._cfg.get("enabled") or (not ignore_enabled and not self._cfg.get("day_summary_enabled")):
             return None
         if not force and self.day_store.has_summary_for(date_str):

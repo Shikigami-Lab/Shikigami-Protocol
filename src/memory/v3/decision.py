@@ -1,0 +1,258 @@
+"""One authorized page in, one budgeted decision out. No writes or tool execution."""
+import asyncio
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+import time
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from src.config.prompt_loader import get_locale, get_prompt
+from src.prompt.macros import build_macro_table, expand_macros
+from src.utils.persona_context import persona_prompt_parts, resolve_user_name
+from ..fact_operations import _protected, extraction_candidate_query, rank_related
+from ..long_term_store import fact_action_revision
+from .budget import BudgetDenied, Call, Rates
+from .cost_report import InputMeter
+from .transport import BudgetTransport
+
+
+def _route(config, name):
+    from src.agent.model_gateway import model_route
+
+    name = (name or '').strip()
+    # AppConfig.get_llm_preset silently falls back to chat for missing names.
+    presets = getattr(config, 'llm_presets', None)
+    if name == '__none__' or (name and presets is not None and not presets.get(name)):
+        raise BudgetDenied('memory preset unavailable')
+    try:
+        preset = config.get_llm_preset(name) if name else config.get_active_llm_preset()
+        if not preset:
+            raise BudgetDenied('memory preset unavailable')
+        route = model_route(preset)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise BudgetDenied('invalid memory preset') from None
+    target = route['target']
+    provider = 'openai'
+    if route['native_google']:
+        provider = 'gemini'
+        # The existing gateway builds an SSE route. This transport is single-shot.
+        url = urlsplit(target)
+        target = url._replace(path=url.path.removesuffix(':streamGenerateContent') + ':generateContent',
+                              query=url.query.removesuffix('alt=sse').rstrip('&')).geturl()
+    output = preset.get('max_tokens')
+    if output is None:
+        output = 4096
+    if type(output) is not int or output <= 0:
+        raise BudgetDenied('invalid output bound')
+    return (route['model'], output,
+            dict(provider=provider, url=target, api_key=preset.get('api_key')))
+
+
+def _system(m, profile, app, work, now):
+    locale = work.get('locale') or get_locale()
+    local = (profile.get('memory_config') or {}).get('v3_prompts') or {}
+    default = getattr(m, '_global_memory_cfg', {}).get('v3_prompts') or {}
+    sections = ['management', 'write', 'topics']
+    if (work.get('reason') in ('manual', 'forget') or work.get('allow_forget')
+            or 'maintenance' in work.get('sections', ())):
+        sections.append('maintenance')
+    if work.get('mandates'):
+        sections.append('mandates')
+
+    macros = build_macro_table(profile.get('display_name'), resolve_user_name(profile, app),
+                               (profile.get('user_persona') or {}).get('introduction'), now)
+    persona = expand_macros('\n'.join(persona_prompt_parts(profile)), macros)
+    rules = []
+    for key in [*sections, 'tools', 'protocol']:
+        text = get_prompt('memory_v3.' + key, locale=locale).strip()
+        if not text:
+            raise ValueError('missing memory template')
+        if key in sections:
+            for source in (local, default):
+                value = source.get(key)
+                if isinstance(value, str) and value.strip():
+                    text = value.strip()
+                    break
+        rules.append(text)
+    template = '\n\n'.join(rules)
+    work['template_version'] = sha256(template.encode()).hexdigest()
+    return persona, expand_macros(template, macros)
+
+
+def _select(data, keys):
+    return {key: data[key] for key in keys if key in data}
+
+
+def _local_time(stamp, zone):
+    if not zone:
+        return datetime.fromtimestamp(stamp).astimezone()
+    return datetime.fromtimestamp(stamp, timezone.utc if zone == 'UTC' else ZoneInfo(zone))
+
+
+def _check_reads(reads, filtered, directory):
+    """Fail the page if permissions changed after the host returned a lookup."""
+    if not reads:
+        return
+    # Explicit timeline lookups can include authorized consolidated details.
+    facts = {f.id: f for f in filtered}
+    topics = {t['id']: t for t in directory}
+    for read in reads:
+        if not set(read.get('visible_ids', ())).issubset(facts):
+            raise ValueError('unauthorized memory target')
+        for item in read.get('items', ()):
+            # History snippets have no fact ID. Their policy lives in the host.
+            if 'id' not in item:
+                continue
+            key = item['id']
+            if 'name' in item:
+                current = topics.get(key)
+                if not current or any(current.get(k) != v for k, v in item.items()):
+                    raise ValueError('stale topic lookup')
+            elif key not in facts or item.get('revision') != fact_action_revision(facts[key]):
+                raise ValueError('stale fact lookup')
+
+
+def _materials(m, profile, work, context, now, zone):
+    from src.core.user_portrait import recent_context_status, recent_context_ttl_hours
+    from . import topics
+
+    rows = {}
+    for ref, row in work['rows'].items():
+        if row.get('withdrawn') or row.get('denied') or row.get('no_record'):
+            raise ValueError('excluded source')
+        item = _select(row, ('source', 'id', 'role', 'content', 'timestamp', 'start_char',
+                             'end_char', 'speaker', 'speaker_name', 'foreign_speaker', 'timezone'))
+        item['local_time'] = _local_time(row['timestamp'], row.get('timezone') or zone).isoformat()
+        rows[ref] = item
+
+    if getattr(m.facts, 'version', None) is not None:
+        from . import visibility
+        filtered = visibility.authorized(m)
+        active = visibility.authorized(m, active=True)
+        with m.facts.transaction() as db:
+            catalog = topics.directory(db, facts=filtered)
+        _check_reads(context.get('reads'), filtered, catalog)
+    else:  # Unversioned test adapters
+        active = m.facts.get_recallable()
+        with m.facts.transaction() as db:
+            catalog = topics.directory(db)
+    directory = [_select(t, ('id', 'name', 'aliases', 'scope')) for t in catalog]
+    query = extraction_candidate_query(rows.values())
+    ranked = rank_related(active, query, limit=6)
+    candidates = [dict(id=f.id, revision=fact_action_revision(f), content=f.content[:600],
+                       subject=f.subject, kind=f.kind, event_date=f.event_date,
+                       topic=f.timeline.get('topic'), event_status=f.event_status, protected=_protected(f))
+                  for f in ranked]
+    work['visible_ids'] = [f.id for f in ranked]
+    cfg = profile.get('user_portrait_config') or {}
+    portrait = (profile.get('user_portrait') or {}) if cfg.get('enabled', True) else {}
+    recent = recent_context_status(portrait, recent_context_ttl_hours(cfg), now.timestamp())
+    mandates = [_select(item, ('id', 'version', 'name', 'title', 'topic', 'scope', 'description',
+                               'instruction', 'field', 'fields')) for item in work.get('mandates', [])]
+    return dict(now=now.isoformat(), portrait=portrait.get('content', ''),
+                recent_context='' if recent['expired'] else recent['content'],
+                state=work.get('state', ''), topics=directory, candidates=candidates, rows=rows,
+                mandates=mandates, coverage_remaining=work.get('remaining', 0),
+                reason=work.get('reason', 'auto'), allow_forget=work.get('allow_forget') is True,
+                requests_left=work.get('requests_left'), context=_select(
+                    context, ('reads', 'results', 'unresolved', 'remaining')))
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate decision key')
+    return result
+
+
+def _parse(text):
+    try:
+        result = json.loads(text, object_pairs_hook=_unique)
+        _json(result).encode()  # Reject non-finite numbers and unpaired surrogates.
+    except (ValueError, RecursionError):
+        raise ValueError('invalid memory JSON') from None
+    if (not isinstance(result, dict) or set(result) - {'operations', 'reads', 'continue', 'remaining'}
+            or not isinstance(result.get('operations'), list)
+            or not all(isinstance(op, dict) for op in result['operations'])
+            or not isinstance(result.get('reads', []), list)
+            or not isinstance(result.get('remaining', []), (str, list))
+            or type(result.get('continue', False)) is not bool):
+        raise ValueError('invalid memory decision')
+    for read in result.get('reads', []):
+        if (not isinstance(read, dict) or set(read) != {'name', 'query'}
+                or read['name'] not in ('history_search', 'memory_search', 'topic_read', 'timeline')
+                or not isinstance(read['query'], str) or not 0 < len(read['query'].strip()) <= 256):
+            raise ValueError('invalid memory read')
+    return {'reads': [], 'continue': False, 'remaining': [], **result}
+
+
+def _send_guard(check):
+    """Let the transport worker recheck the runner's lease on its SQLite owner loop."""
+    loop = asyncio.get_running_loop()
+    owner = asyncio.current_task()
+
+    async def verify():
+        if owner.done() or (hasattr(owner, 'cancelling') and owner.cancelling()):
+            return False
+        return check() is True
+
+    def admit():
+        pending = asyncio.run_coroutine_threadsafe(verify(), loop)
+        try:
+            return pending.result(timeout=15)
+        finally:
+            pending.cancel()
+
+    return admit
+
+
+def make_decider(m, profile, app, ledger, *, transport=None):
+    """Use one instance per runner job. The runner owns continuation and commit."""
+    client = BudgetTransport(ledger, transport=transport)
+    meter = InputMeter()
+
+    async def decide(work, context):
+        if not work['rows'] and not any(context.values()) and not work.get('mandates'):
+            work['visible_ids'] = []
+            return {'operations': [], 'reads': [], 'continue': False, 'remaining': []}
+        check = work.get('_admit_send')
+        if not callable(check) and (
+                '_admit_send' in work or getattr(m.facts, 'version', None) is not None):
+            raise PermissionError('missing memory send authorization')
+        model, output, route = _route(app.state.config, m._cfg.get('extraction_llm_preset'))
+        zone = work.get('timezone') or m._cfg.get('timezone')
+        now = _local_time(time.time(), zone)
+        persona, rules = _system(m, profile, app, work, now)
+        data = _materials(m, profile, work, context, now, zone)
+        system = '\n\n'.join((persona, rules)).strip()
+        prompt = _json(data)
+        measured = meter.measure(dict(
+            persona=persona, catalog=_json([data['topics'], data['candidates']]),
+            mandates=_json(data['mandates']), source=_json(data['rows']),
+            tools=rules + _json(data['context'])))
+        policy = getattr(app.state, 'memory_rate_policy', None)
+        if policy is not None:
+            try:
+                rates, bound = policy(model=model, provider=route['provider'], url=route['url'],
+                                      system=system, prompt=prompt, output_bound=output)
+            except Exception:
+                raise BudgetDenied('memory rate policy unavailable') from None
+            if not isinstance(rates, Rates) or type(bound) is not int or bound <= 0:
+                raise BudgetDenied('missing trusted rates or input bound')
+        else:
+            # Only count-only ledgers accept unpriced calls. Never price this estimate.
+            rates, bound = None, len(system.encode()) + len(prompt.encode()) + 256
+        call = Call(m.engine_version.profile_id, work['key'], 'memory_v3', model,
+                    bound, output, rates=rates,
+                    parts={**measured['sections'], 'repeated': measured['repeated']})
+        guard = _send_guard(check) if check is not None else None
+        response = await asyncio.to_thread(client.generate, call, system=system, prompt=prompt,
+                                           admit_send=guard, **route)
+        return _parse(response.text)
+
+    return decide

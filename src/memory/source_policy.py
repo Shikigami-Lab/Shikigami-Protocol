@@ -40,6 +40,17 @@ def _digest(content):
 _prompt_sources = ContextVar("prompt_sources", default=None)
 
 
+class V3Extraction:
+    """One reader's mask intervals, from the very rules used to filter its text."""
+    def __init__(self):
+        self.masks = {}
+
+
+def intersects_mask(masks, start, end):
+    return bool(masks) and (type(start) is not int or type(end) is not int
+                            or any(start < right and left < end for left, right in masks))
+
+
 class SourceVersions:
     """Hold the primary stream and selected inputs of a prompt."""
 
@@ -226,6 +237,8 @@ class SourcePolicy:
                 self._record(db, None, None, "group:" + group_id, mid, "deleted")
 
     def _rules(self, db, stream, purpose):
+        if isinstance(purpose, V3Extraction):
+            purpose = "extract"
         scope, args = self._scope()
         cutoff, denied, spans = 0, False, {}
         if db is not None:
@@ -245,7 +258,7 @@ class SourcePolicy:
         return None if denied else (cutoff, spans)
 
     @staticmethod
-    def _filter(rules, mid, content):
+    def _filter(rules, mid, content, purpose=None):
         if rules is None or mid <= rules[0]:
             return None
         spans = rules[1].get(mid)
@@ -253,10 +266,13 @@ class SourcePolicy:
             return content
         digest = _digest(content)
         chars = list(content)
+        preserve = isinstance(purpose, V3Extraction)
         for expected, start, end in spans:
             if not expected or expected != digest:
                 return None
-            chars[start:end] = [""] * (end - start)
+            chars[start:end] = [" " if preserve else ""] * (end - start)
+        if preserve:
+            purpose.masks[mid] = [[start, end] for _, start, end in spans]
         result = "".join(chars)
         return result if result.strip() else None
 
@@ -265,7 +281,7 @@ class SourcePolicy:
             return None
         with self._read() as db:
             rules = self._rules(db, stream, purpose)
-        return self._filter(rules, message_id, content)
+        return self._filter(rules, message_id, content, purpose)
 
     @contextmanager
     def messages(self, path, stream, purpose, *, existing=None):
@@ -286,7 +302,7 @@ class SourcePolicy:
                 if version:
                     with self._read() as ledger:
                         rules = self._rules(ledger, stream, purpose)
-                    db.create_function("visible_text", 2, lambda mid, text: self._filter(rules, mid, text))
+                    db.create_function("visible_text", 2, lambda mid, text: self._filter(rules, mid, text, purpose))
                     columns = [r[1] for r in db.execute("PRAGMA main.table_info(messages)")]
                     fields = ", ".join("visible_text(id,content) AS content" if c == "content"
                                        else '"' + c.replace('"', '""') + '"' for c in columns)

@@ -92,6 +92,15 @@ async def _prune_proactive_message(session, store):
 _RESET_STEP_LIMIT = 12
 
 
+def _queue_reset_memory(app, session, boundary):
+    from src.memory.v3.host import schedule
+    try:
+        schedule(app, session, "reset", boundary=boundary)
+    except Exception:
+        # The persisted chat remains available to the ordinary scheduler.
+        logger.warning("Could not seal memory at reset")
+
+
 async def _invalidate_history(request, profile_id, removed):
     expire_chat_context(request.app, profile_id)
     runtime = getattr(request.app.state, "agent_runtime", None)
@@ -143,6 +152,7 @@ async def _reset_with_progress(request, session, mgr, profile, boundary, revisio
                 return
             steps += 1
         store.reset_context(up_to_id=boundary, since_ts=reset_ts)
+        _queue_reset_memory(request.app, session, boundary)
     except Exception:
         logger.exception("[sessions] Streaming context reset failed")
         yield frame(ok=False, reason="compression_failed")
@@ -212,6 +222,7 @@ async def clear_session_history(
                 return JSONResponse(status_code=502, content={"ok": False, "compacted": False,
                     "reason": "compression_failed", "detail": "Compression failed. Context was kept."})
         store.reset_context(up_to_id=boundary, since_ts=reset_ts)
+        _queue_reset_memory(request.app, session, boundary)
         await _invalidate_history(request, profile_id, ())
         # Shared group stores have their own reset action; changing them here
         # would also reset the prompt context of unrelated group members.

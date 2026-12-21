@@ -37,6 +37,7 @@
 !config/prompts/emotion.yaml
 !config/prompts/health_mode.yaml
 !config/prompts/memory.yaml
+!config/prompts/memory_v3.yaml
 !config/prompts/persona_evolution.yaml
 !config/prompts/reflection.yaml
 !config/prompts/time_context.yaml
@@ -203,6 +204,14 @@
 !src/memory/v3/cost_report.py
 !src/memory/v3/replay.py
 !src/memory/v3/transport.py
+!src/memory/v3/decision.py
+!src/memory/v3/host.py
+!src/memory/v3/operations.py
+!src/memory/v3/runner.py
+!src/memory/v3/scheduler.py
+!src/memory/v3/store.py
+!src/memory/v3/topics.py
+!src/memory/v3/visibility.py
 !src/memory/source_policy.py
 !src/memory/v3/__init__.py
 !src/memory/v3/identity.py

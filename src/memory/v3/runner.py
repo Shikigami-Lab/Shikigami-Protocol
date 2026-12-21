@@ -1,0 +1,379 @@
+"""Page-local Memory Agent. The host owns transport budgets and source policy."""
+import asyncio
+from copy import deepcopy
+from dataclasses import astuple
+from hashlib import sha256
+import json
+from time import time
+from uuid import uuid4
+
+from ..engine import StaleEngine
+from .budget import BudgetDenied
+from .identity import Anchor
+from .transport import SendError
+
+
+_LEASE_SECONDS = 300
+_STALL_LIMIT = 2
+_ACTIONS = {'add', 'update', 'reinforce', 'link', 'merge', 'consolidate',
+            'archive', 'forget', 'keep'}
+_QUERIES = {'history_search', 'memory_search', 'topic_read', 'timeline'}
+
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS runner_lease(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT, expires REAL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS runner_jobs(
+        page TEXT PRIMARY KEY, binding TEXT NOT NULL, status TEXT NOT NULL,
+        checkpoint TEXT NOT NULL, pending TEXT, reason TEXT NOT NULL DEFAULT '')""")
+    columns = {row[1] for row in db.execute('PRAGMA table_info(runner_jobs)')}
+    for name, kind in (("reason", "TEXT NOT NULL DEFAULT ''"), ("template_id", "TEXT"),
+                       ("started_at", "REAL"), ("finished_at", "REAL")):
+        if name not in columns:
+            db.execute(f"ALTER TABLE runner_jobs ADD COLUMN {name} {kind}")
+
+
+def _json(data):
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+
+def _digest(data):
+    return sha256(_json(data).encode()).hexdigest()
+
+
+def _decision(reply, work, reads):
+    if not isinstance(reply, dict) or reply.keys() - {'operations', 'reads', 'remaining', 'continue'}:
+        raise ValueError('Invalid decision')
+    ops = reply.get('operations')
+    queries = reply.get('reads', [])
+    remaining = reply.get('remaining', [])
+    more = reply.get('continue', False)
+    if (not isinstance(ops, list) or not all(isinstance(op, dict) for op in ops)
+            or not isinstance(queries, list) or type(more) is not bool
+            or not isinstance(remaining, (list, str))):
+        raise ValueError('Invalid decision')
+    for op in ops:
+        if (not isinstance(op.get('op'), str) or not isinstance(op.get('group', ''), str)
+                or not isinstance(op.get('resolves', ''), str)):
+            raise ValueError('Invalid operation')
+    for q in queries:
+        if (not isinstance(q, dict) or set(q) != {'name', 'query'}
+                or q['name'] not in _QUERIES or not isinstance(q['query'], str)
+                or not 0 < len(q['query'].strip()) <= 256):
+            raise ValueError('Invalid memory query')
+
+    # Missing only in minimal test adapters. An explicit empty list denies all targets.
+    visible = None
+    for source in [work, *reads]:
+        if 'visible_ids' in source:
+            ids = source['visible_ids']
+            if not isinstance(ids, list) or not all(isinstance(i, str) and i for i in ids):
+                raise ValueError('Invalid visibility scope')
+            visible = (visible or set()).union(ids)
+    return dict(operations=ops, reads=queries, remaining=remaining,
+                more=more, visible=None if visible is None else sorted(visible),
+                allow_forget=work['allow_forget'] is True)
+
+
+def _allowed(op, visible):
+    if op.get('op') not in _ACTIONS:
+        return False
+    targets = [op[k] for k in ('id', 'target_id') if k in op]
+    members = op.get('member_ids', [])
+    return isinstance(members, list) and all(
+        isinstance(i, str) and (visible is None or i in visible) for i in targets + members)
+
+
+def _target(op, rows):
+    if op['op'] != 'add':
+        return _digest([op.get(k) for k in ('op', 'id', 'target_id', 'member_ids')])
+
+    # ADD has no fact ID yet. Bind a repair to the proposal and absolute
+    # evidence intervals. Never supply inferred references to operations.apply.
+    refs, quotes = op.get('evidence'), op.get('quotes', {})
+    if not isinstance(refs, list) or not refs or not isinstance(quotes, dict):
+        return None
+    anchors = []
+    for index, ref in enumerate(refs):
+        if not isinstance(ref, str):
+            return None
+        quote = quotes.get(ref) if index else op.get('quote')
+        if not isinstance(quote, str) or not quote:
+            return None
+        # A mistyped reference can only be repaired if the original quote
+        # unambiguously identifies one position on this frozen page.
+        candidates = [rows[ref]] if ref in rows else rows.values()
+        matches = set()
+        for row in candidates:
+            text = row['content']
+            start = op['quote_start'] if not index and 'quote_start' in op else text.find(quote)
+            if type(start) is not int or start < 0 or not text.startswith(quote, start):
+                continue
+            if (index or 'quote_start' not in op) and text.find(quote, start + 1) >= 0:
+                return None
+            try:
+                matches.add(astuple(Anchor.at(row, start, start + len(quote))))
+            except ValueError:
+                return None
+        if len(matches) != 1:
+            return None
+        anchors.append(matches.pop())
+    return _digest(['add', op.get('subject', 'user'), op.get('kind', 'stable'),
+                    op.get('content'), op.get('event_date'), op.get('event_status'),
+                    op.get('occurred_from'), op.get('occurred_to'), anchors])
+
+
+def _apply(db, work, state, batch, allow_forget):
+    from . import operations
+    results = {r['operation_id']: r for r in state['results']}
+    issues = {r['operation_id']: r for r in state['unresolved']}
+    # Page replay protection is independent of order. The operation layer also
+    # deduplicates business events across pages via absolute evidence anchors.
+    # Check every occurrence, including replays. None means standalone and
+    # must never turn unrelated standalone operations into one group.
+    memberships = {}
+    fresh = {}
+    for op in batch['operations']:
+        payload = {k: v for k, v in op.items() if k not in ('resolves', 'group', 'reason')}
+        oid = _digest([work['key'], payload])
+        memberships.setdefault(oid, set()).add(op.get('group'))
+        if oid not in results:
+            fresh.setdefault(oid, op)
+    conflicts = {oid for oid, names in memberships.items() if len(names) > 1}
+    conflicting_groups = {name for oid in conflicts for name in memberships[oid] if name is not None}
+    denied = {k for k, op in fresh.items() if not _allowed(op, batch['visible'])}
+    denied_groups = {fresh[k]['group'] for k in denied if fresh[k].get('group')}
+    accepted = {}
+    for oid, op in fresh.items():
+        conflict = oid in conflicts or op.get('group') in conflicting_groups
+        if conflict or oid in denied or op.get('group') in denied_groups:
+            issues[oid] = dict(operation_id=oid, target=_target(op, work['rows']),
+                               op=op['op'], id=op.get('id'), status='blocked',
+                               reason='group_conflict' if conflict else 'outside_scope')
+        else:
+            accepted[oid] = {k: v for k, v in op.items() if k != 'resolves'}
+
+    receipts = operations.apply(db, list(accepted.values()), work['rows'],
+                                allow_forget=allow_forget is True and batch.get('allow_forget') is True)
+    applied = 0
+    for oid, receipt in zip(accepted, receipts, strict=True):
+        row = dict(receipt, operation_id=oid)
+        if row['status'] in ('invalid', 'blocked'):
+            issues[oid] = dict(row, target=_target(fresh[oid], work['rows']))
+        elif row['status'] in ('applied', 'unchanged'):
+            applied += int(row['status'] == 'applied')
+            results[oid] = row
+            issues.pop(oid, None)
+            fixed = fresh[oid].get('resolves')
+            if (fixed in issues and issues[fixed].get('target')
+                    and issues[fixed]['target'] == _target(fresh[oid], work['rows'])):
+                del issues[fixed]
+        else:
+            raise ValueError('Unknown operation status')
+
+    # Future external writes must enqueue restricted intents here, never perform
+    # side effects in this transaction or acknowledge unverified effects.
+    # Only newly applied business changes reset the cross-invocation limit.
+    # Replays, failed proposals and edits to model-authored text cannot buy retries.
+    updated = dict(results=list(results.values()), unresolved=list(issues.values()),
+                   reads=batch['reads'], remaining=batch['remaining'],
+                   progress_count=state.get('progress_count', 0) + applied, no_progress_count=0)
+    if not (batch['more'] or issues or updated['reads'] or updated['remaining']):
+        from . import scheduler
+        if scheduler.ack(db, work) is False:
+            raise _StalePage()
+        return updated, 'completed'
+    if not applied:
+        updated['no_progress_count'] = state.get('no_progress_count', 0) + 1
+        repeated = any(r['operation_id'] in fresh and r['operation_id'] in issues
+                       for r in state['unresolved'])
+        if repeated or updated['no_progress_count'] >= _STALL_LIMIT:
+            return updated, 'paused_no_progress'
+    return updated, 'running'
+
+
+class _Revoked(Exception):
+    pass
+
+
+class _StalePage(Exception):
+    pass
+
+
+async def run(m, work, *, decide, read, validate, allow_forget=False, max_requests=1,
+              automatic=False):
+    """Resume a frozen page. requests counts decide calls in this invocation."""
+    store, version = m.facts, m.engine_version
+    key = work['key']
+    if not isinstance(key, str) or not key or type(max_requests) is not int or max_requests < 0:
+        raise ValueError('Invalid page or request limit')
+
+    def fingerprint():
+        return _digest([version.token(), work['key'], work['rows'], work['mandates']])
+
+    binding = fingerprint()
+    # Read permissions may change without changing the page. Bind them to the
+    # uncommitted decision only, so a refresh retains the page's receipts.
+    authorization = deepcopy(work.get('authorization'))
+    mandates = deepcopy(work['mandates'])
+    owner = uuid4().hex
+    requests = 0
+    state = dict(results=[], unresolved=[], reads=[], remaining=[], progress_count=0, no_progress_count=0)
+    claimed = False
+    outcome, detail = 'interrupted', 'task_cancelled'
+
+    def report(status, reason=''):
+        nonlocal outcome, detail
+        outcome, detail = status, reason or status
+        return dict(state, status=status, reason=detail, requests=requests)
+
+    def verify(db):
+        if (version.engine != 'v3' or version != m.engine_version or store is not m.facts
+                or getattr(store, 'version', version) != version):
+            raise StaleEngine()
+        now = time()
+        if not db.execute('UPDATE runner_lease SET expires=? WHERE owner=? AND expires>?',
+                          (now + _LEASE_SECONDS, owner, now)).rowcount:
+            raise StaleEngine()
+        if (not validate() or work.get('authorization') != authorization
+                or ('authorization' in work and not isinstance(work['authorization'], dict))
+                or work['mandates'] != mandates):
+            raise _Revoked()
+        if binding != fingerprint():
+            raise StaleEngine()
+
+    def admit_send():
+        """Run on the original host loop, after queueing and just before egress."""
+        try:
+            with store.transaction() as db:
+                verify(db)
+            return True
+        except (_Revoked, StaleEngine):
+            return False
+
+    try:
+        with store.transaction() as db:
+            init(db)
+            now = time()
+            if not db.execute("""INSERT INTO runner_lease VALUES(1,?,?)
+                    ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,
+                    expires=excluded.expires WHERE expires<=?""",
+                              (owner, now + _LEASE_SECONDS, now)).rowcount:
+                return report('busy')
+            claimed = True
+            db.execute("INSERT OR IGNORE INTO runner_jobs(page,binding,status,checkpoint,started_at) "
+                       "VALUES(?,?,'new',?,?)", (key, binding, _json(state), now))
+            job = db.execute('SELECT * FROM runner_jobs WHERE page=?', (key,)).fetchone()
+            if job['binding'] != binding:
+                return report('conflict', 'stale_page')
+            if job['status'] == 'cancelled':
+                return report('cancelled', 'revoked')
+        with store.transaction() as db:
+            verify(db)
+            state = json.loads(job['checkpoint'])
+            if job['status'] == 'completed':
+                return report('completed')
+            # Another entry point may have sealed this page before the last
+            # worker failed. Only the lease holder knows the final outcome.
+            if automatic and job['status'] in ('failed', 'interrupted', 'paused_no_progress'):
+                return report(job['status'], job['reason'])
+            if job['status'] == 'interrupted' and job['reason'] in ('timeout', 'unknown_outcome'):
+                return report('interrupted', job['reason'])
+            if job['status'] == 'paused_no_progress' and max_requests == 0:
+                return report('paused_no_progress', job['reason'])
+            pending = job['pending']
+            if pending is not None:
+                batch = json.loads(pending)
+                if 'authorization' not in batch or batch['authorization'] != authorization:
+                    # Never replay an unbound/obsolete decision, even if the
+                    # caller has no budget to re-read and decide right now.
+                    db.execute("""UPDATE runner_jobs SET pending=NULL,reason='scope_changed'
+                                  WHERE page=?""", (key,))
+                    pending = None
+            if pending is None and job['reason'] == 'awaiting_decision':
+                # The previous owner vanished between admission and a durable
+                # decision. Let the host reconcile the attempt before retrying.
+                return report('interrupted', 'unknown_outcome')
+
+        while True:
+            if pending is None:
+                if requests >= max_requests:
+                    return report('paused_budget', 'request_limit')
+                reads = [read(deepcopy(q)) for q in state['reads']]
+                if not all(isinstance(item, dict) for item in reads):
+                    raise ValueError('Invalid read result')
+                context = dict(deepcopy(state), reads=reads)
+                page = dict(deepcopy(work), allow_forget=allow_forget,
+                            requests_left=max_requests - requests)
+                with store.transaction() as db:
+                    verify(db)
+                    db.execute("""UPDATE runner_jobs SET status='running',reason='awaiting_decision'
+                                  WHERE page=?""", (key,))
+                requests += 1
+                try:
+                    page['_admit_send'] = admit_send
+                    reply = await decide(page, context)
+                    pending = _json(dict(_decision(reply, page, reads), authorization=authorization))
+                except (TypeError, ValueError):
+                    return report('failed', 'invalid_decision')
+                # Preserve a decision before attempting any business writes.
+                with store.transaction() as db:
+                    verify(db)
+                    db.execute("UPDATE runner_jobs SET pending=?,template_id=?,reason='pending' WHERE page=?",
+                               (pending, page.get("template_version"), key))
+            with store.transaction() as db:
+                verify(db)
+                updated, status = _apply(db, work, state, json.loads(pending), allow_forget)
+                reason = status
+                if status == 'running' and requests >= max_requests:
+                    status, reason = 'paused_budget', 'request_limit'
+                elif status == 'paused_no_progress':
+                    issues = updated['unresolved']
+                    reason = issues[0]['reason'] if issues else 'no_progress'
+                verify(db)
+                db.execute('UPDATE runner_jobs SET checkpoint=?,status=?,reason=?,pending=NULL,'
+                           'finished_at=? WHERE page=?',
+                           (_json(updated), status, reason, time() if status == "completed" else None, key))
+            state, pending = updated, None
+            if status != 'running':
+                return report(status, reason)
+    except _Revoked:
+        # Archive only this key. No ack: prepare() can filter revoked mandates
+        # and reissue the surviving subset without skipping the window.
+        if mandates or authorization is not None or 'authorization' in work:
+            return report('conflict', 'scope_changed')
+        return report('cancelled', 'revoked')
+    except _StalePage:
+        return report('conflict', 'stale_page')
+    except StaleEngine:
+        return report('conflict', 'stale_engine')
+    except BudgetDenied:
+        return report('paused_budget', 'transport_budget')
+    except PermissionError:
+        return report('conflict', 'scope_changed')
+    except TimeoutError:
+        return report('interrupted', 'timeout')
+    except SendError as error:
+        code = str(error)
+        if code == 'timeout':
+            return report('interrupted', 'timeout')
+        if code in ('invalid_usage', 'model_mismatch', 'invalid_response', 'settlement_failed'):
+            return report('failed', code)
+        return report('failed', 'network_error')
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return report('failed', 'step_failed')
+    finally:
+        if claimed:
+            try:
+                with store.transaction() as db:
+                    released = db.execute('DELETE FROM runner_lease WHERE owner=?', (owner,))
+                    if released.rowcount and outcome != 'completed':
+                        db.execute("""UPDATE runner_jobs SET status=?,reason=?,
+                                      pending=CASE WHEN ? THEN NULL ELSE pending END
+                                      WHERE page=? AND binding=? AND status NOT IN ('completed','cancelled')""",
+                                   (outcome, detail, outcome == 'cancelled' or detail == 'scope_changed',
+                                    key, binding))
+            except StaleEngine:
+                pass

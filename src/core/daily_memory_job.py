@@ -332,6 +332,10 @@ def _curation_is_due(state, cfg, now: datetime) -> bool:
 
 async def _run_scheduled_curation(session, app, *, now: Optional[datetime] = None) -> None:
     try:
+        from src.memory.v3.host import is_v3, process
+        if is_v3(_get_manager_for_session(session, app)):
+            await process(app, session, reason="auto", now=now.timestamp() if now else None)
+            return
         await _run_daily_curation(session, None, app, now=now)
     except Exception:
         logger.exception("Could not check the memory review schedule for profile %s", session.profile_id)
@@ -341,6 +345,9 @@ async def _run_daily_curation(session, today: Optional[str], app, *, now: Option
     """Run the optional model task, recording a completed check when scheduled."""
     def active_manager():
         manager = _get_manager_for_session(session, app)
+        from src.memory.v3.host import is_v3
+        if is_v3(manager):
+            return None
         if (manager and manager._cfg.get("enabled") and manager._cfg.get("daily_curation_enabled")
                 and manager._cfg.get("extraction_llm_preset") != "__none__"):
             return manager
@@ -469,6 +476,16 @@ async def run_daily_for_profile(profile_id: str, yesterday: str, app) -> None:
             session = s
             break
     if not session:
+        return
+
+    from src.memory.v3.host import current_manager, is_v3, process
+    manager = current_manager(app, session)
+    if manager is None and os.path.isfile(os.path.join(session.storage_root, "memory_control.sqlite3")):
+        manager = _get_manager_for_session(session, app)
+    if is_v3(manager):
+        result = await process(app, session, reason="daily")
+        if result["status"] in ("idle", "completed", "disabled"):
+            _save_last_daily_run(session.storage_root, date.today().isoformat())
         return
 
     today_str = date.today().strftime("%Y-%m-%d")

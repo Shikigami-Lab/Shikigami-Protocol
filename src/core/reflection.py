@@ -168,7 +168,7 @@ def build_reflection_messages(profile_id: str, ctx: ReflectionBuildContext) -> l
 # 合法 reflection JSON 的键（多余的键视为错误格式）
 # topic_pick / topic_angle 为主动话题发现新增；topic_anchor / speak_reason 现由 topic_pick 派生（保留于集合内以兼容旧响应）
 _REFLECTION_KEYS = frozenset({"thought", "style_hint", "urgency", "topic_anchor", "next_reflection_in",
-                              "speak_reason", "topic_pick", "topic_angle", "action", "learn", "project"})
+                              "speak_reason", "topic_pick", "topic_angle", "action", "learn", "project", "memory_review"})
 _VALID_SPEAK_REASONS = frozenset({"memory_recall", "trend_share", "emotional_overflow", "silence_concern", "none"})
 
 
@@ -214,6 +214,7 @@ async def _parse_reflection_response(text: str) -> Dict[str, Any]:
             "speak_reason": speak_reason,
             "topic_pick": topic_pick,
             "topic_angle": str(data.get("topic_angle", "")).strip(),
+            "memory_review": data.get("memory_review") is True,
             **{k: data[k] for k in ("learn", "project") if isinstance(data.get(k), dict)},
             "action": data['action'].strip() if isinstance(data.get('action'), str) and len(data['action']) <= 1000 else '',
         }
@@ -761,6 +762,13 @@ class ReflectionEngine:
         except Exception as exc:
             logger.warning("Growth context unavailable: %s", type(exc).__name__)
 
+        from src.memory.v3.host import is_v3
+        can_review = is_v3(_mm) and _mm._cfg.get("enabled")
+        if can_review:
+            messages[-1]["content"] += (
+                "\nYou may add memory_review: true to the JSON to organize new memories, even while silent."
+                if get_locale() == "en" else
+                "\n有需要时可在 JSON 中加入 memory_review: true，整理新经历。安静时也可以，不必每次请求。")
         preset, used_fallback, model_name = self._get_preset()
         if preset is None:
             log_reflection_skip(session.id, "model_disabled")
@@ -961,6 +969,9 @@ class ReflectionEngine:
                                         session.reflection_state["updated_at"])
             except Exception as exc:
                 logger.warning("[reflection] failed to record thought (%s)", type(exc).__name__)
+        if saved is True and can_review and result.get("memory_review"):
+            from src.memory.v3.host import schedule
+            schedule(self._app, session, "reflection")
         if saved is True and growth_offer:
             try:
                 await growth.apply(runtime, session, growth_offer, result,

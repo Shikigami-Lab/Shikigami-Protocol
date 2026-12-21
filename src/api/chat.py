@@ -957,6 +957,17 @@ def _fire_memory_tasks(session, store, app, *, group_id=None, user_message_id=No
     if not mgr._cfg.get("enabled"):
         return
 
+    from src.memory.v3.host import is_v3, schedule
+    if is_v3(mgr):
+        schedule(app, session, "auto")
+        if group_id is None and mgr._cfg.get("rolling_summary_enabled"):
+            from src.config.profile_loader import ProfileLoader
+            card = ProfileLoader().load(session.profile_id)
+            asyncio.create_task(_fire_task(
+                lambda: mgr.maybe_update_rolling_summary(store, card, app),
+                "rolling_summary", retries=0))
+        return
+
     # auto_extract
     try:
         from src.config.profile_loader import ProfileLoader
@@ -1039,6 +1050,9 @@ def _fire_portrait_burst_check(session, app):
     """user_portrait 对话量兜底刷新：累计 ≥ min_turns_for_burst_refresh 条新对话
     且距上次刷新 ≥ min_hours_between_refresh 小时时，异步触发一次画像刷新。
     完全独立于 memory 总开关，只看 user_portrait_config。"""
+    from src.memory.v3.host import current_manager, is_v3
+    if is_v3(current_manager(app, session)):
+        return
     try:
         from src.config.profile_loader import ProfileLoader
         card = ProfileLoader().load(session.profile_id)
@@ -1091,6 +1105,9 @@ def _fire_persona_evolution_check(session, app):
         turn_counter % interval == 0：后者在 extraction_frequency 不整除
         interval 时会永远命不中。只数用户消息，不被 ASE 主动发言灌水。
     """
+    from src.memory.v3.host import current_manager, is_v3
+    if is_v3(current_manager(app, session)):
+        return
     profile_id = session.profile_id
     if profile_id in _evolution_inflight:
         return  # 已有一次演化在跑，避免并发重复

@@ -2,6 +2,7 @@
 import time
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
+from ipaddress import ip_address
 
 import httpx
 
@@ -90,18 +91,24 @@ class BudgetTransport:
         self.ledger = ledger
         self.transport = transport
 
-    def generate(self, call: Call, *, provider, url, api_key, prompt):
+    def generate(self, call: Call, *, provider, url, api_key, prompt, system=None, admit_send=None):
         if not isinstance(prompt, str) or not prompt:
             raise BudgetDenied('empty input')
+        if system is not None and (not isinstance(system, str) or not system.strip()):
+            raise BudgetDenied('invalid system instruction')
         if provider == 'gemini':
             payload = {'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
                        'generationConfig': {'maxOutputTokens': call.output_bound, 'candidateCount': 1}}
+            if system:
+                payload['systemInstruction'] = {'parts': [{'text': system}]}
         elif provider == 'openai':
             payload = {'model': call.model, 'messages': [{'role': 'user', 'content': prompt}],
                        'max_completion_tokens': call.output_bound, 'stream': False, 'n': 1}
+            if system:
+                payload['messages'].insert(0, {'role': 'system', 'content': system})
         else:
             raise BudgetDenied('unsupported provider')
-        return self._send(call, provider, url, api_key, payload)
+        return self._send(call, provider, url, api_key, payload, admit_send)
 
     def embed(self, call: Call, *, provider, url, api_key, texts):
         if (provider != 'openai' or not isinstance(texts, list) or not texts
@@ -109,7 +116,7 @@ class BudgetTransport:
             raise BudgetDenied('expected OpenAI-compatible embedding batch')
         return self._send(call, provider, url, api_key, {'model': call.model, 'input': texts})
 
-    def _send(self, call, provider, url, api_key, payload):
+    def _send(self, call, provider, url, api_key, payload, admit_send=None):
         native = provider == 'gemini'
         vector = 'input' in payload
         key = call.attempt_id
@@ -119,7 +126,16 @@ class BudgetTransport:
         try:
             request = httpx.Request('POST', url, headers=headers, json=payload,
                                     extensions={'timeout': httpx.Timeout(90, connect=15).as_dict()})
-            valid = request.url.scheme == 'https' and request.url.host and not request.url.userinfo
+            endpoint = request.url
+            valid = endpoint.scheme == 'https'
+            if endpoint.scheme == 'http' and not vector and not self.ledger.strict:
+                limits = self.ledger.limits
+                if endpoint.host == 'localhost':
+                    # Pin localhost to a literal address. Never trust DNS for cleartext.
+                    request.url = endpoint = endpoint.copy_with(host='127.0.0.1')
+                valid = (limits.global_cost is None and limits.profile_cost is None
+                         and '%' not in endpoint.host and ip_address(endpoint.host).is_loopback)
+            valid = valid and endpoint.host and not endpoint.userinfo
         except (TypeError, ValueError, httpx.InvalidURL):
             valid = False
         if not valid:
@@ -140,9 +156,29 @@ class BudgetTransport:
                 with suppress(BudgetDenied):
                     self.ledger.release(key)
                 raise
-            return self._dispatch(http, request, call, native, len(payload.get('input', ())))
+            return self._dispatch(http, request, call, native, len(payload.get('input', ())), admit_send)
 
-    def _dispatch(self, http, request, call, native, batch):
+    def _authorize(self, key, admit_send):
+        try:
+            if admit_send() is True:
+                return
+        except Exception:
+            pass  # A failed host check grants nothing. Never expose its exception text.
+
+        # start() can block on SQLite and fsync, so check *after* it. Only here
+        # can we prove this sending attempt has not reached handle_request.
+        # Keep the durable dispatch sequence monotonic; never release unknowns.
+        try:
+            with self.ledger._db() as db:
+                released = db.execute("""UPDATE attempts SET state='released'
+                    WHERE attempt_id=? AND state='sending' AND receipt_id IS NULL""", (key,)).rowcount
+        except BudgetDenied:
+            released = 0
+        if not released:
+            raise PermissionError('memory send denied, reservation requires reconciliation')
+        raise PermissionError('memory send denied')
+
+    def _dispatch(self, http, request, call, native, batch, admit_send=None):
         key = call.attempt_id
         started = time.monotonic()
 
@@ -154,6 +190,8 @@ class BudgetTransport:
         failure = 'interrupted'
         actual = None
         recorded = False
+        if admit_send is not None:
+            self._authorize(key, admit_send)
         try:
             response = http.handle_request(request)
             try:
