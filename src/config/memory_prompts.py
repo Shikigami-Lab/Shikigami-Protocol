@@ -10,9 +10,9 @@ TASK_PROMPT_KEYS = {
 
 
 def profile_memory_settings(memory: dict) -> dict:
-    """Keep profile settings and extension fields, excluding retired per-card prompts."""
+    """Keep profile settings and extension fields, excluding retired prompts and global-only embedding settings."""
     return {key: value for key, value in (memory or {}).items()
-            if key not in ("extraction_prompt", "day_summary_prompt")}
+            if key not in ("extraction_prompt", "day_summary_prompt", "embedding", "embedding_provider")}
 
 
 def memory_prompt_settings(memory: dict) -> dict:

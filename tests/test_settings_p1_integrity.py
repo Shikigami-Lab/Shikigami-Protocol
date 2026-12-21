@@ -342,6 +342,18 @@ class SettingsIntegrityTests(unittest.TestCase):
         self.assertEqual(400, self.client.get("/profiles/linked/special_dates").status_code)
         self.assertEqual('{"display_name":"synthetic"}', card.read_text(encoding="utf-8"))
 
+    def test_embedding_is_global_even_with_legacy_profile_fields(self):
+        from src.config.memory_prompts import profile_memory_settings
+
+        legacy = {"embedding": {"provider": "gemini"}, "embedding_provider": "gemini",
+                  "vector_enabled": False, "recent_fact_quota": 3}
+        self.assertEqual(profile_memory_settings(legacy), {"vector_enabled": False, "recent_fact_quota": 3})
+        path = "/profiles/example/memory_config"
+        (self.profiles / "example.json").write_text(json.dumps({"memory_config": legacy}), encoding="utf-8")
+        self.assertEqual(self.client.get(path).json()["memory_config"], profile_memory_settings(legacy))
+        self.assertEqual(self.client.put(path, json={"embedding_provider": "local"}).status_code, 200)
+        self.assertEqual(self.client.get(path).json()["memory_config"], profile_memory_settings(legacy))
+
     def test_profile_memory_explicit_null_removes_only_specified_overrides(self):
         (self.profiles / "example.json").write_text(
             '{"memory_config":{"enabled":true,"vector_enabled":true,"max_history_turns":30,'
@@ -354,7 +366,7 @@ class SettingsIntegrityTests(unittest.TestCase):
             "enabled": False, "max_history_turns": None, "embedding_provider": None,
         }).status_code)
         self.assertEqual({"memory_config": {
-            "enabled": False, "vector_enabled": True, "embedding": {"device": "cpu"},
+            "enabled": False, "vector_enabled": True,
         }}, self.client.get(path).json())
         self.assertNotIn("example", self.app.state.memory_managers)
 

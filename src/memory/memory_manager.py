@@ -130,9 +130,7 @@ class MemoryManager:
         self._cfg.update(app_cfg)
         # profile 级别配置逐字段覆盖（仅覆盖非空值）
         for k, v in prof_cfg.items():
-            if k == "embedding" and isinstance(v, dict):
-                self._cfg["embedding"] = {**self._cfg["embedding"], **v}
-            elif v is not None:
+            if v is not None:
                 self._cfg[k] = v
 
         from src.memory.engine import EngineRegistry, legacy_root, v3_projection_root

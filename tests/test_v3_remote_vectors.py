@@ -28,7 +28,7 @@ class RemoteVectors(unittest.TestCase):
         registry.activate(registry.ensure(), "v3", "d" * 32)
         cfg = dict(enabled=True, vector_enabled=True, embedding=dict(provider="gemini",
                    gemini_model="gemini-embedding-001"))
-        self.m = MemoryManager("fixture", str(root), cfg)
+        self.m = MemoryManager("fixture", str(root), app_memory_cfg=cfg)
         self.addCleanup(self.m.shutdown)
         self.cfg = self.m._cfg["embedding"]
         self.fact = LongTermFact("ceramic", id="x")

@@ -31,7 +31,7 @@ class VectorTests(unittest.TestCase):
         reg = EngineRegistry(root, "kiln")
         reg.activate(reg.ensure(), "v3", "c" * 32)
         cfg = dict(enabled=True, vector_enabled=True, embedding=dict(provider="local", local_model="sample"))
-        self.m = MemoryManager("kiln", str(root), cfg)
+        self.m = MemoryManager("kiln", str(root), app_memory_cfg=cfg)
         self.addCleanup(self.m.shutdown)
         self.model = self.enterContext(patch.object(vectors, "_local")).return_value
         self.model.embed.side_effect = encode
@@ -40,6 +40,14 @@ class VectorTests(unittest.TestCase):
         self.c = LongTermFact("clay", id="c")
         self.save(self.a, self.b, self.c)
 
+    def test_profile_cannot_replace_global_embedding(self):
+        other = MemoryManager("kiln", self.m._storage_root,
+                              profile_memory_cfg={"embedding": {"provider": "gemini"}, "vector_enabled": False},
+                              app_memory_cfg=self.m._cfg)
+        self.addCleanup(other.shutdown)
+        self.assertFalse(other._cfg["vector_enabled"])
+        self.assertEqual(other._cfg["embedding"], {"provider": "local", "local_model": "sample"})
+
     def save(self, *facts):
         with self.m.facts.transaction() as db:
             save_facts(db, list(facts))
@@ -47,7 +55,7 @@ class VectorTests(unittest.TestCase):
     def test_incremental_restart_ranking_and_version(self):
         m = self.m
         self.assertEqual(vectors.sync(m)["indexed"], 3)
-        reopened = MemoryManager("kiln", m._storage_root, m._cfg)
+        reopened = MemoryManager("kiln", m._storage_root, app_memory_cfg=m._cfg)
         self.addCleanup(reopened.shutdown)
         self.assertEqual(vectors.sync(reopened)["indexed"], 0)
         self.assertEqual(self.model.embed.call_count, 1)
@@ -128,7 +136,7 @@ class VectorTests(unittest.TestCase):
         m.engine_registry.activate(m.engine_version, "v3", "d" * 32)
         self.assertEqual(vectors.sync(m)["indexed"], 0)
         self.assertEqual(vectors.hits(m, "quartz", old), [])
-        other = MemoryManager("kiln", m._storage_root, m._cfg)
+        other = MemoryManager("kiln", m._storage_root, app_memory_cfg=m._cfg)
         self.addCleanup(other.shutdown)
         with other.facts.transaction() as db:
             save_facts(db, old)

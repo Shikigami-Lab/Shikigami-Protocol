@@ -3354,7 +3354,6 @@ class ProfileMemoryConfigBody(BaseModel):
     day_summary_enabled: Optional[bool] = None
     rolling_summary_enabled: Optional[bool] = None
     extraction_llm_preset: Optional[str] = None
-    embedding_provider: Optional[str] = None
     # 检索槽位配额（人格级可覆盖全局）
     recent_fact_quota: Optional[int] = None
     memory_v2_enabled: Optional[bool] = None
@@ -3660,8 +3659,6 @@ async def get_profile_memory_config(profile_id: str, request: Request):
     """返回 profile 级别的记忆配置覆盖项。"""
     with v3_settings.profile_guard(request, profile_id) as (version, card, _):
         memory = profile_memory_settings(card.get("memory_config"))
-        if isinstance(memory.get("embedding"), dict):
-            memory["embedding"] = _public_embedding_fields(memory["embedding"])
         return JSONResponse({"memory_config": memory}, headers={
             "Cache-Control": "no-store", "X-Memory-Engine": version.engine,
             **({v3_settings.HEADER: v3_settings.version_key(version)} if version.profile_instance else {}),
@@ -3687,17 +3684,6 @@ def _save_profile_memory_fields(profile_id, card, body, request):
     mc = card.setdefault("memory_config", {})
     merged_before = mc.get("group_chat_merge_into_history") is not False
     updates = body.model_dump(exclude_unset=True)
-    if "embedding_provider" in updates:
-        provider = updates.pop("embedding_provider")
-        embedding = mc.get("embedding") or {}
-        if provider is None:
-            embedding.pop("provider", None)
-        else:
-            embedding["provider"] = provider
-        if embedding:
-            mc["embedding"] = embedding
-        else:
-            mc.pop("embedding", None)
     for key, value in updates.items():
         if value is None:
             mc.pop(key, None)
