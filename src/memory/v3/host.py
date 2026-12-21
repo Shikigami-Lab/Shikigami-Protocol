@@ -111,7 +111,7 @@ def _live_options(app, session, manager):
             "mandates": get_mandates(app, session) if enabled else []}
 
 
-def capture(manager, session, app, profile, *, reason="auto", now=None, boundary=None):
+def capture(manager, session, app, profile, *, reason="auto", now=None, boundary=None, expected_job=None):
     """Freeze work before a reset can race the next turn. No model traffic here."""
     from . import scheduler
     if not _enabled(manager, session):
@@ -122,10 +122,17 @@ def capture(manager, session, app, profile, *, reason="auto", now=None, boundary
     if boundary is not None:
         config["reset_through"] = boundary
     with manager.facts.transaction() as db:
-        if reason != "manual":
+        if reason == "manual":
+            config["expected_job"] = expected_job
+        else:
+            config["revoked_pages"] = {r[0] for r in db.execute(
+                """SELECT w.issued FROM v3_windows w JOIN runner_jobs j ON j.page=w.issued
+                   WHERE j.status='conflict' AND j.reason='scope_changed'
+                      OR j.status='cancelled' AND j.reason='revoked'""")}
             config["skip_pages"] = {r[0] for r in db.execute(
                 """SELECT w.issued FROM v3_windows w JOIN runner_jobs j ON j.page=w.issued
                    WHERE j.status IN ('failed','paused_no_progress','interrupted')
+                      OR (j.status='paused_budget' AND j.reason<>'request_limit')
                       OR (j.status='cancelled' AND j.reason<>'revoked')""")}
         return scheduler.prepare(db, session, app, profile, config=config, reason=reason,
                                  now=time.time() if now is None else now)
@@ -187,7 +194,7 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
     try:
         profile = _profile(session)
         if work is None:
-            work = capture(m, session, app, profile, reason=reason, now=now)
+            work = capture(m, session, app, profile, reason=reason, now=now, expected_job=expected_job)
         if expected_job is not None and (not work or work.get("key") != expected_job):
             return {"status":"conflict","reason":"stale_page"}
         if not work:

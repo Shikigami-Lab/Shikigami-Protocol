@@ -302,6 +302,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
     mandates = deepcopy(work['mandates'])
     owner = uuid4().hex
     requests = 0
+    corrected = False
     changed_ids = set()
     state = dict(results=[], unresolved=[], reads=[], remaining=[], progress_count=0, no_progress_count=0)
     claimed = False
@@ -311,7 +312,8 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
         nonlocal outcome, detail
         outcome, detail = status, reason or status
         return dict(state, status=status, reason=detail, requests=requests,
-                    changed_this_run=sorted(changed_ids))
+                    changed_this_run=sorted(changed_ids),
+                    **({"last_error": "invalid_decision"} if corrected else {}))
 
     def verify(db):
         if (version.engine != 'v3' or version != m.engine_version or store is not m.facts
@@ -368,6 +370,10 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
             # worker failed. Only the lease holder knows the final outcome.
             if automatic and job['status'] in ('failed', 'interrupted', 'paused_no_progress'):
                 return report(job['status'], job['reason'])
+            if automatic and job['status'] == 'paused_budget' and job['reason'] != 'request_limit':
+                return report(job['status'], job['reason'])
+            if automatic and job['status'] == 'conflict' and job['reason'] == 'scope_changed':
+                return report(job['status'], job['reason'])
             if job['status'] == 'interrupted' and job['reason'] in ('timeout', 'unknown_outcome'):
                 return report('interrupted', job['reason'])
             if job['status'] == 'paused_no_progress' and max_requests == 0:
@@ -385,6 +391,18 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 # The previous owner vanished between admission and a durable
                 # decision. Let the host reconcile the attempt before retrying.
                 return report('interrupted', 'unknown_outcome')
+            # An old rejected ADD was keyed by its proposed date and text. A new
+            # undated proposal cannot match that key. On explicit resume only,
+            # re-evaluate the same frozen sources if no write ever succeeded.
+            issues = state['unresolved']
+            if (not automatic and pending is None and max_requests
+                    and job['status'] in ('paused_no_progress', 'failed')
+                    and not state['progress_count'] and not state.get('cognition')
+                    and all(r.get('op') == 'keep' and r.get('status') == 'unchanged'
+                            for r in state['results'])
+                    and issues and all(r.get('op') == 'add' and r.get('status') == 'invalid'
+                                       and r.get('reason') == 'unverified_date' for r in issues)):
+                state.update(unresolved=[], no_progress_count=0)
 
         while True:
             if state.get('specializing') and pending is None:
@@ -428,8 +446,17 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 try:
                     page['_admit_send'] = admit_send
                     reply = await decide(page, context)
+                except (TypeError, ValueError):
+                    return report('failed', 'invalid_decision')
+                try:
                     pending = _json(dict(_decision(reply, page, reads), authorization=authorization))
                 except (TypeError, ValueError):
+                    # Only a returned decision failed local validation. Never
+                    # retry a transport exception or borrow from the next tick.
+                    if automatic and not corrected and requests < max_requests:
+                        corrected = True
+                        state['last_error'] = 'invalid_decision'
+                        continue
                     return report('failed', 'invalid_decision')
                 # Preserve a decision before attempting any business writes.
                 with store.transaction() as db:
@@ -519,7 +546,11 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
         return report('conflict', 'stale_page')
     except StaleEngine:
         return report('conflict', 'stale_engine')
-    except BudgetDenied:
+    except BudgetDenied as exc:
+        # Nothing went on the wire when the ledger rejected a daily call.
+        # Recheck admission on the next tick so replenished limits can resume.
+        if str(exc) == 'daily request limit':
+            return report('paused_budget', 'request_limit')
         return report('paused_budget', 'transport_budget')
     except PermissionError:
         return report('conflict', 'scope_changed')

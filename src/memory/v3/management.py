@@ -209,10 +209,10 @@ def job_row(db, key):
 def job_item(m, session, db, row, *, detail=False, allowed=None):
     key = row["page"]
     usage = host.budget_snapshot(m, job_id=key)
-    current = db.execute("SELECT issued FROM v3_windows WHERE pages IS NOT NULL ORDER BY id LIMIT 1").fetchone()
+    current = db.execute("SELECT 1 FROM v3_windows WHERE pages IS NOT NULL AND issued=?", (key,)).fetchone()
     resumable = (row["status"] in ("paused_budget", "paused_no_progress", "failed", "interrupted")
                  and row["reason"] not in ("timeout", "unknown_outcome", "revoked", "scope_changed")
-                 and current is not None and current[0] == key and _can_run(m, session))
+                 and current is not None and _can_run(m, session))
     result = dict(id=key, revision=digest(m.engine_version.token(), dict(row)), status=row["status"],
                   reason=row["reason"], started_at=row["started_at"], finished_at=row["finished_at"],
                   can_resume=resumable, calls=usage["calls"], cost=usage["cost"])

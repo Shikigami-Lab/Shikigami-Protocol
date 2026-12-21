@@ -596,6 +596,16 @@ class CenterTests(IsolatedAsyncioTestCase):
         await self.call(path, self.write(change, signature=p["signature"]))
         self.assertEqual(["Oak"], [f.content for f in self.m.facts.get_all()])
 
+    async def test_resume_can_select_a_specific_later_failed_page(self):
+        self.job("earlier","paused_no_progress")
+        self.job("later","failed")
+        later=await self.call("jobs/later")
+        self.assertTrue(later["can_resume"])
+        with self.m.facts.transaction() as db:
+            db.execute("UPDATE v3_windows SET pages=NULL WHERE issued='later'")
+        self.assertFalse((await self.call("jobs/later"))["can_resume"])
+        self.assertTrue((await self.call("jobs/earlier"))["can_resume"])
+
     async def test_actual_host_rejects_different_page_even_on_replay(self):
         self.job("requested")
         job = await self.call("jobs/requested")

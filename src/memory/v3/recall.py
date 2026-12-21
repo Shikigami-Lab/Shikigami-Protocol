@@ -4,12 +4,12 @@ from math import log1p
 import re
 import time
 
-from .. import source_guard
+from .. import activation, source_guard
 from ..engine import StaleEngine
 from ..fact_operations import normalize
 from ..long_term_store import LongTermFact
 from ..recall import _rrf_merge
-from ..recall_ranking import labels, terms
+from ..recall_ranking import terms
 from ..source_policy import SourcePolicy
 from . import topics, visibility
 from .host import is_v3
@@ -60,9 +60,19 @@ def _personal(f):
                     for r in f.evidence))
 
 
+_FILLER = re.compile(
+    r"最近|上次|一次|当时|那时|之前|后来|还记得|记得|关于|什么|时候|怎么|多少|"
+    r"\b(?:remember|recently|last time|tell|please|many|much)\b", re.I)
+_WHEN = re.compile(r"何时|什么时候|哪天|哪年|几月|几号|日期|哪次|上次|最近一次|\b(?:when|date|last time)\b", re.I)
+
+
+def _keywords(text):
+    return terms(_FILLER.sub(" ", text))
+
+
 def _bm25(bags, query):
     """Binary term frequency on the existing bilingual recall vocabulary."""
-    qt = terms(query)
+    qt = _keywords(query)
     if not qt or not bags:
         return []
     df = Counter(t for bag in bags.values() for t in bag & qt)
@@ -168,23 +178,34 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
     facts = {f.id: f for f in allowed if f.id not in exclude and not (proactive and f.archived) and
              (f.id in exact or (not dates and not f.archived))}
     exact.intersection_update(facts)
-    bags = {k: terms(" ".join([f.content, *map(str, f.tags), *labels(f)])) for k, f in facts.items()}
+    # Topic labels and tags can repeat the directory verbatim. Require independent evidence.
+    bags = {k: terms(" ".join([f.content, *(f.timeline.get(field) or "" for field in ("entity", "activity"))]))
+            for k, f in facts.items()}
     direct = _bm25(bags, query)
+    words = _keywords(_NUMBER.sub(" ", _DATE.sub(" ", query)))
+    overlap = {k: len(bag & words) for k, bag in bags.items()}
+    best_match = max(overlap.values(), default=0)
+    if best_match >= 3:
+        direct = [k for k in direct if overlap[k] > 1 or k in exact]
     scores = Counter()
     reasons = trace["reasons"]
     channels = {}
 
-    def fuse(keys, reason):
+    def fuse(keys, reason, weight=1.0):
         for rank, key in enumerate(dict.fromkeys(keys), 1):
             if key in facts:
-                scores[key] += 1/(60 + rank)
+                scores[key] += weight/(60 + rank)
                 reasons.setdefault(key, reason)
                 channels.setdefault(key, {})[reason] = rank
 
     fuse(direct, "keyword")
     semantic = [k for k in vectors if k in facts and not facts[k].archived]
     fuse(semantic[:vector_slots] if chat else semantic, "vector")
-    fuse(_bm25(bags, context), "context")
+    # A previous subject can break ties, but cannot fill the remaining slots
+    # when a new question has its own content. Keep elliptical follow-ups.
+    followup = not words or not chat
+    context_hits = _bm25(bags, context)
+    fuse((k for k in context_hits if followup or k in scores), "context", .5)
     summaries = []
     with manager.facts._connection(write=False) as db:
         entries, _, members = topics._catalog(db, allowed)
@@ -192,30 +213,33 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
             directory.extend((tid, e["name"]) for tid, e in entries.items())
         names = {tid: terms(" ".join([e["name"], e["scope"], *e["aliases"]]))
                  for tid, e in entries.items()}
-        matched = _rrf_merge(_bm25(names, query), [t for t in topic_vectors if t in entries])
+        named = _bm25(names, query)
+        matched = _rrf_merge(named, [t for t in topic_vectors if t in entries])
         related = _bm25(names, context)
-        for channel, reason in ((matched, "topic"), (related, "context")):
+        for channel, reason in ((matched, "topic"), (related, "context_topic")):
             fuse((k for tid in channel for k in sorted(members[tid] & facts.keys(),
-                  key=lambda k: (-facts[k].updated_at, k))), reason)
+                  key=lambda k: (-facts[k].updated_at, k)) if k in scores), reason, .2)
         if details and (not dates or proactive):
             parts = {(tid, i): part.strip() for tid, e in entries.items()
                      for i, part in enumerate(e["summary"].splitlines()) if part.strip()}
             summary_bags = {key: terms(s) for key, s in parts.items()}
-            keys = _bm25(summary_bags, query) + _bm25(summary_bags, context)
-            keys.extend(k for k in parts if k[0] in matched or k[0] in related)
+            keys = _bm25(summary_bags, query)
+            if followup:
+                keys.extend(_bm25(summary_bags, context))
+            keys.extend(k for k in parts if k[0] in matched or (followup and k[0] in related))
             summaries = [(tid, entries[tid]["name"], parts[tid, i]) for tid, i in dict.fromkeys(keys)]
         # A matching number in another subject must not win through context.
-        topical = {k for tid in matched for k in members[tid]}
-        words = terms(_NUMBER.sub(" ", query))
-        relevance = {k: len(bags[k] & words) + int(k in topical) for k in exact}
-        best = max(relevance.values(), default=0)
-        if best:
+        # A named topic breaks ties only after matching the date/number and body.
+        topical = {k for tid in named for k in members[tid]} if exact else set()
+        relevance = {k: (overlap[k], k in topical) for k in exact}
+        best = max(relevance.values(), default=(0, False))
+        if any(best):
             joint = {k for k in exact if relevance[k] == best}
             for k in exact - joint:
                 scores.pop(k, None)
             exact = joint
-        if not exact and not dates:
-            _neighbors(db, facts, direct, trace)
+        if not exact and not dates and best_match:
+            _neighbors(db, facts, [k for k in direct if overlap[k] == best_match], trace)
     for k in trace["links"]:
         if k not in scores:
             scores[k], reasons[k] = .009, "linked"
@@ -223,11 +247,28 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
         # Recency is an additional ranking channel for matching facts only.
         quota = min(limit, max(0, int(manager._cfg.get("recent_fact_quota", 3))))
         cutoff = time.time() - 86400 * int(manager._cfg.get("recent_days", 3))
-        recent = [k for k in channels if facts[k].updated_at >= cutoff and not facts[k].archived]
+        recent = [k for k in scores if k in channels and facts[k].updated_at >= cutoff and not facts[k].archived]
         recent.sort(key=lambda k: (-scores[k], -facts[k].updated_at, k))
-        fuse(recent[:quota], "recent")
+        fuse(recent[:quota], "recent", .25)
     if proactive and not query and not context:
         fuse(sorted(facts, key=lambda k: (-facts[k].weight, -facts[k].updated_at, k)), "recent")
+    # Separate the current question from context and recency. Reward coverage
+    # independently of document length, including dated evidence for time questions.
+    when = _WHEN.search(query)
+    for k in direct:
+        if k in scores and best_match:
+            scores[k] += .025 * overlap[k] / best_match
+            f = facts[k]
+            if when and overlap[k] == best_match and (f.event_date or f.occurred_from or f.occurred_to):
+                scores[k] += .02
+    if scores and (chat or proactive):
+        # Feedback's inferred "used" flag is not confirmation. Only cool recent exposures.
+        exposures = {key: [(samples[0][0], False)] for key, samples in activation.history(manager).items()
+                     if samples}
+        now = time.time()
+        if exposures:
+            for k in scores.keys() - exact:
+                scores[k] *= activation.multiplier(facts[k], exposures, now, proactive=proactive)
     for k in exact:
         scores[k] += .02
         reasons[k] = "exact"

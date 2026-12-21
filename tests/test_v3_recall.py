@@ -207,9 +207,9 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             embed.assert_called_once_with(["momentum"])
             self.assertIn("Fold lengths increased.", text)
             self.assertIn(direct.content, text)
-            self.assertIn(topical.content, text)
+            self.assertNotIn(topical.content, text)
             self.assertEqual(trace["reasons"][direct.id], "vector")
-            self.assertEqual(trace["reasons"][topical.id], "topic")
+            self.assertNotIn(topical.id, trace["reasons"])
             self.assertNotIn("Copper rivet", text)
 
             # Revoke without reindexing. Stale summary vectors must not revive the text.
@@ -258,9 +258,51 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Burnisher", text)
         self.assertNotIn("Silk spool", text)
         self.assertEqual(seed.id, trace["links"][peer.id]["anchor"])
-        self.assertIn("Mint", self.prompt("Sheets")[0])
-        self.chat.append("user", "Tints")
+        self.assertNotIn("Mint", self.prompt("Sheets")[0])
+        self.assertNotIn("Mint", self.prompt("Paper")[0])
+        self.chat.append("user", "Mint pigment")
         self.assertIn("Mint", self.prompt("后来呢")[0])
+
+    def test_topic_and_conversational_overlap_do_not_fill_slots(self):
+        self.fact("最近一次调整了窗帘", "器具", tags=["器具"])
+        self.fact("最近一次检查了风向标", "气象")
+        target = self.fact("量筒校准完成" + "蓝色刻线" * 120, "器具", kind="event",
+                           event_status="completed", event_date="2021-08-12", updated_at=1)
+        text, trace = self.prompt("最近一次器具量筒校准是什么时候？")
+        self.assertEqual([x["id"] for x in trace["chosen"]], [target.id])
+        self.assertIn(target.content, text)
+
+    def test_context_alone_does_not_answer_a_new_question(self):
+        from src.memory.v3.recall import ranked
+        earlier = self.fact("Pressed the copper plate", "Printmaking")
+        direct = self.fact("I planted rosemary", "Gardening")
+        rows, _, _ = ranked(self.m,"rosemary",limit=12,context="copper plate",details=True)
+        self.assertEqual([f.id for f in rows],[direct.id])
+        rows, _, _ = ranked(self.m,"后来呢",limit=12,context="copper plate",details=True)
+        self.assertEqual([f.id for f in rows],[earlier.id])
+
+    def test_event_beats_recent_context_and_same_day_topic(self):
+        from src.memory.v3.recall import ranked
+        day = "2021-08-12"
+        event = self.fact("窑炉点火完成", "设备", kind="event", event_status="completed",
+                          event_date=day, updated_at=1)
+        self.fact("窑炉点火指南", "设备")
+        self.fact("砂轮更换", "设备", kind="event", event_status="completed", event_date=day)
+        for query in ("窑炉点火是什么时候？", "2021年8月12日设备窑炉点火"):
+            rows, _, _ = ranked(self.m, query, limit=1, context="砂轮更换 点火指南", details=True)
+            self.assertEqual(rows[0].id, event.id)
+
+    def test_exposure_rotates_peers_even_if_marked_used(self):
+        import time
+        from src.memory.recall import semantic_version
+        from src.memory.v3.recall import ranked
+        first = self.fact("clay bowl")
+        second = self.fact("clay vase")
+        samples = {semantic_version(first): [(time.time(), 1)] * 8}
+        with patch("src.memory.activation.history", return_value=samples):
+            for query, expected in (("clay", second), ("clay bowl", first)):
+                rows, _, _ = ranked(self.m, query, limit=1, details=True)
+                self.assertEqual(rows[0].id, expected.id)
 
     def test_proactive_life_scope_and_revalidation(self):
         self.fact("Lattice snowflake")
@@ -344,6 +386,17 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         text, trace = self.prompt("felt 71mm", max_facts_override=1)
         self.assertEqual(target.id, trace["chosen"][0]["id"])
         self.assertNotIn("Bolt", text)
+
+    def test_topic_can_disambiguate_existing_number_evidence(self):
+        self.fact("width 43 mm", "Shapes")
+        target = self.fact("height 43 mm", "Solids")
+        self.chat.append("user", "width")
+        _, trace = self.prompt("Solids 43")
+        self.assertEqual([x["id"] for x in trace["chosen"]], [target.id])
+
+    def test_time_as_subject_is_searchable(self):
+        self.fact("time dilation", "Physics")
+        self.assertIn("dilation", self.prompt("time")[0])
 
     def test_manager_replaced_during_vector_query(self):
         f = self.fact("Articulated prism")

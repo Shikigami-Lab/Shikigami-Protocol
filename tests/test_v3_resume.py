@@ -87,6 +87,19 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         return await runner.run(self.m, self.work, decide=decide, read=self.read,
                                 validate=lambda: self.valid, max_requests=limit, **options)
 
+    async def test_manual_retry_reassesses_rejected_dates_without_replaying_writes(self):
+        def reject(*args, **kw):
+            return [dict(op='add',status='invalid',reason='unverified_date',id=None)]
+
+        with patch.object(self.ops, 'apply', side_effect=reject):
+            paused = await self.execute(AsyncMock(return_value={'operations':[dict(A,event_date='2020-01-01')]}),2)
+        self.assertEqual(paused['status'],'paused_no_progress')
+        decide = AsyncMock(return_value={'operations':[dict(A,content='red, date not known')]})
+        self.assertEqual((await self.execute(decide,automatic=True))['requests'],0)
+        self.assertEqual((await self.execute(decide))['status'],'completed')
+        self.assertEqual(self.effects(),['red, date not known','ack:page'])
+        self.assertEqual((await self.execute(decide))['requests'],0)
+
     async def test_resume_specialty_without_repeating_primary_decision(self):
         decide = AsyncMock(return_value={'operations':[A], 'cognition':['portrait']})
         special = AsyncMock(return_value={'status':'completed','requests':1,'results':{'portrait':'applied'}})
@@ -402,6 +415,20 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.effects(), ['red', 'blue'])
         self.assertEqual((await self.execute(decide))['status'], 'completed')
         self.assertEqual(self.effects(), ['red', 'blue', 'ack:page'])
+
+    async def test_manual_resume_after_partial_failure_keeps_receipts(self):
+        decide = AsyncMock(side_effect=[{'operations': [A], 'continue': True}, ValueError()])
+        failed = await self.execute(decide, 4, automatic=True)
+        self.assertEqual((failed['status'], failed['requests']), ('failed', 2))
+        done = await self.execute(AsyncMock(return_value={'operations': [A, B]}))
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(self.effects(), ['red', 'blue', 'ack:page'])
+
+    async def test_local_correction_preserves_diagnostic(self):
+        decide = AsyncMock(side_effect=[{'operations': None}, {'operations': [A]}])
+        done = await self.execute(decide, 2, automatic=True)
+        self.assertEqual((done['status'], done.get('last_error')), ('completed', 'invalid_decision'))
+        self.assertEqual(self.effects(), ['red', 'ack:page'])
 
     async def test_budget_denial_and_invalid_output_not_treated_as_skip(self):
         for value, status in [(BudgetDenied(), 'paused_budget'), ({}, 'failed'),

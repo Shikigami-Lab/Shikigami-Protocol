@@ -122,9 +122,9 @@ _DAYS = {"前天": -2, "昨天": -1, "昨晚": -1, "今天": 0, "今晚": 0, "�
          "yesterday": -1, "today": 0, "tomorrow": 1}
 
 
-def _dated(op, day, fact):
+def _dated(op, day, fact, *, quote):
     """Resolve unambiguous dates relative to speech, never the worker clock."""
-    quote = op["quote"].casefold()
+    quote = quote.casefold()
     dates = {day + timedelta(days=n) for marker, n in _DAYS.items() if marker in quote}
     for week, weekday in re.findall(r"(上|本|这|下)(?:周|星期)([一二三四五六日天])", quote):
         offset = {"上": -7, "本": 0, "这": 0, "下": 7}[week]
@@ -132,6 +132,17 @@ def _dated(op, day, fact):
     basis = "relative" if dates else "explicit"
     for y, m, d in re.findall(r"(\d{4})[-年](\d{1,2})[-月](\d{1,2})", quote):
         dates.add(datetime(int(y), int(m), int(d)).date())
+    if fact is None:
+        # A message timestamp is provenance, never a default occurrence.
+        supported = {d.isoformat() for d in dates}
+        bounds = {op.get(k) for k in ("occurred_from", "occurred_to") if op.get(k)}
+        if supported and (bounds - supported or
+                          (op.get("event_date") and op["event_date"] not in supported)):
+            raise ValueError("date_conflict")
+        if len(dates) != 1:
+            if len(bounds) == 2 and bounds == supported and not op.get("event_date"):
+                return dict(op, event_date=None, date_basis=basis)
+            return dict(op, event_date=None, occurred_from=None, occurred_to=None, date_basis="unknown")
     if len(dates) == 1:
         anchored = dates.pop().isoformat()
         if op.get("event_date") and op["event_date"] != anchored:
@@ -195,15 +206,18 @@ def _fields(op, fact, by_id, evidence):
     if not isinstance(kind, str) or kind not in legacy._KINDS:
         raise ValueError("invalid_kind")
     day = legacy._parse_date(evidence[0]["local_date"])
-    if kind in ("event", "experience") and (not fact or
-            any(k in op for k in ("content", "event_date", "event_status"))):
-        op = _dated(op, day, fact)
+    dated = kind in ("event", "experience")
+    if dated and fact and any(k in op for k in ("content", "event_date", "event_status")):
+        op = _dated(op, day, fact, quote=op["quote"])
     if "weight" in op and type(op["weight"]) not in (int, float):
         raise ValueError("invalid_weight")
     try:
         fields = legacy._fields(op, fact, by_id, by_id)
     except (TypeError, OverflowError, OSError) as exc:
         raise ValueError("invalid_fields") from exc
+    if dated and not fact:
+        # Validate calendar syntax and field compatibility before dropping guesses.
+        fields = _dated(fields, day, None, quote=op["quote"])
     if fields["subject"] not in ("user", "shared", "self", "third_party"):
         raise ValueError("invalid_subject")
     if fields["event_status"] == "completed":
@@ -368,6 +382,11 @@ def _write(db, op, facts, targets, evidence, anchor):
             raise Blocked("ineligible_review")
     elif subject != "self" and (evidence[0]["speaker_role"] != "user"
                               or any(e["source"] == "reflection" for e in evidence)):
+        raise Blocked("missing_user_evidence")
+
+    if (subject == "user" and action in ("add", "update", "merge")
+            and op.get("kind", fact.kind if fact else "stable") in ("stable", "address")
+            and any(e["speaker_role"] != "user" for e in evidence)):
         raise Blocked("missing_user_evidence")
 
     if action in ("add", "update"):

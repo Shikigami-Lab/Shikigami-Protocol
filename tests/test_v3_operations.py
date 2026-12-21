@@ -332,12 +332,70 @@ class Commands(unittest.TestCase):
 
     def test_silent_field_changes_and_unsupported_dates(self):
         self.assertEqual(self.apply(dict(self.add, weight="bad"), dict(self.add, source="manual"),
-                                    dict(self.add, quote="印了两张", event_date="2013-02-02")),
+                                    dict(self.add, event_date="2013-02-02")),
                          ["invalid"] * 3)
         self.apply(self.add)
         fact, = self.facts()
         self.assertEqual(self.apply(change("reinforce", fact, "b", "更正", content="不应改写")),
                          ["invalid"])
+
+    def test_uncertain_add_retains_anchor_without_calendar_or_expiry(self):
+        for index, (quote, proposed) in enumerate([
+                ("早些时候试了纸样", "2023-12-01"), ("试过纸样", "2024-01-03"),
+                ("昨天或前天试了纸样", "2024-01-02")], 10):
+            self.rows["x"] = row(index, quote)
+            op = dict(self.add, content=quote, quote=quote, evidence=["x"],
+                      kind="experience", event_date=proposed, occurred_from=proposed,
+                      occurred_to=proposed)
+            self.assertEqual(self.apply(op, op), ["applied", "unchanged"])
+            fact = next(f for f in self.facts() if f.evidence[0]["id"] == index)
+            self.assertEqual((fact.event_date, fact.occurred_from, fact.occurred_to,
+                              fact.date_basis, fact.expires_at), (None, None, None, "unknown", None))
+            self.assertTrue(fact.recorded_at)
+            self.assertEqual(fact.evidence[0]["quote_hash"], message_hash(quote))
+            self.assertEqual(fact.evidence[0]["timestamp"], self.rows["x"]["timestamp"])
+
+    def test_unknown_plan_remains_open_and_correction_requires_proof(self):
+        self.rows["p"] = row(15, "过些时候再校样")
+        plan = dict(self.add, evidence=["p"], quote="过些时候再校样", content="再校样",
+                    event_status="planned", event_date="2024-01-09", date_basis="relative")
+        self.assertEqual(self.apply(plan), ["applied"])
+        fact, = self.facts()
+        self.assertEqual(fact.status_on(date(2030, 1, 1)), "planned")
+        self.assertIsNone(fact.event_date)
+        self.assertIsNone(fact.expires_at)
+        edit = change("update", fact, "b", "更正", event_date="2024-01-09")
+        self.assertEqual(self.apply(edit), ["invalid"])
+
+    def test_supported_range_and_conflicting_boundary(self):
+        quote = "从2024-01-01到2024-01-02校样"
+        self.rows["p"] = row(15, quote)
+        op = dict(self.add, evidence=["p"], quote=quote, content="校样",
+                  occurred_from="2024-01-01", occurred_to="2024-01-02")
+        self.assertEqual(self.apply(dict(op, occurred_to="2024-01-03"), op), ["invalid", "applied"])
+        fact, = self.facts()
+        self.assertEqual((fact.occurred_from, fact.occurred_to, fact.event_date),
+                         ("2024-01-01", "2024-01-02", None))
+
+    def test_merge_cannot_rewrite_preference_with_character_echo(self):
+        self.rows.update(u=row(7, "看到了"), r=row(8, "你偏爱细纹纸", role="assistant"),
+                         x=row(9, "我用纸"), y=row(10, "我用纸张"))
+        for key in ("x", "y"):
+            quote = self.rows[key]["content"]
+            self.assertEqual(self.apply(dict(op="add", content=quote, quote=quote,
+                                             evidence=[key])), ["applied"])
+        a, b = self.facts()
+        op = change("merge", a, "u", "看到了", target_id=b.id, target_revision=revision(b),
+                    content="偏爱细纹纸", quotes={"r": "你偏爱细纹纸"})
+        self.assertEqual(self.apply(dict(op, evidence=["u", "r"])), ["blocked"])
+
+    def test_character_echo_cannot_support_user_preference(self):
+        self.rows["u"] = row(7, "看到了")
+        self.rows["r"] = row(8, "你偏爱细纹纸", role="assistant")
+        op = dict(op="add", kind="stable", content="偏爱细纹纸", evidence=["u", "r"],
+                  quote="看到了", quotes={"r": "你偏爱细纹纸"})
+        self.assertEqual(self.apply(op), ["blocked"])
+        self.assertFalse(self.facts())
 
     def test_topic_move_preserves_event_date_and_evidence(self):
         self.apply(self.add)

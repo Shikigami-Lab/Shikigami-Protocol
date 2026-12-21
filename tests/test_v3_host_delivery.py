@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 import httpx
@@ -57,6 +57,59 @@ class HostDelivery(IsolatedAsyncioTestCase):
         attempt = self.turns.accept("single",[self.turns.instance],None,{"message":text})
         self.s.conversation_store.append("user",text,turn=attempt)
         self.s.conversation_store.append("assistant","OK",turn=attempt,speaker="lab",final_status="completed")
+
+    async def test_resume_second_blocked_window_without_sealing_new_input(self):
+        for label in ("triangle", "circle"):
+            self.turn(label)
+        fail = AsyncMock(side_effect=RuntimeError())
+        stall = AsyncMock(return_value={"operations": [], "continue": True})
+        first = await host.process(self.app, self.s, reason="reflection", decide=fail)
+        self.assertEqual(first["status"], "failed")
+        second = await host.process(self.app, self.s, decide=stall)
+        self.assertEqual(second["status"], "paused_no_progress")
+        with self.m.facts.transaction() as db:
+            head, target = [r[0] for r in db.execute("SELECT issued FROM v3_windows ORDER BY id")]
+        self.turn("square")
+        done = AsyncMock(return_value={"operations": []})
+        for status in ("completed", "conflict"):
+            result = await host.process(self.app, self.s, reason="manual", expected_job=target, decide=done)
+            self.assertEqual(result["status"], status)
+        done.assert_awaited_once()
+        self.assertEqual(done.await_args.args[0]["key"], target)
+        with self.m.facts.transaction() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT issued FROM v3_windows ORDER BY id")],
+                             [head, None])
+
+    async def test_scope_change_blocks_same_key_but_not_next_window(self):
+        self.turn("triangle")
+        self.turn("circle")
+        denied = AsyncMock(side_effect=PermissionError())
+        first = await host.process(self.app, self.s, reason="reflection", decide=denied)
+        self.assertEqual(first["reason"], "scope_changed")
+        done = AsyncMock(return_value={"operations": []})
+        await host.process(self.app, self.s, decide=done)
+        self.assertNotEqual(done.await_args.args[0]["key"], denied.await_args.args[0]["key"])
+
+    async def test_auto_skips_budget_denial_after_reflection(self):
+        from src.memory.v3.budget import BudgetDenied
+        self.turn("triangle")
+        self.turn("circle")
+        deny = AsyncMock(side_effect=BudgetDenied())
+        await host.process(self.app, self.s, reason="reflection", decide=deny)
+        done = AsyncMock(return_value={"operations": []})
+        await host.process(self.app, self.s, decide=done)
+        self.assertNotEqual(done.await_args.args[0]["key"], deny.await_args.args[0]["key"])
+        self.assertEqual((await host.process(self.app, self.s, decide=done))["status"], "idle")
+
+    async def test_one_local_correction_only_within_request_limit(self):
+        for limit, calls in ((1, 1), (5, 2)):
+            self.m._cfg["v3_max_requests"] = limit
+            self.turn("polygon")
+            bad = AsyncMock(return_value={"operations": None})
+            result = await host.process(self.app, self.s, reason="reflection", decide=bad)
+            self.assertEqual((result["reason"], result["requests"]), ("invalid_decision", calls))
+            await host.process(self.app, self.s, decide=bad)
+            self.assertEqual(bad.await_count, calls)
 
     async def test_journal_uses_separate_objective_and_subjective_fields(self):
         from src.memory.recall_service import journal_context

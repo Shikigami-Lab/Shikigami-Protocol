@@ -45,7 +45,7 @@ class Organize(unittest.IsolatedAsyncioTestCase):
         self.sent = []
         self.reply = answer
 
-    def migrate(self, n, *, cited=False):
+    def migrate(self, n, *, cited=False, category=None):
         registry = EngineRegistry(self.root, "fixture")
         old = registry.ensure()
         chat = self.session.conversation_store
@@ -55,6 +55,8 @@ class Organize(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(legacy.shutdown)
         rows = [LongTermFact(f"Blue tile {i}", id=f"t{i:03}", source="auto", is_manual=False).to_dict()
                 for i in range(n)]
+        if category:
+            rows[0]["category"] = category
         if cited:
             rows[1]["content"] = "Blue tile 1 continues blue tile 0."
             for row in rows:
@@ -86,6 +88,67 @@ class Organize(unittest.IsolatedAsyncioTestCase):
 
     def fingerprint(self):
         return organize.fingerprint(self.app, self.session, self.m)
+
+    async def test_numbered_groups_keep_gaps_and_conflicts_pending(self):
+        self.migrate(40)
+        before = self.snapshot()
+        self.reply = lambda page: {"groups": {"Tiles": [*range(1, 40), "1", 99], "Glaze": [2]}}
+        result = await self.click(expected_fingerprint=self.fingerprint())
+        self.assertEqual((result["covered"], result["pending"], result["requests"]), (38, 2, 1))
+        self.reply = lambda page: {"groups": {"Tiles": [1, 2]}, "summaries": {"Tiles": "Blue tiles"}}
+        self.assertEqual((await self.click())["status"], "completed")
+        page = json.loads(self.sent[-1][-1]["content"])
+        self.assertEqual([(f["n"], f["id"]) for f in page["facts"]], [(1, "t001"), (2, "t039")])
+        self.assertEqual(page["examples"]["Tiles"], "Blue tile 0")
+        self.assertEqual(before, self.snapshot())
+
+    async def test_gap_uses_spare_capacity_on_already_needed_page(self):
+        self.migrate(41)
+        self.reply = lambda page: {"groups": {"Tiles": list(range(1, 40)) if len(self.sent) == 1 else [1, 2]}}
+        result = await self.click()
+        self.assertEqual((result["status"], result["requests"], result["covered"]), ("completed", 2, 41))
+        last = json.loads(self.sent[1][-1]["content"])
+        self.assertEqual([f["id"] for f in last["facts"]], ["t040", "t039"])
+
+    async def test_category_is_not_a_catalog_topic(self):
+        self.migrate(2, category="Materials")
+        self.reply = lambda page: {"groups": {"Materials": [1, 2]}}
+        result = await self.click()
+        self.assertNotIn("Materials", json.loads(self.sent[0][-1]["content"])["topics"])
+        self.assertEqual(result["pending"], 2, result)
+
+    async def test_related_retained_with_missing_summary(self):
+        self.migrate(2)
+        facts = visibility.authorized(self.m, active=True)
+        with self.m.facts.transaction() as db:
+            topics.assign(db, facts[0], "Tiles", ["Patterns"])
+        self.reply = lambda page: {"groups":{"Tiles":[1,2]}, "related":{"Colors":[1,2]},
+                                   "summaries":{"Colors":"Blue samples"}}
+        self.assertEqual((await self.click())["status"], "completed")
+        with self.m.facts._connection(write=False) as db:
+            self.assertEqual(topics.for_fact(db, facts[0].id), ["Tiles", "Patterns", "Colors"])
+            by_name = {t["name"]:t["summary"] for t in topics.directory(db, facts=facts)}
+            self.assertEqual(by_name["Colors"], "Blue samples")
+
+    async def test_existing_vectors_group_across_import_boundary(self):
+        from array import array
+        from src.memory.v3 import vectors
+        self.migrate(41)
+        self.m._cfg.update(vector_enabled=True, embedding={"provider":"local", "local_model":"fixture"})
+        docs = vectors._facts(visibility.authorized(self.m, active=True))
+        with self.m.facts.transaction() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS v3_vectors(kind,id,stamp,value,PRIMARY KEY(kind,id))")
+            for key, doc in docs.items():
+                value = array("f", [1, 0] if key[1] in ("t000", "t040") else [0, 1]).tobytes()
+                stamp = vectors._stamp(vectors._route(self.m), key, doc, value)
+                db.execute("INSERT OR REPLACE INTO v3_vectors VALUES(?,?,?,?)", (*key, stamp, value))
+        self.reply = lambda page: {"groups":{"Tiles":list(range(1, len(page["facts"])+1))}}
+        with patch.object(vectors, "_embed", side_effect=AssertionError) as embed:
+            result = await self.click()
+            embed.assert_not_called()
+        first = json.loads(self.sent[0][-1]["content"])
+        self.assertEqual([f["id"] for f in first["facts"][:2]], ["t000", "t040"])
+        self.assertEqual((result["status"], result["requests"]), ("completed", 2))
 
     async def test_missing_legacy_index_is_not_completion(self):
         self.migrate(1)
@@ -196,6 +259,11 @@ class Organize(unittest.IsolatedAsyncioTestCase):
         with self.m.facts._connection(write=False) as db:
             self.assertFalse(db.execute("SELECT 1 FROM topic_digest WHERE NOT stale AND id IN "
                 "(SELECT digest_id FROM topic_coverage WHERE fact_id='t000')").fetchone())
+
+    async def test_legacy_missing_summary_keeps_assignments(self):
+        self.migrate(2)
+        self.reply = lambda page: {"items": answer(page)["items"]}
+        self.assertEqual((await self.click())["covered"], 2)
 
     async def test_invalid_page_is_atomic_retry_only_on_click(self):
         self.migrate(2)

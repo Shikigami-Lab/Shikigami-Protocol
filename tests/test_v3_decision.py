@@ -74,6 +74,22 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         return make_decider(self.m, self.profile, self.app, self.ledger,
                             transport=httpx.MockTransport(self.capture))
 
+    async def test_character_only_page_cannot_request_portrait(self):
+        self.work['rows']['R7']['role'] = 'assistant'
+        self.reply = '{"operations":[],"cognition":["portrait","evolution"]}'
+        result = await self.decide()(self.work, {})
+        self.assertEqual(result['cognition'], ['evolution'])
+        data = json.loads(json.loads(self.sent[0].content)['messages'][1]['content'])
+        self.assertEqual(data['cognition_enabled'], ['evolution'])
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_decision_correction_only_exposes_known_failure(self):
+        self.reply = '{"operations":[]}'
+        await self.decide()(self.work, {'last_error':'invalid_decision','raw':'sensitive reply'})
+        data = json.loads(json.loads(self.sent[0].content)['messages'][1]['content'])
+        self.assertEqual(data['context'], {'last_error':'invalid_decision'})
+        self.assertEqual(len(self.sent), 1)
+
     def test_transport_accepts_optional_system_without_changing_single_prompt(self):
         from inspect import signature
         from src.memory.v3.transport import BudgetTransport

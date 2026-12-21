@@ -315,12 +315,15 @@ def prepare(db, session, app, profile, *, config, reason, now):
     boundary = db.execute("SELECT since FROM v3_tracking WHERE id=1").fetchone()
     if boundary:
         config = dict(config, tracking_since=max(config.get("tracking_since", 0), boundary[0]))
-    _seal(db, readers, session.profile_id, config, reason, now)
+    target = config.get("expected_job") if reason == "manual" else None
+    if target is None:
+        _seal(db, readers, session.profile_id, config, reason, now)
     active = _active(config)
     skip = config.get("skip_pages", ()) if reason != "manual" else ()
     after = 0
     while window := db.execute("SELECT id,reason,pages,issued FROM v3_windows "
-                               "WHERE id>? AND pages IS NOT NULL ORDER BY id LIMIT 1", (after,)).fetchone():
+                               "WHERE id>? AND pages IS NOT NULL AND (? IS NULL OR issued=?) "
+                               "ORDER BY id LIMIT 1", (after, target, target)).fetchone():
         number, trigger, data, issued = window
         if issued and issued in skip:
             after = number
@@ -370,6 +373,10 @@ def prepare(db, session, app, profile, *, config, reason, now):
         previous = [r for r in page.get("previous", []) if r["source"] in sources] if mandates else []
         state = _context(previous, readers)
         key = _key(number, rows, mandates, state)
+        # Filtering revoked mandates may produce a different, usable page.
+        if key in config.get("revoked_pages", ()):
+            after = number
+            continue
         _save(db, number, pages, key)
         return dict(window=number, key=key, rows=rows, mandates=mandates,
                     tracking_enabled=page.get("tracking", True),

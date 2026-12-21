@@ -310,8 +310,16 @@ def make_decider(m, profile, app, ledger, *, transport=None):
         persona, rules = _system(m, active_profile, app, work, now)
         service = getattr(app.state, 'memory_commitments', None)
         data = _materials(m, active_profile, work, context, now, zone, service)
-        data["cognition_enabled"] = [kind for kind in ("portrait","evolution")
-                                     if m._cfg.get("v3_"+kind+"_enabled", True)]
+        if context.get("last_error") == "invalid_decision":
+            data["context"]["last_error"] = "invalid_decision"
+            rules += ("\nThe previous command was invalid. Check the schema, operation types and visible references."
+                      if work.get("locale") == "en" else
+                      "\n上一份指令未通过校验，请检查输出格式、操作类型和允许引用的记录。")
+        user_evidence = any(row.get('role') == 'user' and row.get('source') != 'reflection'
+                            and not row.get('foreign_speaker') for row in data['rows'].values())
+        data['cognition_enabled'] = [kind for kind in ('portrait', 'evolution')
+                                     if m._cfg.get('v3_'+kind+'_enabled', True)
+                                     and (kind != 'portrait' or user_evidence)]
         system = '\n\n'.join((persona, rules)).strip()
         prompt = _json(data)
         measured = meter.measure(dict(
@@ -325,6 +333,9 @@ def make_decider(m, profile, app, ledger, *, transport=None):
         guard = _send_guard(check) if check is not None else None
         response = await asyncio.to_thread(client.generate, call, system=system, prompt=prompt,
                                            admit_send=guard, **route)
-        return maintenance.bind(_parse(response.text), work, context)
+        reply = _parse(response.text)
+        if not user_evidence and isinstance(reply.get('cognition'), list):
+            reply['cognition'] = [kind for kind in reply['cognition'] if kind != 'portrait']
+        return maintenance.bind(reply, work, context)
 
     return decide

@@ -1,4 +1,5 @@
 """Explicit, resumable indexing of migrated facts. No chat or scheduler hooks."""
+from array import array
 from collections import defaultdict
 from datetime import datetime
 import json
@@ -17,6 +18,44 @@ from .decision import _route
 from .queries import read_stamp
 
 
+def _catalog(db, facts):
+    entries, _, members = topics._catalog(db, facts)
+    coarse = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_legacy_topics'").fetchone():
+        coarse = dict(db.execute("SELECT fact_id,label FROM v3_legacy_topics WHERE basis='category'"))
+    visible = {f.id: f.content for f in facts}
+    result = {}
+    for tid, entry in entries.items():
+        name = entry["name"]
+        sample = next((k for k in sorted(members[tid])
+                       if (coarse.get(k) or "").casefold() != name.casefold()), None)
+        if sample is not None:
+            result[name] = (entry["scope"] or visible[sample])[:64]
+    return result
+
+
+def _neighbors(m, todo):
+    """Rank around the first indexed pending fact. Ties retain import order."""
+    if len(todo) < 2 or not vectors._enabled(m):
+        return todo
+    try:
+        with m.facts._connection(write=False) as db:
+            rows = vectors._rows(db, vectors._route(m), vectors._facts(todo))
+            values = {key: array("f", blob) for (_, key), blob in rows if blob}
+        anchor = next((values[f.id] for f in todo if f.id in values), None)
+        if anchor is None:
+            return todo
+        # Stored projections are unit vectors. Missing/incompatible rows stay in order.
+        def score(f):
+            value = values.get(f.id)
+            if value is None or len(value) != len(anchor):
+                return -2
+            return sum(a*b for a, b in zip(anchor, value))
+        return sorted(todo, key=score, reverse=True)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return todo
+
+
 def _view(m):
     try:
         stamp = read_stamp(m)
@@ -27,7 +66,7 @@ def _view(m):
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         legacy = {r[0] for r in db.execute("SELECT fact_id FROM v3_legacy_ids")} if "v3_legacy_ids" in tables else set()
         done = dict(db.execute("SELECT fact_id,revision FROM v3_organized")) if "v3_organized" in tables else {}
-        names = [t["name"] for t in topics.directory(db, facts=facts)] if "topic" in tables else []
+        names = _catalog(db, facts) if "topic" in tables else {}
     # Store position is the original import order. A checkpoint is independent of coarse membership.
     rows = [f for f in facts if f.id in legacy]
     todo = [f for f in rows if f.id not in done or done[f.id] != visibility.revision(f)]
@@ -53,11 +92,6 @@ def _settings(app, session, m):
     inputs = (profile.get("display_name"), resolve_user_name(profile, app),
               (profile.get("user_persona") or {}).get("introduction"))
     template = "\n".join([*persona_prompt_parts(profile), rules])
-    protocol += """
-{"items":[{"id":"ID","primary":"A","related":["B"]}],
- "summaries":[{"topic":"A","members":["ID"],"summary":"..."},{"topic":"B","members":["ID"],"summary":"..."}],
- "edges":[]}
-edges[]: {"from":"ID","to":"OTHER_ID","relation":"related_to|continues","quote":"..."}"""
     preset = m._cfg.get("extraction_llm_preset")
     try:
         model, output, route = _route(getattr(app.state, "config", None), preset)
@@ -95,10 +129,10 @@ def fingerprint(app, session, m, *, expected_prompt=None):
 def _page(todo, names, limit):
     page, rows = {}, []
     for f in todo[:40]:
-        row = dict(id=f.id, content=f.content, subject=f.subject, kind=f.kind, category=f.category,
+        row = dict(n=len(rows)+1, id=f.id, content=f.content, subject=f.subject, kind=f.kind, category=f.category,
                    date=f.event_date, status=f.event_status, inherited=visibility.is_legacy_inherited(f),
                    cited=any(r.get("quote_hash") for r in f.evidence))
-        prompt = json.dumps(dict(topics=names, facts=rows + [row]), ensure_ascii=False)
+        prompt = json.dumps(dict(topics=list(names), facts=rows + [row]), ensure_ascii=False, separators=(",", ":"))
         if len(prompt) > limit:
             if not page:
                 raise BudgetDenied("Page capacity")
@@ -106,6 +140,16 @@ def _page(todo, names, limit):
         rows.append(row)
         page[f.id] = f
         payload = prompt
+    # Never displace a fact to fit extra context.
+    if isinstance(names, dict) and names:
+        examples = {}
+        for label, sample in names.items():
+            examples[label] = sample
+            candidate = json.dumps(dict(topics=list(names), examples=examples, facts=rows),
+                                   ensure_ascii=False, separators=(",", ":"))
+            if len(candidate) > limit:
+                break
+            payload = candidate
     return page, payload
 
 
@@ -195,8 +239,79 @@ def estimate(app, session, m, todo, names):
     return result
 
 
+def _numbered(db, page, data):
+    by_number = {str(i): key for i, key in enumerate(page, 1)}
+    choices = defaultdict(dict)
+    unsafe = set()
+    categories = {topics._clean(f.category).casefold() for f in page.values() if f.category and f.category.strip()}
+    for label, numbers in data["groups"].items():
+        if not label.strip() or not isinstance(numbers, list):
+            continue
+        name = topics._clean(label)
+        folded = name.casefold()
+        for number in numbers:
+            key = by_number.get(str(number).strip())
+            if key is None or folded in categories:
+                unsafe.add(folded)
+                continue
+            choices[key][folded] = name
+    accepted = {}
+    members = defaultdict(list)
+    for key, labels in choices.items():
+        if len(labels) != 1:
+            unsafe.update(labels)
+            continue
+        folded, name = next(iter(labels.items()))
+        accepted[key] = name
+        members[folded].append(key)
+    if not accepted:
+        raise ValueError("No usable assignments")
+    related = defaultdict(list)
+    extra = data.get("related")
+    if isinstance(extra, dict):
+        for label, numbers in extra.items():
+            if not label.strip() or not isinstance(numbers, list):
+                continue
+            name = topics._clean(label)
+            folded = name.casefold()
+            if folded in categories:
+                continue
+            for number in numbers:
+                key = by_number.get(str(number).strip())
+                if key not in accepted:
+                    unsafe.add(folded)
+                elif key not in members[folded]:
+                    related[key].append(name)
+                    members[folded].append(key)
+    for key, name in accepted.items():
+        existing = topics.for_fact(db, key)[1:]
+        topics.assign(db, page[key], name, existing + related[key])
+    summaries = data.get("summaries")
+    if isinstance(summaries, dict):
+        roots = topics._roots(db)
+        ids = {k: roots[t] for k, t in db.execute("SELECT key,topic_id FROM topic_name")}
+        for label, text in summaries.items():
+            if not label.strip() or not isinstance(text, str) or not text.strip():
+                continue
+            folded = topics._clean(label).casefold()
+            if folded in members and folded not in unsafe:
+                topics.summarize(db, list(page.values()), ids[folded], members.pop(folded), text)
+    return accepted
+
+
 def _apply(db, page, raw):
     data = json.loads(raw)
+    if isinstance(data.get("groups"), dict):
+        accepted = _numbered(db, page, data)
+    else:
+        _legacy_apply(db, page, data)
+        accepted = page
+    db.executemany("INSERT OR REPLACE INTO v3_organized VALUES(?,?)",
+                   [(key, visibility.revision(page[key])) for key in accepted])
+    return page.keys() - accepted.keys()
+
+
+def _legacy_apply(db, page, data):
     groups = defaultdict(set)
     seen = set()
     for item in data["items"]:
@@ -205,21 +320,22 @@ def _apply(db, page, raw):
             raise ValueError("Repeated assignment")
         seen.add(key)
         related = item.get("related", [])
-        topics.assign(db, page[key], item["primary"], related)
+        if not isinstance(related, list):
+            raise ValueError("Invalid related topics")
+        topics.assign(db, page[key], item["primary"], topics.for_fact(db, key)[1:] + related)
         for label in [item["primary"], *related]:
             groups[topics._clean(label).casefold()].add(key)
     if seen != page.keys():
         raise ValueError("Partial assignment")
     roots = topics._roots(db)
     ids = {k: roots[t] for k, t in db.execute("SELECT key,topic_id FROM topic_name")}
-    for entry in data["summaries"]:
+    for entry in data.get("summaries") or []:
         label = topics._clean(entry["topic"]).casefold()
         members = entry["members"]
         if not isinstance(members, list) or len(set(members)) != len(members) or set(members) != groups.pop(label):
             raise ValueError("Wrong summary evidence")
-        topics.summarize(db, list(page.values()), ids[label], members, entry["summary"])
-    if groups:
-        raise ValueError("Missing topic summary")
+        if isinstance(entry.get("summary"), str) and entry["summary"].strip():
+            topics.summarize(db, list(page.values()), ids[label], members, entry["summary"])
     for edge in data.get("edges", []):
         src, dst, rel, quote = (edge[k] for k in ("from", "to", "relation", "quote"))
         if (dst not in page or rel not in ("related_to", "continues")
@@ -233,8 +349,6 @@ def _apply(db, page, raw):
         if source and target:
             refs = [f"{r['source']}:{r['id']}#{r['start_char']}-{r['end_char']}" for r in source + target]
             topics.link(db, src, dst, rel, evidence=refs)
-    db.executemany("INSERT OR REPLACE INTO v3_organized VALUES(?,?)",
-                   [(key, visibility.revision(f)) for key, f in page.items()])
 
 
 def _claim(db, job):
@@ -272,6 +386,8 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
     try:
         limit = host.options(m)["max_requests"]
         expected = expected_fingerprint
+        deferred = set()
+        retried = set()
         while True:
             view = _view(m)
             counts, todo, names, stamp, facts = view
@@ -284,6 +400,9 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                 return result("disabled", "legacy_index_missing")
             if not todo:
                 return result("completed")
+            fresh = [f for f in todo if f.id not in deferred]
+            if not fresh:
+                return result("failed", "partial_assignment")
             if calls >= limit:
                 return result("paused_budget", "max_requests")
             with m.facts.transaction() as db:
@@ -293,7 +412,10 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
             template, inputs, protocol = settings[:3]
             system = expand_macros(template, build_macro_table(*inputs, now=datetime.now())) + "\n" + protocol
             try:
-                page, prompt = _page(todo, names, host.options(m)["page_chars"])
+                ordered = _neighbors(m, fresh)
+                if len(ordered) < 40:
+                    ordered.extend(f for f in todo if f.id in deferred and f.id not in retried)
+                page, prompt = _page(ordered, names, host.options(m)["page_chars"])
             except BudgetDenied:
                 return result("paused_budget", "page_capacity")
 
@@ -324,13 +446,17 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                     return result("conflict", "scope_changed")
                 if expected_scope and vectors.upgrade_scope(m, db=db) != expected_scope:
                     return result("conflict", "scope_changed")
-                _apply(db, page, raw)
+                missing = _apply(db, page, raw) or set()
+                retried.update(deferred.intersection(page))
+                deferred.update(missing)
+                accepted = page.keys() - missing
                 if expected_scope:
                     expected_scope = vectors.upgrade_scope(m, db=db)
                 # Advance only our own page and its catalog changes. Never adopt
                 # a fresh configuration or a new source scope between requests.
-                catalog = [t["name"] for t in topics.directory(db, facts=facts)]
-                expected = _digest(settings, counts, todo[len(page):], catalog, stamp, facts)
+                catalog = _catalog(db, facts)
+                remaining = [f for f in todo if f.id not in accepted]
+                expected = _digest(settings, counts, remaining, catalog, stamp, facts)
     except BudgetDenied:
         return result("paused_budget", "budget_denied")
     except (PermissionError, StaleEngine):
