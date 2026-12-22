@@ -2,7 +2,8 @@
 // Only static labels and binding names are indexed. Form values never enter search.
 const PreferencesMixin = (() => {
   const pages = [
-    ['basic','contact-round','layoutProfile','protagonist'],
+    ['basic','contact-round','layoutProfile'],
+    ['personal','user','layoutPersonal','protagonist'],
     ['prompts','sliders-horizontal','layoutPrompts'],
     ['lorebook','book-open','profileSubTabLorebook'],
     ['behavior','moon','layoutBehavior','reflection'],
@@ -66,7 +67,7 @@ const PreferencesMixin = (() => {
       prefPage() {
         let id = this.activeTab;
         if (id === 'profiles') id = this.profileSubTab;
-        if (id === 'behavior' && this.behaviorSubTab === 'protagonist') id = 'basic';
+        if (id === 'behavior' && this.behaviorSubTab === 'protagonist') id = 'personal';
         if (id === 'memory-content') id = 'memory';
         return this.prefPages.find(p => p.id === id) || this.prefPages[0];
       },
@@ -92,7 +93,7 @@ const PreferencesMixin = (() => {
         const seen = new Set();
         for (const item of fields) {
           const id = item.tab === 'profiles' ? (item.sub || 'basic') :
-            item.sub === 'protagonist' ? 'basic' : item.tab;
+            item.sub === 'protagonist' ? 'personal' : item.tab;
           const page = this.prefPages.find(p => p.id === id);
           if (!page) continue;
           const title = item.labelKey ? this.t(item.labelKey) :
@@ -238,8 +239,8 @@ const PreferencesMixin = (() => {
             this.selectMemoryProfile(this.selectedProfileId);
           this.memorySettingsScope = global ? 'global' : 'persona';
           this.activeTab = 'memory';
-        } else if (global && item.global) {
-          if (key === 'basic' || key === 'behavior') {
+        } else if (key === 'personal' || (global && item.global)) {
+          if (key === 'personal' || key === 'behavior') {
             this.behaviorSubTab = item.global;
             this.activeTab = 'behavior';
           } else this.activeTab = key;

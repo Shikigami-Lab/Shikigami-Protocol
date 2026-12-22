@@ -169,25 +169,19 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await self.observe())
         self.send.assert_not_awaited()
 
-    async def test_policy_overrides_and_tool_block(self):
+    async def test_global_policy_never_reads_character_card(self):
         from src.core.screen_observation import screen_mode
-        role = {}
-        self.app.state.agent_runtime = NS(profile_loader=lambda _: {"tool_configs": {"agent": role}})
-        for master, policy, effective in [
-                (False, "never", ["off", "off", "smart"]),
-                (False, "always", ["legacy", "off", "legacy"]),
-                (True, "random", ["smart", "off", "smart"])]:
-            self.cfg["for_reflection"] = master
+        from unittest.mock import Mock
+        loader = Mock(return_value={"tool_configs": {"agent": {"screen_sensing": True}}})
+        self.app.state.agent_runtime = NS(profile_loader=loader)
+        for smart, policy, expected in [(True, "never", "smart"), (False, "always", "legacy"),
+                                        (False, "never", "off")]:
+            self.cfg["for_reflection"] = smart
             self.app.state.config.get_ase_config = lambda: {"vlm_mode": policy}
-            for flag, expected in zip((None, False, True), effective):
-                role["screen_sensing"] = flag
-                self.assertEqual(screen_mode(self.app, "a"), expected)
-        role["screen_sensing"] = False
+            self.assertEqual(screen_mode(self.app), expected)
         self.assertIsNone(await self.observe())
         self.service.capture.assert_not_awaited()
-        role["screen_sensing"] = True
-        self.cfg["enabled"] = False
-        self.assertEqual(screen_mode(self.app, "a"), "off")
+        loader.assert_not_called()
 
     async def test_observation_status_is_local_scoped_passive_and_details_opt_in(self):
         import json

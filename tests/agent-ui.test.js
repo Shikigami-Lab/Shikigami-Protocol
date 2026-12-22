@@ -1856,6 +1856,14 @@ test('foreground request is bound to one active chat and cannot fall back to scr
   assert.equal(captures, 1);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0][1], {capture_id:event.capture_id,image_b64:'synthetic',triggered_by:'foreground'});
+  model.captureMode = 'off';
+  await model._observeWindow('p1', event);
+  assert.equal(captures, 1);
+  model.captureMode = 'smart';
+  desktop.observeWindow = async () => { model.captureMode = 'off'; return 'in-flight'; };
+  await model._observeWindow('p1', event);
+  assert.equal(calls.length, 1);
+  model.captureMode = 'smart';
   desktop.observeWindow = async () => { model.currentSessionId = 'p2'; return 'late'; };
   await model._observeWindow('p1', event);
   assert.equal(calls.length, 1);

@@ -788,7 +788,7 @@ class ReflectionEngine:
             return
 
         from src.core.screen_observation import as_context, observer, screen_mode
-        if screen_mode(self._app, session.profile_id) == "smart":
+        if screen_mode(self._app) == "smart":
             captured = session.reflection_state
             scene = await observer(self._app).observe(session)
             if session.reflection_state is not captured or store.last_user_message_time() != last_user_message_time:

@@ -66,6 +66,9 @@ async def list_tools(request: Request, profile_id: str = ""):
 
         profile_cfg = tool_cfgs.get(tool_id) or {}
         merged = {**default_cfg, **profile_cfg}
+        if tool_id == "agent":
+            merged.pop("screen_sensing", None)
+            merged.pop("screen_enabled", None)
         if t.get('agent_capable'):
             merged['enabled'] = merged.get('enabled', True) is True
         result.append({**t, "config": merged})
@@ -94,7 +97,8 @@ async def patch_tool_config(profile_id: str, body: ToolConfigPatch, request: Req
     cfg = body.config
     if tool_id == 'agent':
         from src.agent.capabilities import KEYS
-        if any(key not in (*KEYS, 'enabled', 'autonomy_enabled', 'screen_sensing') or (value is not None and type(value) is not bool) for key, value in cfg.items()):
+        profile_keys = (set(KEYS) | {'enabled', 'autonomy_enabled'}) - {'screen_enabled'}
+        if any(key not in profile_keys or (value is not None and type(value) is not bool) for key, value in cfg.items()):
             raise HTTPException(status_code=422, detail='Agent settings must be known boolean or null (inherit) fields')
     if tool_id in ('timer', 'todo') and 'enabled' in cfg and cfg['enabled'] is not None and type(cfg['enabled']) is not bool:
         raise HTTPException(status_code=422, detail='Tool permission must be a boolean or null (inherit)')
@@ -102,6 +106,9 @@ async def patch_tool_config(profile_id: str, body: ToolConfigPatch, request: Req
     tool_cfgs = data.get("tool_configs") or {}
     existing = tool_cfgs.get(tool_id) or {}
     merged_cfg = dict(existing)
+    if tool_id == "agent":
+        merged_cfg.pop("screen_sensing", None)
+        merged_cfg.pop("screen_enabled", None)
     for key, value in cfg.items():
         if value is None and tool_id in ('timer', 'todo'):
             merged_cfg.pop(key, None)  # null = 删除覆盖，回到继承默认
@@ -116,10 +123,6 @@ async def patch_tool_config(profile_id: str, body: ToolConfigPatch, request: Req
     watch = tool_id == "agent" and "enabled" in cfg and host.is_v3(manager)
     before = watch and host.chat_tools_allowed(runtime, profile_id)
     _save_profile(profile_id, data)
-    if tool_id == "agent" and "screen_sensing" in cfg:
-        service = getattr(request.app.state, "screen_observer", None)
-        if service:
-            service.reset_profile(profile_id)
     if watch and before != host.chat_tools_allowed(runtime, profile_id):
         host.tracking_changed(manager)
     if tool_id == 'agent' or (tool_id == 'todo' and cfg.get('enabled') is False):

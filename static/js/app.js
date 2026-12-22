@@ -1601,7 +1601,7 @@ const App = {
             this._observeWindow(sessionId, data);
           } else if (data.type === 'heartbeat_screenshot_request') {
             uiLog('heartbeat', 'screenshot_request received, capturing...');
-            this._sendHeartbeatScreenshot();
+            this._sendHeartbeatScreenshot(sessionId);
           }
         } catch (_) { /* ignore malformed */ }
       };
@@ -2041,11 +2041,11 @@ const App = {
 
     async _observeWindow(sessionId, request) {
       const current = () => this.currentSessionId === sessionId && !this.currentGroupId;
-      if (!IS_ELECTRON || !window.electronAPI?.observeWindow || !current() ||
+      if (this.captureBusy || this.captureMode === 'off' || !IS_ELECTRON || !window.electronAPI?.observeWindow || !current() ||
           !/^[a-f0-9]{40}$/.test(request.capture_id)) return;
       try {
         const image = await window.electronAPI.observeWindow(request.window_id);
-        if (!current()) return;
+        if (!current() || this.captureBusy || this.captureMode === 'off') return;
         await fetch(getBaseUrl() + API_PATHS.sessionScreenshot(sessionId), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ image_b64: image || '', capture_id: request.capture_id,
@@ -2054,10 +2054,10 @@ const App = {
       } catch { /* a missing frame must not interrupt chat */ }
     },
 
-    async _sendHeartbeatScreenshot() {
+    async _sendHeartbeatScreenshot(sessionId = this.currentSessionId) {
       // Called when ASE broadcasts "heartbeat_screenshot_request" via SSE.
       // Tries Electron IPC first, then falls back to a pre-authorized browser stream.
-      if (!this.currentSessionId) return;
+      if (!sessionId || sessionId !== this.currentSessionId || this.currentGroupId || this.captureBusy || this.captureMode === 'off') return;
 
       let b64 = null;
 
@@ -2084,7 +2084,8 @@ const App = {
       }
 
       try {
-        await fetch(getBaseUrl() + API_PATHS.sessionScreenshot(this.currentSessionId), {
+        if (sessionId !== this.currentSessionId || this.currentGroupId || this.captureBusy || this.captureMode === 'off') return;
+        await fetch(getBaseUrl() + API_PATHS.sessionScreenshot(sessionId), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ image_b64: b64, triggered_by: 'ase' }),
@@ -2879,6 +2880,7 @@ const App = {
         const data = await res.json();
         if (request !== this._statusRequest || sid !== (this.currentGroupId ? this.selectedStatusProfileId : this.currentSessionId)) return;
         this.currentStatus = data;
+        if (!this.captureBusy && data.screen_mode) this.captureMode = data.screen_mode;
         if (!this.currentGroupId) this.petFeed?.status(sid);
         const es = data.emotion_state;
         if (es) {

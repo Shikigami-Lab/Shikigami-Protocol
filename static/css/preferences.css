@@ -290,3 +290,9 @@
 .recall-view .s-btn { margin:0; min-height:32px; }
 .recall-topic article { padding-block:3px; }
 .recall-topic time { color:var(--highlight); }
+
+#app .chat-header .screen-quick[aria-pressed="true"] {
+  color: #e99332;
+  background: color-mix(in srgb, #e99332 12%, transparent);
+}
+#app .chat-header .screen-quick:hover { background-color:var(--accent-dim) }

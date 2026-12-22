@@ -3520,6 +3520,36 @@ class ReflectionConfigBody(BaseModel):
     topic_discovery:      Optional[Dict[str, Any]] = None
 
 
+class CaptureMode(BaseModel):
+    mode: Literal["off", "smart", "random", "always"]
+
+
+@router.patch("/settings/reflection/screen")
+async def set_capture_mode(request: Request, body: CaptureMode):
+    """Change only the global capture mode, never stale copies of other settings."""
+    from src.api.agent import same_origin
+    from src.core.screen_observation import screen_mode
+    same_origin(request)
+    config = request.app.state.config
+    y, data = _load_yaml()
+    vlm = data.setdefault("vlm", {})
+    ase = data.setdefault("ase", {})
+    previous = screen_mode(request.app)
+    if previous == "legacy":
+        previous = config.get_ase_config()["vlm_mode"]
+    if body.mode != "off" and (not vlm.get("enabled") or previous != "off"):
+        raise HTTPException(409, "Check the current screen settings")
+    vlm["for_reflection"] = body.mode == "smart"
+    ase["vlm_mode"] = body.mode if body.mode in ("always", "random") else "never"
+    vlm.pop("for_ase", None)
+    _save_yaml(y, data)
+    config.vlm, config.ase = dict(vlm), dict(ase)
+    service = getattr(request.app.state, "screen_observer", None)
+    if service:
+        service.reset()
+    return {"mode": screen_mode(request.app), "previous": previous}
+
+
 @router.post("/settings/reflection")
 async def save_reflection_config(request: Request, body: ReflectionConfigBody):
     """Persist reflection/ASE/VLM config to app.yaml and hot-reload."""

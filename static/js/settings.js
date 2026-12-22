@@ -337,8 +337,9 @@ const SettingsMixin = {
       updatePercent: 0,
 
       // ── 行为 tab 子 tab ──
-      behaviorSubTab: 'protagonist',
-      screenRoleId: '', screenSnapshot: null, screenDetails: false,
+      behaviorSubTab: 'reflection',
+      screenSnapshot: null, screenDetails: false,
+      captureMode: null, restoreCaptureMode: null, captureBusy: false,
       screenPoll: null, screenSequence: 0,
       // ── Engines Config (P4) ──
       enginesForm: { emotion_enabled: true, emotion_freq: 5, emotion_decay_enabled: true, emotion_decay_full_secs: 14400, emotion_decay_skip_if_active: 300, emotion_neutral: 'calm', affinity_enabled: true, affinity_freq: 5, affinity_delta_clamp: 15, energy_enabled: true, energy_interval: 300 },
@@ -612,30 +613,21 @@ const SettingsMixin = {
   },
 
   computed: {
+    captureOn() { return this.captureMode === 'smart' || this.captureMode === 'legacy'; },
+    captureTip() {
+      return this.t(this.captureOn ? 'screenQuickOn' :
+        this.captureMode === 'off' && this.restoreCaptureMode ? 'screenQuickOff' : 'screenQuickSettings');
+    },
     screenVisible() {
       return this.settingsOpen && this.activeTab === 'behavior' && this.behaviorSubTab === 'screen';
     },
     screenSession() {
-      return this.screenVisible && this.reflectionForm.vlm_enabled && !this.currentGroupId &&
-        (!this.screenRole || this.screenRole.profile_id === this.currentSessionId)
+      return this.screenVisible && this.reflectionForm.vlm_enabled && !this.currentGroupId
         ? this.currentSessionId || '' : '';
-    },
-    screenRole() {
-      return this.profiles.find(p => p.profile_id === this.screenRoleId) ||
-        this.profiles.find(p => p.profile_id === this.currentSessionId) || this.profiles[0];
     },
     screenMode() {
       if (this.reflectionForm.vlm_for_reflection) return 'smart';
       return this.reflectionForm.ase_vlm_mode === 'never' ? 'off' : 'legacy';
-    },
-    screenRoleMode() {
-      const choice = this.screenPermission('screen_sensing');
-      if (choice === false) return 'off';
-      return choice && this.screenMode === 'off' ? 'smart' : this.screenMode;
-    },
-    screenHasSmart() {
-      return this.screenMode === 'smart' || (this.screenMode === 'off' &&
-        this.profiles.some(p => p.tool_configs?.agent?.screen_sensing === true));
     },
     settingsDialogName() {
       if (this.showLorebookCreateModal) return 'lorebookCreate';
@@ -897,7 +889,6 @@ const SettingsMixin = {
 
   watch: {
     screenVisible(open) {
-      this.screenRoleId = '';
       if (open) this.loadAgentSettings(false, false);
     },
     screenSession(id) {
@@ -1134,6 +1125,37 @@ const SettingsMixin = {
   },
 
   methods: {
+    async toggleGlobalScreenMode() {
+      if (this.captureBusy) return;
+      if (!this.captureOn && !(this.captureMode === 'off' && this.restoreCaptureMode)) {
+        this.openSettings();
+        this.openSettingsSection('behavior', 'behavior-screenshot-settings', 'screen');
+        return;
+      }
+      this.captureBusy = true;
+      const mode = this.captureOn ? 'off' : this.restoreCaptureMode;
+      try {
+        await this.flushSettingsWrite('reflection');
+        const res = await fetch(getBaseUrl() + API_PATHS.settingsReflection() + '/screen', {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode }),
+        });
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        this.captureMode = data.mode;
+        this.restoreCaptureMode = data.mode === 'off' && data.previous !== 'off' ? data.previous : null;
+        this.screenSnapshot = null;
+        this.screenDetails = false;
+        this.screenSequence++;
+        this.showToastKey(this.captureOn ? 'screenQuickOn' : 'screenQuickDone', 'info');
+        if (this._reflectionFormLoaded) await this.loadReflectionConfig();
+      } catch {
+        this.showToastKey('errSave', 'error');
+      } finally {
+        this.captureBusy = false;
+        this.fetchStatus();
+      }
+    },
     changeScreenMode(mode) {
       const f = this.reflectionForm;
       if (mode === 'off') f.ase_vlm_mode = 'never';
@@ -1142,18 +1164,6 @@ const SettingsMixin = {
       this.screenDetails = false;
       this.screenSnapshot = null;
       this.screenSequence++;
-    },
-    screenPermission(key) {
-      const value = this.screenRole?.tool_configs?.agent?.[key];
-      return typeof value === 'boolean' ? value : null;
-    },
-    async saveScreenPermission(key, value) {
-      const pid = this.screenRole?.profile_id;
-      if (!pid || this.toolsSaving.agent) return;
-      if (await this.saveToolConfig('agent', { [key]: value }, pid, true)) {
-        this.screenDetails = false;
-        this.loadScreenStatus();
-      }
     },
     async loadScreenStatus() {
       const id = this.screenSession;
@@ -6120,6 +6130,8 @@ const SettingsMixin = {
         });
         const data = await res.json();
         if (res.ok && data.ok) {
+          this.restoreCaptureMode = null;
+          this.fetchStatus?.();
           if (this.screenSession) this.loadScreenStatus();
           if (silent) this.setAutoSaveState('reflection', 'saved'); else this.showToastKey('settingsSaved', 'success');
         } else {
@@ -6741,12 +6753,11 @@ const SettingsMixin = {
       }
     },
 
-    async saveToolConfig(toolId, config, profileId, screenPanel = false) {
+    async saveToolConfig(toolId, config, profileId) {
       const pid = profileId || this.selectedProfileId;
       if (!pid) return false;
       const sequence = this.toolsLoadSequence;
-      const isCurrent = () => screenPanel ? this.screenRole?.profile_id === pid :
-        pid === this.selectedProfileId && sequence === this.toolsLoadSequence;
+      const isCurrent = () => pid === this.selectedProfileId && sequence === this.toolsLoadSequence;
       this.toolsSaving = { ...this.toolsSaving, [toolId]: true };
       try {
         const res = await fetch(getBaseUrl() + `/api/profiles/${encodeURIComponent(pid)}/tool_configs`, {
@@ -6761,14 +6772,7 @@ const SettingsMixin = {
         return false;
       }
       try {
-        if (screenPanel) {
-          const role = this.profiles.find(p => p.profile_id === pid);
-          if (role) {
-            role.tool_configs ||= {};
-            role.tool_configs.agent = { ...role.tool_configs.agent, ...config };
-          }
-          if (isCurrent()) this.showToastKey('savedOk', 'success');
-        } else if (isCurrent()) {
+        if (isCurrent()) {
           this.showToastKey('savedOk', 'success');
           if (toolId === 'agent' || toolId === 'timer' || toolId === 'todo') await this.loadProfiles();
           if (isCurrent()) await this.loadToolsConfig(pid);

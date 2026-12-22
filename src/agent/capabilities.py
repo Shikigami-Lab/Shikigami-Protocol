@@ -7,7 +7,7 @@ KEYS = (*RESOURCE_KEYS, 'autonomy_independent')
 def resolve_setting(settings, profile, key):
     """Persona bool overrides the application default; missing/null inherits."""
     overrides = ((profile or {}).get('tool_configs') or {}).get('agent') or {}
-    value = overrides.get(key)
+    value = None if key == "screen_enabled" else overrides.get(key)
     return settings.get(key) is True if value is None else value is True
 
 

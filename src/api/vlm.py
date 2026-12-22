@@ -141,6 +141,10 @@ async def upload_screenshot(session_id: str, body: ScreenshotUploadRequest,
     if session is None:
         return JSONResponse(status_code=404, content={"ok": False, "error": "session not found"})
 
+    if body.triggered_by == "ase":
+        from src.core.screen_observation import screen_mode
+        if sm.get_current() is not session or screen_mode(request.app) != "legacy":
+            return JSONResponse(status_code=409, content={"ok": False})
     if body.capture_id or body.triggered_by == "foreground":
         from src.core.screen_observation import observer
         if (request.client is None or request.client.host not in ("127.0.0.1", "::1", "::ffff:127.0.0.1")

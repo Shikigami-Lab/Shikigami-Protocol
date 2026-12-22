@@ -62,7 +62,9 @@ async def get_status(session_id: str, request: Request):
     if emotion_engine:
         available_emotions = list(emotion_engine.get_emotion_prompts(profile).keys())
 
+    from src.core.screen_observation import screen_mode
     return {
+        "screen_mode": screen_mode(request.app),
         "emotion_state": emotion_state,
         "affinity_state": affinity_state,
         "available_emotions": available_emotions,

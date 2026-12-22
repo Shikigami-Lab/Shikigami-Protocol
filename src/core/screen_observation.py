@@ -18,27 +18,17 @@ def settings(app):
     return getter() if callable(getter) else {}
 
 
-def screen_mode(app, profile_id, profile=None):
-    """One effective policy for reflection, proactive speech and the tool."""
+def screen_mode(app):
+    """Capture is a device-wide decision. No character card grants access."""
     cfg = settings(app)
     if not cfg.get("enabled"):
-        return "off"
-    if profile is None:
-        runtime = getattr(app.state, "agent_runtime", None)
-        loader = getattr(runtime, "profile_loader", None)
-        try:
-            profile = loader(profile_id) if callable(loader) else {}
-        except Exception:
-            return "off"
-    override = ((profile or {}).get("tool_configs") or {}).get("agent") or {}
-    if override.get("screen_sensing") is False:
         return "off"
     if cfg.get("for_reflection"):
         return "smart"
     legacy = getattr(app.state.config, "get_ase_config", lambda: {})()
     mode = legacy.get("vlm_mode", "random")
     if mode == "never" or cfg.get("for_ase") is False:
-        return "smart" if override.get("screen_sensing") is True else "off"
+        return "off"
     return "legacy" if mode in ("always", "random") else "off"
 
 
@@ -126,7 +116,7 @@ class ScreenObserver:
         runner = getattr(getattr(state, "agent_runtime", None), "autonomy", None)
         from src.core.session import chat_context
         context = chat_context(self.app, session)
-        if (context is None or screen_mode(self.app, session.profile_id) != mode or session.id != session.profile_id or manager.get_current() is not session
+        if (context is None or screen_mode(self.app) != mode or session.id != session.profile_id or manager.get_current() is not session
                 or getattr(runner, "group_view", False)):
             return None
         preset = state.config.get_vlm_model_preset()
@@ -137,10 +127,6 @@ class ScreenObserver:
                 getattr(runner, "view_revision", 0), id(preset), cfg.get("model_preset"),
                 cfg.get("screen_exclusions", ""))
 
-    def reset_profile(self, profile_id):
-        if self.owner and self.owner[2] == profile_id:
-            self.reset()
-
     def _prune(self, now):
         while self.calls and now - self.calls[0] >= 3600:
             self.calls.popleft()
@@ -150,7 +136,7 @@ class ScreenObserver:
         from src.core.screen_window import supported
         now = self.clock()
         self._prune(now)
-        mode = screen_mode(self.app, session.profile_id)
+        mode = screen_mode(self.app)
         cfg = settings(self.app)
         data = {"mode": mode, "calls": len(self.calls), "limit": cfg.get("screen_hourly_limit", 8)}
         if mode == "off":

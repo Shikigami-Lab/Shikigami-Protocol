@@ -522,6 +522,20 @@ class SettingsIntegrityTests(unittest.TestCase):
         self.assertEqual(self.client.get(path).json()["ase_vlm_mode"], "never")
         self.assertEqual(self.client.post(path, json={"ase_vlm_mode": "unknown"}).status_code, 422)
 
+    def test_screen_shortcut_changes_only_global_capture(self):
+        path = "/settings/reflection/screen"
+        self.yaml.write_text("vlm: {enabled: true, for_reflection: true}\nase: {enabled: true}\n")
+        self.config.vlm = {"enabled": True, "for_reflection": True}
+        self.config.ase = {"enabled": True}
+        self.assertEqual(self.client.patch(path, json={"mode": "off"}).json(),
+                         {"previous": "smart", "mode": "off"})
+        self.assertTrue(self.config.vlm["enabled"])
+        self.assertTrue(self.config.ase["enabled"])
+        self.assertEqual(self.config.ase["vlm_mode"], "never")
+        self.assertEqual(self.client.patch(path, json={"mode": "always"}).json()["mode"], "legacy")
+        self.assertEqual(self.client.patch(path, json={"mode": "off"}).json()["previous"], "always")
+        self.assertEqual(self.client.patch(path, json={"mode": "smart"}).json()["mode"], "smart")
+
     def test_screen_observation_round_trip_and_invalid_budget(self):
         path = "/settings/reflection"
         self.yaml.write_text("{}", encoding="utf-8")

@@ -800,7 +800,7 @@ class AseEngine:
         # ── Optional VLM screenshot ───────────────────────────────────────────
         from src.core.screen_observation import as_context, observer, screen_mode
         vlm_description = ""
-        policy = screen_mode(app, session.profile_id)
+        policy = screen_mode(app)
         if policy == "smart":
             vlm_description = as_context(await observer(app).observe(session, valid=turn_valid))
         elif policy == "legacy":
@@ -1180,8 +1180,7 @@ class AseEngine:
         vlm_cfg = config.get_vlm_config()
         preset = config.get_vlm_model_preset()
         from src.core.screen_observation import screen_mode, observer
-        pid = getattr(session, "profile_id", session.id)
-        if screen_mode(app, pid) != "legacy" or not preset or not preset.get("api_key"):
+        if screen_mode(app) != "legacy" or not preset or not preset.get("api_key"):
             return ""
         wait_secs = int(vlm_cfg.get("ase_wait_seconds", 3))
 
@@ -1191,7 +1190,7 @@ class AseEngine:
         manager = getattr(app.state, "session_manager", None)
         view = getattr(manager, "view_revision", None)
         def valid():
-            return (screen_mode(app, pid) == "legacy" and config.get_vlm_model_preset() is preset
+            return (screen_mode(app) == "legacy" and config.get_vlm_model_preset() is preset
                     and getattr(manager, "view_revision", None) == view
                     and (manager is None or manager.get_current() is session))
 

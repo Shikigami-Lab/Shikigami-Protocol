@@ -170,3 +170,17 @@ test('memory library shares one profile picker, keeps custom categories and star
   assert.match(library,/<details class="fact-create" :key="memoryProfileId">[\s\S]+?class="mem-add-form"/);
   assert.match(library,/v-model="factFilterEmotional" true-value="with_note" false-value="all"/);
 });
+
+test('personal details, character settings and global behavior have separate navigation', () => {
+  const {state}=fixture();
+  const go = (id, global) => state.prefNavigate(state.prefPages.find(p => p.id===id),global);
+  go('personal', false);
+  assert.equal(state.prefPage.id,'personal');
+  assert.equal(state.behaviorSubTab,'protagonist');
+  go('behavior',true);
+  assert.equal(state.prefPage.id,'behavior');
+  assert.equal(state.behaviorSubTab,'reflection');
+  go('basic',true);
+  assert.equal(state.prefPage.id,'basic');
+  assert.equal(state.activeTab,'profiles');
+});
