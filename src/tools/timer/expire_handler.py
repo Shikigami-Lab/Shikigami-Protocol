@@ -11,6 +11,7 @@
 import asyncio
 import logging
 
+from src.agent.chat_routing import speech_only
 from src.core.broadcast import broadcast
 
 logger = logging.getLogger(__name__)
@@ -93,10 +94,7 @@ async def _on_expire(app, timer_info: dict):
 
     full_response = ""
     try:
-        async for token in without_time_labels(llm.stream_chat(messages, **gen_kwargs)):
-            if token.lstrip().startswith("[LLM Error:"):
-                logger.warning("[timer_expire] LLM 生成失败 label=%s", label)
-                return
+        async for token in speech_only(without_time_labels(llm.stream_chat(messages, **gen_kwargs))):
             full_response += token
 
         full_response = full_response.replace("**", "").strip()

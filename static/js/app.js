@@ -1750,6 +1750,15 @@ const App = {
                 localUserMessage.turn_id = data.turn_id;
               }
 
+              if (typeof data.command_result === 'string') {
+                context.replyDone = true;
+                this.stopTTSPlayback();
+                this.petFeed?.reset(context.sessionId);
+                this.setStatus('statusReady');
+                this.$refs.commandOutputText.textContent = data.command_result;
+                this.$refs.commandOutput.showModal();
+                return;
+              }
               if (data.error) {
                 this.preserveChatReply(context);
                 this.setStatus('statusError', {}, `: ${data.error}`);
@@ -2026,68 +2035,6 @@ const App = {
       } finally {
         this.releaseGroupChat(controller);
       }
-    },
-
-    /* ─────────────────── System trigger (timer expiry, etc.) ─────────────────── */
-
-    async _sendSystemTrigger(label) {
-      if (!this.currentSessionId) return;
-      // Insert a timer_notice bubble (frontend-only, not saved to history)
-      this.messages.push({ role: 'timer_notice', notice: { key: 'noticeTimerDone', params: { label } }, timestamp: this._now() });
-      await this.$nextTick();
-      this.scrollToBottom();
-
-      try {
-        const response = await fetch(getBaseUrl() + API_PATHS.sessionSystemTrigger(this.currentSessionId), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: `计时器「${label}」到时了，请提醒用户。` }),
-        });
-        if (!response.ok) return;
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let streamText = '';
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop();
-          for (const line of lines) {
-            if (!line.startsWith('data: ')) continue;
-            try {
-              const data = JSON.parse(line.slice(6));
-              if (data.token) {
-                streamText += data.token;
-                // Update streaming bubble (last assistant entry or create one)
-                const last = this.messages[this.messages.length - 1];
-                if (last && last.role === 'assistant' && last._streaming) {
-                  last.content = streamText;
-                } else {
-                  const displayName = this.sessions.find(s => s.id === this.currentSessionId)?.display_name || '';
-                  this.messages.push({ role: 'assistant', content: streamText, timestamp: this._now(), _streaming: true, sender: displayName });
-                }
-                await this.$nextTick();
-                this.scrollToBottom();
-              }
-              if (data.done) {
-                // Finalize streaming bubble
-                const last = this.messages[this.messages.length - 1];
-                if (last && last._streaming) delete last._streaming;
-                if (last) {
-                  last.id = data.message_id;
-                  last.sender = this.sessions.find(s => s.id === this.currentSessionId)?.display_name || '';
-                }
-                if (this.ttsEnabled && streamText.trim()) this.sendToTTS(streamText);
-                setTimeout(() => { this.fetchStatus(); if (this.showCadencePanel) this.fetchUserActivity(); }, 1500);
-              }
-            } catch (_) {}
-          }
-        }
-      } catch (_) {}
     },
 
     /* ─────────────────── VLM / Heartbeat ─────────────────── */

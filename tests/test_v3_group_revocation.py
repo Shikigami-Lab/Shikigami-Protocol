@@ -242,6 +242,16 @@ class GroupRevocationTests(unittest.TestCase):
             stack.enter_context(patch.object(groups, "get_provider", return_value=SimpleNamespace(stream_chat=stream)))
             return asyncio.run(run())
 
+    def test_empty_member_reply_never_creates_a_placeholder(self):
+        self.mgr.update_group(self.gid, {"orchestrator": "fixed"})
+        store = self.mgr.get_conversation_store(self.gid)
+        async def empty(messages):
+            yield ""
+        with patch.object(store, "append", wraps=store.append) as append:
+            frames = self.run_chat(empty)
+        self.assertTrue(any("empty or error response" in frame for frame in frames))
+        self.assertFalse(any(c.args[0] == "assistant" for c in append.call_args_list))
+
     def test_multiple_speakers_with_group_lookup_only(self):
         self.mgr.update_group(self.gid, {"orchestrator": "fixed"})
         self.app.state.group_manager = SimpleNamespace(get_group=self.mgr.get_group,

@@ -739,6 +739,7 @@ class AseEngine:
         memory_valid=None,
     ):
         """Execute heartbeat_speak: build messages, call LLM, broadcast, save."""
+        from src.agent.chat_routing import ProviderStreamError, speech_only
         from src.core.broadcast import broadcast
         from src.core.topics.speech import TopicSpeech
         from src.prompt.pipeline import build_messages
@@ -968,7 +969,7 @@ class AseEngine:
                 tokens = without_time_labels(llm.stream_chat(messages))
             speech = TopicSpeech()
             visible_tokens = speech.visible(tokens) if chosen_topic else tokens
-            async for token in visible_tokens:
+            async for token in speech_only(visible_tokens):
                 if not turn_valid():
                     if not holding:
                         await broadcast.push(session.id, {"type": "proactive_stream_discard"})
@@ -1159,6 +1160,9 @@ class AseEngine:
             # The frontend SSE handler for "new_message" will initiate TTS if enabled
 
         except Exception as e:
+            if isinstance(e, ProviderStreamError) and session.reflection_state:
+                session.reflection_state["urgency"] = 0.0
+                session.save_runtime_state()
             logger.error("[ASE] session=%s speak error: %s", session.id, e)
             log_ase_error(session_id=session.id, error=str(e))
             try:

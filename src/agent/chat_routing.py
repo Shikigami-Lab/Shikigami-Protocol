@@ -153,6 +153,10 @@ async def reroute(llm, messages, valid):
     raise ValueError("Could not confirm a valid task. No tool was started.")
 
 
+class ProviderStreamError(RuntimeError):
+    """A provider error must never become a character token."""
+
+
 async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True, allow_tracking=False,
                            retry=None):
     """Stream speech, withholding any control frame until the response ends."""
@@ -160,13 +164,15 @@ async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True, allow
     handoff = False
     spoke = False
     async for token in tokens:
-        if token.startswith("[LLM Error:"):
-            raise ValueError("Chat model could not finish the reply.")
         pending += token
+        if pending.lstrip().startswith("[LLM Error:"):
+            raise ProviderStreamError("Chat model could not finish the reply.")
+        if pending.lstrip() and "[LLM Error:".startswith(pending.lstrip()):
+            continue
         native = min((pending.index(mark) for mark in NATIVE_FRAMES if mark in pending), default=-1)
         if native >= 0:
-            # A control-only reply falls through to the existing single
-            # character-reply recovery. Do not rerun any completed operation.
+            # Drain the stream for usage accounting. Native arguments never
+            # reach the worker, the conversation or speech output.
             if not handoff and pending[:native].strip() and OPEN not in pending[:native]:
                 yield pending[:native], None
             tail = pending[-64:]
@@ -177,16 +183,15 @@ async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True, allow
                 yield "", await retry()
             return
         if not handoff:
-            prefix, marker, _ = pending.partition(OPEN) if enabled else (pending, "", "")
+            prefix, marker, _ = pending.partition(OPEN)
             if marker:
-                if spoke or prefix.strip() or not allow_delegation:
+                if spoke or prefix.strip() or not enabled or not allow_delegation:
                     raise ValueError("Chat model returned an invalid task handoff.")
                 pending = pending.lstrip()
                 handoff = True
             else:
                 start = pending.rfind("<")
-                if start >= 0 and ((enabled and OPEN.startswith(pending[start:]))
-                                   or any(mark.startswith(pending[start:]) for mark in NATIVE_FRAMES)):
+                if start >= 0 and any(mark.startswith(pending[start:]) for mark in (OPEN, *NATIVE_FRAMES)):
                     visible, pending = pending[:start], pending[start:]
                 else:
                     visible, pending = pending, ""
@@ -199,28 +204,40 @@ async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True, allow
         if len(pending) > MAX_HANDOFF:
             raise ValueError("Chat model returned an invalid task handoff.")
     if not handoff:
-        if enabled and pending.lstrip().startswith("<shikigami-"):
+        if pending.lstrip().startswith("<shikigami-"):
             raise ValueError("Chat model returned an incomplete task handoff.")
         if pending:
             yield pending, None
         return
+    candidate = pending.strip()
+    if CLOSE not in candidate:
+        raise ValueError("Chat model returned an incomplete task handoff.")
     try:
-        candidate = pending.strip()
         if not candidate.endswith(CLOSE):
             raise ValueError
         value = json.loads(candidate[len(OPEN):-len(CLOSE)])
-        if isinstance(value,dict) and "tracking" in value:
-            if not allow_tracking or set(value)!={"tracking"} or not isinstance(value["tracking"],dict):
-                raise ValueError
-            yield "", value["tracking"]
-            return
-        goal = value.get("goal") if isinstance(value, dict) else None
-        if not isinstance(goal, str) or not 0 < len(goal.strip()) <= 1000:
-            raise ValueError
     except (ValueError, RecursionError):
-        if (retry and enabled and allow_delegation and CLOSE in candidate
-                and candidate[len(OPEN):].lstrip().startswith('{"goal"')):
+        # Only a new routing decision can authorize work. Never guess the
+        # arguments of damaged JSON or convert a tracking mutation to a tool.
+        if retry and not allow_tracking:
             yield "", await retry()
             return
         raise ValueError("Chat model returned an invalid task handoff.") from None
+    if isinstance(value, dict) and set(value) == {"tracking"} and allow_tracking and isinstance(value["tracking"], dict):
+        yield "", value["tracking"]
+        return
+    goal = value.get("goal") if isinstance(value, dict) and set(value) == {"goal"} else None
+    if not isinstance(goal, str) or not 0 < len(goal.strip()) <= 1000:
+        raise ValueError("Chat model returned an invalid task handoff.")
     yield "", goal.strip()
+
+
+async def speech_only(tokens):
+    """Speech channels may not execute or display routing frames."""
+    try:
+        async for text, _ in route_chat_reply(tokens, enabled=False, allow_delegation=False):
+            yield text
+    finally:
+        close = getattr(tokens, "aclose", None)
+        if close:
+            await close()

@@ -87,6 +87,32 @@ class TimeLabelTests(unittest.IsolatedAsyncioTestCase):
             result = [item async for item in route_chat_reply(stream(["Hello" + native]), enabled=enabled)]
             self.assertEqual(result, [("Hello", None)])
 
+    async def test_structural_retry_ignores_spacing_and_never_executes_tracking(self):
+        from unittest.mock import AsyncMock
+        retry = AsyncMock(return_value="Reassess the current request")
+        broken = '<shikigami-task> { "goal" : "bad" </shikigami-task>'
+        self.assertEqual([row async for row in route_chat_reply(stream([broken]), retry=retry)],
+                         [("", "Reassess the current request")])
+        retry.assert_awaited_once()
+        retry.reset_mock()
+        with self.assertRaises(ValueError):
+            async for _ in route_chat_reply(stream([broken]), retry=retry, allow_tracking=True):
+                self.fail("invalid tracking frame reached speech")
+        retry.assert_not_awaited()
+
+    async def test_no_control_output_in_speech_channels(self):
+        from src.agent.chat_routing import speech_only
+        for chunk in (1, 9, len(TASK)):
+            parts = [TASK[i:i+chunk] for i in range(0, len(TASK), chunk)]
+            with self.assertRaises(ValueError):
+                async for _ in speech_only(stream(parts)):
+                    self.fail("task frame reached speech")
+        with self.assertRaises(RuntimeError):
+            async for _ in speech_only(stream(["[LLM", " Error: failed]"])):
+                self.fail("provider error reached speech")
+        text = "A checklist, a date, and a file name are ordinary conversation."
+        self.assertEqual("".join([t async for t in speech_only(stream([text]))]), text)
+
     async def test_source_stream_is_closed(self):
         closed = []
 

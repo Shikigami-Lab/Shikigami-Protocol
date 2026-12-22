@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from src.config.effective_config import get_effective_max_history_turns
 from src.config.profile_loader import ProfileLoader
+from src.agent.chat_routing import speech_only
 from src.core.broadcast import broadcast
 from src.core.session import chat_context
 from src.llm.registry import get_provider, preset_config_missing
@@ -484,14 +485,10 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                         yield cancel_turn()
                         return
                     stream = attributed_stream(llm.stream_chat(messages), profile_id, "group")
-                    async for token in without_time_labels(stream, current):
+                    async for token in speech_only(without_time_labels(stream, current)):
                         if not valid_member(profile_id, check_store=False):
                             yield cancel_turn()
                             return
-                        if token.startswith("[LLM Error:"):
-                            # Never show or store a provider error as the end of a reply.
-                            full_response = token
-                            break
                         full_response += token
                         yield f"data: {json.dumps({'token': token, 'done': False, 'sender': display_name})}\n\n"
                 except Exception as e:
@@ -504,7 +501,7 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                     yield cancel_turn()
                     return
                 full_response = full_response.replace("**", "").strip()
-                # 空或 LLM 错误串：真实错误写入 app.log + debug.log，不存为正常回复，前端显示固定提示
+                # 失败只通过错误通道通知当前客户端，不生成角色消息
                 is_error_or_empty = not full_response or full_response.startswith("[LLM Error:")
                 if is_error_or_empty:
                     reason = "llm_error" if full_response and full_response.startswith("[LLM Error:") else "empty"
@@ -524,22 +521,9 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                         {"group_id": group_id, "reply_as": display_name, "response_preview": (full_response or "(empty)")[:500], "reason": reason},
                     )
                     failed = True
-                    assistant_message_id = store.append("assistant", "", sender=display_name,
-                                                        turn=turn, speaker=profile_id, generation_status="failed")
-                    log_llm_response(session_id=group_id, response=full_response or "(empty)", model=preset.get("model", ""))
-                    await broadcast.push(channel, {
-                        "type": "new_message",
-                        "message_id": assistant_message_id,
-                        "role": "assistant",
-                        "content": "回复生成失败，请重试。",
-                        "turn_id": identity.get("turn_id"),
-                        "timestamp": time.time(),
-                        "client_id": body.client_id,
-                        "sender": display_name,
-                    })
-                    yield f"data: {json.dumps({'token': '', 'done': True, 'error': 'empty or error response', 'sender': display_name, 'message_id': assistant_message_id, 'message_role': 'assistant'})}\n\n"
-                    prev_sender = display_name
-                    prev_content = ""
+                    yield "data: " + json.dumps({"done": True, "error": "empty or error response",
+                                                 "sender": display_name}) + "\n\n"
+                    continue
                 else:
                     assistant_message_id = store.append("assistant", full_response, sender=display_name,
                                                         turn=turn, speaker=profile_id)

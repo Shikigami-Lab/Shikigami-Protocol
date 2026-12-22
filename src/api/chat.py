@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.agent.chat_routing import NATIVE_FRAMES, route_chat_reply, reroute
+from src.agent.chat_routing import NATIVE_FRAMES, route_chat_reply, reroute, speech_only
 from src.agent.projection import reply_evidence
 from src.config.effective_config import get_effective_max_history_turns
 from src.config.prompt_loader import get_locale
@@ -336,22 +336,9 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         yield _CONTEXT_CHANGED
                         return
                     if cmd_result.bypass_llm:
-                        assistant_message_id = store.append('assistant', cmd_result.direct_response,
-                                                            sender=session.display_name or '', turn=turn,
-                                                            speaker=session.profile_id, final_status="completed")
-                        response_saved = True
-                        await broadcast.push(session.id, {
-                            "type": "new_message",
-                            "message_id": assistant_message_id,
-                            "role": "assistant",
-                            "content": cmd_result.direct_response,
-                            "timestamp": time.time(),
-                            "client_id": body.client_id,
-                            **turn.identity,
-                            "sender": session.display_name or "",
-                        })
-                        yield f"data: {json.dumps({'token': cmd_result.direct_response, 'done': False})}\n\n"
-                        yield f"data: {json.dumps({'token': '', 'done': True, 'message_id': assistant_message_id, 'message_role': 'assistant'})}\n\n"
+                        # Command UI is separate from speech, history, TTS and cross-client chat.
+                        outcome = "completed"
+                        yield "data: " + json.dumps({"done": True, "command_result": cmd_result.direct_response}) + "\n\n"
                         return
                     elif cmd_result.context_for_llm:
                         _inject_context(messages, cmd_result.context_for_llm)
@@ -608,7 +595,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 # Strip markdown noise common in some LLMs
                 full_response = full_response.replace("**", "").strip()
 
-                # 空或 LLM 错误串：不存为正常回复、不跑后续引擎，前端显示固定提示；真实错误写入 app.log + debug.log 便于排查
+                # 空回复不写入历史、不触发后续引擎；通过错误通道通知前端
                 is_error_or_empty = not full_response or full_response.startswith("[LLM Error:")
                 if is_error_or_empty:
                     reason = "llm_error" if full_response and full_response.startswith("[LLM Error:") else "empty"
@@ -876,19 +863,14 @@ async def system_trigger_endpoint(session_id: str, body: SystemTriggerRequest,
                      gen_kwargs=gen_kwargs, session_id=session.id)
 
         full_response = ""
-        stream_failed = False
         try:
             if source_version and not source_version.current():
                 yield _CONTEXT_CHANGED
                 return
-            async for token in without_time_labels(llm.stream_chat(messages)):
+            async for token in speech_only(without_time_labels(llm.stream_chat(messages))):
                 if chat_context(request.app, session) != context:
                     yield _CONTEXT_CHANGED
                     return
-                if token.startswith("[LLM Error:"):
-                    # Never show or store a provider error as the end of a reply.
-                    full_response, stream_failed = token, True
-                    break
                 full_response += token
                 yield f"data: {json.dumps({'token': token, 'done': False})}\n\n"
 
@@ -897,7 +879,7 @@ async def system_trigger_endpoint(session_id: str, body: SystemTriggerRequest,
                 yield _CONTEXT_CHANGED
                 return
             full_response = full_response.replace("**", "").strip()
-            is_error_or_empty = stream_failed or not full_response
+            is_error_or_empty = not full_response
             if is_error_or_empty:
                 reason = "llm_error" if full_response and full_response.startswith("[LLM Error:") else "empty"
                 actual_error = (full_response or "(empty)").strip() or "empty response"
@@ -914,18 +896,9 @@ async def system_trigger_endpoint(session_id: str, body: SystemTriggerRequest,
                     actual_error,
                     {"session_id": session.id, "response_preview": (full_response or "(empty)")[:500], "reason": reason},
                 )
-                assistant_message_id = store.append("assistant", "", sender=session.display_name or "")
-                await broadcast.push(session.id, {
-                    "type": "new_message",
-                    "message_id": assistant_message_id,
-                    "role": "assistant",
-                    "content": "回复生成失败，请重试。",
-                    "timestamp": time.time(),
-                    "client_id": "",
-                    "sender": session.display_name or "",
-                })
-                log_llm_response(session_id=session.id, response=full_response or "(empty)", model=preset.get("model", ""))
-                yield f"data: {json.dumps({'token': '', 'done': True, 'error': 'empty or error response', 'message_id': assistant_message_id, 'message_role': 'assistant'})}\n\n"
+                yield "data: " + json.dumps({"done": True, "error": "empty or error response",
+                                             "discard_partial": True}) + "\n\n"
+                return
             else:
                 assistant_message_id = store.append("assistant", full_response, sender=session.display_name or "")
                 emotion_engine = getattr(request.app.state, "emotion_engine", None)

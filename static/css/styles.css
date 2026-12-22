@@ -1513,13 +1513,19 @@ html, body {
 .message-row.system_notice {
   justify-content: center;
 }
-.timer-notice-bubble {
-  opacity: 0.8;
-  color: var(--accent);
+.command-output {
+  margin: auto;
+  width: min(38rem, 92vw);
+  max-height: 80dvh;
+  padding: 1.25rem;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 14px;
 }
-.message-row.timer_notice {
-  justify-content: center;
-}
+.command-output::backdrop { background: rgb(0 0 0 / 40%); }
+.command-output pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 1rem 0; }
+.command-output form { text-align: right; }
 
 /* ═══════════════════════════ SCROLLBAR ═══════════════════════════ */
 

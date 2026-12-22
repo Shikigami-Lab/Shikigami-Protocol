@@ -11,7 +11,7 @@
   <!-- Restore theme before Vue mounts (prevents flash); migrate legacy id -->
   <script>(function(){var t=localStorage.getItem('theme');if(t===null){t='light';localStorage.setItem('theme',t);}if(t==='velvet_legacy'){t='velvet';localStorage.setItem('theme',t);}document.documentElement.setAttribute('data-theme',t);})();</script>
 
-  <link rel="stylesheet" href="css/styles.css?v=layout1" />
+  <link rel="stylesheet" href="css/styles.css?v=command1" />
   <link rel="stylesheet" href="css/settings.css?v=voiceguide2" />
   <link rel="stylesheet" href="css/conversation.css?v=layout2" />
   <link rel="stylesheet" href="css/preferences.css?v=layout2" />
@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=tools3"></script>
+  <script src="js/i18n.js?v=command1"></script>
 </head>
 <body>
 
@@ -226,6 +226,11 @@
 
 
   <!-- ════════════════ MAIN ════════════════ -->
+  <dialog ref="commandOutput" class="command-output" aria-labelledby="command-title">
+    <h3 id="command-title">{{ t('commandOutputTitle') }}</h3>
+    <pre ref="commandOutputText"></pre>
+    <form method="dialog"><button class="s-btn s-btn-secondary" autofocus>{{ t('statusPanelClose') }}</button></form>
+  </dialog>
   <main class="chat-main" :class="{ 'group-view': isGroupChat }" :style="{ '--agent-workspace-width': agentWorkspaceWidth + 'px' }" :inert="detailModal || (sidebarMobile && sidebarOpen) || showCreateGroupModal || !!settingsDialogName || (agentWorkspaceOpen && agentDrawerNarrow && !currentGroupId && !!currentSessionId)">
 
     <!-- Header -->
@@ -312,8 +317,6 @@
         <div class="bubble-col">
           <!-- 系统提示（如历史截断提示） -->
           <div v-if="msg.role === 'system_notice'" class="system-notice-bubble">{{ msg.notice ? formatNotice(msg.notice) : msg.content }}</div>
-          <!-- 计时器到期通知 -->
-          <div v-else-if="msg.role === 'timer_notice'" class="system-notice-bubble timer-notice-bubble"><app-icon name="timer" :size="14"></app-icon> {{ msg.notice ? formatNotice(msg.notice) : msg.content }}</div>
           <!-- 普通消息气泡（群聊时显示 sender） -->
           <template v-else>
             <div class="message-attribution" :class="isGroupChat ? groupNameColor(msg.sender) : ''">
@@ -6626,6 +6629,6 @@
 <script src="js/conversation-layout.js?v=layout1"></script>
 <script src="js/preferences.js?v=memoryRules1"></script>
 <script src="js/memory-cognition.js?v=1"></script>
-<script src="js/app.js?v=memoryRules1"></script>
+<script src="js/app.js?v=command1"></script>
 </body>
 </html>

@@ -7,6 +7,7 @@ import time
 
 from src.agent.business_tools import read_task_message
 from src.agent.projection import safe_text
+from src.agent.chat_routing import speech_only
 from src.core.broadcast import broadcast
 from src.llm.registry import get_provider, preset_config_missing
 from src.prompt.macros import build_macro_table, expand_macros
@@ -108,9 +109,7 @@ async def run_daily_report(runtime, profile_id, instructions, still_current):
     characters = 0
     from src.usage.context import attributed_stream
     async with aclosing(attributed_stream(provider.stream_chat(messages), profile_id, "daily_report")) as tokens:
-        async for token in tokens:
-            if token.lstrip().startswith("[LLM Error:"):
-                raise RuntimeError("The chat model could not generate a daily report")
+        async for token in speech_only(tokens):
             characters += len(token)
             if characters > 6000:
                 raise RuntimeError("The report exceeded the output limit")

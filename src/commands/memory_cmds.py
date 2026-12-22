@@ -2,9 +2,7 @@
 from src.commands.base import CommandResult
 from src.memory.recall import RecallCandidates, search_vectors
 
-_HELP_TEXT = """📌 可用命令（命令结果都会通过 AI 的语言表达）：
-
-/fact list [分类]      — 列出已置顶事实（默认最多 N 条；/fact list all 可看全部）
+_HELP_TEXT = """/fact list [分类]      — 列出已置顶事实（默认最多 N 条；/fact list all 可看全部）
 /fact add [分类:] 内容  — 记住一件关于你的事
 /fact delete <序号|词>  — 忘记某件事
 /recall <关键词>        — 查找与关键词相关的记忆
@@ -175,9 +173,22 @@ async def handle_memory_status(session, app) -> CommandResult:
     )
 
 
+_HELP_EN = """/fact list [category] — List pinned facts. Use all to show every entry.
+/fact add [category:] text — Remember a fact
+/fact delete <number or phrase> — Forget a fact
+/recall <query> — Search memories
+/recall --history <topic> — Include archived details for this V3 query with history access
+/memory status — View memory status
+/topic — Start a new topic
+/help — Show command help
+
+Categories: habit, preference, taboo, relationship, other"""
+
+
 def handle_help() -> CommandResult:
+    from src.config.prompt_loader import get_locale
     return CommandResult(
-        direct_response=_HELP_TEXT,
+        direct_response=_HELP_EN if get_locale() == "en" else _HELP_TEXT,
         bypass_llm=True,
     )
 

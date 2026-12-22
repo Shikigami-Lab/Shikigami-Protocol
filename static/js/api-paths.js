@@ -16,7 +16,6 @@ window.API_PATHS = {
   sessionChatHistory: (sid, limit, offset, q) => `/sessions/${encodeURIComponent(sid)}/chat_history?limit=${limit}&offset=${offset}&q=${encodeURIComponent(q || '')}`,
   sessionMessageById: (sid, msgId) => `/sessions/${encodeURIComponent(sid)}/messages/by-id/${encodeURIComponent(msgId)}`,
   sessionBackup: (sid) => `/sessions/${encodeURIComponent(sid)}/backup`,
-  sessionSystemTrigger: (sid) => `/sessions/${encodeURIComponent(sid)}/system_trigger`,
   screenStatus: (sid, details) => `/sessions/${encodeURIComponent(sid)}/screen-status?details=${details ? 1 : 0}`,
   sessionScreenshot: (sid) => `/sessions/${encodeURIComponent(sid)}/screenshot`,
   sessionStatus: (sid) => `/sessions/${encodeURIComponent(sid)}/status`,

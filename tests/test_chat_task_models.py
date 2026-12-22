@@ -77,6 +77,27 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
             message=kwargs.pop("message", "Fixture input"), session_id="fixture", **kwargs))
         return [json.loads(frame.removeprefix("data: ")) async for frame in response.body_iterator]
 
+    async def test_direct_help_is_not_a_character_turn(self):
+        with patch.object(chat.broadcast, "push", new_callable=AsyncMock) as push:
+            frames = await self.send(message="/help")
+        self.assertIn("/recall", frames[-1]["command_result"])
+        self.assertFalse(any(row.get("token") for row in frames))
+        self.assertFalse(any(c.args[1].get("role") == "assistant" for c in push.await_args_list))
+        self.assertEqual([m["role"] for m in self.history.get_recent()], ["user"])
+        self.assertFalse(self.calls)
+
+    async def test_system_trigger_failure_has_no_message_or_broadcast(self):
+        for pieces in ([], ["[LLM Error: offline]"], [HANDOFF]):
+            self.chat_replies = [pieces]
+            with patch.object(chat.broadcast, "push", new_callable=AsyncMock) as push:
+                response = await chat.system_trigger_endpoint(
+                    "fixture", chat.SystemTriggerRequest(message="Test signal"), self.request)
+                frames = [json.loads(row.removeprefix("data: ")) async for row in response.body_iterator]
+            self.assertTrue(frames[-1].get("error"))
+            self.assertFalse(any(row.get("token") or row.get("message_id") for row in frames))
+            self.assertFalse(self.history.get_recent())
+            push.assert_not_awaited()
+
     async def test_ordinary_chat_uses_chat_model_once_with_tools_enabled(self):
         frames = await self.send()
         self.assertEqual([model for model, _ in self.calls], ["chat-model"])

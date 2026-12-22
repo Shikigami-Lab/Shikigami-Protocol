@@ -1889,3 +1889,19 @@ test('adaptive Electron IPC returns only the requested window and fails closed o
   assert.equal(await handler(evt,'42'),null);
   assert.equal(calls,2);
 });
+
+test('direct command output opens help without an assistant message, speech or pet bubble', async () => {
+  const { model } = harness(async () => streamResponse([{ done: true, command_result: '/help <option>' }]));
+  model.inputText = '/help';
+  let opened = 0;
+  const bubbles = [];
+  model.petFeed = { bubble: (...args) => bubbles.push(args), reset() {} };
+  model.$refs = { commandOutputText: {}, commandOutput: { showModal: () => opened++ } };
+  await model.sendMessage();
+  assert.equal(opened, 1);
+  assert.equal(model.$refs.commandOutputText.textContent, '/help <option>');
+  assert.equal(model.messages.filter(m => m.role === 'assistant').length, 0);
+  assert.equal(model.spoken.length, 0);
+  assert.equal(bubbles.length, 0);
+  assert.equal(model.isStreaming, false);
+});
