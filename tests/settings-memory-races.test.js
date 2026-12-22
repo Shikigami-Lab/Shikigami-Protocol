@@ -1687,9 +1687,9 @@ test('wizard preview and saves preserve constraints, anchor and reflection but g
   model.profileWizardDesc = 'Guide';
   await model.runProfileWizard();
   assert.equal(model.profileWizardResult.core_anchor,'Patient');
-  model.profileWizardResult.code_expression_constraint = 'Explain units';
+  assert.equal(model.profileWizardResult.code_expression_constraint, undefined);
   await model._saveWizardToProfile('sample');
-  assert.equal(writes[0][1].code_expression_constraint,'Explain units');
+  assert.equal(writes[0][1].code_expression_constraint, undefined);
   assert.equal(writes[0][1].tool_configs,undefined);
   assert.equal(writes[1][1].custom_prompt,'Reflect quietly');
   assert.equal(writes[2][1].core_anchor,'Patient');

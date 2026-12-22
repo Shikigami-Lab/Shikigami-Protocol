@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=scopeNav"></script>
+  <script src="js/i18n.js?v=persona2"></script>
 </head>
 <body>
 
@@ -2803,10 +2803,6 @@
                     style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
                 </div>
 
-                <label class="form-field">
-                  <span class="form-label">{{ t('wizardExpression') }}</span>
-                  <textarea class="form-input" rows="3" :placeholder="t('wizardExpressionHint')" v-model="profileForm.code_expression_constraint"></textarea>
-                </label>
                 <!-- 人格演化 -->
                 <collapsible-section :title="t('secPersonaEvolution')">
                   <memory-cognition kind="evolution" :pid="selectedProfileId" :locale="locale">
@@ -6543,9 +6539,6 @@
               <label class="form-field">{{ t('wizardAnchor') }}
                 <textarea class="form-input" rows="3" v-model="profileWizardResult.core_anchor"></textarea>
               </label>
-              <label class="form-field">{{ t('wizardExpression') }}
-                <textarea class="form-input" rows="3" :placeholder="t('wizardExpressionHint')" v-model="profileWizardResult.code_expression_constraint"></textarea>
-              </label>
               <label v-if="!profileWizardDisableReflection" class="form-field">{{ t('wizardThought') }}
                 <textarea class="form-input" rows="4" v-model="profileWizardResult.reflection_custom_prompt"></textarea>
               </label>
@@ -6617,7 +6610,7 @@
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
 <script src="js/memory-v3-settings.js?v=recallCounts2"></script>
-<script src="js/settings.js?v=scopeNav"></script>
+<script src="js/settings.js?v=persona2"></script>
 <script src="js/memory-entries.js?v=v3Reasons1"></script>
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=v3Reasons1"></script>

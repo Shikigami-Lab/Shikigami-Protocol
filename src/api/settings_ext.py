@@ -1127,7 +1127,6 @@ class ProfileUpdateBody(BaseModel):
     display_name: str
     base_prompt: str = ""
     style_constraint: str = ""
-    code_expression_constraint: Optional[str] = None
     chaos_enabled: bool = False
     avatar: str = ""
     # Per-profile GPT-SoVITS overrides (None = don't modify; "" = clear/use global default)
@@ -1178,7 +1177,6 @@ async def create_profile(request: Request, body: ProfileUpdateBody):
         "display_name": body.display_name,
         "base_prompt": body.base_prompt,
         "style_constraint": body.style_constraint,
-        "code_expression_constraint": body.code_expression_constraint or "",
         "chaos_config": {"enabled": body.chaos_enabled, "threshold_high": 0.82, "threshold_low": 0.9},
         "emotion_config": {},
         "memory_config": {"enabled": False},
@@ -1227,8 +1225,6 @@ async def update_profile(profile_id: str, body: ProfileUpdateBody):
     card["display_name"] = body.display_name
     card["base_prompt"] = body.base_prompt
     card["style_constraint"] = body.style_constraint
-    if body.code_expression_constraint is not None:
-        card["code_expression_constraint"] = body.code_expression_constraint
     if "chaos_enabled" in body.model_fields_set:
         card.setdefault("chaos_config", {})["enabled"] = body.chaos_enabled
     if "avatar" in body.model_fields_set and body.avatar is not None:
@@ -1679,7 +1675,7 @@ async def delete_profile(profile_id: str, request: Request):
 
 # ── Profile Wizard (LLM-based profile generation) ────────────────────────────
 
-_LEGACY_WIZARD_MEMORY_FIELDS = ("memory_extraction_prompt", "memory_day_summary_prompt")
+_EXCLUDED_WIZARD_FIELDS = ("memory_extraction_prompt", "memory_day_summary_prompt", "code_expression_constraint")
 
 
 class ProfileWizardBody(BaseModel):
@@ -1874,10 +1870,8 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
             )
 
     system_prompt += (
-        "  code_expression_constraint（字符串）：用一两句说明角色遇到代码、数据或复杂工作时如何清楚解释结果，同时保留自己的口吻。\n"
         "只写人格和表达方式。不要授予工具或屏幕权限、指定调用协议、预写已完成的行动、长期委托或用户记忆。\n"
         if locale == "zh" else
-        "  code_expression_constraint (string): how to explain code, data and complex work clearly in character, in one or two sentences.\n"
         "Write personality and voice only. Do not grant permissions, define tool protocols or invent completed actions, commitments or memories.\n"
     )
     user_msg = f"请为以下描述生成人格：{body.description}" if locale == "zh" else f"Create a persona for: {body.description}"
@@ -1908,7 +1902,7 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
 
         profile_data = json.loads(raw, strict=False)
         if isinstance(profile_data, dict):
-            for key in _LEGACY_WIZARD_MEMORY_FIELDS:
+            for key in _EXCLUDED_WIZARD_FIELDS:
                 profile_data.pop(key, None)
         return {"ok": True, "profile": profile_data, "preset_used": preset_name}
     except json.JSONDecodeError as e:
@@ -1925,7 +1919,7 @@ _SCOPE_TO_TOP_KEYS = {
     "energy": ("energy_prompts",),
     "affinity": ("affinity_prompts",),
     "reflection": ("reflection_custom_prompt",),
-    "style": ("style_constraint", "code_expression_constraint"),
+    "style": ("style_constraint",),
     "anchor": ("core_anchor",),
 }
 
@@ -2062,13 +2056,6 @@ def _filter_autofill_patch(
                 out["style_constraint"] = s
                 filled.append("style_constraint")
 
-    if "code_expression_constraint" in allowed_keys:
-        expression = patch.get("code_expression_constraint")
-        if isinstance(expression, str) and expression.strip() and (
-                not fill_empty_only or not str(snapshot.get("code_expression_constraint") or "").strip()):
-            out["code_expression_constraint"] = expression.strip()
-            filled.append("code_expression_constraint")
-
     if "core_anchor" in allowed_keys and patch.get("core_anchor") is not None:
         s = str(patch.get("core_anchor") or "").strip()
         if s:
@@ -2093,7 +2080,7 @@ async def prompt_autofill_profile(body: PromptAutofillBody, request: Request):
     import re
     from src.llm.registry import get_provider
 
-    snap = {key: value for key, value in body.snapshot.items() if key not in _LEGACY_WIZARD_MEMORY_FIELDS}
+    snap = {key: value for key, value in body.snapshot.items() if key not in _EXCLUDED_WIZARD_FIELDS}
     base = (snap.get("base_prompt") or "").strip()
     if len(base) < 15:
         raise HTTPException(status_code=400, detail="base_prompt too short (need at least ~15 chars for context)")
@@ -2158,7 +2145,6 @@ async def prompt_autofill_profile(body: PromptAutofillBody, request: Request):
         "Be prescriptive, not descriptive. These are hard behavioral constraints read directly by the AI.\n"
         "String keys:\n"
         "  reflection_custom_prompt: 200-400 chars. Start with ~150 chars persona summary '【角色要点】你是{name}: ...' then first-person introspection instructions for the AI. Distinguish thoughts, speech and actual actions. Leave tool permissions and output schemas to the application.\n"
-        "  code_expression_constraint: one or two sentences on explaining technical results in character.\n"
         "  style_constraint: 150-400 chars. Tone, length limit, forbidden patterns, address term — only if missing in snapshot.\n"
         "  core_anchor: 3-6 semicolon-separated trait statements (max ~20 chars each). These are the character's IMMUTABLE traits — never-changing regardless of experience. Use concrete behavioral statements, not single adjectives. Include flaws/contradictions. Do NOT include formatting rules or reply-length constraints.\n"
         "Rules: Output ONLY raw JSON — no markdown fences, no commentary. Use the same language as base_prompt when possible (Chinese if base_prompt is Chinese).\n"

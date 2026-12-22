@@ -88,16 +88,17 @@ class SharedMemoryPromptsTests(IsolatedAsyncioTestCase):
                 self.assertTrue(generated.json()["ok"])
                 self.assertTrue(retired.keys().isdisjoint(generated.json()["profile"]))
                 self.assertEqual(generated.json()["profile"]["core_anchor"], "Patient")
-                self.assertIn("code_expression_constraint", calls[0][0]["content"])
+                self.assertNotIn("code_expression_constraint", generated.json()["profile"])
                 filled = await client.post("/profiles/prompt_autofill", json={
                     "snapshot": {"base_prompt": "A synthetic character for testing.", **retired},
                     "scopes": ["style"],
                 })
                 self.assertTrue(filled.json()["ok"])
                 self.assertTrue(retired.keys().isdisjoint(filled.json()["patch"]))
-                self.assertEqual(filled.json()["patch"]["code_expression_constraint"], "Explain units")
+                self.assertNotIn("code_expression_constraint", filled.json()["patch"])
                 for messages in calls:
                     text = "\n".join(message["content"] for message in messages)
+                    self.assertNotIn("code_expression_constraint", text)
                     for key, value in retired.items():
                         self.assertNotIn(key, text)
                         self.assertNotIn(value, text)
@@ -105,11 +106,11 @@ class SharedMemoryPromptsTests(IsolatedAsyncioTestCase):
     async def test_wizard_update_preserves_avatar_and_unrelated_settings(self):
         from src.utils.persona_context import persona_prompt_parts
         path = self.root / "sample.json"
-        path.write_text(json.dumps({"avatar":"old.png", "chaos_config":{"enabled":True},
+        path.write_text(json.dumps({"code_expression_constraint":"Show units", "avatar":"old.png", "chaos_config":{"enabled":True},
                                     "tool_configs":{"agent":{"enabled":False}}}), encoding="utf8")
         with patch.object(settings_ext, "_PROFILES_DIR", str(self.root)):
             body = settings_ext.ProfileUpdateBody(display_name="Guide", base_prompt="Sample",
-                                                  style_constraint="Warm", code_expression_constraint="Show units")
+                                                  style_constraint="Warm")
             await settings_ext.update_profile("sample", body)
         saved = json.loads(path.read_text("utf8"))
         self.assertEqual(persona_prompt_parts(saved), ["Sample", "Warm", "Show units"])

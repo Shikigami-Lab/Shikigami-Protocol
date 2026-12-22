@@ -199,7 +199,7 @@ const SettingsMixin = {
       profileForm: {
         tts_engine: '',
         profile_id: '', display_name: '', base_prompt: '',
-        style_constraint: '', code_expression_constraint: '', avatar: '',
+        style_constraint: '', avatar: '',
         lorebook_ref: '',  // lorebooks/<id>.json，空=不绑定文件（可用内嵌世界书）
         user_persona: { name: '', introduction: '' },
       },
@@ -2398,7 +2398,6 @@ const SettingsMixin = {
         display_name: p.display_name || '',
         base_prompt: p.base_prompt || '',
         style_constraint: p.style_constraint || '',
-        code_expression_constraint: p.code_expression_constraint || '',
         avatar: p.avatar || '',
         lorebook_ref: p.lorebook_ref || '',
         user_persona: {
@@ -2756,7 +2755,6 @@ const SettingsMixin = {
         display_name: this.profileForm.display_name,
         base_prompt: this.profileForm.base_prompt,
         style_constraint: this.profileForm.style_constraint,
-        code_expression_constraint: this.profileForm.code_expression_constraint,
         avatar: this.profileForm.avatar,
         tts_engine: this.profileForm.tts_engine,
         gpt_sovits_ref_audio_path: this.profileForm.gpt_sovits_ref_audio_path,
@@ -3184,7 +3182,7 @@ const SettingsMixin = {
           await this.loadProfiles();
           if (this.selectedProfileId === profileId) {
             this.selectedProfileId = '';
-            this.profileForm = { profile_id: '', display_name: '', base_prompt: '', style_constraint: '', code_expression_constraint: '', avatar: '', lorebook_ref: '', user_persona: { name: '', introduction: '' } };
+            this.profileForm = { profile_id: '', display_name: '', base_prompt: '', style_constraint: '', avatar: '', lorebook_ref: '', user_persona: { name: '', introduction: '' } };
           }
           if (data.cleanup_failed) {
             this.showToast(
@@ -3638,9 +3636,6 @@ const SettingsMixin = {
 
     applyPromptAutofillPatch(patch) {
       if (!patch || typeof patch !== 'object') return;
-      if (patch.code_expression_constraint?.trim()) {
-        this.profileForm.code_expression_constraint = patch.code_expression_constraint.trim();
-      }
       if (patch.style_constraint != null && String(patch.style_constraint).trim()) {
         this.profileForm.style_constraint = String(patch.style_constraint).trim();
       }
@@ -3693,7 +3688,6 @@ const SettingsMixin = {
         const snapshot = {
           base_prompt: this.profileForm.base_prompt || '',
           style_constraint: this.profileForm.style_constraint || '',
-          code_expression_constraint: this.profileForm.code_expression_constraint || '',
           emotion_prompts: { ...this.profilePromptForm.emotion_prompts },
           emotion_zh_descriptions: { ...this.profilePromptForm.emotion_zh_descriptions },
           energy_prompts: { ...this.profilePromptForm.energy_prompts },
@@ -3758,7 +3752,6 @@ const SettingsMixin = {
             base_prompt:               p.base_prompt || '',
             style_constraint:          p.style_constraint || '',
             core_anchor:               p.core_anchor || '',
-            code_expression_constraint: p.code_expression_constraint || '',
             emotion_prompts:           p.emotion_prompts || {},
             emotion_zh_descriptions:   p.emotion_zh_descriptions || {},
             energy_prompts:            p.energy_prompts || {},
@@ -3795,7 +3788,6 @@ const SettingsMixin = {
         display_name: displayName,
         base_prompt: r.base_prompt || '',
         style_constraint: r.style_constraint || '',
-        ...(r.code_expression_constraint?.trim() ? { code_expression_constraint:r.code_expression_constraint.trim() } : {}),
       };
       if (!this.profileWizardDisableEmotion) {
         if (Object.keys(emotionPromptsObj).length)
