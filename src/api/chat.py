@@ -268,6 +268,24 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 )
             with source_version.capture():
                 messages = await asyncio.to_thread(assemble) if remote_memory else assemble()
+            def character_messages(source):
+                # Resolve at each model call, since a tool can run past the caption lifetime.
+                stamp = prompt_extras.get("reflection_stamp")
+                service = getattr(request.app.state, "screen_observer", None)
+                if (not stamp or not service or session.id != session.profile_id
+                        or getattr(agent_run, "screen_result", None)):
+                    return source
+                try:
+                    visual = service.reflection_context(session, stamp)
+                except Exception as error:
+                    logger.debug("Reflection screen unavailable (%s)", type(error).__name__)
+                    return source
+                if not visual:
+                    return source
+                result = [dict(m) for m in source]
+                _inject_context(result, visual)
+                return result
+
             pinned_text = ""
             if use_agent and session.id == session.profile_id:
                 from src.agent.pinned_recall import guard_chat, recall
@@ -392,7 +410,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                                  gen_kwargs=gen_kwargs, session_id=session.id)
                     review_decision = None
                     async with aclosing(without_time_labels(
-                            llm.stream_chat(chat_messages), body.message)) as tokens:
+                            llm.stream_chat(character_messages(chat_messages)), body.message)) as tokens:
                         reply_tokens = tokens
                         if review:
                             review_decision, review_text = await read_review_reply(tokens, stream_context_valid)
@@ -546,7 +564,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     reply = ""
                     try:
                         async with aclosing(without_time_labels(
-                                llm.stream_chat(messages), body.message)) as tokens:
+                                llm.stream_chat(character_messages(messages)), body.message)) as tokens:
                             async for token, _ in route_chat_reply(tokens, allow_delegation=False):
                                 if not task_stream_valid():
                                     break
@@ -558,7 +576,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                                   reason=type(error).__name__)
                     if not full_response and task_reply_valid():
                         log_debug("chat_task_reply_recover", session_id=session.id, run_id=getattr(agent_run,"id",None))
-                        full_response = await _recover_character_reply(llm, messages, task_reply_valid)
+                        full_response = await _recover_character_reply(llm, character_messages(messages), task_reply_valid)
                     if not task_reply_valid():
                         turn.finish("cancelled")
                         yield f"data: {json.dumps({'done': True, 'cancelled': True, 'discard_partial': True})}\n\n"
@@ -570,7 +588,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         return
 
                 elif not full_response.strip() and review is None and not user_msg.startswith('/'):
-                    full_response = await _recover_character_reply(llm, messages, plain_context_valid)
+                    full_response = await _recover_character_reply(llm, character_messages(messages), plain_context_valid)
                     if not plain_context_valid():
                         turn.finish("cancelled")
                         yield f"data: {json.dumps({'done': True, 'cancelled': True, 'discard_partial': True})}\n\n"

@@ -96,6 +96,10 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("A presentation in progress", messages[0]["content"])
         self.assertNotIn("presentation", messages[-1]["content"])
         self.session._store.append.assert_not_called()
+        state, _, scene = self.app.state.screen_observer.reflected
+        self.assertIs(state, self.session.reflection_state)
+        self.assertEqual(scene["description"], "A presentation in progress")
+        self.assertNotIn(scene["description"], self.state_path.read_text(encoding="utf8"))
 
     async def test_reflection_uses_only_current_personal_pins(self):
         from src.agent.workspace_catalog import WorkspaceCatalog

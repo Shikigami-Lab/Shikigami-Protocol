@@ -126,6 +126,60 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.history.get_recent()[-1]["content"], "Here is what I remember.")
         self.assertFalse(self.runtime._runs)
 
+    async def test_reflection_caption_follows_real_segment_only_in_character_calls(self):
+        import time
+        from src.core.screen_observation import ScreenObserver
+        from src.prompt import pipeline
+        from src.prompt.segment_config import SegmentConfig
+        from src.prompt.segments.reflection_state import ReflectionStateSegment
+        from src.prompt.segments.tool_capability import ToolCapabilitySegment
+
+        config = self.app.state.config
+        config.get_reflection_config = lambda: {"enabled": True}
+        config.get_vlm_config = lambda: {"enabled": True, "for_reflection": True}
+        vision = dict(CHAT, api_key='fixture')
+        config.get_vlm_model_preset = lambda: vision
+        self.app.state.session_manager.get_current = lambda: self.session
+        self.session.get_segment_last_fired = lambda _: 0
+        self.session.set_segment_last_fired = Mock()
+        state = self.session.reflection_state = {"thought": "Calm", "updated_at": time.time()}
+        view = self.app.state.screen_observer = ScreenObserver(self.app)
+        view.owner = view._identity(self.session)
+        view.last = "A model train diagram {{char}}"
+        view.seen = view.clock()
+        view.reflected = (state, view.seen, {"status": "confirmed", "description": view.last})
+        self.assertIn(view.last, view.reflection_context(self.session, state["updated_at"]))
+        view.observe = AsyncMock(side_effect=AssertionError("chat must not capture"))
+        worker_inputs = []
+        async def drive(run):
+            worker_inputs.append(str(run.envelope))
+            await self.drive(run)
+        self.runtime._drive.side_effect = drive
+        self.chat_replies = [[HANDOFF], [], ["Completed."], ["All right."]]
+        with (patch.object(pipeline, "get_registered", return_value=[ReflectionStateSegment, ToolCapabilitySegment]),
+              patch.object(pipeline, "_segment_instances", {}),
+              patch.object(pipeline._profile_loader, "load", return_value={}),
+              patch.object(pipeline, "load_segment_config", return_value=SegmentConfig()),
+              patch("src.config.effective_config._load_profile_card", return_value={})):
+            chat.build_messages.side_effect = lambda *a, **k: pipeline.build_messages(*a, **k, extra_system="Role")
+            frames = await self.send(message="Prepare an outline")
+            self.assertTrue(self.recovery_calls)
+            self.assertEqual(len(worker_inputs), 1)
+            self.assertNotIn(view.last, worker_inputs[0])
+            for model, payload in self.calls:
+                if model != "chat-model":
+                    continue
+                messages = json.loads(payload)
+                self.assertIn("Calm", messages[0]["content"])
+                self.assertEqual(messages[0]["content"].count(view.last), 1, messages[0]["content"][:230])
+                self.assertNotIn(view.last, str(messages[1:]))
+            self.assertNotIn(view.last, str(frames))
+            self.assertNotIn(view.last, str(self.history.get_recent()))
+            view.observe.assert_not_awaited()
+            self.session.reflection_state = {"thought": "", "updated_at": time.time()}
+            await self.send(message="Hello")
+            self.assertNotIn(view.last, self.calls[-1][1])
+
     async def test_pinned_reference_in_chat_and_reply_not_user_or_worker(self):
         from src.prompt import pipeline
         from src.prompt.segment_config import SegmentConfig

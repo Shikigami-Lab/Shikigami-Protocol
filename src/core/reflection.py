@@ -788,13 +788,17 @@ class ReflectionEngine:
             return
 
         from src.core.screen_observation import as_context, observer, screen_mode
+        visual = None
         if screen_mode(self._app) == "smart":
             captured = session.reflection_state
-            scene = await observer(self._app).observe(session)
+            service = observer(self._app)
+            scene = await service.observe(session)
             if session.reflection_state is not captured or store.last_user_message_time() != last_user_message_time:
                 return
             if scene:
                 messages[0]["content"] += as_context(scene)
+                if scene.get("status") == "confirmed" and scene.get("description"):
+                    visual = (getattr(service, "seen", None), scene)
             if (not pending_results and autonomy is not None and autonomy.enabled(session)
                     and runtime.access_for(session.profile_id).get("screen_enabled")):
                 messages[0]["content"] += (
@@ -998,6 +1002,9 @@ class ReflectionEngine:
             session.reflection_state = previous_state
             logger.warning("[reflection] result state save failed session=%s", session.id)
             return
+        if saved is True and visual:
+            # Keep the association in the volatile observer, never in runtime_state.json.
+            service.reflected = (session.reflection_state, *visual)
         if (saved is True and _mm is not None and getattr(_mm, "collects_reflections", False)
                 and _mm._profile_id == session.profile_id
                 and self._app.state.memory_managers.get(session.profile_id) is _mm):

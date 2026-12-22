@@ -64,6 +64,36 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.send.await_count, 2)
         self.assertTrue(self.send.await_args.kwargs["automatic"])
 
+    async def test_reflection_reuse_obeys_both_lifetimes_and_view_identity(self):
+        import time
+        self.app.state.config.get_reflection_config = lambda: {"enabled": True}
+        scene = await self.observe()
+        state = self.session.reflection_state = {"updated_at": time.time()}
+        self.service.reflected = state, self.service.seen, scene
+        def read():
+            return self.service.reflection_context(self.session, state["updated_at"])
+        self.assertIn("Editing", read())
+        self.service.last = "Different screen"
+        self.assertEqual(read(), "")
+        self.service.last = scene["description"]
+        self.manager.view_revision = 1
+        self.assertEqual(read(), "")
+        self.manager.view_revision = 0
+        self.cfg["enabled"] = False
+        self.assertEqual(read(), "")
+        self.cfg["enabled"] = True
+        self.session.reflection_state = dict(state)
+        self.assertEqual(read(), "")
+        self.session.reflection_state = state
+        state["updated_at"] -= 700
+        self.assertEqual(read(), "")
+        state["updated_at"] += 700
+        self.cfg["screen_ttl_minutes"] = 1
+        self.now += 60
+        self.assertEqual(read(), "")
+        self.service.capture.assert_awaited_once()
+        self.send.assert_awaited_once()
+
     async def test_change_during_cooldown_drops_old_caption(self):
         await self.observe()
         self.now += 20

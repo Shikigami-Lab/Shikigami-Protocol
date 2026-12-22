@@ -44,7 +44,9 @@ class ReflectionStateSegment(PromptSegment):
     segment_id = "reflection_state"
     priority = 75
     label = "当前内心状态"
-    description = "将自省引擎最近一次的内心独白注入到 prompt 中"
+    label_en = "Current inner state"
+    description = "注入最近一次自省的内心状态。单聊时附带该次自省仍有效的画面描述。"
+    description_en = "Include the latest reflection and, in direct chat, its screen description while still valid."
     is_core = False
     requires = ("engine:reflection",)
     default_trigger_mode = "always"
@@ -131,5 +133,8 @@ class ReflectionStateSegment(PromptSegment):
         if not parts:
             return SegmentResult(fired=False)
 
+        # Chat resolves the matching observation after macros and outside worker prompts.
+        if ctx.extras.get("agent_origin") == "user":
+            ctx.extras["reflection_stamp"] = state.get("updated_at")
         content = "\n\n".join(parts)
         return SegmentResult(messages=[{"role": "system", "content": content}])

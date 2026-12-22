@@ -183,8 +183,12 @@ class ReflectionSegmentSettingsTests(unittest.IsolatedAsyncioTestCase):
             return next(s for s in data["segments"] if s["segment_id"] == "reflection_state")
 
         def prompt():
-            messages = pipeline.build_messages(session, "hello", session.conversation_store, app=app)
-            return "\n".join(m["content"] for m in messages if m["role"] == "system")
+            extras = {}
+            messages = pipeline.build_messages(session, "hello", session.conversation_store, app=app,
+                                               extra_context={"agent_origin": "user"}, out_extras=extras)
+            system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+            self.assertEqual("reflection_stamp" in extras, "fresh inner monologue" in system)
+            return system
 
         with tempfile.TemporaryDirectory() as tmp, \
                 patch("src.prompt.segment_config._PROFILES_DIR", tmp), \
