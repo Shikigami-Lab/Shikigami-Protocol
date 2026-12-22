@@ -52,6 +52,9 @@ class ReflectionStateSegment(PromptSegment):
     default_trigger_mode = "always"
 
     def build(self, ctx: BuildContext) -> SegmentResult:
+        # The proactive scene already includes the current thought and style.
+        if ctx.extras.get("pipeline_mode") == "ase":
+            return SegmentResult(fired=False)
         session = ctx.session
         app = ctx.extras.get("app")
 

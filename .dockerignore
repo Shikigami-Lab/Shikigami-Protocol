@@ -187,6 +187,7 @@
 !src/core/persona_evolution.py
 !src/core/proactive_research.py
 !src/core/reflection.py
+!src/core/recent_thoughts.py
 !src/core/session.py
 !src/core/session_manager.py
 !src/core/topics/__init__.py

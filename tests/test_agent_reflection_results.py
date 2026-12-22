@@ -126,6 +126,18 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
             sent = self.provider.chat.await_args.args[0]
             self.assertEqual("starts at sunset" in sent[0]["content"], pinned)
 
+    async def test_only_successful_cycles_enter_session_window(self):
+        self.rows.clear()
+        for text in ("Earlier", "Later"):
+            self.provider.chat.return_value = json.dumps(dict(thought=text, urgency=0, style_hint=""))
+            await self.reflect()
+        self.assertEqual([t for _, t in self.session.thought_window[1]], ["Earlier", "Later"])
+        self.assertNotIn("Earlier", self.state_path.read_text("utf8"))
+        self.provider.chat.return_value = json.dumps(dict(thought="Not saved", urgency=0, style_hint=""))
+        with mock.patch.object(self.session, "save_runtime_state", return_value=False):
+            await self.reflect()
+        self.assertEqual([t for _, t in self.session.thought_window[1]], ["Earlier", "Later"])
+
     async def test_reflection_history_uses_only_saved_thoughts_and_never_writes_a_fact(self):
         from src.memory.memory_manager import MemoryManager
         manager = MemoryManager(self.session.profile_id, str(self.root), profile_memory_cfg={

@@ -177,6 +177,10 @@ class AseSceneContextSegment(PromptSegment):
 
         # thought（永远注入，这是 reflection 最核心的产出）
         if thought:
+            from src.core.recent_thoughts import timestamp
+            stamp = timestamp(reflection_state.get("updated_at"))
+            if stamp:
+                parts.append(("Latest reflection · " if locale == "en" else "最近一次自省 · ") + stamp)
             has_scene_content = True
             if vlm_description:
                 parts.append(render("ase.thought_after_vlm", locale=locale,

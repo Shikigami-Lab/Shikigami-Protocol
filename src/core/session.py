@@ -65,6 +65,9 @@ class Session:
             if not s.retired and s._instance_root == self._instance_root), None) or uuid.uuid4().hex
         _live_sessions[id(self)] = self
 
+    # Session only. Never serialize the rolling window with reflection_state.
+    thought_window: Optional[tuple] = field(default=None, init=False, repr=False)
+
     # ── Runtime state (persisted to runtime_state.json) ──────────────────────
     # Reflection engine output: {thought, urgency, topic_anchor, updated_at}
     reflection_state: Optional[Dict[str, Any]] = field(default=None, repr=False)

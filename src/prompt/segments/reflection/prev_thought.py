@@ -1,11 +1,7 @@
-"""reflection_prev_thought — Previous reflection result injection.
-
-Injects the last reflection output (thought/urgency/topic_anchor/elapsed time)
-into the current reflection prompt to provide continuity and help calibrate
-urgency changes over time.
-"""
+"""Share recent thoughts, keeping urgency calibration exclusive to reflection."""
 import time
 
+from src.core.recent_thoughts import recent
 from src.prompt.base import PromptSegment, ReflectionBuildContext, SegmentResult
 from src.prompt.registry import register
 from src.config.prompt_loader import get_locale, get_prompt, render
@@ -14,16 +10,22 @@ from src.config.prompt_loader import get_locale, get_prompt, render
 @register
 class ReflectionPrevThoughtSegment(PromptSegment):
     segment_id = "reflection_prev_thought"
-    inject_into = "reflection"
+    inject_into = "reflection_ase"
     is_readonly = True
     is_core = False
     priority = 20
-    label = "上一轮自省"
-    description = "上次自省输出（thought/urgency/topic_anchor），帮助连贯与校准 urgency"
+    label = "最近的自省"
+    label_en = "Recent reflections"
+    description = "自省参考近一小时内最近三次想法和上次发言意愿。主动发言在当前想法之外参考前两次。"
+    description_en = "Reflection uses up to three thoughts from the past hour. Proactive speech adds up to two earlier thoughts to the current one."
 
     def build(self, ctx) -> SegmentResult:  # ctx: ReflectionBuildContext
         if not isinstance(ctx, ReflectionBuildContext):
-            return SegmentResult(messages=[])
+            state = getattr(ctx.session, "reflection_state", None)
+            text = recent(ctx.extras.get("app"), ctx.session, state, get_locale(), include_latest=False)
+            if not text:
+                return SegmentResult(messages=[], fired=False)
+            return SegmentResult(messages=[{"role": "system", "content": text}])
         prev = ctx.prev_reflection
         if not prev:
             return SegmentResult(messages=[])
@@ -35,8 +37,11 @@ class ReflectionPrevThoughtSegment(PromptSegment):
         if (prev.get("chosen_topic") or {}).get("source") == "user_todo_review":
             topic = ""
         updated_at = prev.get("updated_at") or 0
+        thoughts = recent(ctx.app, ctx.session, prev, locale, include_latest=True)
         if not topic and urgency is None:
-            return SegmentResult(messages=[])
+            if not thoughts:
+                return SegmentResult(messages=[])
+            return SegmentResult(messages=[{"role": "system", "content": thoughts}])
 
         line = get_prompt("reflection.prev_reflection_header", locale=locale,
                           default=("[Your Last Reflection]" if locale == "en" else "【你上一轮自省】"))
@@ -68,4 +73,6 @@ class ReflectionPrevThoughtSegment(PromptSegment):
             line += render("reflection.prev_elapsed", locale=locale,
                            default=("; $time_ago has passed since your last reflection" if locale == "en"
                                     else "；距离上次自省已经过去 $time_ago"), time_ago=time_ago)
+        if thoughts:
+            line += "\n" + thoughts
         return SegmentResult(messages=[{"role": "system", "content": line}])

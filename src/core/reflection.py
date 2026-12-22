@@ -660,6 +660,8 @@ class ReflectionEngine:
             logger.debug("[reflection] ase_context 读取失败: %s", _ase_ctx_err)
 
         # Build prompt via unified segment system
+        from src.core import recent_thoughts
+        thought_scope = recent_thoughts.scope(self._app, session)
         prev_reflection = getattr(session, "reflection_state", None)
         user_name = getattr(_app_cfg, "user_name", "用户") or "用户"
         # Gather memory_manager for memory_facts segment
@@ -1002,6 +1004,8 @@ class ReflectionEngine:
             session.reflection_state = previous_state
             logger.warning("[reflection] result state save failed session=%s", session.id)
             return
+        if saved is True:
+            recent_thoughts.remember(session, previous_state, thought_scope)
         if saved is True and visual:
             # Keep the association in the volatile observer, never in runtime_state.json.
             service.reflected = (session.reflection_state, *visual)

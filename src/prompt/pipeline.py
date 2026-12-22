@@ -113,7 +113,7 @@ def build_messages(
     seg_cfg = load_segment_config(session.profile_id)
     _last_build_timings["profile_load_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
-    extras: Dict[str, Any] = {}
+    extras: Dict[str, Any] = {"pipeline_mode": pipeline_mode}
     if app:
         extras["app"] = app
         _cfg = getattr(getattr(app, "state", None), "config", None)
