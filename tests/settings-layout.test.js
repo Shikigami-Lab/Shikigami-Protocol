@@ -219,7 +219,7 @@ test('Daily Forgetting groups the toggle, schedule and limits under the memory s
     ['profile', 'memoryTabProfileForm', '!memoryProfileEffectiveEnabled'],
   ]) {
     const group = html.match(new RegExp('<fieldset id="memory-forgetting-' + scope + '"[\\s\\S]*?</fieldset>'))?.[0] || '';
-    assert.ok(group.includes('t(\'memSectDailyForgetting\')'), scope);
+    assert.ok(group.includes(scope === 'profile' ? 'labels.scheduleReview' : 't(\'memSectDailyForgetting\')'), scope);
     assert.ok(group.includes(':disabled="' + disabled + '"'), scope);
     for (const key of ['daily_curation_enabled', 'curation_interval_days', 'curation_run_at_hour',
       'curation_run_at_minute', 'curation_active_limit', 'curation_batch_size']) {

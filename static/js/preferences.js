@@ -164,6 +164,7 @@ const PreferencesMixin = (() => {
         } else if (this.prefMatches.length) this.choosePrefResult(this.prefMatches[0]);
       },
       openPrefMemory() {
+        if (this.waitMemorySave?.(() => this.openPrefMemory())) return;
         if (!this.prefId) return;
         this.selectMemoryProfile(this.prefId);
         this.memoryStart = '';
@@ -234,6 +235,7 @@ const PreferencesMixin = (() => {
       },
       focusPreferenceAt(index) { this.focusPreference(this._prefAnchors?.[index]); },
       prefNavigate(item, global = false) {
+        if (this.waitMemorySave?.(() => this.prefNavigate(item, global))) return;
         if (item.id !== 'prompts' && this.$refs?.memoryRules?.canLeave() === false) return;
         this.prefMenu = this.prefInfo = false;
         this.closePrefPopup();
@@ -278,6 +280,7 @@ const PreferencesMixin = (() => {
         this.prefPopup = '';
       },
       pickPrefProfile(id) {
+        if (this.waitMemorySave?.(() => this.pickPrefProfile(id))) return;
         if (this.profileDragging || Date.now() - (this._profileDragEndAt || 0) < 300) return;
         this.closePrefPopup();
         if (this.activeTab === 'memory') {
@@ -294,6 +297,7 @@ const PreferencesMixin = (() => {
         this.prefNavigate(page);
       },
       choosePrefResult(item) {
+        if (this.waitMemorySave?.(() => this.choosePrefResult(item))) return;
         this.closePrefPopup();
         if (!item.tab) return this.prefNavigate(item.page);
         if (item.browser) {

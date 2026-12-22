@@ -160,7 +160,8 @@ def _inventory(root, version, m, state):
     optional("todos", home/"todos.json")
     optional("changelog", home/"persona_changelog.json")
     if version.engine == "v3":
-        _return_sources(state, m.engine_registry, version, sources, components)
+        if version.epoch > 0:
+            _return_sources(state, m.engine_registry, version, sources, components)
         active = home/"memory_v3"/version.generation
         sources["v3"] = active/"memory.sqlite3"
     else:
@@ -292,6 +293,9 @@ def _rollback(folder, registry, m, key, counts):
             _, docs, missing, _, _ = vectors._inventory(manager)
             return docs.keys() - missing.keys()
         _require(indexed(m) == indexed(restored), "Different visible vectors")
+    if v.epoch == 0:
+        # Created on V3: verify the native store above; no legacy origin exists.
+        return
     args = app, session, restored
     plan = return_path.preview(*args)
     _require(plan["ready"], "Restored rollback blocked")

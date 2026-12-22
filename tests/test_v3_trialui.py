@@ -72,7 +72,7 @@ class TrialUI(unittest.TestCase):
         self.calls.append(op)
         if req.headers.get(HEADER.lower()) != self.key or op == self.conflict:
             return route.fulfill(status=409, json={"detail": "refresh_memory"})
-        if op == "facts":
+        if op in ("facts", "topics"):
             return route.fulfill(headers=headers, json=dict(items=[], offset=0, total=0, limit=20))
         if op in ("advanced", "overview", "history/cleanup"):
             return route.fulfill(headers=headers, json={})
@@ -247,7 +247,7 @@ class TrialUI(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
     def test_blocked_cancel_conflict_and_drill(self):
-        self.version.update(engine="v3", generation="3"*32, profile_instance="1"*32)
+        self.version.update(engine="v3", generation="3"*32, profile_instance="1"*32, epoch=1)
         self.point = dict(id="r", verified=True, verified_at=123)
         self.plan.update(blockers=["source gap"])
         p = self.tab()

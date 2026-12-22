@@ -36,7 +36,7 @@ const Vue = require('node:vm').runInNewContext(
 const render = Vue.compile(component.template,{decodeEntities:s=>s});
 for (const pid of ['sample','']) for (const locale of ['zh','en']) {
   const ctx = Object.assign(component.data(), component.methods, {
-    pid, locale, refreshLegacy:async()=>true, status:'saved',
+    pid, locale, $slots:{}, refreshLegacy:async()=>true, status:'saved',
     snapshot:{version:{engine:'v3'},values:{},effective:{enabled:true},
       sources:{enabled:'global'},presets:[],model:{model:'sample-model'},prompts:{}}
   });
@@ -56,12 +56,12 @@ for (const pid of ['sample','']) for (const locale of ['zh','en']) {
   const items = output();
   const count = s => items.filter(t=>t===s).length;
   assert.equal(count(ctx.l.reload),pid ? 0 : 1,'profile shell owns refresh');
-  assert.equal(count(ctx.l.save),1);
+  assert.ok(!items.some(t=>['保存设置','Save settings'].includes(t)));
   assert.equal(count(ctx.l.saved),1);
   assert.equal(count(ctx.l.advanced),pid ? 1 : 0);
   assert.equal(count(ctx.l.preview),pid ? 1 : 0);
   assert.equal(count(ctx.l.title),pid ? 0 : 1);
-  assert.ok(!items.some(t=>/V3|槽位|Prompt 事实/.test(t)));
+  assert.ok(!items.some(t=>t!==ctx.l.currentVersion && /V3|槽位|Prompt 事实/.test(t)));
   assert.ok(items.some(t=>t.includes('sample-model')));
   assert.equal(count(ctx.l.forgetOff),1);
   assert.equal(count(ctx.l.vectorHint),1);
@@ -77,10 +77,14 @@ for (const pid of ['sample','']) for (const locale of ['zh','en']) {
   ctx.status = 'conflict';
   assert.equal(output().filter(t=>t===ctx.l.conflict).length,1);
   if (pid) {
-    ctx.snapshot.version.engine = 'legacy';
+    ctx.snapshot.version.epoch = 0;
+    assert.ok(!output().includes(ctx.l.preview));
+    ctx.snapshot.version.engine = 'v2';
+    assert.ok(output().includes(ctx.l.previousVersion));
+    ctx.snapshot.version.engine = 'classic';
     assert.ok(output().includes(ctx.l.legacySettings));
-    assert.ok(!output().includes(ctx.l.save));
-    assert.ok(output().includes(ctx.l.preview));
+    assert.ok(!output().some(t=>['保存设置','Save settings'].includes(t)));
+    assert.ok(output().includes(ctx.l.upgradePreview));
   }
   ctx.snapshot = null;
   assert.ok(output().includes(ctx.l.conflict));

@@ -453,6 +453,7 @@ const SettingsMixin = {
       memoryTabProfileForm: {},
       memorySettingsKey: '',
       memorySettingsEngine: '',
+      memoryLeaveTicket: 0,
       memoryTabProfileSavedReview: {},
       memoryTabFormProfileId: '',
       memoryTabProfileSaving: false,
@@ -466,7 +467,6 @@ const SettingsMixin = {
       _memGlobalSaveStateTimer: null,
       _memProfileSaveStateTimer: null,
       memGlobalAdvOpen: { ltm: false, vector: false, daySummary: false, rolling: false },
-      memProfileAdvOpen: { extract: false, vector: false },
       memoryContentProfileId: '',   // 记忆内容（事实/向量/摘要/历史）所属人格，load 完成后设置
       memoryFacts: [],
       memoryFactsRevision: 0,
@@ -1306,6 +1306,7 @@ const SettingsMixin = {
     },
 
     openSettingsSection(tab, target, subtab) {
+      if (this.waitMemorySave?.(() => this.openSettingsSection(tab, target, subtab))) return;
       if (tab === 'behavior' && subtab) this.behaviorSubTab = subtab;
       if (tab === 'profiles' && subtab) {
         if (subtab === 'behavior') this.behaviorSubTab = 'reflection';
@@ -1453,6 +1454,7 @@ const SettingsMixin = {
     },
 
     closeSettings() {
+      if (this.waitMemorySave?.(() => this.closeSettings())) return;
       if (this.$refs?.memoryRules?.canLeave() === false) return;
       this.memoryRulesOpen = this.memoryRulesGlobal = false;
       if (this.setupDownloadPollId) {
@@ -4513,8 +4515,31 @@ const SettingsMixin = {
       }
     },
 
+    flushLegacyChoice(event) {
+      const target = event.target;
+      if (target.tagName === 'SELECT' || target.type === 'checkbox')
+        this.flushSettingsWrite(this.memorySettingsScope === 'global' ? 'memory-global' : 'memory-tab:' + this.memoryProfileId);
+    },
+
+    waitMemorySave(resume) {
+      const editor = this.$refs?.v3Settings;
+      if (!editor) return false;
+      const key = editor.pid ? 'memory-tab:' + editor.pid : 'memory-global';
+      const legacy = this.settingsWriteTimers?.has(key) || this.settingsWrites?.has(key);
+      if (!legacy && !editor.writing && !editor.queued) return editor.canLeave?.() === false;
+      // Flush the outgoing scope before replacing its component or version key.
+      const ticket = ++this.memoryLeaveTicket;
+      const done = () => {
+        if (ticket === this.memoryLeaveTicket && this.$refs?.v3Settings === editor) resume();
+      };
+      if (legacy) this.flushSettingsWrite(key).then(ok => { if (ok !== false) done(); });
+      else editor.leaveWith(done);
+      return true;
+    },
+
     setMemorySettingsScope(scope) {
-      if (scope === this.memorySettingsScope || this.$refs.v3Settings?.canLeave() === false) return;
+      if (this.waitMemorySave?.(() => this.setMemorySettingsScope(scope))) return;
+      if (scope === this.memorySettingsScope) return;
       this.memorySettingsScope = scope;
     },
 
@@ -4635,7 +4660,9 @@ const SettingsMixin = {
           }
           this.memoryGlobalSavedActiveLimit = activeLimit;
           this.memoryGlobalSavedBatchSize = batchSize;
+          return true;
         }
+        return false;
       }, debounce);
     },
 
@@ -4881,7 +4908,9 @@ const SettingsMixin = {
         const body = JSON.stringify(v3 ? Object.fromEntries(extras.map(k => [k,cfg[k]])) : { ...cfg, ...changes });
         if (await this.writeMemoryProfileConfig(profileId, body, silent, generation, version)) {
           Object.assign(savedReview, changes);
+          return true;
         }
+        return false;
       }, debounce);
     },
 
@@ -5004,6 +5033,7 @@ const SettingsMixin = {
     },
 
     openMemoryAdvanced(profileId, start = 'advanced') {
+      if (this.waitMemorySave?.(() => this.openMemoryAdvanced(profileId, start))) return;
       if (!profileId || this.selectMemoryProfile(profileId) === false) return;
       this.memoryStart = start;
       if (!this.isMemoryBrowser) this.settingsTabBeforeMemory = this.activeTab;
@@ -6165,7 +6195,11 @@ const SettingsMixin = {
       return this.loadMemoryData(profileId);
     },
     onMemorySettingsProfileChange(profileId, input) {
-      if (this.$refs?.v3Settings?.canLeave() === false || this.selectMemoryProfile(profileId) === false) {
+      if (this.waitMemorySave?.(() => this.onMemorySettingsProfileChange(profileId, input))) {
+        if (input) input.value = this.memoryProfileId;
+        return;
+      }
+      if (this.selectMemoryProfile(profileId) === false) {
         if (input) input.value = this.memoryProfileId;
         return;
       }
@@ -6196,7 +6230,8 @@ const SettingsMixin = {
         this.settingsWriteTimers.delete(key);
       }
       if (debounce) {
-        const timer = setTimeout(() => this.queueSettingsWrite(key, write), 800);
+        const delay = key === 'memory-global' || key.startsWith('memory-tab:') ? 500 : 800;
+        const timer = setTimeout(() => this.queueSettingsWrite(key, write), delay);
         this.settingsWriteTimers.set(key, { timer, write });
         return;
       }

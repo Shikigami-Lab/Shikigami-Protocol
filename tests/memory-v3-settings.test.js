@@ -284,7 +284,7 @@ test('switching editors refreshes shared state, and scheduled review follows per
   assert.equal(ctx.dependency('curation_interval_days'), '');
 });
 
-test('global and profile V3 forms render a single save and fold technical fields', () => {
+test('global and profile V3 forms autosave without a save button and fold technical fields', () => {
   const vue = vm.runInNewContext(read('libs/vue.global.prod.js') + ';Vue', {console});
   const render = vue.compile(component.template, {decodeEntities:s=>s});
   for (const pid of ['', 'unit']) {
@@ -298,7 +298,7 @@ test('global and profile V3 forms render a single save and fold technical fields
     function visit(n, folded=false) {
       if (Array.isArray(n)) return n.forEach(child => visit(child, folded));
       if (!n || typeof n !== 'object') return;
-      if (n.type === 'button' && n.children === ctx.l.save) saves++;
+      if (n.type === 'button' && ['保存设置','Save settings'].includes(n.children)) saves++;
       if (n.props?.name) {
         assert.ok(!fields.has(n.props.name));
         fields.set(n.props.name, folded);
@@ -306,7 +306,7 @@ test('global and profile V3 forms render a single save and fold technical fields
       visit(n.children, folded || n.type === 'details');
     }
     visit(render(ctx, []));
-    assert.equal(saves, 1);
+    assert.equal(saves, 0);
     assert.equal(fields.get('curation_active_limit'), false);
     for (const k of ['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',
         'topic_summary_limit','topic_directory_limit','v3_auto_rebuild']) assert.equal(fields.get(k),false);
@@ -314,4 +314,78 @@ test('global and profile V3 forms render a single save and fold technical fields
     assert.equal(fields.has('group_chat_merge_into_history'), !!pid);
     assert.equal(fields.has('daily_run_at_hour'), !pid);
   }
+});
+
+function autosaveFixture(t) {
+  const ctx = view();
+  const sent = [];
+  let reply;
+  ctx.key='scope';
+  ctx.snapshot={revision:'r0',values:{},effective:{enabled:true,context_turns:2}};
+  ctx.draft={enabled:null,context_turns:null};
+  t.mock.method(globalThis,'fetch',(url, options) => new Promise(resolve=>{
+    const payload=JSON.parse(options.body);
+    sent.push({url,...payload});
+    reply=(status=200)=>resolve({ok:status===200,status,headers:{get:()=>ctx.key},json:async()=>({
+      version:{profile_id:'unit',engine:'v3'},revision:'r'+sent.length,
+      request_id:payload.request_id,status:'applied',values:{...ctx.snapshot.values,...payload.changes},
+      effective:ctx.snapshot.effective
+    })});
+  }));
+  return {ctx,sent,reply:status=>reply(status)};
+}
+
+test('autosave coalesces numbers, flushes on leave and preserves the next edit in flight', async t=>{
+  const {ctx,sent,reply}=autosaveFixture(t);
+  ctx.draft.context_turns='1';
+  ctx.scheduleSave(500);
+  ctx.draft.context_turns='12';
+  ctx.scheduleSave(500);
+  assert.equal(sent.length,0);
+  let left=false;
+  const leaving=ctx.leaveWith(()=>{ left=true; });
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0].changes,{context_turns:12});
+  ctx.draft.enabled=false;
+  ctx.draft.context_turns=null;
+  ctx.scheduleSave();
+  assert.equal(sent.length,1);
+  reply();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(left,false);
+  assert.equal(sent[1].revision,'r1');
+  assert.deepEqual(sent[1].changes,{enabled:false,context_turns:null});
+  reply();
+  await leaving;
+  assert.equal(left,true);
+  assert.equal(ctx.dirty,false);
+  assert.equal(ctx.status,'saved');
+});
+
+test('a conflict stops queued writes and preserves the local draft',async t=>{
+  const {ctx,sent,reply}=autosaveFixture(t);
+  ctx.draft.enabled=false;
+  const done=ctx.scheduleSave();
+  ctx.draft.context_turns='9';
+  ctx.scheduleSave(500);
+  reply(409);
+  await done;
+  assert.equal(ctx.status,'conflict');
+  assert.equal(ctx.draft.context_turns,'9');
+  assert.equal(ctx.saveTimer,null);
+  ctx.scheduleSave();
+  assert.equal(sent.length,1);
+});
+
+test('invalid values stay editable and invalidated profiles cannot send a pending timer',async t=>{
+  const {ctx,sent}=autosaveFixture(t);
+  ctx.draft.context_turns='-1';
+  ctx.scheduleSave();
+  assert.equal(ctx.status,'invalid');
+  ctx.draft.context_turns='1';
+  ctx.scheduleSave(500);
+  ctx.invalidate({detail:{profileId:ctx.pid}});
+  ctx.flushAuto();
+  assert.equal(sent.length,0);
+  assert.equal(ctx.snapshot,null);
 });

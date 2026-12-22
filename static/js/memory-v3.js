@@ -1259,7 +1259,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <p>{{ lang('普通备份','Ordinary backup') }} · {{ label(result.backup?.warnings?.length?'warnings':result.backup?.status || 'unknownValue') }}</p>
             <p>{{ lang('完整恢复点','Full restore point') }} · {{ result.restore_point?.verified===true && result.restore_point?.verified_at ? lang('验证通过','Verified')+' · '+when(result.restore_point.verified_at) : lang('尚未核验','Not verified') }}</p>
             <div class="mv3-row">
-              <button :data-v3-action="mode" v-for="mode in ['rollback','restore']" type="button" @click="migrate(mode)">{{ label(mode) }}</button>
+              <button :data-v3-action="mode" v-for="mode in (scope.version.epoch === 0 ? ['restore'] : ['rollback','restore'])" type="button" @click="migrate(mode)">{{ label(mode) }}</button>
             </div>
           </article>
         </template>

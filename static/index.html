@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="css/settings.css?v=voiceguide2" />
   <link rel="stylesheet" href="css/conversation.css?v=layout2" />
   <link rel="stylesheet" href="css/preferences.css?v=scopeNav" />
-  <link rel="stylesheet" href="css/memory-settings.css?v=memoryRules1" />
+  <link rel="stylesheet" href="css/memory-settings.css?v=memoryAuto1" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
   <link rel="stylesheet" href="css/memory-v3.css?v=scopeNav" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
@@ -5777,7 +5777,7 @@
           </div>
           <div v-show="memorySettingsScope === 'global'">
             <memory-v3-settings v-if="memorySettingsScope === 'global'" ref="v3Settings" :locale="locale"
-                                :refresh-legacy="async () => { memoryGlobalFormLoaded = false; await loadMemoryGlobalConfig(); return memoryGlobalFormLoaded }"
+                                :legacy-choice="flushLegacyChoice" :refresh-legacy="async () => { memoryGlobalFormLoaded = false; await loadMemoryGlobalConfig(); return memoryGlobalFormLoaded }"
                                 @saved="applyMemoryV3Global">
           <template #legacy>
 
@@ -6009,6 +6009,7 @@
               <label for="memory-curation-global-active-limit" class="param-label">{{ t('lblCurationActiveLimit') }}</label>
               <input id="memory-curation-global-active-limit" class="form-input" type="number" min="1" max="1000000" step="1" required
                      :value="memoryGlobalForm.curation_active_limit"
+                     @input="$event.target.validity.valid && setMemoryCurationNumber(memoryGlobalForm, 'curation_active_limit', $event.target)"
                      @change="setMemoryCurationNumber(memoryGlobalForm, 'curation_active_limit', $event.target)"
                      aria-describedby="memory-curation-global-active-limit-hint" />
             </div>
@@ -6017,6 +6018,7 @@
               <label for="memory-curation-global-batch-size" class="param-label">{{ t('lblCurationBatchSize') }}</label>
               <input id="memory-curation-global-batch-size" class="form-input" type="number" min="1" max="100" step="1" required
                      :value="memoryGlobalForm.curation_batch_size"
+                     @input="$event.target.validity.valid && setMemoryCurationNumber(memoryGlobalForm, 'curation_batch_size', $event.target)"
                      @change="setMemoryCurationNumber(memoryGlobalForm, 'curation_batch_size', $event.target)"
                      aria-describedby="memory-curation-global-batch-size-hint" />
             </div>
@@ -6050,270 +6052,270 @@
                       @click="onMemorySettingsProfileChange(memoryProfileId)"><app-icon name="refresh-cw" :size="14"></app-icon></button>
             </div>
             <p class="mem-cfg-hint" style="margin-bottom:14px;">{{ t('hintProfileOverrideDesc') }}</p>
+            <p v-if="memoryProfileId && !memoryTabProfileLoaded" class="form-hint" role="status">{{ t('memoryProfileNotLoaded') }}</p>
             <memory-v3-settings v-if="memorySettingsScope === 'persona' && memoryTabProfileLoaded"
                                 ref="v3Settings" :pid="memoryProfileId" :locale="locale"
                                 :generation="memoryViewGeneration" :expected-key="memorySettingsKey"
                                 @advanced="openMemoryAdvanced(memoryProfileId)"
                                 @rebuild="openMemoryAdvanced(memoryProfileId, 'repair')"
                                 @preview="openMemoryMigrationPreview(memoryProfileId)"
-                                @saved="applyMemoryV3Settings"></memory-v3-settings>
-
-            <fieldset v-if="!memoryTabProfileLoaded || memorySettingsEngine !== 'v3'" :disabled="!memoryTabProfileLoaded" style="border:0;margin:0;padding:0;min-width:0;">
-            <p v-if="memoryProfileId && !memoryTabProfileLoaded" class="form-hint" role="status">{{ t('memoryProfileNotLoaded') }}</p>
-
-            <!-- Memory switch (inherit / on / off) -->
-            <template v-if="memorySettingsEngine !== 'v3'">
-            <div class="block-header" style="margin-bottom:8px;">{{ t('memSectProfileMasterSwitch') }}</div>
-            <div class="mem-cfg-item">
-              <div class="param-row">
-                <span class="param-label">{{ t('lblProfileMemoryEnabled') }}</span>
-                <select class="form-select" v-model="memoryTabProfileForm.enabled" style="min-width:120px;">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option :value="true">{{ t('optOn') }}</option>
-                  <option :value="false">{{ t('optOff') }}</option>
-                </select>
-              </div>
-            </div>
-            <div class="mem-cfg-item" :class="{ disabled: !memoryProfileEffectiveEnabled }">
-              <div class="param-row">
-                <span class="param-label">{{ t('memEventMode') }}</span>
-                <select class="form-select" :aria-label="t('memEventMode')" v-model="memoryTabProfileForm.memory_v2_enabled" :disabled="!memoryProfileEffectiveEnabled">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option :value="true">{{ t('optOn') }}</option>
-                  <option :value="false">{{ t('optOff') }}</option>
-                </select>
-              </div>
-              <template v-if="memoryV2Active">
-                <div class="param-row">
-                  <span class="param-label">{{ t('memFeedback') }}</span>
-                  <select class="form-select" :aria-label="t('memFeedback')" v-model="memoryTabProfileForm.recall_feedback">
-                    <option :value="null">{{ t('optInheritGlobal') }}</option>
-                    <option :value="true">{{ t('optOn') }}</option>
-                    <option :value="false">{{ t('optOff') }}</option>
-                  </select>
-                </div>
-              </template>
-            </div>
-            <div class="mem-cfg-item" :class="{ disabled: !memoryProfileEffectiveEnabled }">
-              <div class="param-row">
-                <span class="param-label">{{ t('lblProfileVectorEnabled') }}</span>
-                <select class="form-select" v-model="memoryTabProfileForm.vector_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option :value="true">{{ t('optOn') }}</option>
-                  <option :value="false">{{ t('optOff') }}</option>
-                </select>
-              </div>
-            </div>
-            </template>
-            <div class="mem-cfg-item">
-              <div class="param-row">
-                <span class="param-label">{{ t('lblReflectionHistory') }}</span>
-                <select class="form-select" v-model="memoryTabProfileForm.reflection_history_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option :value="true">{{ t('optOn') }}</option>
-                  <option :value="false">{{ t('optOff') }}</option>
-                </select>
-              </div>
-              <p class="mem-cfg-hint">{{ t('hintReflectionHistory') }}</p>
-            </div>
-            <div v-if="memorySettingsEngine !== 'v3'" class="mem-cfg-item">
-              <div class="param-row">
-                <span class="param-label">{{ t('lblProfileDaySummary') }}</span>
-                <select class="form-select" v-model="memoryTabProfileForm.day_summary_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option :value="true">{{ t('optOn') }}</option>
-                  <option :value="false">{{ t('optOff') }}</option>
-                </select>
-              </div>
-              <p class="mem-cfg-hint">{{ t('hintDaySummarySchedule') }}</p>
-            </div>
-            <div class="mem-cfg-item">
-              <div class="param-row">
-                <span class="param-label">{{ t('lblProfileRollingSummary') }}</span>
-                <select class="form-select" v-model="memoryTabProfileForm.rolling_summary_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option :value="true">{{ t('optOn') }}</option>
-                  <option :value="false">{{ t('optOff') }}</option>
-                </select>
-              </div>
-              <p class="mem-cfg-hint">{{ t('hintEnableRollingSummary') }}</p>
-            </div>
-            <!-- Extraction & Vector params -->
-            <div class="param-row" style="margin-top:14px;">
-              <span class="param-label">{{ t('lblProfileMaxHistoryTurns') }}</span>
-              <input type="number" class="seg-num-input" min="1" max="200"
-                     v-model="memoryTabProfileForm.max_history_turns" :placeholder="memoryGlobalForm.max_history_turns ?? 20" style="width:64px;" />
-            </div>
-            <div class="form-hint">{{ t('hintProfileMaxHistoryTurns') }}</div>
-            <template v-if="memorySettingsEngine !== 'v3'">
-            <div class="settings-param-block" style="margin-top:14px;" :class="{ disabled: !memoryProfileEffectiveEnabled }">
-              <div class="block-header">{{ t('memSectProfileExtract') }}</div>
-              <p v-if="!memoryProfileEffectiveEnabled" class="mem-cfg-hint mem-cfg-block-hint">{{ t('hintProfileLtmDisabled') }}</p>
-              <div class="form-field" style="margin-top:8px;">
-                <label class="form-label" for="memory-extraction-model">{{ t('lblExtractionModel') }}</label>
-                <select id="memory-extraction-model" class="form-select" v-model="memoryTabProfileForm.extraction_llm_preset"
-                        :disabled="!memoryProfileEffectiveEnabled">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option value="__none__">{{ t('optNotSet') }}</option>
-                  <option value="">{{ t('optActiveModel') }}</option>
-                  <option v-if="isMissingModelPreset(memoryTabProfileForm.extraction_llm_preset)"
+                                @saved="applyMemoryV3Settings">
+              <template #profile-legacy="{ labels }">
+                <fieldset class="memory-settings-legacy" @change="flushLegacyChoice($event)">
+                  <div class="settings-param-block">
+                    <div class="block-header">{{ labels.basics }}</div>
+                    <div class="mem-cfg-item">
+                      <div class="param-row">
+                        <span class="param-label">{{ t('lblProfileMemoryEnabled') }}</span>
+                        <select class="form-select" v-model="memoryTabProfileForm.enabled" style="min-width:120px;">
+                          <option :value="null">{{ t('optInheritGlobal') }}</option>
+                          <option :value="true">{{ t('optOn') }}</option>
+                          <option :value="false">{{ t('optOff') }}</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="mem-cfg-item" :class="{ disabled: !memoryProfileEffectiveEnabled }">
+                      <div class="param-row">
+                        <span class="param-label">{{ t('memEventMode') }}</span>
+                        <select class="form-select" :aria-label="t('memEventMode')" v-model="memoryTabProfileForm.memory_v2_enabled" :disabled="!memoryProfileEffectiveEnabled">
+                          <option :value="null">{{ t('optInheritGlobal') }}</option>
+                          <option :value="true">{{ t('optOn') }}</option>
+                          <option :value="false">{{ t('optOff') }}</option>
+                        </select>
+                      </div>
+                      <template v-if="memoryV2Active">
+                        <div class="param-row">
+                          <span class="param-label">{{ t('memFeedback') }}</span>
+                          <select class="form-select" :aria-label="t('memFeedback')" v-model="memoryTabProfileForm.recall_feedback">
+                            <option :value="null">{{ t('optInheritGlobal') }}</option>
+                            <option :value="true">{{ t('optOn') }}</option>
+                            <option :value="false">{{ t('optOff') }}</option>
+                          </select>
+                        </div>
+                      </template>
+                    </div>
+                    <div class="form-field" style="margin-top:8px;">
+                      <label class="form-label" for="memory-extraction-model">{{ t('lblExtractionModel') }}</label>
+                      <select id="memory-extraction-model" class="form-select" v-model="memoryTabProfileForm.extraction_llm_preset"
+                          :disabled="!memoryProfileEffectiveEnabled">
+                        <option :value="null">{{ t('optInheritGlobal') }}</option>
+                        <option value="__none__">{{ t('optNotSet') }}</option>
+                        <option value="">{{ t('optActiveModel') }}</option>
+                        <option v-if="isMissingModelPreset(memoryTabProfileForm.extraction_llm_preset)"
                           :value="memoryTabProfileForm.extraction_llm_preset" disabled>{{ t('missingModelPreset').replace('{name}', memoryTabProfileForm.extraction_llm_preset) }}</option>
-                  <option v-for="(_, name) in llmPresets" :key="name" :value="name">{{ name }}</option>
-                </select>
-                <p class="form-hint">{{ t('hintExtractionModel') }}</p>
-              </div>
-              <div class="param-row" style="margin-top:8px;">
-                <span class="param-label">{{ t('lblProfileExtractionFreq') }}</span>
-                <input type="number" class="seg-num-input" min="1" max="50"
-                       v-model="memoryTabProfileForm.extraction_frequency" :placeholder="memoryGlobalForm.extraction_frequency ?? 5" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
-              </div>
-              <div class="form-hint">{{ t('hintProfileExtractionFreq') }}</div>
-              <div class="param-row" style="margin-top:8px;">
-                <span class="param-label">{{ t('lblProfileMaxFacts') }}</span>
-                <input type="number" class="seg-num-input" min="1"
-                       v-model="memoryTabProfileForm.max_facts_in_prompt" :placeholder="memoryGlobalForm.max_facts_in_prompt ?? 8" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
-              </div>
-              <div class="form-hint">{{ t(memoryV2Active ? 'memV2Budget' : 'hintProfileMaxFacts') }}</div>
-              <template v-if="!memoryV2Active"><div class="param-row" style="margin-top:8px;">
-                <span class="param-label">{{ t('lblProfileRecentDays') }}</span>
-                <input type="number" class="seg-num-input" min="1" max="30"
-                       v-model="memoryTabProfileForm.recent_days" :placeholder="memoryGlobalForm.recent_days ?? 3" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
-              </div>
-              <div class="form-hint">{{ t('hintProfileRecentDays') }}</div>
-              <div class="param-row" style="margin-top:8px;">
-                <span class="param-label">{{ t('lblProfileRecentFactQuota') }}</span>
-                <input type="number" class="seg-num-input" min="0" max="20"
-                       v-model="memoryTabProfileForm.recent_fact_quota" :placeholder="memoryGlobalForm.recent_fact_quota ?? 3" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
-              </div>
-              <div class="form-hint">{{ t('hintProfileRecentFactQuota') }}</div></template>
-
-              <div class="section-divider" role="button" tabindex="0" :aria-expanded="memProfileAdvOpen.extract"
-                   @click="memProfileAdvOpen.extract = !memProfileAdvOpen.extract" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()" style="cursor:pointer;margin-top:10px;">
-                {{ t('lblTtsAdvanced') }} <app-icon :name="memProfileAdvOpen.extract ? 'chevron-up' : 'chevron-down'" :size="14"></app-icon>
-              </div>
-              <div v-show="memProfileAdvOpen.extract">
-                <div class="param-row" style="margin-top:8px;">
-                  <span class="param-label">{{ t('lblProfileExtractionWeightThreshold') }}</span>
-                  <input type="number" class="seg-num-input" min="0" max="1" step="0.1"
-                         v-model="memoryTabProfileForm.extraction_weight_threshold" :placeholder="memoryGlobalForm.extraction_weight_threshold ?? 0.5" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
-                </div>
-                <div class="form-hint">{{ t('hintProfileExtractionWeightThreshold') }}</div>
-
-                <!-- Vector slots inside extract advanced -->
-                <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
-                  <div class="form-hint" style="margin-bottom:6px;font-weight:500;">{{ t('memSectProfileFactVectorSlots') }}</div>
-                  <p v-if="!memoryProfileEffectiveVectorEnabled" class="mem-cfg-hint mem-cfg-block-hint">{{ t('hintProfileVectorDisabledSlots') }}</p>
-                  <template v-if="!memoryV2Active"><div class="param-row">
-                    <span class="param-label">{{ t('lblProfileSemanticFactQuota') }}</span>
-                    <input type="number" class="seg-num-input" min="0" max="20"
-                           v-model="memoryTabProfileForm.semantic_fact_quota" :placeholder="memoryGlobalForm.semantic_fact_quota ?? 2" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
+                        <option v-for="(_, name) in llmPresets" :key="name" :value="name">{{ name }}</option>
+                      </select>
+                      <p class="form-hint">{{ t('hintExtractionModel') }}</p>
+                    </div>
                   </div>
-                  <div class="form-hint">{{ t('hintProfileSemanticFactQuota') }}</div></template>
-                  <div class="param-row" style="margin-top:8px;">
-                    <span class="param-label">{{ t('lblProfileSemanticDistance') }}</span>
-                    <input type="number" class="seg-num-input" min="0" max="1" step="0.05"
-                           v-model="memoryTabProfileForm.semantic_distance" :placeholder="memoryGlobalForm.semantic_distance ?? 0.45" style="width:64px;" :disabled="!memoryProfileEffectiveVectorEnabled" />
+                  <div class="settings-param-block">
+                    <div class="block-header">{{ labels.recall }}</div>
+                    <div class="param-row" style="margin-top:8px;">
+                      <span class="param-label">{{ t('lblProfileMaxFacts') }}</span>
+                      <input type="number" class="seg-num-input" min="1"
+                        v-model="memoryTabProfileForm.max_facts_in_prompt" :placeholder="memoryGlobalForm.max_facts_in_prompt ?? 8" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
+                    </div>
+                    <div class="form-hint">{{ t(memoryV2Active ? 'memV2Budget' : 'hintProfileMaxFacts') }}</div>
+                    <template v-if="!memoryV2Active"><div class="param-row" style="margin-top:8px;">
+                      <span class="param-label">{{ t('lblProfileRecentDays') }}</span>
+                      <input type="number" class="seg-num-input" min="1" max="30"
+                        v-model="memoryTabProfileForm.recent_days" :placeholder="memoryGlobalForm.recent_days ?? 3" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
+                    </div>
+                    <div class="form-hint">{{ t('hintProfileRecentDays') }}</div>
+                    <div class="param-row" style="margin-top:8px;">
+                      <span class="param-label">{{ t('lblProfileRecentFactQuota') }}</span>
+                      <input type="number" class="seg-num-input" min="0" max="20"
+                        v-model="memoryTabProfileForm.recent_fact_quota" :placeholder="memoryGlobalForm.recent_fact_quota ?? 3" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
+                    </div>
+                    <div class="form-hint">{{ t('hintProfileRecentFactQuota') }}</div></template>
+                    <!-- Budget breakdown -->
+                    <div v-if="memorySettingsEngine !== 'v3'" class="mem-cfg-item" style="margin-top:12px;padding:8px 10px;background:var(--bg-app);border-radius:6px;border:1px solid var(--border);">
+                      <p class="mem-cfg-hint" style="margin:0;"><app-icon name="chart-no-axes-column" :size="14"></app-icon> {{ memoryV2Active ? t('memV2Budget') : memoryBudgetBreakdown }}</p>
+                    </div>
                   </div>
-                  <div class="form-hint">{{ t('hintProfileSemanticDistance') }}</div>
-                </div>
-              </div>
-            </div>
-
-            <fieldset id="memory-forgetting-profile" aria-labelledby="memory-forgetting-profile-title"
+                  <div class="settings-param-block">
+                    <div class="block-header">{{ labels.vectors }}</div>
+                    <div class="mem-cfg-item" :class="{ disabled: !memoryProfileEffectiveEnabled }">
+                      <div class="param-row">
+                        <span class="param-label">{{ t('lblProfileVectorEnabled') }}</span>
+                        <select class="form-select" v-model="memoryTabProfileForm.vector_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
+                          <option :value="null">{{ t('optInheritGlobal') }}</option>
+                          <option :value="true">{{ t('optOn') }}</option>
+                          <option :value="false">{{ t('optOff') }}</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="settings-param-block">
+                    <div class="block-header">{{ labels.automation }}</div>
+                    <p v-if="!memoryProfileEffectiveEnabled" class="mem-cfg-hint mem-cfg-block-hint">{{ t('hintProfileLtmDisabled') }}</p>
+                    <div class="param-row" style="margin-top:8px;">
+                      <span class="param-label">{{ t('lblProfileExtractionFreq') }}</span>
+                      <input type="number" class="seg-num-input" min="1" max="50"
+                        v-model="memoryTabProfileForm.extraction_frequency" :placeholder="memoryGlobalForm.extraction_frequency ?? 5" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
+                    </div>
+                    <div class="form-hint">{{ t('hintProfileExtractionFreq') }}</div>
+                  </div>
+                  <fieldset id="memory-forgetting-profile" class="settings-param-block" aria-labelledby="memory-forgetting-profile-title"
                       :disabled="!memoryProfileEffectiveEnabled" style="border:0;margin:14px 0 0;padding:0;min-width:0;">
-              <div id="memory-forgetting-profile-title" class="block-header" style="margin-bottom:8px;">{{ t('memSectDailyForgetting') }}</div>
-              <div class="mem-cfg-item">
-                <div class="param-row">
-                  <label for="memory-daily-curation-profile" class="param-label">{{ t('lblEnableDailyCuration') }}</label>
-                  <select id="memory-daily-curation-profile" class="form-select" v-model="memoryTabProfileForm.daily_curation_enabled"
-                          aria-describedby="memory-daily-curation-profile-hint" style="min-width:120px;">
-                    <option :value="null">{{ t('optInheritGlobal') }}</option>
-                    <option :value="true">{{ t('optOn') }}</option>
-                    <option :value="false">{{ t('optOff') }}</option>
-                  </select>
-                </div>
-              </div>
-              <p id="memory-daily-curation-profile-hint" class="mem-cfg-hint">{{ t('hintDailyCuration') }}</p>
-              <div class="param-row">
-                <label for="memory-curation-profile-interval" class="param-label">{{ t('lblCurationIntervalDays') }}</label>
-                <select id="memory-curation-profile-interval" class="form-select" v-model="memoryTabProfileForm.curation_interval_days">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option v-for="days in 30" :key="days" :value="days">{{ days }}</option>
-                </select>
-              </div>
-              <div class="param-row">
-                <label for="memory-curation-profile-hour" class="param-label">{{ t('lblCurationRunHour') }}</label>
-                <select id="memory-curation-profile-hour" class="form-select" v-model="memoryTabProfileForm.curation_run_at_hour">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option v-for="hour in 24" :key="hour" :value="hour - 1">{{ String(hour - 1).padStart(2, '0') }}</option>
-                </select>
-              </div>
-              <div class="param-row">
-                <label for="memory-curation-profile-minute" class="param-label">{{ t('lblCurationRunMinute') }}</label>
-                <select id="memory-curation-profile-minute" class="form-select" v-model="memoryTabProfileForm.curation_run_at_minute">
-                  <option :value="null">{{ t('optInheritGlobal') }}</option>
-                  <option v-for="minute in 60" :key="minute" :value="minute - 1">{{ String(minute - 1).padStart(2, '0') }}</option>
-                </select>
-              </div>
-              <div class="param-row">
-                <label for="memory-curation-profile-active-limit" class="param-label">{{ t('lblCurationActiveLimit') }}</label>
-                <input id="memory-curation-profile-active-limit" class="form-input" type="number" min="1" max="1000000" step="1"
-                       :value="memoryTabProfileForm.curation_active_limit ?? ''" :placeholder="t('optInheritGlobal')"
-                       @change="setMemoryCurationNumber(memoryTabProfileForm, 'curation_active_limit', $event.target)"
-                       aria-describedby="memory-curation-profile-active-limit-hint" />
-              </div>
-              <p id="memory-curation-profile-active-limit-hint" class="mem-cfg-hint">
-                {{ t('hintCurationActiveLimitInherit') }} {{ t('hintCurationActiveLimit') }}
-              </p>
-              <div class="param-row">
-                <label for="memory-curation-profile-batch-size" class="param-label">{{ t('lblCurationBatchSize') }}</label>
-                <input id="memory-curation-profile-batch-size" class="form-input" type="number" min="1" max="100" step="1"
-                       :value="memoryTabProfileForm.curation_batch_size ?? ''" :placeholder="memoryGlobalForm.curation_batch_size"
-                       @change="setMemoryCurationNumber(memoryTabProfileForm, 'curation_batch_size', $event.target)"
-                       aria-describedby="memory-curation-profile-batch-size-hint" />
-              </div>
-              <p id="memory-curation-profile-batch-size-hint" class="mem-cfg-hint">
-                {{ t('hintCurationBatchSizeInherit') }} {{ t('hintCurationBatchSize') }}
-              </p>
-            </fieldset>
+                    <div id="memory-forgetting-profile-title" class="block-header" style="margin-bottom:8px;">{{ labels.scheduleReview }}</div>
+                    <div class="mem-cfg-item">
+                      <div class="param-row">
+                        <label for="memory-daily-curation-profile" class="param-label">{{ t('lblEnableDailyCuration') }}</label>
+                        <select id="memory-daily-curation-profile" class="form-select" v-model="memoryTabProfileForm.daily_curation_enabled"
+                            aria-describedby="memory-daily-curation-profile-hint" style="min-width:120px;">
+                          <option :value="null">{{ t('optInheritGlobal') }}</option>
+                          <option :value="true">{{ t('optOn') }}</option>
+                          <option :value="false">{{ t('optOff') }}</option>
+                        </select>
+                      </div>
+                    </div>
+                    <p id="memory-daily-curation-profile-hint" class="mem-cfg-hint">{{ t('hintDailyCuration') }}</p>
+                    <div class="param-row">
+                      <label for="memory-curation-profile-interval" class="param-label">{{ t('lblCurationIntervalDays') }}</label>
+                      <select id="memory-curation-profile-interval" class="form-select" v-model="memoryTabProfileForm.curation_interval_days">
+                        <option :value="null">{{ t('optInheritGlobal') }}</option>
+                        <option v-for="days in 30" :key="days" :value="days">{{ days }}</option>
+                      </select>
+                    </div>
+                    <div class="param-row">
+                      <label for="memory-curation-profile-hour" class="param-label">{{ t('lblCurationRunHour') }}</label>
+                      <select id="memory-curation-profile-hour" class="form-select" v-model="memoryTabProfileForm.curation_run_at_hour">
+                        <option :value="null">{{ t('optInheritGlobal') }}</option>
+                        <option v-for="hour in 24" :key="hour" :value="hour - 1">{{ String(hour - 1).padStart(2, '0') }}</option>
+                      </select>
+                    </div>
+                    <div class="param-row">
+                      <label for="memory-curation-profile-minute" class="param-label">{{ t('lblCurationRunMinute') }}</label>
+                      <select id="memory-curation-profile-minute" class="form-select" v-model="memoryTabProfileForm.curation_run_at_minute">
+                        <option :value="null">{{ t('optInheritGlobal') }}</option>
+                        <option v-for="minute in 60" :key="minute" :value="minute - 1">{{ String(minute - 1).padStart(2, '0') }}</option>
+                      </select>
+                    </div>
+                    <div class="param-row">
+                      <label for="memory-curation-profile-active-limit" class="param-label">{{ t('lblCurationActiveLimit') }}</label>
+                      <input id="memory-curation-profile-active-limit" class="form-input" type="number" min="1" max="1000000" step="1"
+                        :value="memoryTabProfileForm.curation_active_limit ?? ''" :placeholder="t('optInheritGlobal')"
+                        @input="$event.target.validity.valid && setMemoryCurationNumber(memoryTabProfileForm, 'curation_active_limit', $event.target)"
+                        @change="setMemoryCurationNumber(memoryTabProfileForm, 'curation_active_limit', $event.target)"
+                        aria-describedby="memory-curation-profile-active-limit-hint" />
+                    </div>
+                    <p id="memory-curation-profile-active-limit-hint" class="mem-cfg-hint">
+                        {{ t('hintCurationActiveLimitInherit') }} {{ t('hintCurationActiveLimit') }}
+                    </p>
+                    <div class="param-row">
+                      <label for="memory-curation-profile-batch-size" class="param-label">{{ t('lblCurationBatchSize') }}</label>
+                      <input id="memory-curation-profile-batch-size" class="form-input" type="number" min="1" max="100" step="1"
+                        :value="memoryTabProfileForm.curation_batch_size ?? ''" :placeholder="memoryGlobalForm.curation_batch_size"
+                        @input="$event.target.validity.valid && setMemoryCurationNumber(memoryTabProfileForm, 'curation_batch_size', $event.target)"
+                        @change="setMemoryCurationNumber(memoryTabProfileForm, 'curation_batch_size', $event.target)"
+                        aria-describedby="memory-curation-profile-batch-size-hint" />
+                    </div>
+                    <p id="memory-curation-profile-batch-size-hint" class="mem-cfg-hint">
+                        {{ t('hintCurationBatchSizeInherit') }} {{ t('hintCurationBatchSize') }}
+                    </p>
+                  </fieldset>
+                  <div class="settings-param-block">
+                    <div class="block-header">{{ labels.history }}</div>
+                    <div class="mem-cfg-item">
+                      <div class="param-row">
+                        <span class="param-label">{{ t('lblReflectionHistory') }}</span>
+                        <select class="form-select" v-model="memoryTabProfileForm.reflection_history_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
+                          <option :value="null">{{ t('optInheritGlobal') }}</option>
+                          <option :value="true">{{ t('optOn') }}</option>
+                          <option :value="false">{{ t('optOff') }}</option>
+                        </select>
+                      </div>
+                      <p class="mem-cfg-hint">{{ t('hintReflectionHistory') }}</p>
+                    </div>
+                    <div class="mem-cfg-item">
+                      <div class="param-row">
+                        <span class="param-label">{{ t('lblProfileRollingSummary') }}</span>
+                        <select class="form-select" v-model="memoryTabProfileForm.rolling_summary_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
+                          <option :value="null">{{ t('optInheritGlobal') }}</option>
+                          <option :value="true">{{ t('optOn') }}</option>
+                          <option :value="false">{{ t('optOff') }}</option>
+                        </select>
+                      </div>
+                      <p class="mem-cfg-hint">{{ t('hintEnableRollingSummary') }}</p>
+                    </div>
+                    <!-- Extraction & Vector params -->
+                    <div class="param-row" style="margin-top:14px;">
+                      <span class="param-label">{{ t('lblProfileMaxHistoryTurns') }}</span>
+                      <input type="number" class="seg-num-input" min="1" max="200"
+                        v-model="memoryTabProfileForm.max_history_turns" :placeholder="memoryGlobalForm.max_history_turns ?? 20" style="width:64px;" />
+                    </div>
+                    <div class="form-hint">{{ t('hintProfileMaxHistoryTurns') }}</div>
+                    <div class="mem-cfg-item">
+                      <div class="param-row">
+                        <span class="param-label" style="font-weight:500;">{{ t('lblGroupMergeHistory') }}</span>
+                        <label class="toggle-switch">
+                          <input id="memory-group-merge-history" type="checkbox" :aria-label="t('lblGroupMergeHistory')"
+                            :checked="memoryTabProfileForm.group_chat_merge_into_history !== false"
+                            @change="memoryTabProfileForm.group_chat_merge_into_history = $event.target.checked" />
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                      <p class="mem-cfg-hint">{{ t('hintGroupMergeHistory') }}</p>
+                    </div>
+                    <div class="settings-param-block" :class="{ disabled: memoryTabProfileForm.group_chat_merge_into_history === false }">
+                      <div class="param-row" style="margin-top:8px;">
+                        <span class="param-label">{{ t('lblGroupRecapMaxGroups') }}</span>
+                        <input type="number" class="seg-num-input" min="1" max="20"
+                          v-model="memoryTabProfileForm.group_chat_self_recap_max_groups" placeholder="5" style="width:64px;" :disabled="memoryTabProfileForm.group_chat_merge_into_history === false" />
+                      </div>
+                      <div class="form-hint">{{ t('hintGroupRecapMaxGroups') }}</div>
+                    </div>
+                  </div>
+                  <div class="settings-param-block">
+                    <div class="block-header">{{ labels.dailyTitle }}</div>
+                    <div v-if="memorySettingsEngine !== 'v3'" class="mem-cfg-item">
+                      <div class="param-row">
+                        <span class="param-label">{{ t('lblProfileDaySummary') }}</span>
+                        <select class="form-select" v-model="memoryTabProfileForm.day_summary_enabled" style="min-width:120px;" :disabled="!memoryProfileEffectiveEnabled">
+                          <option :value="null">{{ t('optInheritGlobal') }}</option>
+                          <option :value="true">{{ t('optOn') }}</option>
+                          <option :value="false">{{ t('optOff') }}</option>
+                        </select>
+                      </div>
+                      <p class="mem-cfg-hint">{{ t('hintDaySummarySchedule') }}</p>
+                    </div>
+                  </div>
+                  <details class="settings-param-block">
+                    <summary class="block-header">{{ labels.technical }}</summary>
+                    <div class="param-row" style="margin-top:8px;">
+                      <span class="param-label">{{ t('lblProfileExtractionWeightThreshold') }}</span>
+                      <input type="number" class="seg-num-input" min="0" max="1" step="0.1"
+                        v-model="memoryTabProfileForm.extraction_weight_threshold" :placeholder="memoryGlobalForm.extraction_weight_threshold ?? 0.5" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
+                    </div>
+                    <div class="form-hint">{{ t('hintProfileExtractionWeightThreshold') }}</div>
 
-            </template>
-            <!-- Group Recap -->
-            <div style="margin-top:14px;">
-              <div class="block-header" style="margin-bottom:8px;">{{ t('memSectGroupRecap') }}</div>
-              <div class="mem-cfg-item">
-                <div class="param-row">
-                  <span class="param-label" style="font-weight:500;">{{ t('lblGroupMergeHistory') }}</span>
-                  <label class="toggle-switch">
-                    <input id="memory-group-merge-history" type="checkbox" :aria-label="t('lblGroupMergeHistory')"
-                           :checked="memoryTabProfileForm.group_chat_merge_into_history !== false"
-                           @change="memoryTabProfileForm.group_chat_merge_into_history = $event.target.checked" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-                <p class="mem-cfg-hint">{{ t('hintGroupMergeHistory') }}</p>
-              </div>
-              <div class="settings-param-block" :class="{ disabled: memoryTabProfileForm.group_chat_merge_into_history === false }">
-                <div class="param-row" style="margin-top:8px;">
-                  <span class="param-label">{{ t('lblGroupRecapMaxGroups') }}</span>
-                  <input type="number" class="seg-num-input" min="1" max="20"
-                         v-model="memoryTabProfileForm.group_chat_self_recap_max_groups" placeholder="5" style="width:64px;" :disabled="memoryTabProfileForm.group_chat_merge_into_history === false" />
-                </div>
-                <div class="form-hint">{{ t('hintGroupRecapMaxGroups') }}</div>
-              </div>
-            </div>
-
-            <!-- Budget breakdown -->
-            <div v-if="memorySettingsEngine !== 'v3'" class="mem-cfg-item" style="margin-top:12px;padding:8px 10px;background:var(--bg-app);border-radius:6px;border:1px solid var(--border);">
-              <p class="mem-cfg-hint" style="margin:0;"><app-icon name="chart-no-axes-column" :size="14"></app-icon> {{ memoryV2Active ? t('memV2Budget') : memoryBudgetBreakdown }}</p>
-            </div>
-
-            <!-- Profile auto-save indicator -->
-            <div style="margin-top:10px;padding:0 2px;">
-              <span v-if="memProfileSaveState === 'saved'" class="form-hint ok"><app-icon name="check" :size="14"></app-icon> {{ t('ttsAutoSaved') }}</span>
-              <span v-else-if="memProfileSaveState === 'saving'" class="form-hint muted">…</span>
-            </div>
-            </fieldset>
+                    <!-- Vector slots inside extract advanced -->
+                    <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
+                      <div class="form-hint" style="margin-bottom:6px;font-weight:500;">{{ t('memSectProfileFactVectorSlots') }}</div>
+                      <p v-if="!memoryProfileEffectiveVectorEnabled" class="mem-cfg-hint mem-cfg-block-hint">{{ t('hintProfileVectorDisabledSlots') }}</p>
+                      <template v-if="!memoryV2Active"><div class="param-row">
+                        <span class="param-label">{{ t('lblProfileSemanticFactQuota') }}</span>
+                        <input type="number" class="seg-num-input" min="0" max="20"
+                          v-model="memoryTabProfileForm.semantic_fact_quota" :placeholder="memoryGlobalForm.semantic_fact_quota ?? 2" style="width:64px;" :disabled="!memoryProfileEffectiveEnabled" />
+                      </div>
+                      <div class="form-hint">{{ t('hintProfileSemanticFactQuota') }}</div></template>
+                      <div class="param-row" style="margin-top:8px;">
+                        <span class="param-label">{{ t('lblProfileSemanticDistance') }}</span>
+                        <input type="number" class="seg-num-input" min="0" max="1" step="0.05"
+                          v-model="memoryTabProfileForm.semantic_distance" :placeholder="memoryGlobalForm.semantic_distance ?? 0.45" style="width:64px;" :disabled="!memoryProfileEffectiveVectorEnabled" />
+                      </div>
+                      <div class="form-hint">{{ t('hintProfileSemanticDistance') }}</div>
+                    </div>
+                  </details>
+                  <!-- Profile auto-save indicator -->
+                  <div class="memory-settings-actions" role="status">
+                    <span v-if="memProfileSaveState === 'saved'" class="form-hint ok"><app-icon name="check" :size="14"></app-icon> {{ labels.saved }}</span>
+                    <span v-else-if="memProfileSaveState === 'saving'" class="form-hint muted">{{ labels.saving }}</span>
+                  </div>
+                </fieldset>
+              </template>
+            </memory-v3-settings>
           </div><!-- end profile s-card -->
 
         </div>
@@ -6609,12 +6611,12 @@
 <script src="js/components.js?v=tools3"></script>
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=recallCounts2"></script>
-<script src="js/settings.js?v=persona2"></script>
+<script src="js/memory-v3-settings.js?v=autoMemory1"></script>
+<script src="js/settings.js?v=memoryAuto1"></script>
 <script src="js/memory-entries.js?v=v3Reasons1"></script>
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=v3Reasons1"></script>
-<script src="js/memory-v3.js?v=scopeNav"></script>
+<script src="js/memory-v3.js?v=memoryAuto1"></script>
 <script src="js/agent-ui.js?v=scopeNav"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>
@@ -6622,7 +6624,7 @@
 <script src="js/pet-bridge.js?v=20261218status"></script>
 <script src="js/pet-settings.js?v=20261218appearance"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
-<script src="js/preferences.js?v=scopeNav"></script>
+<script src="js/preferences.js?v=memoryAuto1"></script>
 <script src="js/memory-cognition.js?v=v3Reasons1"></script>
 <script src="js/app.js?v=globalScreen"></script>
 </body>

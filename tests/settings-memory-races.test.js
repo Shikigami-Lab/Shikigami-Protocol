@@ -30,7 +30,7 @@ function harness(fetch) {
   model.showToast = (message, type) => toasts.push({ message, type });
   return { model, watch: mixin.watch, toasts, runDebounce() {
     for (const [id, { fn, ms }] of timers) {
-      if (ms === 800) { timers.delete(id); fn(); }
+      if (ms === 800 || ms === 500) { timers.delete(id); fn(); }
     }
   } };
 }

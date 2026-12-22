@@ -24,9 +24,7 @@ import json
 import logging
 import os
 import re
-import tempfile
 import time
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from fastapi import Request
@@ -324,24 +322,9 @@ def _build_profile(card: dict, profile_id: str, avatar_url: str = "", *, locale:
 
 def _save_profile(profile_id: str, profile: dict):
     """将 profile JSON 写入 profiles/{id}.json，并确保 profiles/{id}/ 目录存在。"""
-    os.makedirs(PROFILES_DIR, exist_ok=True)
-    profile_dir = os.path.join(PROFILES_DIR, profile_id)
-    os.makedirs(profile_dir, exist_ok=True)
+    from src.api.new_profile import create_card
+    create_card(PROFILES_DIR, profile_id, profile)
 
-    json_path = os.path.join(PROFILES_DIR, profile_id + ".json")
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=PROFILES_DIR, delete=False) as f:
-        tmp_path = Path(f.name)
-        try:
-            json.dump(profile, f, ensure_ascii=False, indent=2)
-            f.close()
-            os.replace(tmp_path, json_path)
-        finally:
-            f.close()
-            tmp_path.unlink(missing_ok=True)
-    logger.info("[import/tavern] 写入 %s", json_path)
-
-
-# ── 端点 ─────────────────────────────────────────────────────────────────────
 
 @router.post("/profiles/import/tavern", status_code=201)
 async def import_tavern_card(request: Request, file: UploadFile = File(...)):

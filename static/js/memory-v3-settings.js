@@ -1,8 +1,16 @@
-/* Independent explicit-save form. No migration or model requests. */
+/* Autosaved settings and explicit prompt editing. No migration or model requests. */
 (function () {
   'use strict';
   const labels = {
-    legacySettings: ['旧版设置（自动保存）', 'Legacy settings (autosave)'],
+    legacySettings: ['旧版记忆', 'Legacy memory'],
+    currentVersion: ['新版记忆 · V3', 'Memory V3'],
+    previousVersion: ['旧版记忆 · V2', 'Legacy memory · V2'],
+    auto: ['更改自动保存', 'Changes save automatically'],
+    pending: ['等待保存…', 'Waiting to save…'],
+    retry: ['重试保存', 'Retry save'],
+    upgradePreview: ['预览升级到 V3', 'Preview upgrade to V3'],
+    dailyTitle: ['每日摘要', 'Daily summary'],
+    legacyHint: ['当前使用旧版记忆。升级后可使用主题、关联召回和定期审阅。预览不会改变现有记忆。', 'This character uses legacy memory. Upgrade for topics, linked recall and scheduled review. Previewing leaves existing memories intact.'],
     forgetInherit: ['沿用旧设置或全局设置', 'Use legacy or global settings'],
     forgetDefault: ['沿用全局旧设置', 'Use legacy global settings'],
     forgetHint: ['每一层先看这里的明确选择，再看旧版自主遗忘、定期审阅设置。人格未设置时再看全局，均未设置时关闭。选择“关闭”可阻止同层旧设置或上级设置重新开启。', 'At each level, your explicit choice takes priority over legacy autonomous forgetting, then scheduled review. Profiles fall back to global settings. The default is off. Choosing Off overrides legacy and inherited settings.'],
@@ -56,7 +64,7 @@
     forgetOff: ['定期审阅需允许自主遗忘', 'Scheduled review requires autonomous forgetting'],
     groupOff: ['需合并群聊历史', 'Requires group chat history'],
     title: ['新版设置', 'New settings'], basics: ['基础设置', 'Basic settings'],
-    preview: ['切换前预览', 'Preview version change'], advanced: ['维护', 'Maintenance'],
+    preview: ['回退预览', 'Preview rollback'], advanced: ['维护', 'Maintenance'],
     hint: ['关闭聊天工具会暂停长期委托，普通记忆照常整理。自主工具单独控制。', 'Turning off chat tools pauses managed logs. Ordinary memory continues. Autonomous tools have their own setting.'],
     shared: ['同名设置与旧版共用。切换此处的标签不会改变正在使用的版本。', 'Recall, review, history and summary fields are shared with legacy settings. Changing tabs does not switch engines.'],
     schedule: ['全局每日时间', 'Global daily time'],
@@ -113,7 +121,7 @@
     generationPaused: ['生成已暂停，请检查记忆模型和额度设置。', 'Generation paused. Check the memory model and budget settings.'],
     failed: ['请求失败，请刷新后核对。', 'Request failed. Reload to verify.'],
     discard: ['放弃尚未保存的记忆设置？', 'Discard unsaved memory settings?'],
-    save: ['保存设置', 'Save settings'], saved: ['设置已保存', 'Settings saved'],
+    saved: ['设置已保存', 'Settings saved'],
     loading: ['加载中…', 'Loading…'], saving: ['保存中…', 'Saving…'], reload: ['刷新', 'Reload']
   };
   const strings = {};
@@ -187,9 +195,9 @@
   }
 
   const component = {
-    props: {pid: String, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
+    props: {pid: String, legacyChoice: Function, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
     emits: ['advanced','preview','rebuild','saved','invalidated'],
-    data: () => ({snapshot:null, draft:{}, prompts:{}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
+    data: () => ({saveTimer:null, writing:null, queued:false, snapshot:null, draft:{}, prompts:{}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
     computed: {
       l() { return strings[this.locale === 'en' ? 'en' : 'zh']; },
       url() {
@@ -233,9 +241,10 @@
       this.load();
     },
     beforeUnmount() {
+      clearTimeout(this.saveTimer);
       window.removeEventListener('memory-v3-invalidated',this.invalidate);
       this.serial++;
-      this.controller?.abort();
+      if (!this.writing) this.controller?.abort();
     },
     watch: {
       locale() { this.promptLang = null; },
@@ -244,6 +253,7 @@
     methods: {
       invalidate(e) {
         if (!this.pid || this.pid !== e.detail?.profileId) return;
+        this.cancelAuto();
         this.serial++;
         this.controller?.abort();
         this.snapshot = null;
@@ -251,9 +261,54 @@
         this.status = 'conflict';
         this.$emit('invalidated');
       },
+      cancelAuto() {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+        this.queued = false;
+        this.writing = null;
+      },
+      scheduleSave(delay = 0) {
+        if (!this.snapshot || this.promptEditor || this.legacyMode || this.status==='conflict') return;
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+        this.queued = true;
+        if (!delay) return this.flushAuto();
+        if (!this.writing) this.status = 'pending';
+        this.saveTimer = setTimeout(() => this.flushAuto(), delay);
+      },
+      flushAuto() {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+        if (this.writing) return this.writing;
+        if (!this.queued || this.status==='conflict') return;
+        this.queued = false;
+        if (!this.dirty) { this.status = ''; return; }
+        const write = this.save();
+        if (!write) return;
+        const task = write.then(() => {
+          if (this.writing !== task) return;
+          this.writing = null;
+          if ((this.status==='saved' || this.status==='invalid') && this.queued && !this.saveTimer) return this.flushAuto();
+          if (this.status==='conflict' || this.status==='failed') {
+            clearTimeout(this.saveTimer);
+            this.saveTimer = null;
+            this.queued = false;
+          }
+        });
+        this.writing = task;
+        return task;
+      },
+      async leaveWith(action) {
+        const pid = this.pid, generation = this.generation, key = this.key;
+        if (this.writing || this.queued) {
+          await this.flushAuto();
+          if (this.dirty || this.status!=='saved' && this.status!=='') return;
+        }
+        if (this.pid===pid && this.generation===generation && this.key===key && this.canLeave()) return action();
+      },
       canLeave() { return this.status!=='saving' && (!this.dirty || window.confirm(this.l.discard)); },
       async switchEditor() {
-        if (this.switching || this.status === 'saving' || !this.canLeave()) return;
+        if (this.switching) return;
         this.switching = true;
         try {
           if (!await this.refreshLegacy()) { this.status = 'failed'; return; }
@@ -273,7 +328,7 @@
         if (k === 'group_chat_self_recap_max_groups' && !cfg.group_chat_merge_into_history) return this.l.groupOff;
         return '';
       },
-      load() { return this.request(); },
+      load() { this.cancelAuto(); return this.request(); },
       save() {
         if (!this.snapshot || ['saving','conflict'].includes(this.status)) return;
         let changes;
@@ -282,6 +337,7 @@
         if (Object.keys(changes).length) return this.request(changes);
       },
       async request(changes) {
+        const sent = changes && !this.promptEditor ? {...this.draft} : null;
         const serial = ++this.serial, pid = this.pid, generation = this.generation;
         const current = () => serial === this.serial && pid === this.pid && generation === this.generation;
         this.controller?.abort();
@@ -314,7 +370,12 @@
             this.status='failed';
             return;
           }
-          this.draft = { ...Object.fromEntries(Object.keys(data.effective).map(k => [k,null])), ...fields(data.values) };
+          const next = { ...Object.fromEntries(Object.keys(data.effective).map(k => [k,null])), ...fields(data.values) };
+          // Preserve edits made while this revision was in flight, including a return to inherit.
+          if (sent) for (const k of Object.keys(this.draft)) {
+            if (this.draft[k] !== sent[k]) next[k] = this.draft[k];
+          }
+          this.draft = next;
           const raw = data.values.v3_prompts;
           this.prompts = {};
           if (this.promptEditor) {
@@ -341,22 +402,26 @@
     template: `
       <section class="memory-settings-editor" tabindex="-1" :id="pid ? 'memory-v3-persona' : 'memory-v3-global'">
         <div v-if="!pid && refreshLegacy" class="memory-panel-tabs">
-          <button type="button" :class="{active:!legacyMode}" :aria-pressed="!legacyMode" :disabled="switching" @click="legacyMode && switchEditor()">{{ l.title }}</button>
-          <button type="button" :class="{active:legacyMode}" :aria-pressed="legacyMode" :disabled="switching || status==='saving'" @click="!legacyMode && switchEditor()">{{ l.legacySettings }}</button>
+          <button type="button" :class="{active:!legacyMode}" :aria-pressed="!legacyMode" :disabled="switching" @click="legacyMode && leaveWith(switchEditor)">{{ l.title }}</button>
+          <button type="button" :class="{active:legacyMode}" :aria-pressed="legacyMode" :disabled="switching || status==='saving'" @click="!legacyMode && leaveWith(switchEditor)">{{ l.legacySettings }}</button>
         </div>
-        <fieldset v-if="legacyMode" :disabled="switching || status==='failed'" class="memory-settings-legacy">
+        <fieldset v-if="legacyMode" @change="legacyChoice?.($event)" :disabled="switching || status==='failed'" class="memory-settings-legacy">
           <p role="status" v-if="status==='failed'">{{ l.failed }}</p>
           <slot name="legacy"></slot>
         </fieldset>
         <div v-else :class="{'s-card':!pid}">
         <div v-if="!pid || snapshot" class="memory-settings-tools">
-          <span v-if="pid && snapshot.version.engine!=='v3'" class="form-hint">{{ l.legacySettings }}</span>
-          <button v-if="!pid" type="button" class="s-btn s-btn-secondary" :disabled="switching || status==='saving' || status==='loading'" @click="canLeave() && load()">{{ l.reload }}</button>
-          <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot" @click="canLeave() && $emit('advanced')">{{ l.advanced }}</button>
-          <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot" @click="canLeave() && $emit('preview')">{{ l.preview }}</button>
+          <span class="form-hint"><strong v-if="pid">{{ snapshot.version.engine==='v3' ? l.currentVersion : snapshot.version.engine==='v2' ? l.previousVersion : l.legacySettings }}</strong> {{ l.auto }}</span>
+          <button v-if="!pid" type="button" class="s-btn s-btn-secondary" :disabled="switching || status==='saving' || status==='loading'" @click="leaveWith(load)">{{ l.reload }}</button>
+          <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot" @click="leaveWith(() => $emit('advanced'))">{{ l.advanced }}</button>
+          <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot && (snapshot.version.engine!=='v3' || snapshot.version.epoch!==0)" @click="leaveWith(() => $emit('preview'))">{{ snapshot.version.engine==='v3' ? l.preview : l.upgradePreview }}</button>
         </div>
         <p role="status" v-if="status && (!snapshot || (pid && snapshot.version.engine !== 'v3'))">{{ l[status] }}</p>
-        <fieldset v-if="snapshot && (!pid || snapshot.version.engine === 'v3')" :disabled="switching || status==='saving'" style="min-width:0;border:0;padding:0;margin:0">
+        <p v-if="pid && snapshot && snapshot.version.engine!=='v3'" class="form-hint">{{ l.legacyHint }}</p>
+        <slot v-if="snapshot && pid && snapshot.version.engine!=='v3' && $slots['profile-legacy']" name="profile-legacy" :labels="l"></slot>
+        <fieldset v-if="snapshot && (!pid || snapshot.version.engine === 'v3')" :disabled="switching"
+                  @input="$event.target.tagName==='INPUT' && !$event.isComposing && scheduleSave(500)"
+                  @change="$event.target.tagName==='SELECT' && scheduleSave()" style="min-width:0;border:0;padding:0;margin:0">
           <p class="form-hint" v-if="!pid">{{ l.shared }}</p>
           <p class="form-hint" role="status" v-if="snapshot.paused_reason">{{ ['disabled','generation_disabled','model_missing','pricing_unknown','output_unbounded'].includes(snapshot.paused_reason) ? l[snapshot.paused_reason] : l.generationPaused }}</p>
           <component v-for="(keys,group) in groups" :key="group" :is="group==='technical' ? 'details' : 'div'" class="settings-param-block">
@@ -396,13 +461,13 @@
               <input v-else class="seg-num-input" :name="k" :inputmode="cost(k) || k==='semantic_distance' ? 'decimal':'numeric'" v-model="draft[k]" :placeholder="pid && !k.startsWith('group_chat_') ? l.inherit : l.default">
             </label>
             <template v-if="group==='vectors'">
-              <button v-if="pid" type="button" class="s-btn s-btn-secondary" @click="canLeave() && $emit('rebuild')">{{ l.rebuild }}</button>
+              <button v-if="pid" type="button" class="s-btn s-btn-secondary" @click="leaveWith(() => $emit('rebuild'))">{{ l.rebuild }}</button>
               <p v-else class="form-hint">{{ l.singleProfile }}</p>
             </template>
           </component>
           <div v-show="dirty || status" class="memory-settings-actions">
-          <button type="button" class="s-btn s-btn-primary" :disabled="!dirty || status==='conflict'" @click="save">{{ l.save }}</button>
-          <span role="status" v-if="status && !(dirty && status==='saved')">{{ l[status] }}</span>
+            <button v-if="dirty && status==='failed'" type="button" class="s-btn s-btn-secondary" @click="scheduleSave()">{{ l.retry }}</button>
+            <span role="status" v-if="status && !(dirty && status==='saved')">{{ l[status] }}</span>
           </div>
         </fieldset>
         </div>
@@ -464,7 +529,7 @@
         <div class="memory-rules-head" v-if="dirty || status">
           <button v-if="dirty" type="button" class="s-btn s-btn-primary" :disabled="status==='saving'||status==='conflict'" @click="save">{{l.saveRules}}</button>
           <span v-if="status && !(dirty && status==='saved')" role="status">{{status==='saved'?l.savedRules:l[status]}}</span>
-          <button v-if="['failed','conflict'].includes(status)" type="button" class="s-btn s-btn-secondary" @click="canLeave() && load()">{{l.reload}}</button>
+          <button v-if="['failed','conflict'].includes(status)" type="button" class="s-btn s-btn-secondary" @click="leaveWith(load)">{{l.reload}}</button>
         </div>
       </section>`
   };

@@ -1166,11 +1166,9 @@ async def create_profile(request: Request, body: ProfileUpdateBody):
     # 若 slug 不含任何字母或数字（如纯中文名），退回到 UUID
     profile_id = slug if slug and not PureWindowsPath(slug).is_reserved() else f"profile_{uuid.uuid4().hex[:8]}"
     _validate_profile_id(profile_id)
-    path = os.path.join(_PROFILES_DIR, f"{profile_id}.json")
-    if os.path.exists(path):
+    if any(os.path.lexists(os.path.join(_PROFILES_DIR, profile_id + suffix)) for suffix in ("", ".json")):
         profile_id = f"{profile_id}_{uuid.uuid4().hex[:6]}"
         _validate_profile_id(profile_id)
-        path = os.path.join(_PROFILES_DIR, f"{profile_id}.json")
 
     card = {
         "profile_id": profile_id,
@@ -1182,9 +1180,8 @@ async def create_profile(request: Request, body: ProfileUpdateBody):
         "memory_config": {"enabled": False},
         "load_into_chat": True,
     }
-    os.makedirs(_PROFILES_DIR, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(card, f, ensure_ascii=False, indent=2)
+    from src.api.new_profile import create_card
+    create_card(_PROFILES_DIR, profile_id, card)
 
     # Register as session (1:1 binding)
     sm = request.app.state.session_manager

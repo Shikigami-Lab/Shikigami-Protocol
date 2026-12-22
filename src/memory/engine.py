@@ -138,9 +138,17 @@ class EngineRegistry:
                 return row[0]
         return uuid.uuid4().hex
 
+    def initialize_new(self):
+        """Only for a fresh, unpublished card. Epoch zero has no preceding engine."""
+        self.root.mkdir(parents=True, exist_ok=False)
+        return self._initialize("v3", uuid.uuid4().hex)
+
     def ensure(self):
         """Explicit initialization only, from the host after checking profile existence."""
         self.root.mkdir(parents=True, exist_ok=True)
+        return self._initialize(self.legacy, "legacy")
+
+    def _initialize(self, engine, generation):
         creating = self._never_initialized()
         with closing(self._connect('rwc' if creating else 'rw')) as db, db:
             db.execute('BEGIN IMMEDIATE')
@@ -151,8 +159,8 @@ class EngineRegistry:
             if not db.execute('SELECT 1 FROM engine_pointer WHERE singleton=1').fetchone():
                 if not creating:
                     raise StaleEngine('Missing engine pointer')
-                db.execute("INSERT INTO engine_pointer VALUES(1,?,?,?,'legacy',0)",
-                           (self.profile_id, self._instance(), self.legacy))
+                db.execute("INSERT INTO engine_pointer VALUES(1,?,?,?,?,0)",
+                           (self.profile_id, self._instance(), engine, generation))
             return self._read(db, initializing=creating)
 
     @contextmanager

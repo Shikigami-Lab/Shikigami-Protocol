@@ -73,3 +73,21 @@
 .memory-rule textarea.form-input {display:block;width:100%;box-sizing:border-box;resize:vertical;line-height:1.65;margin-top:6px}
 .memory-rule .memory-rules-head details {min-width:0;overflow-wrap:anywhere}
 .memory-rule .memory-rules-head summary {color:var(--highlight)}
+
+.memory-settings-editor .memory-settings-legacy .param-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 12px 0;
+}
+.memory-settings-legacy .param-row > :is(select, input) {
+  box-sizing: border-box;
+  width: 100% !important;
+  min-width: 0 !important;
+  min-height: 36px;
+}
+.memory-settings-tools strong { color: var(--text); margin-right: 8px; }
+@container (max-width: 440px) {
+  .memory-settings-editor .memory-settings-legacy .param-row { grid-template-columns: minmax(0, 1fr); }
+}

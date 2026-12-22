@@ -181,6 +181,20 @@ class SnapshotTests(unittest.TestCase):
                     self.registry.activate(self.registry.inspect(), "classic", "e"*32)
                     self.open_manager()
 
+    def test_new_card_snapshot_does_not_require_a_legacy_version(self):
+        from src.api.new_profile import create_card
+        parent = self.home.parent
+        create_card(parent, "fresh", {"profile_id":"fresh","display_name":"Fresh"})
+        self.session = Session("second", "fresh", "Fresh", str(parent / "fresh"))
+        self.addCleanup(self.session.shutdown)
+        m = MemoryManager("fresh", str(parent / "fresh"), {"enabled":True, "vector_enabled":False})
+        self.addCleanup(m.shutdown)
+        self.app.state.memory_managers = {"fresh":m}
+        self.args = self.app, self.session, m
+        self.assertEqual(m.engine_version.engine, "v3")
+        self.assertEqual(m.engine_version.epoch, 0)
+        self.verified()
+
     def test_v3_without_baseline_cannot_be_sealed(self):
         self.registry.activate(self.registry.inspect(), "v3", "a"*32)
         self.open_manager()
