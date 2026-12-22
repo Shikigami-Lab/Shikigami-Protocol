@@ -18,12 +18,37 @@ from .transport import SendError
 
 
 def _last(db):
-    return db.execute("SELECT max(day) FROM batch_reviews WHERE automatic").fetchone()[0]
+    return db.execute("SELECT max(day) FROM batch_reviews WHERE automatic "
+                      "AND status IN ('applied','empty')").fetchone()[0]
 
 
-def due(db, cfg, now):
+def due(db, cfg, now, *, manager=None):
     from src.core.daily_memory_job import _curation_is_due
-    return _curation_is_due({"daily": {"day": _last(db)}}, cfg, now)
+    if not _curation_is_due({"daily": {"day": _last(db)}}, cfg, now):
+        return False
+    # Only a completed review clears an earlier send failure. Unsent local
+    # interruptions must neither hide that failure nor consume a full interval.
+    for rowid, status, day, automatic in db.execute(
+            "SELECT rowid,status,day,automatic FROM batch_reviews ORDER BY rowid DESC"):
+        if status in ("applied", "empty", "preview"):
+            break
+        if automatic and day >= now.date().isoformat():
+            return False
+        if status == "paused_budget":
+            continue
+        if status not in ("conflict", "interrupted", "running"):
+            return False
+        if manager is not None:
+            key, = db.execute("SELECT id FROM batch_reviews WHERE rowid=?", (rowid,)).fetchone()
+            if not _unsent(manager, key):
+                return False
+    return True
+
+
+def _unsent(manager, key):
+    attempt = specialist.snapshot(manager, key)
+    return attempt["calls"] == 0 or (
+        bool(attempt.get("usage")) and all(r["state"] == "reserved" for r in attempt["usage"]))
 
 
 def snapshot(app, m):
@@ -34,6 +59,7 @@ def snapshot(app, m):
     rules = digest(prompt, cfg.get("extraction_llm_preset"), limit)
     active = visibility.authorized(m, active=True)
     facts = sorted((f for f in active if f.evidence and not f.retention_reason
+                    and not operations.future_commitment(f)
                     and not _curation_keep_reason(f)), key=lambda f: (f.updated_at, f.id))
     with m.facts._connection(write=False) as db:
         previous = {k: (sig, over) for k, sig, over in db.execute(
@@ -100,7 +126,7 @@ async def run(app, session, m, *, now=None, body=None):
     day = (now.date() if automatic else date.today()).isoformat()
     if automatic:
         with m.facts._connection(write=False) as db:
-            if not due(db, m._cfg, now):
+            if not due(db, m._cfg, now, manager=m):
                 return
     if not host._enabled(m, session):
         raise Blocked("source_denied")
@@ -118,7 +144,7 @@ async def run(app, session, m, *, now=None, body=None):
     key = "review_" + uuid4().hex
     started = time()
     with m.facts.transaction() as db:
-        if automatic and (not info["enabled"] or not due(db, m._cfg, now)):
+        if automatic and (not info["enabled"] or not due(db, m._cfg, now, manager=m)):
             return
         if not runner.claim_lease(db, key, started):
             raise Blocked("busy")
@@ -146,7 +172,7 @@ async def run(app, session, m, *, now=None, body=None):
             system, prompt = legacy.review_batch_messages(batch, review_prompt=task_instruction(m._cfg, "review", get_locale()))
             raw = await specialist.generate(app, m, purpose="review", job_id=key, valid=valid,
                                             system=system["content"], prompt=prompt["content"])
-            decisions, _ = legacy.validate_batch_review(batch, json.loads(raw))
+            decisions, _ = legacy.validate_batch_review(batch, json.loads(raw), independent=True)
             items = [dict(id=d["fact_id"], content=d["content"], action=d["action"],
                           reason=d["reason"]) for d in decisions]
         with m.facts.transaction() as db:
@@ -166,7 +192,8 @@ async def run(app, session, m, *, now=None, body=None):
                 db.execute("UPDATE runner_jobs SET status='completed',finished_at=? WHERE page=?", (time(), key))
         status = outcome
     except BudgetDenied:
-        status = "paused_budget"
+        # Only a confirmed zero-send denial may be retried automatically.
+        status = "paused_budget" if _unsent(m, key) else "failed"
     except (Blocked, PermissionError):
         status = "conflict"
         raise Blocked("stale_revision") from None

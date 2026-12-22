@@ -7,6 +7,7 @@ from contextlib import closing
 from unicodedata import normalize
 from functools import partial
 import json
+import re
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -16,13 +17,27 @@ from . import host, outbox
 from .visibility import _path, _permitted, _verify_stream
 
 
+def _normalized(text):
+    return " ".join(normalize("NFKC", text).casefold().split())
+
+
+def _direct_stop(text, title):
+    # Match the whole instruction so a second clause cannot supply the target.
+    if title not in text:
+        return False
+    prefix = (r"(?:(?:please )?(?:stop|cancel|discontinue|end|disable) "
+              r"(?:(?:tracking|logging|recording) )?(?:(?:my|the) )?"
+              r"|(?:请你?|麻烦你?)?(?:帮我)?(?:停止|停掉|终止|取消|关闭|停下|停用|撤销)"
+              r"(?:跟踪|追踪|记录|维护)? *)")
+    return bool(re.fullmatch(prefix + re.escape(title) + r"(?:的?记录| log)? *[.!。]?", text))
+
+
 def _review_scope(text, op, title=None):
     """Veto ambiguous grants. Only a routed command can reach this check."""
-    normalized = " ".join(normalize("NFKC", text).casefold().split())
-    if title is not None:
-        subject = " ".join(normalize("NFKC", title).casefold().split())
-        if not subject or subject not in normalized:
-            raise ValueError("unconfirmed target")
+    normalized = _normalized(text)
+    subject = _normalized(title) if title is not None else ""
+    if title is not None and (not subject or subject not in normalized):
+        raise ValueError("unconfirmed target")
     # The model may have copied an embedded instruction verbatim. A
     # request to clarify is preferable to inventing a continuing grant.
     if any(mark in normalized for mark in (
@@ -31,8 +46,7 @@ def _review_scope(text, op, title=None):
         "repeat this", "translate", "example:", "said", "not ", "n't ", "n’t ", "never ", "what if",
     )):
         raise ValueError("ambiguous request")
-    if op == "tracking_stop" and not any(word in normalized for word in (
-            "停止", "停掉", "终止", "取消", "关闭", "停下", "停用", "撤销", "stop ", "cancel ", "discontinue ", "end ", "disable ")):
+    if op == "tracking_stop" and (not subject or not _direct_stop(normalized, subject)):
         raise ValueError("unconfirmed stop")
 
 
@@ -160,6 +174,11 @@ class _Chat:
                 _review_scope(self.text, op, self.task(key, stopped=True)["title"])
             else:
                 _review_scope(self.text, op, task["title"])
+                # Check all active titles, including duplicates outside the shortlist.
+                text = _normalized(self.text)
+                if any(t["id"] != key and _direct_stop(text, _normalized(t["title"]))
+                       for t in self.service.active(*self.owner)):
+                    raise ValueError("ambiguous target")
                 self.current()
                 self.service.transition(*self.owner, key, "revoke", task["version"])
             return dict(status="stopped", commitment_id=key)

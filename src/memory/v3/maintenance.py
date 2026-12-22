@@ -43,6 +43,8 @@ def duplicate(db, source, target):
 
 def select(db, active, catalog, ranked, rules, today, *, review_all=False):
     """Return a small comparison set, its public description and private coverage."""
+    from . import topics
+    primary = topics.primary_names(db, active)
     by_id = {f.id: f for f in active}
     previous = {k: (sig, seq) for k, sig, seq in db.execute(
         "SELECT fact_id,signature,rowid FROM v3_review")}
@@ -63,14 +65,14 @@ def select(db, active, catalog, ranked, rules, today, *, review_all=False):
     last = defaultdict(int)
     pending = {}
     for f in active:
-        topic = f.timeline.get("topic") or f.category
+        topic = primary[f.id] or f.category
         group = (topic, f.subject)
         buckets[group].append(f)
         prior, seq = previous.get(f.id, (None, 0))
         last[group] = max(last[group], seq)
         if _protected(f):
             continue
-        data = [rules, revision(f), f.status_on(today), edges[f.id], summaries.get(topic)]
+        data = [rules, revision(f), f.status_on(today), edges[f.id], topic, summaries.get(topic)]
         signature = sha256(json.dumps(data, ensure_ascii=False).encode()).hexdigest()
         if review_all or signature != prior:
             pending[f.id] = signature
@@ -98,18 +100,23 @@ def select(db, active, catalog, ranked, rules, today, *, review_all=False):
     for f in seeds:
         if len(selected) >= 6:
             break
-        group = (f.timeline.get("topic") or f.category, f.subject)
+        group = (primary[f.id] or f.category, f.subject)
         peers = [p for p in buckets[group] if p.id not in selected]
         linked = [by_id[b if a == f.id else a] for a, b, *_ in edges[f.id]]
         matches = rank_related(peers, f.content, limit=2)
-        for peer in [*linked, *matches, *peers]:
+        # A changed fact may have landed under a competing heading. Show the
+        # nearest same-subject alternative, never merge on overlap alone.
+        alternatives = [other for other in active if other.subject == f.subject
+                        and other.id not in selected and primary[other.id] != primary[f.id]]
+        cross = rank_related(alternatives, f.content, limit=1)
+        for peer in [*linked, *cross, *matches, *peers]:
             if peer.id not in selected:
                 selected[peer.id] = peer
                 break
     covered = {k: pending[k] for k in selected if k in pending}
     links = [[a, b, label] for k in selected for a, b, label, _ in edges[k]
              if a == k and b in selected]
-    names = {f.timeline.get("topic") or f.category for f in selected.values()}
+    names = {primary[f.id] or f.category for f in selected.values()}
     view = dict(pending_ids=list(covered), compare_ids=list(selected),
                 previously_reviewed=[k for k in selected if k in previous],
                 remaining=len(pending) - len(covered), links=links,

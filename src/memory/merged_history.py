@@ -96,6 +96,16 @@ def source_reader(session, store, stream, purpose):
         if root is None:
             return store
         policy = SourcePolicy(root)
+    if stream.startswith("group:") and not policy.instance:
+        # Ordinary sessions need not expose profile_instance. Use the same
+        # live single-chat handle that admitted the member, never a name lookup.
+        single = getattr(session, "conversation_store", None)
+        if isinstance(single, ConversationStore):
+            db = single._conn
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_identity'").fetchone():
+                row = db.execute("SELECT instance FROM v3_identity WHERE singleton=1").fetchone()
+                if row:
+                    policy = SourcePolicy(policy.root, row[0])
     return store.for_source(policy, stream, purpose)
 
 

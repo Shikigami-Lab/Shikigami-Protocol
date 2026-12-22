@@ -72,6 +72,16 @@ class CapacityReviewTests(TestCase):
         row.content = "The character nodded once."
         self.assertEqual(select_review_subjects([row], reviewed, 500)[0], [row])
 
+    def test_batch_includes_only_verified_calendar_coordinates(self):
+        first = fact("a", "Temporary counter this week", kind="event", category="change")
+        first.evidence = [dict(source="single", id=2, local_date="2025-05-11", quote="sensitive"),
+                          dict(source="single", id=3, local_date="not a date")]
+        batch = make_review_batch([first], [first], 1, 1)
+        prompt = review_batch_messages(batch, review_prompt="Assess utility.")[-1]["content"]
+        self.assertEqual(json.loads(prompt)["records"][0]["subject"]["source_dates"], ["2025-05-11"])
+        self.assertNotIn("sensitive", prompt)
+        self.assertNotIn("not a date", prompt)
+
     def test_cross_batch_exact_target_and_capacity_in_request(self):
         first = fact("a", "The user prefers unsweetened tea.", kind="stable", category="preference")
         outside = fact("b", "The user prefers unsweetened tea.", kind="stable", category="preference")

@@ -214,14 +214,13 @@ class Skills:
         pid = run.profile_id
         if not self._run_current(run):
             return
-        paths = {a["path"] for a in run.artifacts}
+        paths = run.published_paths if state == "completed" else set()
         for key, reads in run.skill_reads.items():
             hashes = {}
             for read in reads:
                 target = read["target"]
                 if target in paths and target not in hashes:
-                    hashes[target] = (self._published_state(run, target) if read["mounted"]
-                                      else self.file_state(pid, target))
+                    hashes[target] = self._published_state(run, target)
             with self.db.write() as db:
                 row = self.db.get(pid, key, db=db)
                 if not self._current(pid, row) or row["state"] == "disabled":

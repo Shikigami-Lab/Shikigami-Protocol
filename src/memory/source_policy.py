@@ -35,6 +35,44 @@ _EXCEPTIONS = {
 }
 
 
+def group_legacy_end(db):
+    """Last group message predating the first audience-bearing request."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "v3_group_boundary" in tables:
+        row = db.execute("SELECT legacy_end FROM v3_group_boundary WHERE singleton=1").fetchone()
+        if not row or type(row[0]) is not int or row[0] < 0 or "v3_turns" not in tables:
+            raise ValueError("Incomplete group ledger")
+        return row[0]
+    if "v3_turns" not in tables:
+        if tables.intersection({"v3_attempts", "v3_replies", "v3_audience", "v3_closed"}):
+            raise ValueError("Incomplete group ledger")
+        return None
+    # Older ledgers have no explicit boundary. Only a prefix preceding
+    # the first recorded request in both ID and time can be legacy.
+    first = db.execute("""SELECT t.user_id,a.received,t.turn_id,a.status,a.ended FROM v3_attempts a
+        LEFT JOIN v3_turns t USING(turn_id) ORDER BY a.id LIMIT 1""").fetchone()
+    if not first:
+        for table in ("v3_turns", "v3_replies", "v3_audience", "v3_closed"):
+            if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                return 0
+        return None
+    upper = first[0]
+    if not upper:
+        # A cancelled request may have ended before inserting any speech.
+        # A missing turn or an unexplained missing user link is not proof.
+        if (not first[2] or first[3] not in ("cancelled", "failed", "interrupted")
+                or first[4] is None or db.execute("""
+                    SELECT 1 FROM v3_closed WHERE turn_id=?
+                    UNION ALL SELECT 1 FROM v3_replies r JOIN v3_attempts a ON a.id=r.attempt
+                    WHERE a.turn_id=?""", (first[2], first[2])).fetchone()):
+            return 0
+        upper = db.execute("""SELECT coalesce(min(user_id),
+            (SELECT coalesce(max(id),0)+1 FROM messages)) FROM v3_turns""").fetchone()[0]
+    return db.execute("""SELECT coalesce(min(id)-1, ?) FROM messages
+                         WHERE id < ? AND timestamp >= ?""",
+                      (upper-1, upper, first[1])).fetchone()[0]
+
+
 def _digest(content):
     return sha256(content.encode("utf-8")).hexdigest()
 
@@ -335,6 +373,23 @@ class SourcePolicy:
                        (version, stream, profile, profile, instance, instance, instance, mid, mid))
         return version
 
+    def remember_group(self, stream, origin, audience):
+        # Write ahead of accepting speech. An interrupted admission can leave
+        # an empty source, never an unregistered conversation containing speech.
+        with self._write() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS group_sources(
+                instance TEXT NOT NULL, stream TEXT NOT NULL, origin TEXT NOT NULL,
+                PRIMARY KEY(instance,stream,origin))""")
+            db.executemany("INSERT OR IGNORE INTO group_sources VALUES(?,?,?)",
+                           [(instance, stream, origin) for instance in audience])
+
+    def group_origins(self, db):
+        if db is None or not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='group_sources'").fetchone():
+            return []
+        return db.execute("SELECT stream,origin FROM group_sources WHERE instance=?",
+                          (self.instance,)).fetchall()
+
     def membership(self, group_id, leaving, joining, tail):
         stream = "group:" + group_id
         with self._write() as db:
@@ -416,20 +471,44 @@ class SourcePolicy:
         if snapshot is not None and self.path == snapshot.policy.path and self.profile == snapshot.policy.profile:
             # A second read after a change must not supersede the earlier input.
             snapshot.versions.setdefault(stream, version)
-        if not version and existing is not None:
+        # The shared group handle is also used for UI and administrative reads.
+        # Only a participant reader may use its own turn audience.
+        participant = stream.startswith("group:") and self.root.parent.name != "groups"
+        if not version and not participant and existing is not None:
             yield existing
         else:
             with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
                 db.execute("BEGIN")
-                if version:
+                audience = ""
+                boundary = group_legacy_end(db) if participant else None
+                if boundary is not None:
+                    db.create_function("legacy_end", 0, lambda: boundary)
+                    db.create_function("reader_instance", 0, lambda: self.instance)
+                    db.create_function("reader_stream", 0, lambda: stream)
+                    audience = """
+                        AND (m.id <= legacy_end() OR
+                            (m.role='user' AND EXISTS (SELECT 1 FROM v3_turns WHERE user_id=m.id)) OR
+                            (m.role='assistant' AND EXISTS (SELECT 1 FROM v3_replies WHERE message_id=m.id)))
+                        AND NOT EXISTS (
+                            SELECT 1 FROM v3_turns t
+                            LEFT JOIN v3_audience a ON a.turn_id=t.turn_id AND a.instance=reader_instance()
+                            WHERE t.user_id=m.id AND (t.source<>reader_stream() OR a.instance IS NULL))
+                        AND NOT EXISTS (
+                            SELECT 1 FROM v3_replies r
+                            LEFT JOIN v3_attempts x ON x.id=r.attempt
+                            LEFT JOIN v3_turns t ON t.turn_id=x.turn_id
+                            LEFT JOIN v3_audience a ON a.turn_id=t.turn_id AND a.instance=reader_instance()
+                            WHERE r.message_id=m.id AND (t.source<>reader_stream() OR a.instance IS NULL))
+                    """
+                if version or audience:
                     with self._read() as ledger:
                         rules = self._rules(ledger, stream, purpose)
                     db.create_function("visible_text", 2, lambda mid, text: self._filter(rules, mid, text, purpose))
                     columns = [r[1] for r in db.execute("PRAGMA main.table_info(messages)")]
                     fields = ", ".join("visible_text(id,content) AS content" if c == "content"
                                        else '"' + c.replace('"', '""') + '"' for c in columns)
-                    db.execute(f"CREATE TEMP VIEW messages AS SELECT {fields} FROM main.messages "
-                               "WHERE visible_text(id,content) IS NOT NULL")
+                    db.execute(f"CREATE TEMP VIEW messages AS SELECT {fields} FROM main.messages m "
+                               "WHERE visible_text(id,content) IS NOT NULL" + audience)
                 yield db
         self.check(version, stream)
 

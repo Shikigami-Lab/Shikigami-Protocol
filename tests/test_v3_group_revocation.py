@@ -246,9 +246,12 @@ class GroupRevocationTests(unittest.TestCase):
         self.mgr.update_group(self.gid, {"orchestrator": "fixed"})
         self.app.state.group_manager = SimpleNamespace(get_group=self.mgr.get_group,
                                                        get_conversation_store=self.mgr.get_conversation_store)
+        from src.memory.v3.turns import TurnLedger
         for pid in "ab":
-            self.sessions[pid].profile_instance = "fixture-" + pid
-        self.policy("a").restrict(self.stream, self.mid, "deny_model")
+            session = self.sessions[pid]
+            session.profile_instance = TurnLedger(session.conversation_store).instance
+        member = self.sessions["a"]
+        SourcePolicy.for_session(member).restrict(self.stream, self.mid, "deny_model")
         calls = []
 
         async def stream(messages):

@@ -91,6 +91,60 @@ class TrackingChat(IsolatedAsyncioTestCase):
         self.assertFalse(service.active(*owner))
         self.assertEqual(len(service.preview(*owner,task["id"])["rows"]),1)
 
+    async def test_stop_requires_one_unambiguous_target(self):
+        service = self.app.state.memory_commitments
+        owner = ("lab", self.m.engine_version.profile_instance)
+        for i, title in enumerate(("seed stock", "rain totals")):
+            text = f"Please keep a log of {title}."
+            await self.send(text, dict(op="tracking_create", title=title, quote=text,
+                            explicit_user_request=True), f"create{i}")
+        ids = {t["title"]: t["id"] for t in service.active(*owner)}
+        mixed = "Stop tracking seed stock, continue tracking rain totals."
+        for i, (text, title) in enumerate([
+            (mixed, "rain totals"), (mixed, "seed stock"),
+            ("Do not stop tracking seed stock.", "seed stock"),
+            ("They asked me to stop tracking seed stock.", "seed stock"),
+            ("Stop tracking seed stock levels.", "seed stock"),
+        ]):
+            await self.send(text, dict(op="tracking_stop", quote=text,
+                            explicit_user_request=True, commitment_id=ids[title]), f"deny{i}")
+            self.assertEqual({t["id"] for t in service.active(*owner)}, set(ids.values()))
+        text = "Stop tracking seed stock."
+        action = dict(op="tracking_stop", quote=text, explicit_user_request=True,
+                      commitment_id=ids["seed stock"])
+        await self.send(text, action, "confirmed")
+        _, replay = await self.send(text, action, "confirmed")
+        self.assertFalse(replay)
+        self.assertEqual([t["title"] for t in service.active(*owner)], ["rain totals"])
+
+    async def test_stop_large_schema_and_reject_duplicate_titles(self):
+        service = self.app.state.memory_commitments
+        owner = ("lab", self.m.engine_version.profile_instance)
+        spec = dict(title="采样频率", topic="测量", instruction="按次记录",
+                    fields=[f"instrument measurement channel {i:02}" for i in range(64)])
+        task = service.create(*owner, spec)
+        text = "请停止采样频率记录。"
+        action = dict(op="tracking_stop", quote=text, explicit_user_request=True,
+                      commitment_id=task["id"])
+        _, calls = await self.send(text, action, "large")
+        self.assertIn(task["id"], str(calls[0]))
+        self.assertFalse(service.active(*owner))
+        action["commitment_id"] = service.create(*owner, spec)["id"]
+        service.create(*owner, spec)
+        _, calls = await self.send(text, action, "duplicate")
+        self.assertIn(action["commitment_id"], str(calls[0]))
+        self.assertEqual(len(service.active(*owner)), 2)
+
+    def test_large_catalog_keeps_identity_and_requested_column(self):
+        from src.agent.chat_routing import tracking_catalog, tracking_instruction
+        fields = [f"instrument measurement channel {i:02}" for i in range(64)]
+        task = dict(id="sample", title="station readings", version=3, fields=fields)
+        for text in ("Stop station readings", "station readings " + fields[-1]):
+            row, = tracking_catalog([task], text)
+            self.assertEqual((row["id"], row["version"]), ("sample", 3))
+            self.assertLessEqual(len(json.dumps([row], ensure_ascii=False)), 1600)
+        self.assertIn(fields[-1], tracking_instruction([row], "en"))
+
     async def test_disabled_and_midturn_revocation(self):
         frames,calls=await self.send("Hi",None,"greet",enabled=False)
         self.assertNotIn("tracking_create",str(calls))

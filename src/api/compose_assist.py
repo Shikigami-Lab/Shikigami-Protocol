@@ -10,6 +10,8 @@ from src.config.profile_loader import ProfileLoader
 from src.core.session import Session
 from src.core.broadcast import broadcast
 from src.llm.registry import get_provider, preset_config_missing
+from src.memory.source_policy import SourcePolicy
+from src.memory.v3.turns import GroupContinuation, TurnConflict, TurnLedger
 from src.prompt.pipeline import build_messages
 
 router = APIRouter(prefix="/api/chat", tags=["chat-writing"])
@@ -134,6 +136,30 @@ async def compose_assist(request: Request, body: ComposeAssistRequest):
     if body.mode == "continue" and anchor_id != target["id"]:
         raise HTTPException(status_code=409, detail="The latest message must be a character reply to continue it")
 
+    continuation = None
+    if body.group_id and body.mode == "continue":
+        stream = "group:" + body.group_id
+        stamp = manager.config_stamp(body.group_id)
+        members = {}
+        try:
+            if not stamp or manager.get_group(body.group_id) != group:
+                raise TurnConflict("Group changed")
+            for participant in group["participants"]:
+                if participant.get("muted"):
+                    continue
+                pid = participant["profile_id"]
+                member = session if pid == session.profile_id else request.app.state.session_manager.get_by_id(pid)
+                if not member or member.profile_id != pid:
+                    raise TurnConflict("Missing member")
+                ledger = TurnLedger(member.conversation_store)
+                policy = SourcePolicy(ledger.path.parent, ledger.instance, profile_id=pid)
+                members[pid] = ledger, policy.snapshot(stream)
+                if policy.filter_content(stream, anchor_id, target["content"], purpose="chat") != target["content"]:
+                    raise TurnConflict("Reply withdrawn")
+            continuation = GroupContinuation(store, stream, target, session.profile_id, members)
+        except TurnConflict as exc:
+            raise HTTPException(409, "The group reply is no longer available") from exc
+
     from src.api.memory import get_or_create_manager
     get_or_create_manager(request, session.profile_id)
     prompt = _task_prompt(body, target)
@@ -172,7 +198,16 @@ async def compose_assist(request: Request, body: ComposeAssistRequest):
         if disconnected or not current or current[-1]["id"] != anchor_id:
             raise HTTPException(status_code=409, detail="The chat changed or continuation was cancelled; no reply was saved")
         sender = target.get("sender") or session.display_name or ""
-        message_id = store.append("assistant", result, sender=sender)
+        if continuation:
+            try:
+                if manager.config_stamp(body.group_id) != stamp:
+                    raise TurnConflict("Group changed")
+                message_id = store.append("assistant", result, sender=sender, turn=continuation,
+                                          speaker=session.profile_id)
+            except TurnConflict as exc:
+                raise HTTPException(409, "The group changed; no reply was saved") from exc
+        else:
+            message_id = store.append("assistant", result, sender=sender)
         await broadcast.push(f"group:{body.group_id}" if body.group_id else session.id, {
             "type": "new_message", "message_id": message_id, "role": "assistant",
             "content": result, "sender": sender, "timestamp": time.time(), "client_id": "",

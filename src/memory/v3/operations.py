@@ -1,6 +1,6 @@
 """Generation-local commands. Host checks visibility/policy and owns the transaction."""
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -97,6 +97,16 @@ def _evidence(op, rows):
             raise ValueError("ambiguous_quote")
         if (full or "start_char" not in row) and row.get("content_hash") != message_hash(text):
             raise Blocked("source_changed")
+        if not index and op.get("op") in ("add", "update") and start:
+            # Bind a clipped date to its complete source token, including its
+            # actual span and hash. The mask check below covers the extension.
+            for pattern in (_DAY, _WEEK):
+                marker = next((m for m in pattern.finditer(text, max(0, start - 20), start + len(quote))
+                               if m.start() < start < m.end()), None)
+                if marker:
+                    quote = op["quote"] = text[marker.start():start + len(quote)]
+                    start = marker.start()
+                    break
         anchor = Anchor.at(row, start, start + len(quote))
         if intersects_mask(row.get("masked_spans"), anchor.start, anchor.end):
             raise Blocked("source_denied")
@@ -118,48 +128,88 @@ def _evidence(op, rows):
     return primary, evidence
 
 
-_DAYS = {"前天": -2, "昨天": -1, "昨晚": -1, "今天": 0, "今晚": 0, "明天": 1, "后天": 2,
-         "yesterday": -1, "today": 0, "tomorrow": 1}
+_DAYS = {"大前天": -3, "大后天": 3, "前天": -2, "昨天": -1, "昨晚": -1, "今天": 0,
+         "今晚": 0, "明天": 1, "后天": 2, "yesterday": -1, "today": 0, "tomorrow": 1,
+         "day after tomorrow": 2, "day before yesterday": -2}
+_DAY = re.compile(r"(?<!大)(?:大前天|大后天|前天|昨天|昨晚|今天|今晚|明天|后天)"
+                  r"|\b(?:day after tomorrow|day before yesterday|yesterday|today|tomorrow)\b")
+_WEEK = re.compile(r"(?<![上下])(上上?|本|这|下下?)个?(?:周|星期|礼拜)([一二三四五六日天])")
 
 
 def _dated(op, day, fact, *, quote):
     """Resolve unambiguous dates relative to speech, never the worker clock."""
     quote = quote.casefold()
-    dates = {day + timedelta(days=n) for marker, n in _DAYS.items() if marker in quote}
-    for week, weekday in re.findall(r"(上|本|这|下)(?:周|星期)([一二三四五六日天])", quote):
-        offset = {"上": -7, "本": 0, "这": 0, "下": 7}[week]
+    dates = {day + timedelta(days=_DAYS[m]) for m in _DAY.findall(quote)}
+    for week, weekday in _WEEK.findall(quote):
+        offset = 7 * (week.count("下") - week.count("上"))
         dates.add(day + timedelta(days=offset - day.weekday() + "一二三四五六日".index(weekday.replace("天", "日"))))
     basis = "relative" if dates else "explicit"
     for y, m, d in re.findall(r"(\d{4})[-年](\d{1,2})[-月](\d{1,2})", quote):
         dates.add(datetime(int(y), int(m), int(d)).date())
-    if fact is None:
-        # A message timestamp is provenance, never a default occurrence.
-        supported = {d.isoformat() for d in dates}
-        bounds = {op.get(k) for k in ("occurred_from", "occurred_to") if op.get(k)}
-        if supported and (bounds - supported or
-                          (op.get("event_date") and op["event_date"] not in supported)):
-            raise ValueError("date_conflict")
-        if len(dates) != 1:
-            if len(bounds) == 2 and bounds == supported and not op.get("event_date"):
-                return dict(op, event_date=None, date_basis=basis)
-            return dict(op, event_date=None, occurred_from=None, occurred_to=None, date_basis="unknown")
+    supported = {d.isoformat() for d in dates}
+    if any(op.get(k) is not None and not isinstance(op[k], str)
+           for k in ("occurred_from", "occurred_to", "event_date")):
+        raise ValueError("invalid_date")
+    bounds = {op[k] for k in ("occurred_from", "occurred_to") if op.get(k)}
+    event = op.get("event_date")
+    if event and bounds - {event}:
+        raise ValueError("date_conflict")
+    if supported and (bounds - supported or (event and event not in supported)):
+        raise ValueError("date_conflict")
     if len(dates) == 1:
-        anchored = dates.pop().isoformat()
-        if op.get("event_date") and op["event_date"] != anchored:
-            raise ValueError("date_conflict")
-        return dict(op, event_date=anchored, date_basis=basis)
-    if op.get("event_date") and not (fact and op["event_date"] == fact.event_date):
-        if dates or op["event_date"] != day.isoformat() or op.get("date_basis") in ("relative", "explicit"):
-            raise ValueError("unverified_date")
-        return dict(op, date_basis="inferred")
-    return op
+        if fact and "event_date" in op and not bounds:
+            op = dict(op, occurred_from=None, occurred_to=None)
+        return dict(op, event_date=next(iter(supported)), date_basis=basis)
+    if len(bounds) == 2 and bounds == supported and not event:
+        return dict(op, event_date=None, date_basis=basis)
+    if fact is not None:
+        # An undated partial correction can retain prior evidence, never invent dates.
+        for key in ("event_date", "occurred_from", "occurred_to", "date_basis"):
+            if op.get(key) and op[key] != getattr(fact, key):
+                raise ValueError("unverified_date")
+        return op
+    return dict(op, event_date=None, occurred_from=None, occurred_to=None, date_basis="unknown")
 
 
 def _quantities(text, unit):
-    pattern = (r"(?<![\dA-Za-z.+/−-])(?<!\d,)([+-]?(?:\d+(?:\.\d+)?|\.\d+))[ \t]*"
-               + re.escape(unit) + r"(?![\w/²³^·])")
+    # Match in the original row: rewriting numerals would shift quote offsets.
+    digits = "零一二三四五六七八九"
+    numeral = digits + "两十百千"
+    pattern = (rf"(?<![\dA-Za-z.+/−{numeral}万亿〇半几点负-])(?<!\d,)"
+               rf"([+-]?(?:\d+(?:\.\d+)?|\.\d+)|[{numeral}]+)[ \t]*"
+               + re.escape(unit) + r"(?=[的了]|[^\w/²³^·]|$)")
     for match in re.finditer(pattern, text):
-        yield match.start(), match.end(), Decimal(match[1])
+        token = match[1]
+        if token[0] not in numeral:
+            yield match.start(), match.end(), Decimal(token)
+            continue
+        prefix = text[max(0, match.start() - 32):match.start()].rstrip()
+        if (unit[0] in numeral or (prefix and (prefix[-1] in numeral or prefix[-1].isdigit()))
+                or re.search(r"(?:约|大概|大致|差不多|近|估计|接近|约莫)有?$"
+                             r"|(?:不到|至少|至多|最多|超过|多于|少于|不满|分之|[≈~～到至或—–负点几半万亿来])$",
+                             prefix)):
+            continue
+        # Standard spoken integers below 10,000. A skipped place needs 零;
+        # reject shorthand (一百二), adjacent digits (四五) and repeated places.
+        if token in ("零", "两"):
+            yield match.start(), match.end(), Decimal(0 if token == "零" else 2)
+            continue
+        if token.startswith("十"):
+            token = "一" + token
+        places = {"千": 1000, "百": 100, "十": 10}
+        previous = None
+        value = 0
+        for part in re.finditer(r"(零?)([一二三四五六七八九两])([千百十]?)|.", token):
+            zero, digit, scale = part.groups()
+            place = places.get(scale, 1)
+            if (not digit or (digit == "两" and place < 100)
+                    or (previous is not None and place >= previous)
+                    or bool(zero) != (previous is not None and previous > 10 * place)):
+                break
+            value += digits.index(digit.replace("两", "二")) * place
+            previous = place
+        else:
+            yield match.start(), match.end(), Decimal(value)
 
 
 def _measurements(raw, row, anchor):
@@ -207,7 +257,8 @@ def _fields(op, fact, by_id, evidence):
         raise ValueError("invalid_kind")
     day = legacy._parse_date(evidence[0]["local_date"])
     dated = kind in ("event", "experience")
-    if dated and fact and any(k in op for k in ("content", "event_date", "event_status")):
+    if dated and fact and op.keys() & {"content", "event_date", "event_status", "occurred_from",
+                                     "occurred_to", "date_basis"}:
         op = _dated(op, day, fact, quote=op["quote"])
     if "weight" in op and type(op["weight"]) not in (int, float):
         raise ValueError("invalid_weight")
@@ -218,6 +269,9 @@ def _fields(op, fact, by_id, evidence):
     if dated and not fact:
         # Validate calendar syntax and field compatibility before dropping guesses.
         fields = _dated(fields, day, None, quote=op["quote"])
+    if fields["event_date"] and any(fields[k] and fields[k] != fields["event_date"]
+                                    for k in ("occurred_from", "occurred_to")):
+        raise ValueError("date_conflict")
     if fields["subject"] not in ("user", "shared", "self", "third_party"):
         raise ValueError("invalid_subject")
     if fields["event_status"] == "completed":
@@ -228,7 +282,7 @@ def _fields(op, fact, by_id, evidence):
             if any(e["source"] == evidence[0]["source"] and e["id"] == evidence[0]["id"]
                    for e in fact.evidence):
                 raise Blocked("missing_completion_evidence")
-            if not op.get("event_date"):
+            if not (op.get("event_date") or (op.get("occurred_from") and op.get("occurred_to"))):
                 fields.update(event_date=None, occurred_from=None, occurred_to=None, date_basis="unknown")
     return fields
 
@@ -253,12 +307,24 @@ def _targets(op):
     return pairs
 
 
+def future_commitment(fact):
+    """Only a structured future day or range protects an outstanding plan."""
+    if fact.kind not in ("event", "experience") or fact.event_status in ("completed", "cancelled"):
+        return False
+    today = date.today()
+    return any(day and day > today for day in map(legacy._parse_date, (
+        fact.event_date, fact.occurred_from, fact.occurred_to)))
+
+
 def _check(fact, revision, action):
     if fact is None:
         raise ValueError("unknown_target")
     if fact_action_revision(fact) != revision:
         raise Blocked("stale_revision")
-    if legacy._protected(fact):
+    if action == "archive" and future_commitment(fact):
+        raise Blocked("protected")
+    if legacy._protected(fact) or (fact.retention_reason and action in (
+            "archive", "forget", "merge", "consolidate")):
         raise Blocked("protected")
     if fact.archived and not (fact.archive_reason == "consolidated" and action in ("update", "forget")):
         raise Blocked("inactive_target")
@@ -365,7 +431,43 @@ def _overlaps(fact, anchor, primary):
     return False
 
 
-def _write(db, op, facts, targets, evidence, anchor):
+# A model-authored retention note is not a user lock or an unlock command.
+_PERMANENT = re.compile(
+    r"(?:^|[，。！？,!.?\n])\s*(?:这条(?:记忆|记录)?)?(?:请|麻烦)?(?:你)?(?:帮我)?(?:永久|永远)(?:保留|记住|保存|记得)"
+    r"|(?<![不别勿])(?:请|麻烦)(?:你)?(?:帮我)?(?:永久|永远)(?:保留|记住|保存|记得)\s*$"
+    r"|(?:^|[,.!?\n])\s*(?:please\s+)?(?:permanently\s+(?:keep|remember|save)"
+    r"|(?:keep|remember|save)\b[^.!?\n]*\b(?:forever|permanently)\b)", re.I)
+
+
+_KEEP_SUFFIX = re.compile(
+    r"[,，][ \t]*(?:请|麻烦)?(?:你)?(?:帮我)?(?:永久|永远)(?:保留|记住|保存|记得)"
+    r"[ \t]*(?=$|[，。！？；,!.?;\n])")
+
+
+def _user_lock(op, rows, primary):
+    if primary["speaker_role"] != "user" or primary["source"] == "reflection":
+        return False
+    row = rows[op["evidence"][0]]
+    offset = row.get("start_char", 0)
+    start, end = primary["start_char"] - offset, primary["end_char"] - offset
+    # Only an objectless request immediately after a comma can refer back
+    # to the quoted subject. Never borrow a different object's instruction.
+    for clause in re.finditer(r"[^，。！？；,!.?;\n]+", row["content"]):
+        if clause.start() >= end:
+            break
+        if clause.end() <= start:
+            continue
+        suffix = None
+        if not row["content"][end:clause.end()].strip():
+            suffix = _KEEP_SUFFIX.match(row["content"], clause.end())
+        stop = suffix.end() if suffix else clause.end()
+        if ((_PERMANENT.search(clause[0]) or suffix)
+                and not intersects_mask(row.get("masked_spans"), offset + clause.start(), offset + stop)):
+            return True
+    return False
+
+
+def _write(db, op, facts, targets, evidence, anchor, *, lock):
     from . import topics
     action = op["op"]
     by_id = {f.id: f for f in facts}
@@ -377,6 +479,8 @@ def _write(db, op, facts, targets, evidence, anchor):
     subject = op.get("subject", fact.subject if fact else "user")
     if fact and subject != fact.subject:
         raise Blocked("subject_mismatch")
+    if lock and action in ("archive", "forget", "merge", "consolidate"):
+        raise Blocked("protected")
     if not evidence:
         if any(not f.is_active() or not f.evidence or f.retention_reason for f in members):
             raise Blocked("ineligible_review")
@@ -393,16 +497,26 @@ def _write(db, op, facts, targets, evidence, anchor):
         rewrite = fact and _text(op.get("content")) and op["content"].strip() != fact.content
         base = fact
         timeline = dict(fact.timeline) if fact else {}
+        inherited_topics = False
         if rewrite:
-            # Replacing evidence retires every derived field of that assertion.
-            # Keep the identity and protection checks, never the old text labels.
+            # A standalone replacement quoted verbatim must survive a later
+            # withdrawal of the original. Do not carry its old labels in that
+            # case. A synthesized continuation keeps both labels and provenance.
             base = replace(fact, category="other", weight=1.0, tags=[], related_ids=[],
                            retention_reason="", emotional_note="", event_date=None,
                            occurred_from=None, occurred_to=None, date_basis="unknown")
             timeline = {"id": fact.timeline.get("id") or fact.id}
+            prior = topics.for_fact(db, fact.id)
+            standalone = op["content"].strip() in op["quote"]
+            same_heading = prior and topics._clean(op.get("topic", prior[0])).casefold() == prior[0].casefold()
+            inherited_topics = bool(same_heading and not standalone and
+                                    ("topic" not in op or "related_topics" not in op))
             op = {"event_status": "unconfirmed" if op.get("kind", fact.kind) == "event" else "",
-                  "topic": op.get("category") or "other", "related_topics": [], **op}
+                  "topic": prior[0] if inherited_topics else op.get("category") or "other",
+                  "related_topics": prior[1:] if inherited_topics else [], **op}
         fields = _fields(op, base, by_id, evidence)
+        if lock:
+            fields["curation_protected"] = True
         if "metrics" in op:
             if fields["kind"] not in ("event", "experience"):
                 raise ValueError("metrics_require_occurrence")
@@ -450,8 +564,8 @@ def _write(db, op, facts, targets, evidence, anchor):
                 fact.timeline["id"] = events.resolve(anchor, fact.timeline.get("id") or fact.id)
                 previous = fact.evidence
                 fact.evidence = evidence
-                if not rewrite:
-                    # Partial edits still rely on the former body and its citations.
+                if not rewrite or inherited_topics:
+                    # Both partial edits and carried topic assignments depend on prior evidence.
                     legacy._merge_evidence(fact, previous)
             else:
                 # Topic membership, tags and notes also depend on their cited
@@ -462,16 +576,18 @@ def _write(db, op, facts, targets, evidence, anchor):
                                (fact.id, fact.record_version, fact.record_version - 1, json.dumps(memberships)))
             fact.change_type = "correction" if correction else "change"
             fact.archived, fact.archive_reason = False, ""
-    elif action == "reinforce":
+    elif action in ("reinforce", "keep"):
         if any(e["speaker_role"] != "user" for e in evidence):
             raise Blocked("not_user_confirmation")
         previous = {(e["source"], e["id"]) for version in [*fact.versions, {"evidence": fact.evidence}]
                     for e in version.get("evidence", [])}
         fresh = [e for e in evidence if (e["source"], e["id"]) not in previous]
-        if not fresh:
+        if not fresh and not lock:
             return fact.id, False
         _snapshot(fact)
         legacy._merge_evidence(fact, fresh)
+        if lock:
+            fact.curation_protected = True
     elif action == "link":
         refs = [f"{e['source']}:{e['id']}#{e['start_char']}-{e['end_char']}" for e in evidence]
         changed = topics.link(db, fact.id, members[1].id, op.get("relation", "related_to"), evidence=refs)
@@ -538,12 +654,14 @@ def _one(db, op, rows, allow_forget, facts, job_id):
                                or not isinstance(review, dict)
                                or op.keys() & {"evidence", "quotes", "quote", "quote_start"}):
         raise ValueError("invalid_review")
-    if action == "keep":
+    lock = False
+    if review is None and (action != "keep" or "evidence" in op):
+        anchor, evidence = _evidence(op, rows)
+        lock = _user_lock(op, rows, evidence[0])
+    if action == "keep" and not (lock and "id" in op):
         if "id" in op:
             key, rev = _targets(op)[0]
             _check(next((f for f in facts if f.id == key), None), rev, action)
-        if "evidence" in op:
-            _evidence(op, rows)
         return dict(op=action, id=op.get("id", ""), status="unchanged", reason="keep")
     targets = _targets(op)
     if review is not None:
@@ -552,7 +670,6 @@ def _one(db, op, rows, allow_forget, facts, job_id):
         anchor, evidence, spans = None, [], []
         key = sha256(json.dumps(["review", action, targets]).encode()).hexdigest()
     else:
-        anchor, evidence = _evidence(op, rows)
         if "metrics" in op:
             op["metrics"], op["invalid_metrics"] = _measurements(op["metrics"], rows[op["evidence"][0]], anchor)
         # A policy edit elsewhere can change the full-message hash and page key.
@@ -570,7 +687,7 @@ def _one(db, op, rows, allow_forget, facts, job_id):
             raise Blocked("operation_conflict")
         return dict(op=action, id=previous[1], status="unchanged", reason="replay")
     before = reversals.capture(db, op, targets)
-    result, changed = _write(db, op, facts, targets, evidence, anchor)
+    result, changed = _write(db, op, facts, targets, evidence, anchor, lock=lock)
     if changed:
         db.execute("INSERT INTO v3_changes VALUES(?,?,?,?,?,?)",
                    (key, digest, result, action, json.dumps(targets), json.dumps(evidence)))

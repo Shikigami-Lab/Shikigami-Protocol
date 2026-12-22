@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import sqlite3
 
+from src.memory.source_policy import group_legacy_end
 from src.memory.extraction_batches import MAX_SLICE_CHARS, is_memory_turn, message_hash
 
 
@@ -97,10 +98,11 @@ def _rows(db, name, instance, audience):
     if "v3_identity" in tables:
         if db.execute("SELECT instance FROM v3_identity WHERE singleton=1").fetchone()[0] != instance:
             raise ValueError("Source instance replaced")
+    boundary = group_legacy_end(db) if name.startswith("group:") else None
     if "v3_turns" not in tables:
         yield from db.execute("SELECT * FROM messages ORDER BY id")
         return
-    yield from db.execute("""
+    for row in db.execute("""
         WITH links(mid,turn_id) AS (
             SELECT user_id,turn_id FROM v3_turns WHERE user_id IS NOT NULL
             UNION ALL SELECT message_id,turn_id FROM v3_replies JOIN v3_attempts ON attempt=id
@@ -111,7 +113,10 @@ def _rows(db, name, instance, audience):
         LEFT JOIN v3_turns t ON t.turn_id=l.turn_id
         LEFT JOIN v3_closed c ON c.turn_id=t.turn_id
         LEFT JOIN v3_audience a ON a.turn_id=t.turn_id AND a.instance=?
-        ORDER BY m.id""", (name, audience))
+        ORDER BY m.id""", (name, audience)):
+        if boundary is not None and row["id"] > boundary and not row["turn_id"]:
+            raise ValueError("Missing group turn association")
+        yield row
 
 
 def _message(row, rules, policy):
@@ -268,9 +273,22 @@ class Replay:
         plan = Plan(marks, set(), set(), set(), [], blockers)
         done = {tuple(row) for row in self.db.execute("SELECT * FROM replay_done")}
         order = {}
-        versions = self.policy.stream_versions([*sources, "@merge"])
+        with self.policy._read() as ledger:
+            origins = [] if baseline else self.policy.group_origins(ledger)
+            for name, origin in origins:
+                if name in sources and sources[name].instance == origin:
+                    continue
+                if self.policy._rules(ledger, name, "extract") is not None:
+                    blockers.append(("missing or replaced group", name))
+        versions = self.policy.stream_versions([*marks, *sources, *(name for name, _ in origins), "@merge"])
         for name in sorted(marks.keys() | sources.keys()):
             source = sources.get(name)
+            if source is None and name.startswith("group:"):
+                # Only an effective, scoped whole-stream denial explains a
+                # vanished source. A later join or individual deletion cannot.
+                with self.policy._read() as ledger:
+                    if self.policy._rules(ledger, name, "extract") is None:
+                        source = Source(marks[name]["instance"], None, allowed=False)
             if not source or not source.instance:
                 blockers.append(("missing", name))
                 continue

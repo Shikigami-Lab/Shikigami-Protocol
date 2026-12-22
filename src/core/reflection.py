@@ -589,6 +589,9 @@ class ReflectionEngine:
         persona_name = session.display_name or "AI"
         persona_brief = ""
         pdata: Dict[str, Any] = {}
+        _app_cfg = getattr(getattr(self._app, "state", None), "config", None)
+        shared = getattr(_app_cfg, "user_persona", None) or {}
+        user_persona = dict(shared)
         try:
             profile_path = os.path.join(get_project_root(), "profiles", f"{session.profile_id}.json")
             if os.path.exists(profile_path):
@@ -596,8 +599,12 @@ class ReflectionEngine:
                     pdata = json.load(f)
                 # 与情感分类、好感度调整同源：reflection_config.custom_prompt（截断见 persona_context）
                 from src.utils.persona_context import resolve_user_name
+                local = pdata.get("user_persona") or {}
+                user_persona.update(local)
+                for field in ("name", "introduction"):
+                    user_persona[field] = local.get(field) or shared.get(field) or ""
                 persona_brief = get_persona_context_for_secondary_llm(
-                    pdata,
+                    dict(pdata, user_persona=user_persona),
                     user_name=resolve_user_name(pdata, self._app),
                 )
         except Exception:
@@ -654,10 +661,7 @@ class ReflectionEngine:
 
         # Build prompt via unified segment system
         prev_reflection = getattr(session, "reflection_state", None)
-        _app_cfg = getattr(getattr(self._app, "state", None), "config", None)
         user_name = getattr(_app_cfg, "user_name", "用户") or "用户"
-        user_persona_global = getattr(_app_cfg, "user_persona", {}) or {}
-        user_persona = {**user_persona_global, **(pdata.get("user_persona") or {})}
         # Gather memory_manager for memory_facts segment
         _mm = None
         try:
@@ -676,13 +680,10 @@ class ReflectionEngine:
         from src.memory.v3.host import is_v3
         if is_v3(_mm):
             from src.memory.v3.cognition import effective
-            from src.prompt.macros import build_macro_table, expand_macros
-            from src.utils.persona_context import persona_prompt_parts, resolve_user_name
+            from src.utils.persona_context import persona_prompt_parts
             pdata = effective(_mm, pdata)
-            macros = build_macro_table(persona_name, resolve_user_name(pdata, self._app),
-                                       (pdata.get("user_persona") or {}).get("introduction"))
-            persona_brief = expand_macros("\n\n".join(
-                filter(None, [*persona_prompt_parts(pdata), persona_brief])), macros)
+            # Expand the card once at the same boundary as other reflection segments.
+            persona_brief = "\n\n".join(filter(None, [*persona_prompt_parts(pdata), persona_brief]))
 
         # Global reflection config for recent_dialogue max_turns etc.
         _ref_cfg = {}

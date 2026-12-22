@@ -143,6 +143,48 @@ class Attempt:
                 _end(db, self.id, self.turn_id, final_status)
 
 
+class GroupContinuation:
+    """Append to a closed reply without reopening or rescheduling its user turn."""
+
+    def __init__(self, store, stream, target, speaker, members):
+        self.ledger = TurnLedger(store)
+        self.stream = stream
+        self.target = target
+        self.speaker = speaker
+        self.members = members
+        with self.ledger.transaction(write=False) as db:
+            self.origin = self._origin(db)
+
+    def _origin(self, db):
+        row = db.execute("""
+            SELECT a.id,t.turn_id FROM messages m JOIN v3_replies r ON r.message_id=m.id
+            JOIN v3_attempts a ON a.id=r.attempt JOIN v3_turns t USING(turn_id)
+            JOIN v3_closed c USING(turn_id) JOIN messages u ON u.id=t.user_id
+            WHERE m.id=? AND m.role='assistant' AND m.content=? AND r.speaker=?
+            AND a.source=? AND t.source=? AND a.scope=? AND a.ended IS NOT NULL
+            AND u.role='user' AND NOT EXISTS (SELECT 1 FROM v3_attempts WHERE ended IS NULL)
+            """, (self.target["id"], self.target["content"], self.speaker,
+                  self.stream, self.stream, self.ledger.instance)).fetchone()
+        if not row or self.speaker not in self.members:
+            raise TurnConflict("Missing group reply")
+        audience = {r[0] for r in db.execute("SELECT instance FROM v3_audience WHERE turn_id=?", (row[1],))}
+        if audience != {ledger.instance for ledger, _ in self.members.values()}:
+            raise TurnConflict("Group audience changed")
+        for ledger, snapshot in self.members.values():
+            with ledger.transaction(write=False):
+                if not snapshot.current():
+                    raise TurnConflict("Group access changed")
+        return tuple(row)
+
+    def link(self, db, role, message_id, speaker, final_status):
+        if (role != "assistant" or speaker != self.speaker or final_status is not None
+                or self._origin(db) != self.origin
+                or db.execute("SELECT max(id) FROM messages WHERE id<?", (message_id,)).fetchone()[0]
+                != self.target["id"]):
+            raise TurnConflict("Group reply changed")
+        db.execute("INSERT INTO v3_replies VALUES(?,?,?)", (message_id, self.origin[0], speaker))
+
+
 def profile_instance(session):
     return TurnLedger(session.conversation_store).instance
 
@@ -213,6 +255,15 @@ class TurnLedger:
                                row["user_id"], row["status"], True)
             if replay_only:
                 raise TurnConflict("Request was not received")
+            group = source.startswith("group:") and self.path.parent.parent.name == "groups"
+            if group:
+                from ..source_policy import SourcePolicy, group_legacy_end
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_group_boundary'").fetchone():
+                    end = group_legacy_end(db)
+                    if end is None:
+                        end = db.execute("SELECT coalesce(max(id),0) FROM messages").fetchone()[0]
+                    db.execute("CREATE TABLE v3_group_boundary(singleton INTEGER PRIMARY KEY, legacy_end INTEGER NOT NULL)")
+                    db.execute("INSERT INTO v3_group_boundary VALUES(1,?)", (end,))
             user_id = None
             turn_id = regenerate_turn_id or uuid4().hex
             status = "received"
@@ -231,6 +282,8 @@ class TurnLedger:
             else:
                 db.execute("INSERT INTO v3_turns(turn_id,source) VALUES(?,?)", (turn_id, source))
                 db.executemany("INSERT INTO v3_audience VALUES(?,?)", [(i, turn_id) for i in audience])
+            if group:
+                SourcePolicy(self.path.parent).remember_group(source, self.instance, audience)
             cursor = db.execute(
                 "INSERT INTO v3_attempts(scope,source,request_id,digest,turn_id,owner,status,received) "
                 "VALUES(?,?,?,?,?,?,?,?)", (scope, source, request_id, digest, turn_id,

@@ -58,6 +58,7 @@ class _Run:
     access: dict = field(default_factory=dict)
     session: object = None
     artifacts: list = field(default_factory=list)
+    published_paths: set = field(default_factory=set, repr=False)
     memory_sources: dict = field(default_factory=dict, repr=False)
     memory_revisions: dict = field(default_factory=dict, repr=False)
     diary_pages: list = field(default_factory=list, repr=False)
@@ -480,6 +481,8 @@ class AgentRuntime:
                         changed = [f for f in inventory if run.before_files.get(f['path']) != (f['size'], f['modified'])]
                     if not manifest['complete']:
                         run.workspace_warning = 'Some workspace files exceeded version limits and were not included in this snapshot.'
+                    # Settlement uses the full publication, never the bounded UI event.
+                    run.published_paths = {item["path"] for item in changed}
                     run.artifacts, truncated = artifact_preview(changed)
                     event = {**event, 'artifacts': run.artifacts, 'artifacts_truncated': truncated,
                              'workspace_warning': run.workspace_warning}
@@ -496,6 +499,7 @@ class AgentRuntime:
             # before forwarding a result or settling a project.
             valid = self.permissions_valid(run)
             if not valid:
+                run.published_paths.clear()
                 run.artifacts = []
                 run.autonomy_summary = ''
                 if kind == 'completed':

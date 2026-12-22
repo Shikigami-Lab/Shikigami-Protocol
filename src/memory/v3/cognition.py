@@ -150,8 +150,13 @@ def _verify(m):
 
 def effective(m, profile):
     """Project a fresh card inside the caller's source guard. Never save this copy."""
+    return effective_with_evolution_refs(m, profile)[0]
+
+
+def effective_with_evolution_refs(m, profile):
+    """Return the card and its persona evidence from the same verified snapshot."""
     if not host.is_v3(m):
-        return profile
+        return profile, []
     if not _owner(m, profile):
         raise StaleEngine("profile_changed")
     card = deepcopy(profile)
@@ -169,9 +174,10 @@ def effective(m, profile):
                 card["user_portrait_config"] = dict(profile.get("user_portrait_config") or {}, enabled=enabled)
             else:
                 card[field]["enabled"] = enabled
+                evolution_refs = draft["refs"]
     if scope != _scope(m):
         raise StaleEngine("source_changed")
-    return card
+    return card, evolution_refs
 
 
 def _entry(row, profile, kind, scope, verify):

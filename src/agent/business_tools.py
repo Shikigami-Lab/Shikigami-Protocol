@@ -474,7 +474,7 @@ def _v3_search(manager, args):
         return dict(page, ok=True, source="event_timeline", facts=[], events=events,
                     next_cursor=page["cursor"])
     facts = recall.select(manager, query, limit=args.limit, allow_remote=True)
-    return dict(ok=True, source="fact_memory", facts=[queries.item(f) for f in facts])
+    return dict(ok=True, source="fact_memory", facts=queries.ranked_items(manager, facts))
 
 
 async def _memory_search(app, session, args: MemorySearchArgs) -> dict:

@@ -174,7 +174,7 @@ class Channels(IsolatedAsyncioTestCase):
             first = await process(self.app,self.session,reason="manual",decide=decide)
             self.assertTrue(first["index_pending"],first)
             self.assertEqual(first["status"], "completed")
-            cold = MemoryManager("example", str(self.root), self.manager._cfg)
+            cold = MemoryManager("example", str(self.root), app_memory_cfg=self.manager._cfg)
             self.addCleanup(cold.shutdown)
             self.app.state.memory_managers["example"] = cold
             no_generation = AsyncMock()
@@ -195,7 +195,7 @@ class Channels(IsolatedAsyncioTestCase):
             await self.change("This glaze is amber.",op="add",content="This glaze is amber.",topic="Color")
             self.assertEqual(vectors.status(m)["vector_count"],0)
             self.assertGreater(vectors.status(m)["vector_pending"],0)
-            cold = MemoryManager("example",str(self.root),m._cfg)
+            cold = MemoryManager("example",str(self.root),app_memory_cfg=m._cfg)
             self.addCleanup(cold.shutdown)
             self.app.state.memory_managers["example"] = cold
             local.return_value.embed.side_effect = lambda texts: [[1.0,0.0] for _ in texts]

@@ -34,6 +34,15 @@
       return {start:iso(start),end:iso(end),plan:null,overwrite:false,progress:''};
     },
     methods:{
+      budgetReason(row){
+        switch(row.reason){
+          case 'request_limit':return this.t('该日任务请求已用尽，需提高单任务上限','Entry request limit reached. Raise the task limit')+' ('+row.calls+'/'+row.limit+')';
+          case 'daily_calls':return this.t('每日请求额度已用尽，请在额度恢复后重试','Daily request limit reached. Retry when available');
+          case 'daily_cost':return this.t('每日金额不足或存在未结算费用','Daily budget exhausted or charges pending');
+          case 'ledger_unavailable':return this.t('无法核对用量，请检查额度记录','Cannot verify usage. Check the ledger');
+          default:return this.t('请检查剩余额度、计价和输出上限','Check remaining budget, pricing and output limits');
+        }
+      },
       async previewDays(){
         this.plan=null;this.progress='';this.overwrite=false;
         await this.submit(async post=>{
@@ -50,7 +59,17 @@
             this.progress=row.date+' · '+(n+1)+' / '+rows.length;
             const outcome=await post('diary/generate',{date:row.date,revision:row.revision,overwrite:row.status==='completed'});
             if(outcome.status!=='completed'){
-              this.center.notice={status:outcome.status,reason:row.date,success:false};
+              let reason=row.date;
+              if(outcome.status==='paused_budget'){
+                this.plan=null;
+                const {items}=await post('diary/preview',{start:row.date,end:rows[rows.length-1].date});
+                const next=items.find(item=>item.can_generate && rows.some(r=>r.date===item.date));
+                reason+=' · '+this.budgetReason(items[0]);
+                if(items[0].reason==='request_limit' && next)
+                  reason+=this.t(' · 可从以下日期继续 ',' · Continue from ')+next.date;
+                else reason+=this.t(' · 恢复后从此日重新预览 ',' · Preview again after resolving the limit from ')+row.date;
+              }
+              this.center.notice={status:outcome.status,reason,success:false};
               return true;
             }
             ++n;
@@ -90,6 +109,7 @@
         </form>
         <template v-if="plan">
           <div class="mv3-line" v-for="row in plan" :key="row.date">
+            <small v-if="row.reason">{{budgetReason(row)}}</small>
             <time>{{row.date}}</time><span>{{row.message_count}} {{t('条消息','messages')}}</span>
             <small>{{row.status==='missing'?t('暂无随记','No entry'):center.label(row.status)}}</small>
           </div>

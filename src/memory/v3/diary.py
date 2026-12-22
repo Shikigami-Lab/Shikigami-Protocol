@@ -320,7 +320,37 @@ def _day_version(db, day):
 
 
 def preview(app, session, m, start, end):
-    return dict(items=[item for item, _, _ in _manual_days(app, session, m, start, end)])
+    items = [item for item, _, _ in _manual_days(app, session, m, start, end)]
+    with m.facts._connection(write=False) as db:
+        usage = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_day_usage'").fetchone():
+            usage = dict(db.execute("SELECT date,calls FROM v3_day_usage WHERE date BETWEEN ? AND ?",
+                                    (start, end)))
+    reason = None
+    try:
+        ledger = host._ledger(m, create=False)
+        if isinstance(ledger, BudgetLedger):
+            with ledger._db(write=False) as db:
+                for item in items:
+                    day = item["date"]
+                    sent = db.execute("""SELECT count(*) FROM attempts WHERE profile_id=? AND job_id=?
+                                         AND state!='released'""",
+                                      (m._profile_id, ledger.namespace+"diary:"+day)).fetchone()[0]
+                    usage[day] = max(usage.get(day, 0), sent)
+                # Only test exhaustion. The actual quote remains a dispatch-time check.
+                ledger._check_limits(db, ledger.day(), m._profile_id, 1)
+    except FileNotFoundError:
+        pass  # No sends yet. Preview must not create a ledger.
+    except BudgetDenied as exc:
+        reason = {"daily request limit": "daily_calls", "daily amount unavailable": "daily_cost"}.get(
+            str(exc), "ledger_unavailable")
+    limit = host.options(m)["max_requests"]
+    for item in items:
+        if item["can_generate"]:
+            calls = usage.get(item["date"], 0)
+            item.update(calls=calls, limit=limit, reason="request_limit" if calls >= limit else reason)
+            item["can_generate"] = not item["reason"]
+    return dict(items=items)
 
 
 def delete_day(app, session, m, date, revision):
@@ -413,7 +443,8 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
         refs = [ref for p in pages for ref in p["refs"]]
         if not refs or day not in _verified(m, {day: refs}):
             return {"status": "conflict"}
-        card = cognition.effective(m, profile)
+        card, dependencies = cognition.effective_with_evolution_refs(m, profile)
+        refs.extend(dependencies)
         layout = [p["refs"] for p in pages]
         owner = uuid4().hex
         with m.facts.transaction() as db:
@@ -436,7 +467,8 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
             macro_now = datetime.fromisoformat(row["macro_at"]) if row and row["macro_at"] else local
             instructions = _instructions(m, app, card, day, macro_now)
             system, pattern, context = instructions
-            template = _hash(instructions)
+            # Equal prose can come from different evidence. Never reuse those pages.
+            template = _hash([instructions, dependencies]) if dependencies else _hash(instructions)
             fingerprint = _hash([template, starts, layout])
             parts = json.loads(row["parts"]) if row else []
             db.execute("INSERT OR IGNORE INTO v3_day_usage VALUES(?,?)", (day, len(parts)))
@@ -460,7 +492,9 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
                     or day in _blocked_days(m) or day not in _verified(m, {day: refs})
                     or (not manual and m.day_store.has_summary_for(day))):
                 return False
-            live = cognition.effective(m, host._profile(session))
+            live, current_refs = cognition.effective_with_evolution_refs(m, host._profile(session))
+            if current_refs != dependencies:
+                return False
             if (live.get("memory_config") or {}).get("group_chat_merge_into_history") is False and any(
                     r["source"].startswith("group:") for r in refs):
                 return False

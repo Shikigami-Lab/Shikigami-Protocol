@@ -53,6 +53,16 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.apply(self.add, dict(self.add, evidence=["c"])), ["applied"] * 2)
         return sorted(self.facts(), key=lambda f: f.evidence[0]["id"])
 
+    def test_rewrite_without_routing_keeps_memberships_and_their_evidence(self):
+        self.apply(dict(self.add, related_topics=["纸张"]))
+        original, = self.facts()
+        result = self.apply(change("update", original, "b", "昨天印了三张", content="昨日的印刷数量调整为三张"))
+        self.assertEqual(result, ["applied"])
+        edited, = self.facts()
+        self.assertEqual(self.topics.for_fact(self.db, edited.id), ["印刷", "纸张"])
+        self.assertEqual([r["id"] for r in edited.evidence], [2, 1])
+        self.assertEqual(edited.timeline["topic"], "印刷")
+
     def test_correction_and_replay(self):
         first, second = self.pair()
         self.assertNotEqual(first.timeline["id"], second.timeline["id"])

@@ -48,11 +48,12 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
     def apply_method(self, row, n, target="swatch.txt"):
         key = f"work{n}"
         self.begin(key)
-        run = NS(id=key, profile_id=self.pid, skill_reads={}, artifacts=[], envelope={"origin":"user"})
+        run = NS(id=key, profile_id=self.pid, skill_reads={}, published_paths=set(), envelope={"origin":"user"})
         self.skills.view(run, NS(skill_id=row["id"], version=row["version"], target=target))
         if target:
             (self.folder / target).write_text(str(n))
-            run.artifacts.append({"path":target})
+            self.rt.workspaces.snapshot(self.pid, key)
+            run.published_paths.add(target)
         self.store.finish_run(key, "completed")
         self.skills.settle(run, "completed")
         return run
@@ -295,11 +296,12 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
     def test_repeated_views_one_edit_and_foreign_run(self):
         row = self.propose()
         args = NS(skill_id=row["id"], version=1, target="panel.txt")
-        run = NS(id="batch", profile_id=self.pid, skill_reads={}, artifacts=[{"path":"panel.txt"}])
+        run = NS(id="batch", profile_id=self.pid, skill_reads={}, published_paths={"panel.txt"})
         self.begin(run.id)
         self.skills.view(run, args)
         self.skills.view(run, args)
         (self.folder / args.target).write_text("changed")
+        self.rt.workspaces.snapshot(self.pid, run.id)
         self.store.finish_run(run.id, "completed")
         for _ in range(2):
             self.skills.settle(run, "completed")

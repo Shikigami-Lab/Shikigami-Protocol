@@ -54,6 +54,12 @@ def _model_read(method):
     return read
 
 
+def unopened_group(path):
+    """A new group may have a card before its first conversation is opened."""
+    return (not path.exists() and not path.is_symlink()
+            and all(item.name == "group_config.json" for item in path.parent.iterdir()))
+
+
 class ConversationStore:
     """Stores conversation history in a SQLite database under storage_root.
 
@@ -76,6 +82,14 @@ class ConversationStore:
         self._context_since_ts: float = 0.0
         self._context_after_id: Optional[int] = None
         os.makedirs(storage_root, exist_ok=True)
+        folder = Path(storage_root)
+        if folder.parent.name == "groups":
+            # Keep evidence of initialization even if SQLite files disappear.
+            marker = folder / ".chat-initialized"
+            if marker.is_symlink() or (marker.exists() and not Path(self._db_path).is_file()):
+                raise FileNotFoundError("Missing group conversation")
+            if not marker.exists():
+                marker.touch()
         self._conn = self._init_db()
         self._load_ctx_ts()
 

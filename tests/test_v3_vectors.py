@@ -40,6 +40,16 @@ class VectorTests(unittest.TestCase):
         self.c = LongTermFact("clay", id="c")
         self.save(self.a, self.b, self.c)
 
+    def test_comparison_candidates_do_not_relax_chat_threshold(self):
+        vectors.sync(self.m)
+        active = visibility.authorized(self.m, active=True)
+        self.m._cfg["semantic_distance"] = .01
+        self.model.embed.side_effect = lambda texts: [[0.45, -0.89] for _ in texts]
+        self.assertEqual(vectors.hits(self.m, "sample query", active), [])
+        ids, _ = vectors.recall_hits(self.m, "sample query", active, compare=True)
+        self.assertEqual(ids, [self.b.id])
+        self.assertEqual(vectors.hits(self.m, "sample query", active), [])
+
     def test_profile_cannot_replace_global_embedding(self):
         other = MemoryManager("kiln", self.m._storage_root,
                               profile_memory_cfg={"embedding": {"provider": "gemini"}, "vector_enabled": False},

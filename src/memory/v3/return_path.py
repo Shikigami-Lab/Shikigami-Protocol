@@ -10,6 +10,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from .. import engine, event_storage
+from ..conversation_store import unopened_group
 from ..day_store import DaySummaryStore
 from ..long_term_store import LongTermStore
 from ..source_guard import epoch
@@ -91,7 +92,13 @@ def _sources(m, policy):
             if card.get("group_id", folder.name) != folder.name:
                 raise ValueError("Group mismatch")
             path = folder / "chat_records.db"
+            if unopened_group(path):
+                continue
             with _read(path) as db:
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_identity'").fetchone():
+                    if not db.execute("SELECT 1 FROM messages LIMIT 1").fetchone():
+                        continue
+                    raise ValueError("Unidentified group history")
                 identity, = db.execute("SELECT instance FROM v3_identity WHERE singleton=1").fetchone()
             sources["group:" + folder.name] = Source(
                 identity, path, m._cfg.get("group_chat_merge_into_history") is not False)
@@ -396,7 +403,8 @@ def _prepare(app, session, m):
         old = json.loads(source.read_bytes()) if stamp else {"facts": []}
         replay = Replay(db, policy, v.generation)
         sources = _sources(m, policy)
-        current_rules = _rules(policy, sources)
+        streams = sources.keys() | replay._state()["marks"].keys()
+        current_rules = _rules(policy, streams)
         plan = replay.plan_delta(sources)
         blockers = ["source_gap"] if plan.blockers else []
         if not json.loads(rules).items() <= current_rules.items():
@@ -411,8 +419,13 @@ def _prepare(app, session, m):
     counts["active_commitments"] = sum(t[1] == "active" for t in tasks)
     facts, revision, state = _trial(m, blockers)
     payload = _payload(m, policy, old, plan, facts, state, counts, blockers, queue, archives)
+    # A proven withdrawal remains in the signed comparison, but a dangling
+    # legacy cursor would require the vanished database on the next trial.
+    for name in plan.watermarks.keys() - sources.keys():
+        payload["source_cursors"].pop(name, None)
+        payload["source_offsets"].pop(name, None)
     days, diary_digest = _restore_days(m, policy, source.parent, payload, counts, blockers)
-    if _rules(policy, sources) != current_rules:
+    if _rules(policy, streams) != current_rules:
         blockers.append("permissions_changed")
     digest = _digest([v.token(), sealed[:32].hex(), plan.watermarks, changes, tasks, current_rules,
                       revision, state, payload, days, diary_digest, epoch(policy.root),

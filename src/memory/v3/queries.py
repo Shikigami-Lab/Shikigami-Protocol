@@ -39,14 +39,24 @@ def read_stamp(manager):
             manager._cfg.get("group_chat_merge_into_history"), manager._cfg.get("reflection_history_enabled"))
 
 
-def item(f):
+def ranked_items(manager, facts):
+    """Resolve redirects against all visible active members, even outside the page."""
+    if not facts:
+        return []
+    visible = visibility.authorized(manager, active=True)
+    with manager.facts._connection(write=False) as db:
+        primary = topics.primary_names(db, visible)
+    return [item(f, topic=primary[f.id]) for f in facts if f.id in primary]
+
+
+def item(f, *, topic=""):
     """Only current assertion and authorized citations. Never serialize versions."""
     refs = [{k: r[k] for k in ("source", "id", "timestamp", "speaker_role", "start_char", "end_char")
              if k in r} for r in f.evidence]
     return dict(id=f.id, revision=visibility.revision(f), content=f.content[:1200],
                 legacy_uncited=not f.evidence and not f.is_manual,
                 truncated=len(f.content) > 1200, subject=f.subject, kind=f.kind, category=f.category,
-                event_id=topics._event(f) or f.id, topic=f.timeline.get("topic", ""),
+                event_id=topics._event(f) or f.id, topic=topic,
                 activity=f.timeline.get("activity", ""), date=f.event_date, event_date=f.event_date,
                 occurred_from=f.occurred_from, occurred_to=f.occurred_to, date_basis=f.date_basis,
                 event_status=f.status_on(), change_type=f.change_type, archive_reason=f.archive_reason,
@@ -136,6 +146,7 @@ def timeline(manager, query, *, start="", end="", limit=10, cursor="", history=F
     q, activity, kind = map(_key, (query, activity, kind))
     with manager.facts._connection(write=False) as db:
         matches = _topic_ids(db, facts, q)
+        primary = topics.primary_names(db, facts)
     date_query = re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){0,2}", q)
     groups = defaultdict(list)
     for f in facts:
@@ -147,7 +158,7 @@ def timeline(manager, query, *, start="", end="", limit=10, cursor="", history=F
         elif date_query:
             hit = (f.event_date or "").startswith(q)
         else:
-            hit = (q in (key.casefold(), f.id.casefold(), _key(f.timeline.get("topic", "")))
+            hit = (q in (key.casefold(), f.id.casefold(), _key(primary[f.id]))
                    or q in f.content.casefold())
         if hit:
             groups[key].append(f)
@@ -180,7 +191,7 @@ def timeline(manager, query, *, start="", end="", limit=10, cursor="", history=F
         kinds[group[0].kind] += 1
         rows.append((day, key, group, values, done))
     rows.sort(key=lambda r: (not r[0], r[0], r[1]))
-    signature = [stamp, q, activity, kind, start, end, history,
+    signature = [stamp, sorted(primary.items()), q, activity, kind, start, end, history,
                  [[day, key, done, [f.id for f in group]] for day, key, group, _, done in rows]]
     token = sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
     offset = 0
@@ -189,7 +200,8 @@ def timeline(manager, query, *, start="", end="", limit=10, cursor="", history=F
         if prefix != token or not re.fullmatch("[1-9][0-9]*", position) or int(position) >= len(rows):
             raise ValueError("Stale timeline cursor")
         offset = int(position)
-    items = [dict(item(group[0]), date=day or None, metrics=_metrics(values), completed=done,
+    items = [dict(item(group[0], topic=primary[group[0].id]), date=day or None,
+                  metrics=_metrics(values), completed=done,
                   detail_count=len(group)) for day, _, group, values, done in rows[offset:offset+limit]]
     following = offset + len(items)
     if read_stamp(manager) != stamp or not manager._cfg.get("enabled"):

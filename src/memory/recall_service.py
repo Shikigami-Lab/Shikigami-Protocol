@@ -251,12 +251,15 @@ def directory_context(ctx, manager):
 
 def _directory(ctx, manager, trace):
     from .v3 import topics, visibility
+    from .v3.recall import _topic_request
     allowed = visibility.authorized(manager)
     with manager.facts._connection(write=False) as db:
         entries = topics.directory(db, facts=allowed)
     app, guard = ctx.extras["app"], ctx.extras.get("read_guard")
-    words = terms(ctx.user_msg or "")
-    entries.sort(key=lambda e: -len(words & terms(" ".join([e["name"], *e["aliases"]]))))
+    query = normalize(ctx.user_msg or "")
+    words = terms(query)
+    entries.sort(key=lambda e: (not _topic_request(query, e),
+                                -len(words & terms(" ".join([e["name"], *e["aliases"]])))))
     directory = _names([(e["id"], e["name"]) for e in entries], trace, get_locale(), app, ctx.session,
                        limit=manager._cfg.get("topic_directory_limit", 40))
     if not guard or not ctx.user_msg or ctx.extras.get("local_preview"):
@@ -305,10 +308,13 @@ def _names(entries, trace, locale, app, session, *, limit=40):
 
 
 def _facts(ctx, manager, trace, limit):
-    from .v3.recall import ranked
+    from .v3.recall import followup, pair_reference, ranked
     store = getattr(ctx, "store", None)
-    turns = store.get_recent(3) if store and getattr(ctx, "n_history_turns", 0) else ()
-    recent = "\n".join(t["content"][:300] for t in turns if t["role"] == "user")
+    history = min(8, getattr(ctx, "n_history_turns", 0) or 0)
+    turns = store.get_recent(history) if store and history > 0 else ()
+    recent_turns = [t["content"][:300] for t in turns if t["role"] == "user"
+                    and not followup(t["content"]) and t["content"] != ctx.user_msg]
+    recent = "\n".join(recent_turns[-2 if pair_reference(ctx.user_msg) else -1:])
     facts, summaries, info = ranked(
         manager, ctx.user_msg, limit=limit, context=recent, details=True,
         allow_remote=ctx.extras.get("allow_remote_memory") is True and ctx.extras.get("agent_origin") == "user",
@@ -329,8 +335,14 @@ def _render(trace, facts, summaries, locale, *, summary_limit=2):
                       else " [旧版记忆，未附原话，不可当作原话引用]")
         line = " ".join(filter(None, (f.event_date, f.contextual_content()))) + source
         lines.append((f, line, trace["reasons"][f.id]))
+    # Give each matching topic a turn before repeating a topic.
+    seen_topics = set()
+    first, rest = [], []
+    for row in summaries:
+        (rest if row[0] in seen_topics else first).append(row)
+        seen_topics.add(row[0])
     digests = [(None, ("Summary " if en else "总结 ") + name + " · " + body, tid)
-               for tid, name, body in summaries[:summary_limit]]
+               for tid, name, body in (first + rest)[:summary_limit]]
     rows = ([r for r in lines if r[2] == "exact"] + digests + [r for r in lines if r[2] != "exact"])
     text = ""
     seen = set()

@@ -48,16 +48,123 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.ledger, self.transport = object(), object()
         diary.sync_settings(self.m, now=at(1))
 
-    def turn(self, text, stamp, reply=None):
+    def turn(self, text, stamp, reply=None, answer="After midnight"):
         t = self.turns.accept("single", [self.turns.instance], str(self.chat.memory_tail_id()), {"text": text})
         with patch("time.time", return_value=stamp):
             mid = self.chat.append("user", text, turn=t)
         if reply:
             with patch("time.time", return_value=reply):
-                self.chat.append("assistant", "After midnight", turn=t, speaker="fixture", final_status="completed")
+                self.chat.append("assistant", answer, turn=t, speaker="fixture", final_status="completed")
         else:
             t.finish("completed")
         return mid
+
+    def chat_prompt(self):
+        from src.prompt import pipeline
+        from src.prompt.segment_config import SegmentConfig
+        from src.prompt.segments.mid_term_memory import MidTermMemorySegment
+        from src.prompt.segments.persona import PersonaSegment
+        self.app.state.config.get_memory_config = lambda: self.m._cfg
+        with (patch.object(pipeline._profile_loader, "load", return_value=self.card),
+              patch.object(pipeline, "get_registered", return_value=[PersonaSegment, MidTermMemorySegment]),
+              patch.object(pipeline, "load_segment_config", return_value=SegmentConfig()),
+              patch.object(pipeline, "_segment_instances", {})):
+            messages = pipeline.build_messages(self.session, "Sketch", self.chat, app=self.app)
+            return str([msg for msg in messages if msg["role"] == "system"])
+
+    async def evolve(self):
+        from src.memory.v3 import cognition
+        for hour in (2, 3):
+            self.turn("Draw", at(2, hour), at(2, hour, 5),
+                      answer="Use cobalt-741." if hour == 2 else "Use cobalt.")
+        work = host.capture(self.m, self.session, self.app, self.card, reason="manual")
+        anchor = self.card["base_prompt"]
+        self.fake.side_effect = [json.dumps(dict(core_anchor=anchor)), json.dumps(dict(
+            base_prompt=anchor+" Use cobalt-741.", core_anchor=anchor, anchor_preserved=True,
+            style_preserved=True, evidence=["single:2", "single:4"], quote="Use cobalt-741.",
+            quotes={"single:4": "Use cobalt."}, reason="Repeated motif"))]
+        ledger = BudgetLedger(Path(self.session.storage_root)/"usage.db", Limits(), strict=False)
+        result = await cognition.process(self.app, self.session, self.m, work, ["evolution"], ledger=ledger)
+        self.assertEqual(result["results"].get("evolution"), "applied", result)
+        self.fake.side_effect = None
+
+    @patch("time.time", return_value=at(5))
+    async def test_dependency(self, _clock):
+        await self.evolve()
+        self.turn("Oval", at(3))
+        self.turn("Square", at(4))
+        for n in (4, 3):
+            self.m._cfg["v3_evolution_enabled"] = n == 3
+            day = f"2092-02-0{n}"
+            item = diary.preview(self.app, self.session, self.m, day, day)["items"][0]
+            self.fake.return_value = "cobalt-741" if n == 3 else "Square"
+            result = await diary.process(self.app, self.session, self.m, ledger=self.ledger,
+                                         date=day, revision=item["revision"])
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual("cobalt-741" in self.fake.await_args.kwargs["system"], n == 3)
+        self.m._cfg["v3_evolution_enabled"] = False
+        self.assertIn("cobalt-741", self.chat_prompt())
+        self.assertTrue(self.chat.delete_by_id(2))
+        context = self.chat_prompt()
+        self.assertNotIn("cobalt-741", context)
+        self.assertIn("Square", context)
+        self.assertEqual(diary.get_day(self.m, day)["status"], "withdrawn")
+        self.assertEqual(diary.get_day(self.m, "2092-02-04")["diary"], "Square")
+
+    async def reflection_prompt(self):
+        from src.core import reflection
+        from src.prompt.segment_config import SegmentConfig
+        from src.prompt.segments.reflection.persona import ReflectionPersonaSegment
+
+        class Captured(Exception):
+            pass
+
+        build = reflection.build_reflection_messages
+
+        def capture(*args):
+            raise Captured(build(*args))
+
+        root = Path(self.session.storage_root).parent.parent
+        (root / "profiles" / "fixture.json").write_text(json.dumps(self.card), encoding="utf8")
+        with (patch.object(reflection, "get_project_root", return_value=str(root)),
+              patch.object(reflection, "load_segment_config", return_value=SegmentConfig()),
+              patch("src.prompt.registry.get_registered", return_value=[ReflectionPersonaSegment]),
+              patch.object(reflection, "build_reflection_messages", side_effect=capture),
+              self.assertRaises(Captured) as result):
+            await reflection.ReflectionEngine(self.app)._reflect(self.session, {})
+        return str(result.exception)
+
+    async def test_report_projection(self):
+        from threading import RLock
+        from src.agent import daily_report_delivery as delivery
+        await self.evolve()
+        self.app.state.config.get_active_llm_preset = lambda: {"model":"stub", "base_url":"http://fixture"}
+        runtime = NS(app=self.app, profile_loader=lambda _: self.card, _mutations={}, _state_lock=RLock(),
+                     store=NS(revision=lambda _: 1), tools_allowed=lambda _: False)
+        prompts = []
+        async def stream(messages):
+            prompts.append(messages[0]["content"])
+            if len(prompts) == 2:
+                self.assertTrue(self.chat.delete_by_id(2))
+            yield "Done."
+        with patch.object(delivery, "get_provider", return_value=NS(stream_chat=stream)), \
+             patch.object(delivery.broadcast, "push", AsyncMock()), patch.object(delivery.broadcast, "push_all", AsyncMock()):
+            for active, status in ((True, "completed"), (True, "skipped"), (False, "completed")):
+                self.assertEqual("cobalt-741" in self.chat_prompt(), active)
+                self.assertEqual("cobalt-741" in await self.reflection_prompt(), active)
+                result = await delivery.run_daily_report(runtime, "fixture", "Outline", lambda: True)
+                self.assertEqual(result, status)
+                self.assertEqual("cobalt-741" in prompts[-1], active)
+
+    async def test_preview_cap(self):
+        self.m._cfg.update(v3_max_requests=1)
+        self.turn("Line", at(2))
+        self.turn("Circle", at(3))
+        self.assertEqual(await self.tick(), "completed")
+        a, b = diary.preview(self.app, self.session, self.m, "2092-02-02", "2092-02-03")["items"]
+        self.assertFalse(a["can_generate"])
+        self.assertEqual(a["reason"], "request_limit")
+        self.assertTrue(b["can_generate"])
 
     def recall(self, query):
         from src.memory.recall_service import journal_context
@@ -420,10 +527,16 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.tick(), "paused_budget")
             self.assertEqual(await self.tick(), "paused_budget")
         self.assertEqual([r["model"] for r in sent], ["memory"])
+        with patch.object(host, "_ledger", return_value=self.ledger):
+            item, = diary.preview(self.app, self.session, self.m, "2092-02-02", "2092-02-02")["items"]
+            self.assertEqual((item["can_generate"], item["calls"], item["reason"]), (False, 1, "daily_calls"))
         row, = self.ledger.rows()
         self.assertEqual((row["purpose"], row["cost"], row["state"]), ("diary", 90, "settled"))
         with patch.object(specialist, "generate", self.generate):
             billing_day = "2092-02-04"
+            with patch.object(host, "_ledger", return_value=self.ledger):
+                item, = diary.preview(self.app, self.session, self.m, "2092-02-02", "2092-02-02")["items"]
+                self.assertTrue(item["can_generate"])
             self.assertEqual(await self.tick(at(4)), "paused_budget")
             self.assertEqual(len(sent), 2)
             billing_day = "2092-02-05"

@@ -147,6 +147,26 @@ class ReviewTests(IsolatedAsyncioTestCase):
         self.assertFalse(self.m.facts.get_by_id(self.b.id).archived)
         self.assertFalse((await self.call("maintenance/old"))["items"][0]["reviewed"])
 
+    async def test_independent_past_arrangement_can_leave_recall_without_marking_done(self):
+        from src.memory.v3 import store
+        with self.m.facts.transaction() as db:
+            facts = store.load_facts(db)
+            item = next(f for f in facts if f.id == self.a.id)
+            item.kind = "event"
+            item.event_status = "planned"
+            item.timeline["id"] = "schedule"
+            item.event_date = "2020-03-04"
+            other = next(f for f in facts if f.id == self.b.id)
+            other.pinned = True
+            store.save_facts(db, facts)
+        self.m._cfg.update(v3_allow_forget=True)
+        await host.scheduled_review(self.app, self.session, self.m, datetime(2030, 2, 4, 9))
+        with self.m.facts.transaction() as db:
+            rows = {f.id: f for f in store.load_facts(db)}
+        self.assertTrue(rows[self.a.id].archived)
+        self.assertEqual(rows[self.a.id].event_status, "planned")
+        self.assertFalse(rows[self.b.id].archived)
+
     async def test_timer_uses_clock_interval_batch_and_no_repeat(self):
         now = datetime(2030, 2, 4, 9)
         self.enterContext(patch.object(daily, "_get_manager_for_session", return_value=self.m))

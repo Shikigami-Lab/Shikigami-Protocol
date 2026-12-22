@@ -13,6 +13,7 @@ from ..engine import EngineVersion, StaleEngine, inspect_legacy, legacy_root
 from ..event_storage import decode
 from ..extraction_batches import message_hash
 from ..long_term_store import LongTermFact, _valid_source_offsets
+from ..conversation_store import unopened_group
 from ..source_guard import epoch
 from ..source_policy import SourcePolicy
 from . import legacy_topics, operations, runner, scheduler, store, topics, visibility
@@ -46,7 +47,9 @@ def _frontiers(m, instance):
             if any(p.get("profile_id") == m._profile_id for p in config.get("participants", [])):
                 if config.get("group_id", folder.name) != folder.name:
                     raise StaleEngine("Wrong group identity")
-                streams["group:" + folder.name] = folder / "chat_records.db"
+                path = folder / "chat_records.db"
+                if not unopened_group(path):
+                    streams["group:" + folder.name] = path
     rows = []
     for stream, path in streams.items():
         if not path or not path.is_file() or path.resolve() != path:

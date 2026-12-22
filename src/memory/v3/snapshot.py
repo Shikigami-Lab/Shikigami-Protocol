@@ -16,6 +16,7 @@ import uuid
 
 from src.agent.workspace import _directory, _linked, _open_file, _regular
 from src.memory import engine, recovery as r
+from src.memory.conversation_store import unopened_group
 from src.memory.recovery import _require
 from src.memory.source_policy import SourcePolicy
 from src.utils import paths
@@ -187,7 +188,9 @@ def _inventory(root, version, m, state):
                 config = group/"group_config.json"
                 if config.is_file() and any(p["profile_id"] == pid for p in _json(config)["participants"]):
                     sources["group_config:"+group.name] = config
-                    sources["group:"+group.name] = group/"chat_records.db"
+                    chat = group/"chat_records.db"
+                    if not unopened_group(chat):
+                        sources["group:"+group.name] = chat
     with _directory(ws), _db(sources["versions"]) as db:
         tables = r._tables(db)
         policy = state.agent_runtime.workspaces.policy
@@ -207,9 +210,14 @@ def _inventory(root, version, m, state):
 def _extra_copy(db, role, version, dest, digest):
     with closing(sqlite3.connect(":memory:")) as image:
         db.backup(image)
-        _require(r._tables(image) == _EXTRA[role] and not image.execute(
+        tables = r._tables(image)
+        origins = role == "permissions" and "group_sources" in tables
+        expected = _EXTRA[role] | ({"group_sources"} if origins else set())
+        _require(tables == expected and not image.execute(
             "SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')").fetchone(), "Invalid shared schema")
         image.execute("PRAGMA secure_delete=ON")
+        if origins:
+            image.execute("DELETE FROM group_sources WHERE instance IS NOT ?", (version.profile_instance,))
         for table in _EXTRA[role]:
             field = "profile" if role == "permissions" else "profile_id"
             image.execute(f"DELETE FROM {table} WHERE {field} COLLATE BINARY != ?", (version.profile_id,))

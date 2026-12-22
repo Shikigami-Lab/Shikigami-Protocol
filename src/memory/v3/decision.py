@@ -109,6 +109,50 @@ def _check_reads(reads, filtered, directory):
                 raise ValueError('stale fact lookup')
 
 
+def write_candidates(m, active, query):
+    """Reuse local recall for paraphrases without sending another request."""
+    from ..recall import _rrf_merge
+    from ..recall_ranking import terms
+    from . import vectors
+    from .recall import _bm25
+
+    by_id = {f.id: f for f in active}
+    if not query.strip() or not by_id:
+        return [], []
+    from . import topics
+    primary = {}
+    if hasattr(m.facts, "_connection"):
+        with m.facts._connection(write=False) as db:
+            primary = topics.primary_names(db, active)
+    bags = {k: terms(" ".join([f.content, primary.get(k, ""),
+                              *(f.timeline.get(field) or "" for field in ("entity", "activity")),
+                              *map(str, f.tags or [])])) for k, f in by_id.items()}
+    lexical = _bm25(bags, query)
+    semantic, related = [], []
+    if vectors._enabled(m) and vectors._route(m)[0] == "local":
+        semantic, related = vectors.recall_hits(m, query, active, compare=True)
+    ranked = _rrf_merge(lexical, [key for key in semantic if key in by_id])
+    return [by_id[key] for key in ranked[:6]], related
+
+
+def _resolve_topics(reply, directory):
+    from .topics import proposal
+    names = [t["name"] for t in directory]
+    for op in reply["operations"]:
+        if op.get("op") not in ("add", "update"):
+            continue
+        # Some providers echo the read-only status alongside event_status.
+        # Only an identical redundant copy is safe to discard.
+        if "event_status" in op and op.get("status") == op["event_status"]:
+            op.pop("status", None)
+        reason = op.pop("distinct_topic", None)
+        if isinstance(op.get("topic"), str) and op["topic"].strip():
+            op["topic"] = proposal(op["topic"], names, distinct=isinstance(reason, str) and bool(reason.strip()))
+        related = op.get("related_topics")
+        if isinstance(related, list) and all(isinstance(t, str) and t.strip() for t in related):
+            op["related_topics"] = [proposal(t, names) for t in related]
+
+
 def _materials(m, profile, work, context, now, zone, service=None):
     from src.core.user_portrait import recent_context_status, recent_context_ttl_hours
     from . import topics
@@ -125,6 +169,7 @@ def _materials(m, profile, work, context, now, zone, service=None):
     query = extraction_candidate_query(rows.values())
     review = {}
     verify_entries = None
+    primary, nearest = {}, []
     work['_coverage'] = {}
     work['_review'] = {}
     if getattr(m.facts, 'version', None) is not None:
@@ -132,10 +177,12 @@ def _materials(m, profile, work, context, now, zone, service=None):
         filtered = visibility.authorized(m)
         verify_entries = getattr(filtered, 'verify', lambda refs: set())
         active = [f for f in filtered if f.is_active()]
-        ranked = rank_related(active, query, limit=6)
+        ranked, topic_hits = write_candidates(m, active, query)
         with m.facts.transaction() as db:
             catalog = topics.directory(db, facts=filtered)
             if db is not None and active:
+                primary = topics.primary_names(db, filtered)
+                nearest = [t["id"] for t in topics.candidates(db, query, facts=filtered, vector_ids=topic_hits)]
                 extra, review, work['_coverage'] = maintenance.select(
                     db, active, catalog, ranked, work.get('_review_rules', ''), now.date(),
                     review_all=work.get('review_all') is True)
@@ -148,12 +195,15 @@ def _materials(m, profile, work, context, now, zone, service=None):
         with m.facts.transaction() as db:
             catalog = topics.directory(db)
     directory = [_select(t, ('id', 'name', 'aliases', 'scope')) for t in catalog]
+    for t in directory:
+        if t["id"] in nearest:
+            t["match_rank"] = nearest.index(t["id"]) + 1
     candidates = [dict(id=f.id, revision=fact_action_revision(f),
                        content=f.content if f.id in work['_review'] else f.content[:600],
                        event_id=f.timeline.get('id'), weight=f.weight, retention_reason=f.retention_reason[:200],
                        status=f.status_on(now.date()), expires_at=f.expires_at,
                        subject=f.subject, kind=f.kind, event_date=f.event_date,
-                       topic=f.timeline.get('topic'), event_status=f.event_status, protected=_protected(f))
+                       topic=primary.get(f.id, f.timeline.get('topic')), event_status=f.event_status, protected=_protected(f))
                   for f in ranked]
     work['visible_ids'] = [f.id for f in ranked]
     cfg = profile.get('user_portrait_config') or {}
@@ -309,7 +359,15 @@ def make_decider(m, profile, app, ledger, *, transport=None):
             active_profile = effective(m, profile)
         persona, rules = _system(m, active_profile, app, work, now)
         service = getattr(app.state, 'memory_commitments', None)
-        data = _materials(m, active_profile, work, context, now, zone, service)
+        # An offline encoder can be slow on cold start. Only the V3 store
+        # owns independent per-thread connections; other adapters stay on the host.
+        args = m, active_profile, work, context, now, zone, service
+        from . import vectors
+        if (getattr(m.facts, "version", None) is not None and vectors._enabled(m)
+                and vectors._route(m)[0] == "local"):
+            data = await asyncio.to_thread(_materials, *args)
+        else:
+            data = _materials(*args)
         if context.get("last_error") == "invalid_decision":
             data["context"]["last_error"] = "invalid_decision"
             rules += ("\nThe previous command was invalid. Check the schema, operation types and visible references."
@@ -334,6 +392,7 @@ def make_decider(m, profile, app, ledger, *, transport=None):
         response = await asyncio.to_thread(client.generate, call, system=system, prompt=prompt,
                                            admit_send=guard, **route)
         reply = _parse(response.text)
+        _resolve_topics(reply, data["topics"])
         if not user_evidence and isinstance(reply.get('cognition'), list):
             reply['cognition'] = [kind for kind in reply['cognition'] if kind != 'portrait']
         return maintenance.bind(reply, work, context)

@@ -85,19 +85,189 @@ def _bm25(bags, query):
 
 
 _DATE = re.compile(r"(\d{4})[-年/](\d{1,2})[-月/](\d{1,2})")
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# Keep an unfamiliar compound unit intact instead of matching its first character.
+_QUANTITY = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(%|[a-z]+|(?:(?![吗呢的了和或是在有与到及后前，])[\u3400-\u9fff])+)?")
+_CLAUSE = re.compile(r"[,，、;；]|以及|和|与|\band\b")
+_ACTIVITY_MODIFIERS = re.compile(r"训练|练习|活动|项目|课程|任务|记录|比赛|分别|进行|参加|完成")
+_ORDINAL = re.compile(r"第[一二三四五六七八九十百\d]+次")
+_FOLLOWUP = re.compile(
+    r"(?:那|然后)?(?:第[一二三四五六七八九十百\d]+次|上次|下次|那次|那天|后来|之后|再后来|接下来|"
+    r"然后|还有|当时|什么时候|为什么|怎么了|what about the (?:first|second|third) one|and then)(?:呢|吗)?[?？]*")
 
 
-def _exact(query, allowed):
-    dates = {f"{y}-{int(m):02}-{int(d):02}" for y, m, d in _DATE.findall(query)}
-    numbers = set(_NUMBER.findall(query))
-    exact = set()
-    for f in allowed:
-        if (query in (f.id, f.timeline.get("id"))
-                or dates.intersection((f.event_date, f.occurred_from, f.occurred_to))
-                or (not dates and numbers and numbers.intersection(_NUMBER.findall(f.content)))):
-            exact.add(f.id)
-    return dates, exact
+def followup(text):
+    return bool(_FOLLOWUP.fullmatch(normalize(text)))
+
+
+def _ordinal_index(label):
+    digits = "零一二三四五六七八九"
+    value = label[1:-1]
+    if value.isdecimal():
+        return int(value) if len(value) <= 4 else 0
+    if value in digits and len(value) == 1:
+        return digits.index(value)
+    tens, sep, ones = value.partition("十")
+    if sep and len(tens) <= 1 and len(ones) <= 1 and tens in digits and ones in digits:
+        return 10 * digits.index(tens or "一") + digits.index(ones or "零")
+    return 0
+
+
+def _ordinal_event(facts, query, label, primary_names):
+    """Count distinct dated occurrences, never insertion order or vector rank."""
+    index = _ordinal_index(label)
+    query = _ACTIVITY_MODIFIERS.sub(" ", query)
+    words = _keywords(re.sub(r"在哪儿|在哪里|在哪|哪里|哪儿|哪天|几号|地点|时间", " ", query))
+    if not index or not words:
+        return None
+    subject = _query_subject(query) or "user"
+    events, anchors, literal = {}, [], []
+    for f in facts.values():
+        if f.subject != subject or f.archived:
+            continue
+        topic = normalize(primary_names[f.id] or "")
+        activity = normalize(f.timeline.get("activity") or "")
+        body = terms(f.content)
+        if label in f.content and words & body and f.kind not in ("event", "experience"):
+            literal.append(f.id)
+        if (f.kind not in ("event", "experience") or f.status_on() != "completed"
+                or not f.event_date or f.date_basis not in ("explicit", "relative")):
+            continue
+        # Remove the shared title before comparing differently worded activities.
+        activity = _ACTIVITY_MODIFIERS.sub(" ", activity)
+        features = set(re.findall(r"[\u3400-\u9fff]|[a-z]+", activity.replace(topic, "") if topic else activity))
+        units = {u for _, u in _quantities(f.content) if u}
+        units.update(m["unit"] for m in f.timeline.get("metrics", []) if m.get("unit"))
+        events[f.id] = (topic, features, units)
+        if words & (terms(activity) | body):
+            anchors.append(f.id)
+    if not anchors:
+        return literal[0] if len(literal) == 1 else None
+    groups = {events[k][0] for k in anchors}
+    if len(groups) != 1:
+        return None
+    peers = set(anchors)
+    for key, (topic, features, units) in events.items():
+        if topic and topic in groups and features:
+            for anchor in anchors:
+                other = events[anchor][1]
+                common = len(features & other)
+                # Weaker lexical similarity needs independent measurement support.
+                supported = common >= 3 or (common >= 2 and units & events[anchor][2])
+                if supported and common * 2 >= min(len(features), len(other)):
+                    peers.add(key)
+                    break
+    ordered = {}
+    for key in sorted(peers):
+        f = facts[key]
+        event = f.timeline.get("id") or f.timeline.get("event_id") or key
+        if event in ordered and ordered[event][0] != f.event_date:
+            return None
+        ordered.setdefault(event, (f.event_date, key))
+    rows = sorted(ordered.values())
+    if index > len(rows):
+        return None
+    day, key = rows[index - 1]
+    return key if sum(d == day for d, _ in rows) == 1 else None
+
+
+def _quantities(text):
+    return _QUANTITY.findall(_DATE.sub(" ", normalize(text)))
+
+
+def _query_subject(query):
+    if re.search(r"我们|咱们|\bwe\b", query):
+        return "shared"
+    elif re.search(r"我|\b(?:i|my)\b", query):
+        return "user"
+    elif re.search(r"你|\b(?:you|your)\b", query):
+        return "self"
+    return None
+
+
+def _activity_words(text):
+    text = _ACTIVITY_MODIFIERS.sub(" ", _QUANTITY.sub(" ", text))
+    return _keywords(re.sub(
+        r"哪次|花了|用了|消耗|记得|是不是|我们|咱们|情况|如何|做了什么|[我你了的日吗呢]|\b(?:did|was|my|your)\b",
+        " ", text))
+
+
+def _requests(query):
+    """Bind each requested activity to its own date, speaker and measures."""
+    dates = list(_DATE.finditer(query))
+    prefix = query[:dates[0].start()] if dates else ""
+    chunks = []
+    for i, match in enumerate(dates):
+        y, m, d = match.groups()
+        end = dates[i + 1].start() if i + 1 < len(dates) else len(query)
+        chunks.append((f"{y}-{int(m):02}-{int(d):02}", query[match.end():end]))
+    if not chunks:
+        chunks = [(None, query)]
+    # Parallel lists share the activity only if the counts agree.
+    if len(chunks) > 1 and all(not _activity_words(t) and not _quantities(t) for _, t in chunks[:-1]):
+        tail = chunks[-1][1]
+        if "分别" in tail and _quantities(tail):
+            parts = [t for t in _CLAUSE.split(tail) if _quantities(t)]
+            if len(parts) != len(chunks):
+                return
+            common = parts[0] if all(not _activity_words(t) for t in parts[1:]) else ""
+            chunks = [(day, _QUANTITY.sub(" ", common) + part)
+                      for (day, _), part in zip(chunks, parts)]
+        else:
+            chunks = [(day, tail) for day, _ in chunks]
+    subject = _query_subject(prefix)
+    for day, text in chunks:
+        parts = [p for p in _CLAUSE.split(text.strip("日 ,，")) if p.strip()]
+        for part in parts or [""]:
+            subject = _query_subject(part) or subject
+            activity = prefix + " " + part
+            measures = _quantities(activity)
+            if (day or measures) and (measures or not _quantities(text)):
+                yield day, subject, activity, measures
+
+
+def _evidence(f, day, subject, measures):
+    """Return eligible text spans before scoring, keeping values local to their action."""
+    if subject and f.subject != subject:
+        return []
+    if day and day not in (f.event_date, f.occurred_from, f.occurred_to):
+        return []
+    if not measures:
+        return [None]
+    parts = _CLAUSE.split(normalize(f.content))
+    spans = []
+    for part in parts:
+        values = _quantities(part)
+        if all(any(n == value and (not unit or unit == u) for value, u in values)
+               for n, unit in measures):
+            # Only a single clause can safely inherit fact-wide activity metadata.
+            spans.append(terms(part) if len(parts) > 1 else None)
+    return spans
+
+
+def pair_reference(text):
+    """Only expand prior subjects when a comparison explicitly refers back."""
+    return bool(re.search(r"(?:这|那)两(?:个|项|件|次|者)|二者|它们|\b(?:the two|both of them)\b",
+                          normalize(text)))
+
+
+def _headings(entry):
+    for label in (entry["name"], *entry["aliases"]):
+        name = normalize(label)
+        yield name
+        # A title may be followed by a description in the stored heading.
+        yield from re.findall(r"《([^《》]{2,})》", name)
+
+
+def _topic_request(query, entry):
+    # A complete label inside a directory-style request, not a partial label
+    # or a more specific question that happens to mention the topic.
+    for name in _headings(entry):
+        if name and name in query and re.fullmatch(
+                r"(?:关于|说说|看看|查看|我的|请|都|全部|所有|一共|有哪些|有什么|记录|情况|总结|的|呢|what|are|the|records|for|[ ?？,，])*",
+                query.replace(name, " ")):
+            return True
+    return False
 
 
 def _neighbors(db, facts, seeds, trace):
@@ -119,8 +289,8 @@ def _neighbors(db, facts, seeds, trace):
                 return
 
 
-def _diverse(facts, bags, scores, exact, limit, trace):
-    remaining = sorted(scores, key=lambda k: (k not in exact, -scores[k], k))[:max(40, limit*3)]
+def _diverse(facts, bags, scores, exact, limit, trace, preferred):
+    remaining = sorted(scores, key=lambda k: (k not in preferred, k not in exact, -scores[k], k))[:max(40, limit*3)]
     seen, chosen = set(), []
     while remaining and len(chosen) < limit:
         def utility(k):
@@ -128,7 +298,7 @@ def _diverse(facts, bags, scores, exact, limit, trace):
             similarity = max((len(bags[k] & bags[p.id]) / max(1, len(bags[k] | bags[p.id]))
                               for p in chosen if f.event_date == p.event_date
                               and f.status_on() == p.status_on()), default=0)
-            return k in exact, scores[k] * (1 - .55*similarity)
+            return k in preferred, k in exact, scores[k] * (1 - .55*similarity)
 
         key = max(remaining, key=utility)
         remaining.remove(key)
@@ -152,6 +322,17 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
         return [], [], trace
     if not proactive and query in ("你好", "您好", "嗨", "早安", "晚安", "hi", "hello", "hey"):
         return [], [], trace
+    ordinal = _ORDINAL.search(query) if details and not proactive else None
+    if details and not proactive and followup(query):
+        # An elliptical turn has no standalone vector intent. Keep prior text local.
+        if not context:
+            return [], [], trace
+        query, context, preview = _ORDINAL.sub(" ", normalize(context)).strip(), "", True
+    if ordinal:
+        if len(_ORDINAL.findall(query)) > 1:
+            return [], [], trace
+        query = _ORDINAL.sub(" ", query).strip()
+        preview = True
     original = visibility.authorized(manager, active=not details)
     allowed = [f for f in original if _personal(f)] if proactive else original
     active = [f for f in allowed if not f.archived and f.id not in exclude]
@@ -174,15 +355,40 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
         if visibility.authorized(manager, active=not details) != original:
             return [], [], dict(trace, invalidated=True)
 
-    dates, exact = _exact(query, allowed)
-    facts = {f.id: f for f in allowed if f.id not in exclude and not (proactive and f.archived) and
-             (f.id in exact or (not dates and not f.archived))}
-    exact.intersection_update(facts)
+    ids = {f.id for f in allowed if query in (f.id, f.timeline.get("id"))}
+    dates = not ids and bool(_DATE.search(query))
+    quantities = [] if ids else _quantities(query)
+    requests = list(_requests(query)) if dates or quantities else []
+    pools = [{} for _ in requests]
+    facts, exact, preferred = {}, set(), set()
+    for f in allowed:
+        if f.id in exclude or (proactive and f.archived):
+            continue
+        if dates or quantities:
+            for pool, (day, subject, _, measures) in zip(pools, requests):
+                if spans := _evidence(f, day, subject, measures):
+                    pool[f.id] = spans
+                    exact.add(f.id)
+            if f.id not in exact:
+                continue
+        elif f.id in ids:
+            exact.add(f.id)
+        elif f.archived:
+            continue
+        facts[f.id] = f
+    if ordinal:
+        with manager.facts._connection(write=False) as db:
+            primary_names = topics.primary_names(db, allowed)
+        key = _ordinal_event(facts, query, ordinal.group(), primary_names)
+        if key is None:
+            return [], [], trace
+        trace.update(candidates=1, reasons={key: "exact"})
+        return [facts[key]], [], trace
     # Topic labels and tags can repeat the directory verbatim. Require independent evidence.
     bags = {k: terms(" ".join([f.content, *(f.timeline.get(field) or "" for field in ("entity", "activity"))]))
             for k, f in facts.items()}
     direct = _bm25(bags, query)
-    words = _keywords(_NUMBER.sub(" ", _DATE.sub(" ", query)))
+    words = _activity_words(_DATE.sub(" ", query)) if quantities else _keywords(_DATE.sub(" ", query))
     overlap = {k: len(bag & words) for k, bag in bags.items()}
     best_match = max(overlap.values(), default=0)
     if best_match >= 3:
@@ -202,10 +408,9 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
     semantic = [k for k in vectors if k in facts and not facts[k].archived]
     fuse(semantic[:vector_slots] if chat else semantic, "vector")
     # A previous subject can break ties, but cannot fill the remaining slots
-    # when a new question has its own content. Keep elliptical follow-ups.
-    followup = not words or not chat
+    # when a new question has its own content.
     context_hits = _bm25(bags, context)
-    fuse((k for k in context_hits if followup or k in scores), "context", .5)
+    fuse((k for k in context_hits if not chat or k in scores), "context", .5)
     summaries = []
     with manager.facts._connection(write=False) as db:
         entries, _, members = topics._catalog(db, allowed)
@@ -216,29 +421,76 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
         named = _bm25(names, query)
         matched = _rrf_merge(named, [t for t in topic_vectors if t in entries])
         related = _bm25(names, context)
+        if chat and not dates and not quantities and not exact:
+            # Resolve exactly two named topics, then prefer a shared fact and
+            # one distinct recent fact per side. Never infer a link by proximity.
+            reference = normalize(context) if pair_reference(query) else query
+            pair = [tid for tid, entry in entries.items()
+                    if any(len(name) >= 2 and name in reference for name in _headings(entry))]
+            if len(pair) == 2 and (pair_reference(query) or re.search(
+                    r"关系|联系|区别|对比|分别|各自|\b(?:compare|connection|difference)\b", query)):
+                left, right = (members[tid] & facts.keys() for tid in pair)
+                for pool in (left & right, left - right, right - left):
+                    if pool:
+                        chosen = max(pool, key=lambda k: (facts[k].updated_at, k))
+                        preferred.add(chosen)
+                        fuse([chosen], "comparison")
+        listing = None
+        if not proactive and not dates and not quantities and not exact:
+            for tid, entry in entries.items():
+                if _topic_request(query, entry):
+                    if listing is None:
+                        listing = set()
+                    listing.update(members[tid])
+                    representatives = sorted(members[tid] & facts.keys(),
+                                             key=lambda k: (-facts[k].updated_at, k))
+                    # For an explicit topic listing the configured fact count
+                    # is the bound; do not silently hide older occurrences.
+                    fuse(representatives[:limit], "member", .5)
         for channel, reason in ((matched, "topic"), (related, "context_topic")):
             fuse((k for tid in channel for k in sorted(members[tid] & facts.keys(),
                   key=lambda k: (-facts[k].updated_at, k)) if k in scores), reason, .2)
-        if details and (not dates or proactive):
+        if details and not quantities and (not dates or proactive):
             parts = {(tid, i): part.strip() for tid, e in entries.items()
                      for i, part in enumerate(e["summary"].splitlines()) if part.strip()}
             summary_bags = {key: terms(s) for key, s in parts.items()}
             keys = _bm25(summary_bags, query)
-            if followup:
+            if not chat:
                 keys.extend(_bm25(summary_bags, context))
-            keys.extend(k for k in parts if k[0] in matched or (followup and k[0] in related))
+            keys.extend(k for k in parts if k[0] in matched or (not chat and k[0] in related))
             summaries = [(tid, entries[tid]["name"], parts[tid, i]) for tid, i in dict.fromkeys(keys)]
-        # A matching number in another subject must not win through context.
-        # A named topic breaks ties only after matching the date/number and body.
-        topical = {k for tid in named for k in members[tid]} if exact else set()
-        relevance = {k: (overlap[k], k in topical) for k in exact}
-        best = max(relevance.values(), default=(0, False))
-        if any(best):
-            joint = {k for k in exact if relevance[k] == best}
-            for k in exact - joint:
+        if dates or quantities:
+            winners = set()
+            for pool, (_, _, clause, measures) in zip(pools, requests):
+                required = _activity_words(clause)
+                def supported(key, words):
+                    return any(words <= (bags[key] if span is None else span) for span in pool[key])
+
+                peers = {k for k in pool if supported(k, required)}
+                for tid in named:
+                    for label in _headings(entries[tid]):
+                        if label and label in clause:
+                            rest = _activity_words(clause.replace(label, " "))
+                            peers.update(k for k in pool.keys() & members[tid] if supported(k, rest))
+                if not peers and not quantities and len(pool) == 1 and len(_DATE.findall(query)) > 1:
+                    # A unique dated paraphrase can supply context, never a measurement.
+                    key = next(iter(pool))
+                    if any(len(word) == 2 and word[0] in facts[key].content for word in required):
+                        exact.discard(key)
+                        fuse([key], "date_context")
+                        preferred.add(key)
+                if peers:
+                    winners.update(peers)
+                    if len(requests) > 1:
+                        preferred.add(min(peers, key=lambda k: (k in preferred, -scores[k], k)))
+            for k in exact - winners:
                 scores.pop(k, None)
-            exact = joint
-        if not exact and not dates and best_match:
+            exact = winners
+        if listing is not None and not details:
+            # A tool listing is scoped to membership, even when other text names the topic.
+            for key in scores.keys() - listing:
+                scores.pop(key)
+        elif not exact and not dates and not quantities and best_match:
             _neighbors(db, facts, [k for k in direct if overlap[k] == best_match], trace)
     for k in trace["links"]:
         if k not in scores:
@@ -273,7 +525,7 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
         scores[k] += .02
         reasons[k] = "exact"
     trace["candidates"] = len(scores)
-    selected = _diverse(facts, bags, scores, exact, limit, trace)
+    selected = _diverse(facts, bags, scores, exact, limit, trace, preferred)
     trace["reasons"] = {f.id: reasons[f.id] for f in selected}
     trace["channels"] = {f.id: channels[f.id] for f in selected if f.id in channels}
     return selected, summaries, trace

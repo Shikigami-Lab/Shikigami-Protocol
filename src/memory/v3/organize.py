@@ -126,6 +126,35 @@ def fingerprint(app, session, m, *, expected_prompt=None):
     return _digest(settings, *_view(m))
 
 
+def _prioritize(m, ordered, names, facts):
+    """Use authorized, already indexed evidence. No additional model requests."""
+    if not names or not ordered:
+        return names
+    # Topic vectors need not exist yet during initial migration. Nearby
+    # previously classified facts can still contribute their topic.
+    pending = ordered[0]
+    query = pending.content
+    with m.facts._connection(write=False) as db:
+        primary = topics.primary_names(db, facts)
+        peers = [f for f in facts if primary[f.id] in names and f.id != pending.id]
+        vector_ids = []
+        if peers and vectors._enabled(m):
+            docs = vectors._facts([pending, *peers])
+            values = {key: array("f", blob) for (_, key), blob in vectors._rows(
+                db, vectors._route(m), docs) if blob}
+            anchor = values.get(pending.id)
+            if anchor:
+                near = sorted(((sum(a*b for a, b in zip(anchor, v)), key)
+                               for key, v in values.items() if key != pending.id and len(v) == len(anchor)),
+                              reverse=True)
+                ids = {name: tid for tid, name in db.execute("SELECT id,name FROM topic")}
+                vector_ids = list(dict.fromkeys(ids[primary[key]] for score, key in near[:8]
+                                                if score > 1 - m._cfg.get("semantic_distance", .45)))
+        selected = topics.candidates(db, query, facts=facts, vector_ids=vector_ids)
+    first = {t["name"]: names[t["name"]] for t in selected if t["name"] in names}
+    return {**first, **names}
+
+
 def _page(todo, names, limit):
     page, rows = {}, []
     for f in todo[:40]:
@@ -239,7 +268,14 @@ def estimate(app, session, m, todo, names):
     return result
 
 
-def _numbered(db, page, data):
+def _numbered(db, page, data, names):
+    distinct = data.get("distinct_topics", {})
+    if not isinstance(distinct, dict):
+        distinct = {}
+    def resolve(label):
+        reason = distinct.get(label)
+        return topics.proposal(label, names, distinct=isinstance(reason, str) and bool(reason.strip()))
+
     by_number = {str(i): key for i, key in enumerate(page, 1)}
     choices = defaultdict(dict)
     unsafe = set()
@@ -285,7 +321,7 @@ def _numbered(db, page, data):
                     members[folded].append(key)
     for key, name in accepted.items():
         existing = topics.for_fact(db, key)[1:]
-        topics.assign(db, page[key], name, existing + related[key])
+        topics.assign(db, page[key], resolve(name), existing + [resolve(t) for t in related[key]])
     summaries = data.get("summaries")
     if isinstance(summaries, dict):
         roots = topics._roots(db)
@@ -295,23 +331,26 @@ def _numbered(db, page, data):
                 continue
             folded = topics._clean(label).casefold()
             if folded in members and folded not in unsafe:
-                topics.summarize(db, list(page.values()), ids[folded], members.pop(folded), text)
+                topics.summarize(db, list(page.values()), ids[resolve(label).casefold()], members.pop(folded), text)
     return accepted
 
 
-def _apply(db, page, raw):
+def _apply(db, page, raw, catalog=None):
     data = json.loads(raw)
+    # Live callers supply their authorized catalog. Never use a hidden topic
+    # as an automatic match, even if its spelling is close.
+    names = list(catalog) if catalog is not None else [t["name"] for t in topics.directory(db)]
     if isinstance(data.get("groups"), dict):
-        accepted = _numbered(db, page, data)
+        accepted = _numbered(db, page, data, names)
     else:
-        _legacy_apply(db, page, data)
+        _legacy_apply(db, page, data, names)
         accepted = page
     db.executemany("INSERT OR REPLACE INTO v3_organized VALUES(?,?)",
                    [(key, visibility.revision(page[key])) for key in accepted])
     return page.keys() - accepted.keys()
 
 
-def _legacy_apply(db, page, data):
+def _legacy_apply(db, page, data, names):
     groups = defaultdict(set)
     seen = set()
     for item in data["items"]:
@@ -322,15 +361,17 @@ def _legacy_apply(db, page, data):
         related = item.get("related", [])
         if not isinstance(related, list):
             raise ValueError("Invalid related topics")
-        topics.assign(db, page[key], item["primary"], topics.for_fact(db, key)[1:] + related)
-        for label in [item["primary"], *related]:
+        primary = topics.proposal(item["primary"], names)
+        related = [topics.proposal(t, names) for t in related]
+        topics.assign(db, page[key], primary, topics.for_fact(db, key)[1:] + related)
+        for label in [primary, *related]:
             groups[topics._clean(label).casefold()].add(key)
     if seen != page.keys():
         raise ValueError("Partial assignment")
     roots = topics._roots(db)
     ids = {k: roots[t] for k, t in db.execute("SELECT key,topic_id FROM topic_name")}
     for entry in data.get("summaries") or []:
-        label = topics._clean(entry["topic"]).casefold()
+        label = topics.proposal(entry["topic"], names).casefold()
         members = entry["members"]
         if not isinstance(members, list) or len(set(members)) != len(members) or set(members) != groups.pop(label):
             raise ValueError("Wrong summary evidence")
@@ -415,7 +456,8 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                 ordered = _neighbors(m, fresh)
                 if len(ordered) < 40:
                     ordered.extend(f for f in todo if f.id in deferred and f.id not in retried)
-                page, prompt = _page(ordered, names, host.options(m)["page_chars"])
+                prioritized = _prioritize(m, ordered, names, facts)
+                page, prompt = _page(ordered, prioritized, host.options(m)["page_chars"])
             except BudgetDenied:
                 return result("paused_budget", "page_capacity")
 
@@ -446,7 +488,7 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                     return result("conflict", "scope_changed")
                 if expected_scope and vectors.upgrade_scope(m, db=db) != expected_scope:
                     return result("conflict", "scope_changed")
-                missing = _apply(db, page, raw) or set()
+                missing = _apply(db, page, raw, names) or set()
                 retried.update(deferred.intersection(page))
                 deferred.update(missing)
                 accepted = page.keys() - missing

@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 from math import log1p
+import re
 import unicodedata
 
 from ..bm25_retriever import _tokenize
@@ -112,6 +113,51 @@ def _members(db, fact_id, roots):
 def for_fact(db, fact_id):
     names = dict(db.execute("SELECT id,name FROM topic"))
     return [names[t] for t in _members(db, fact_id, _roots(db))]
+
+
+def primary_names(db, facts):
+    """Resolve membership in this audience only. Do not mutate versioned payloads."""
+    visible = {f.id for f in facts}
+    result = {f.id: f.timeline.get("topic", "") for f in facts}
+    if not visible or not db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_member'").fetchone():
+        return result
+    rows = [(fid, tid, pos) for fid, tid, pos in db.execute(
+        "SELECT fact_id,topic_id,position FROM topic_member") if fid in visible]
+    allowed = {tid for _, tid, _ in rows}
+    roots = _roots(db)
+    names = dict(db.execute("SELECT id,name FROM topic"))
+    for fid, tid, pos in rows:
+        if pos == 0:
+            target = roots[tid]
+            result[fid] = names[target if target in allowed else tid]
+    return result
+
+
+# Activity qualifiers describe a view of a subject, not an alias for a
+# second subject. Apply only to proposed labels, never existing headings.
+_ACTIVITY_SUFFIX = re.compile(
+    r"^(.{2,}?)(?:(?:与|、)(?:日常|平时|每日|每周|近期|阶段性)(?:记录|养护|维护|进展|总结|回顾|安排|计划)"
+    r"|\s+and\s+(?:daily|weekly|routine) (?:logs?|updates?|progress|maintenance|reviews?))$", re.I)
+
+
+def proposal(label, directory, *, distinct=False):
+    """Normalize an activity heading, independent of the order of unseen pages.
+
+    Related subjects, numerical qualifiers and explicit scopes remain distinct.
+    Similarity is only a hint for the model. No stored topics are merged here.
+    """
+    name = _clean(label)
+    key = name.casefold()
+    known = {_clean(n).casefold(): n for n in directory}
+    if key in known or distinct or any(c.isdigit() for c in key):
+        return known.get(key, name)
+    match = _ACTIVITY_SUFFIX.fullmatch(name)
+    if not match:
+        return name
+    parent = match[1].strip()
+    # Never collapse a pair of separately established headings.
+    suffix = key[len(parent):].lstrip("与、 ").removeprefix("and ")
+    return name if suffix in known else known.get(parent.casefold(), parent)
 
 
 def merge(db, from_id, to_id):

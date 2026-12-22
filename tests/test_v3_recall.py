@@ -258,8 +258,10 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Burnisher", text)
         self.assertNotIn("Silk spool", text)
         self.assertEqual(seed.id, trace["links"][peer.id]["anchor"])
-        self.assertNotIn("Mint", self.prompt("Sheets")[0])
-        self.assertNotIn("Mint", self.prompt("Paper")[0])
+        self.assertNotIn("Mint", self.prompt("Sheet")[0])
+        self.assertNotIn("Mint", self.prompt("Pap")[0])
+        self.assertIn("Mint", self.prompt("Sheets")[0])
+        self.assertIn("Mint", self.prompt("Paper")[0])
         self.chat.append("user", "Mint pigment")
         self.assertIn("Mint", self.prompt("后来呢")[0])
 
@@ -504,3 +506,217 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trace["directory"]["shown"], 40)
         self.assertNotIn("Kirigami", str(trace))
         self.assertEqual(1002, len(self.m.facts.get_active()))
+
+    def test_explicit_topic_bounded_even_with_only_topic_vector(self):
+        for body in ("加固护栏", "拆除浮标", "清理沉沙"):
+            self.fact(body, "港口维护")
+        with self.m.facts._connection(write=False) as db:
+            tid = topics.directory(db)[0]["id"]
+        self.fact("折叠货架", "仓储")
+        self.m._cfg["topic_directory_limit"] = 1
+        for enabled in (False, True):
+            self.m._cfg["vector_enabled"] = enabled
+            with patch("src.memory.v3.vectors.recall_hits", return_value=([], [tid])) as hits:
+                text, info = self.prompt("港口维护有哪些记录？")
+                self.assertIn("港口维护", text)
+                self.assertNotIn("折叠货架", text)
+                self.assertEqual(enabled, hits.called)
+                self.assertEqual(3, len(info["chosen"]))
+                self.assertFalse(self.prompt("港口")[1]["chosen"])
+                from src.memory.v3.recall import ranked
+                limited, _, _ = ranked(self.m, "港口维护有哪些记录？", details=True, limit=2)
+                self.assertEqual(len(limited), 2)
+
+    def test_separate_days_compete_before_extra_matches(self):
+        self.fact("烘焙曲奇", event_date="2024-06-03")
+        self.fact("烘焙曲奇饼干", event_date="2024-06-03")
+        self.fact("领取包裹", event_date="2024-06-04")
+        text, _ = self.prompt("2024年6月3日的烘焙曲奇和2024年6月4日的取件分别如何？",
+                              max_facts_override=2)
+        self.assertIn("烘焙", text)
+        self.assertIn("领取包裹", text)
+        self.fact("烘焙曲奇饼干", event_date="2024-06-04")
+        text, _ = self.prompt("2024年6月3日烘焙曲奇饼干和2024年6月4日包裹呢？",
+                              max_facts_override=2)
+        self.assertIn("领取包裹", text)
+        self.assertNotIn("2024-06-04 烘焙", text)
+
+    def test_quantity_requires_subject_unit_and_activity_across_channels(self):
+        wrong = [self.fact("搬运了42公斤"), self.fact("搬运了42分钟", subject="self"),
+                 self.fact("缝纫用了42分钟"), self.fact("搬运了24分钟")]
+        for enabled in (False, True):
+            self.m._cfg["vector_enabled"] = enabled
+            with patch("src.memory.v3.vectors.recall_hits", return_value=([x.id for x in wrong], [])):
+                self.assertFalse(self.prompt("我哪次搬运了42分钟？")[1]["chosen"])
+        target = self.fact("搬运了42分钟")
+        self.m._cfg["vector_enabled"] = False
+        self.assertEqual([target.id], [x["id"] for x in self.prompt("我哪次搬运了42分钟？")[1]["chosen"]])
+
+    def test_followup_and_immediate_switch(self):
+        self.fact("第一次染布用茜草", "印染")
+        self.fact("第二次染布用靛蓝", "印染")
+        self.fact("第二次配餐用豆腐", "餐点")
+        self.chat.append("user", "配餐")
+        self.chat.append("user", "第一次染布")
+        self.chat.append("assistant", "第一次呢？")
+        text, _ = self.prompt("第二次呢？")
+        self.assertIn("靛蓝", text)
+        self.assertNotIn("豆腐", text)
+        self.assertIn("靛蓝", self.prompt("第二次呢？", max_facts_override=1)[0])
+        switched, _ = self.prompt("配餐呢？")
+        self.assertIn("豆腐", switched)
+        self.assertNotIn("靛蓝", switched)
+        self.m._cfg["vector_enabled"] = True
+        with patch("src.memory.v3.vectors.recall_hits") as hits:
+            self.assertIn("靛蓝", self.prompt("第二次呢？")[0])
+            hits.assert_not_called()
+
+    def test_one_summary_per_topic_before_second_paragraph(self):
+        for label, body in (("制图", "标好坐标\n画出边界"), ("装订", "封面贴膜")):
+            f = self.fact("样品" + label, label)
+            with self.m.facts.transaction() as db:
+                tid = next(e["id"] for e in topics.directory(db) if e["name"] == label)
+                topics.summarize(db, self.rows, tid, [f.id], body)
+        text, info = self.prompt("制图和装订有哪些记录")
+        self.assertEqual(2, len(set(info["summaries"])), text)
+
+    def test_ordinal_uses_dated_activity_peers_and_abstains_on_ties(self):
+        def event(day, activity, body, topic="工坊", **extra):
+            row = self.fact(body, topic, kind="event", event_status="completed",
+                            date_basis="explicit", event_date=day, **extra)
+            row.timeline["activity"] = activity
+            return row
+
+        late = event("2023-07-18", "工坊巡检机床", "在南楼巡检")
+        early = event("2023-03-21", "车床机组检修", "在北楼核查")
+        event("2023-01-08", "工坊编写教材", "在库房写教案")
+        event("2023-01-10", "巡检机床", "在中庭巡检", subject="self")
+        self.fact("巡检宜穿蓝色外套", "工坊")
+        self.save()
+
+        def chosen(query):
+            return [x["id"] for x in self.prompt(query)[1]["chosen"]]
+
+        q = "第一次巡检在哪儿？"
+        self.assertEqual([early.id], chosen(q))
+        self.chat.append("user", q)
+        self.assertEqual([late.id], chosen("第二次呢？"))
+        self.assertEqual([late.id], chosen("第2次巡检呢？"))
+        self.assertFalse(chosen("第三次呢？"))
+        with patch("src.memory.v3.vectors.recall_hits") as hits:
+            self.m._cfg["vector_enabled"] = True
+            self.assertEqual([early.id], chosen(q))
+            self.assertEqual([late.id], chosen("第二次呢？"))
+            hits.assert_not_called()
+            self.m._cfg["vector_enabled"] = False
+        early.date_basis = "inferred"
+        self.save()
+        self.assertFalse(chosen("第二次呢？"))
+        early.date_basis = "explicit"
+        self.save()
+        self.assertFalse(chosen("第一次清点在哪儿？"))
+        event("2023-03-21", "机床巡检", "在东楼巡检")
+        self.save()
+        self.assertFalse(chosen(q))
+
+    def test_ordinal_resolves_visible_topic_redirect_once(self):
+        from src.memory.v3.recall import ranked
+        attrs = dict(kind="event", event_status="completed", date_basis="explicit")
+        self.fact("西馆布展", "旧展厅", event_date="2022-01-02", **attrs)
+        late = self.fact("东馆布展", "新展厅", event_date="2022-02-03", **attrs)
+        with self.m.facts.transaction() as db:
+            ids = {e["name"]: e["id"] for e in topics.directory(db)}
+            topics.merge(db, ids["旧展厅"], ids["新展厅"])
+        with patch.object(topics, "primary_names", wraps=topics.primary_names) as resolve:
+            rows, _, _ = ranked(self.m, "第二次布展在哪儿？", limit=1, details=True)
+            self.assertEqual([late.id], [f.id for f in rows])
+            resolve.assert_called_once()
+        with self.m.facts.transaction() as db:
+            topics.undo_merge(db, ids["旧展厅"])
+        self.assertFalse(self.prompt("第二次布展在哪儿？")[1]["chosen"])
+
+    def test_ordinal_distinguishes_activities_with_common_suffix(self):
+        for i, label in enumerate(("击剑训练", "跳远训练", "击剑训练"), 1):
+            f = self.fact(label + str(i), "校队", kind="event", event_status="completed",
+                          event_date=f"2021-01-0{i}", date_basis="explicit")
+            f.timeline["activity"] = label
+        self.save()
+        self.chat.append("user", "第一次击剑训练在哪？")
+        for q in ("第二次击剑训练在哪？", "第二次呢？"):
+            self.assertEqual([f.id], [r["id"] for r in self.prompt(q)[1]["chosen"]])
+
+    def test_numeric_rejects_generic_activity_and_unknown_measure(self):
+        self.fact("划船训练36分钟", "体能")
+        for q in ("攀岩训练36分钟", "划船36圈", "划船36趟"):
+            with self.subTest(q=q):
+                self.assertFalse(self.prompt(q)[1]["chosen"])
+
+    def test_date_specific_measurements(self):
+        a = self.fact("铺设12米", event_date="2023-01-03")
+        b = self.fact("铺设19米", event_date="2023-01-09")
+        self.fact("铺设12米", event_date="2023-01-09")
+        for q in ("2023年1月3日铺设12米和2023年1月9日铺设19米",
+                  "2023年1月3日和2023年1月9日分别铺设12米、19米"):
+            self.assertEqual({a.id, b.id}, {r["id"] for r in self.prompt(q)[1]["chosen"]})
+
+    def test_topic_request_with_quantifier(self):
+        f = self.fact("悬挂帘幕", "舞台布置")
+        self.assertEqual([f.id], [r["id"] for r in self.prompt("舞台布置都有哪些记录？")[1]["chosen"]])
+
+    def test_ordinal_body_anchor_and_related_measured_activities(self):
+        early = self.fact("完成三组共14分钟", "设计课", kind="event", event_status="completed",
+                          event_date="2020-08-11", date_basis="relative")
+        late = self.fact("外出速写用时27分钟", "设计课", kind="event", event_status="completed",
+                         event_date="2020-08-17", date_basis="relative")
+        early.timeline["activity"] = "绘制肖像"
+        late.timeline.update(activity="图像描绘", metrics=[dict(name="耗时", value=27, unit="分钟")])
+        self.save()
+        q = "第一次速写在哪？"
+        self.assertEqual([early.id], [x["id"] for x in self.prompt(q)[1]["chosen"]])
+        self.chat.append("user", q)
+        self.assertEqual([late.id], [x["id"] for x in self.prompt("第二次呢？")[1]["chosen"]])
+
+    def test_clause_measure_activity_and_full_unit(self):
+        self.fact("游泳消耗了80千卡")
+        self.fact("跑步80千瓦")
+        for q in ("我跑步消耗了80千卡吗", "我跑步80千卡吗"):
+            with self.subTest(q=q):
+                self.assertFalse(self.prompt(q)[1]["chosen"])
+        target = self.fact("跑步消耗了80千卡")
+        text, trace = self.prompt("我跑步消耗了80千卡吗")
+        self.assertEqual([target.id], [r["id"] for r in trace["chosen"]], text)
+        self.assertNotIn("游泳", text)
+
+    def test_clause_days_cannot_borrow_each_others_activity(self):
+        self.fact("游泳80分钟", event_date="2024-01-01")
+        self.fact("跑步60分钟", event_date="2024-01-02")
+        q = "2024年1月1日跑步80分钟和2024年1月2日游泳60分钟"
+        self.assertFalse(self.prompt(q)[1]["chosen"])
+        a = self.fact("跑步80分钟", event_date="2024-01-01")
+        b = self.fact("游泳60分钟", event_date="2024-01-02")
+        text, trace = self.prompt(q)
+        self.assertEqual({a.id, b.id}, {r["id"] for r in trace["chosen"]}, text)
+
+    def test_clause_day_separate_events_and_subject(self):
+        a = self.fact("排练小提琴", event_date="2024-01-01")
+        b = self.fact("购琴", event_date="2024-01-01")
+        self.fact("购琴", event_date="2024-01-01", subject="self")
+        text, trace = self.prompt("2024年1月1日我排练小提琴和购琴的情况", max_facts_override=2)
+        self.assertEqual({a.id, b.id}, {r["id"] for r in trace["chosen"]}, text)
+        self.assertFalse(self.prompt("2024年1月1日我慢跑了吗")[1]["chosen"])
+
+    def test_clause_exact_topic_search_tool_obeys_limit(self):
+        from src.agent.business_tools import MemorySearchArgs, _v3_search
+        ids = {self.fact(t, "展台搭建").id for t in ("拼接底座", "固定顶棚", "铺设电线")}
+        self.fact("为展台搭建裁剪布料", "缝制")
+        for limit in (1, 3):
+            result = _v3_search(self.m, MemorySearchArgs(query="展台搭建有哪些记录", limit=limit))
+            found = {r["id"] for r in result["facts"]}
+            self.assertEqual(limit, len(found))
+            self.assertLessEqual(found, ids)
+
+    def test_clause_measure_stays_with_its_evidence(self):
+        row = self.fact("划船15分钟，骑行40分钟", event_date="2024-02-01")
+        self.assertFalse(self.prompt("划船40分钟")[1]["chosen"])
+        self.assertEqual([row.id], [r["id"] for r in self.prompt("骑行40分钟")[1]["chosen"]])
+        self.assertFalse(self.prompt("2024年2月1日和2024年2月2日分别骑行40分钟")[1]["chosen"])

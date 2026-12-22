@@ -176,6 +176,30 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(read["after"], read["before"])
             self.assertFalse(read["applied"])
 
+    async def check_hidden_skill_target(self, count, padding):
+        from src.agent.worker_mount import WorkerMount
+        row = await self.propose()
+        run = self.start()
+        run.worker_mount = WorkerMount(self.rt.workspaces, self.pid, run.id)
+        target = "z-index.txt"
+        await self.rt.execute_tool(run.id, "skill_view",
+            dict(skill_id=row["id"], version=1, target=target), "read")
+        for n in range(count):
+            (run.worker_mount.path / f"item-{n:02}{padding}.txt").write_bytes(b"item")
+        (run.worker_mount.path / target).write_bytes(b"sorted")
+        await self.rt._publish(run, dict(type="completed"))
+        self.assertTrue((self.folder / target).exists())
+        self.assertNotIn(target, str(run.artifacts))
+        saved, = self.rt.skills.list(self.pid)
+        self.assertEqual(saved["applied_count"], 1)
+        self.assertTrue(saved["uses"][0]["applied"])
+
+    async def test_skill_target_after_twenty_files(self):
+        await self.check_hidden_skill_target(20, "")
+
+    async def test_skill_target_beyond_preview_bytes(self):
+        await self.check_hidden_skill_target(18, "蓝" * 32)
+
     async def test_worker_edit_after_view_counts_only_once(self):
         import hashlib
         from src.agent.worker_mount import WorkerMount

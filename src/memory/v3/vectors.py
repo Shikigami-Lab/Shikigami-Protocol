@@ -362,7 +362,7 @@ def _project(m, scope, missing, size, result, max_requests, job_id, expected_sco
         result["facts_indexed"] += added.count("fact")
 
 
-def _rank(m, query, allowed, remote, include_topics):
+def _rank(m, query, allowed, remote, include_topics, *, compare=False):
     if not _enabled(m) or not query.strip():
         return [], []
     scope = _scope(m)
@@ -384,6 +384,7 @@ def _rank(m, query, allowed, remote, include_topics):
 
     q, = _embed(m, route, [query], "query", valid)
     scores = {"fact": [], "topic": [], "summary": []}
+    alternatives = []
     for (kind, key), blob in rows.items():
         v = array("f", blob)
         if len(v) != len(q):
@@ -391,6 +392,12 @@ def _rank(m, query, allowed, remote, include_topics):
         distance = 1 - math.fsum(a * b for a, b in zip(q, v))
         if distance < float(m._cfg.get("semantic_distance", .45)):
             scores[kind].append((distance, key))
+        elif compare and kind == "fact" and distance < 1:
+            # These are authorized comparison candidates, not evidence for
+            # chat. Let a writer distinguish a paraphrase from a new event.
+            alternatives.append((distance, key))
+    if alternatives and not scores["fact"]:
+        scores["fact"] = sorted(alternatives)[:2]
     if not valid():
         return [], []
     m.v3_vector_status = "ready"
@@ -401,10 +408,10 @@ def _rank(m, query, allowed, remote, include_topics):
     return ranked("fact"), _rrf_merge(ranked("topic"), ranked("summary"))
 
 
-def recall_hits(manager, query, allowed, *, include_topics=True, allow_remote=False):
+def recall_hits(manager, query, allowed, *, include_topics=True, allow_remote=False, compare=False):
     """Return fact IDs and fused topic/summary IDs from one scoped query embedding."""
     try:
-        return _rank(manager, query, list(allowed), allow_remote, include_topics)
+        return _rank(manager, query, list(allowed), allow_remote, include_topics, compare=compare)
     except BudgetDenied:
         manager.v3_vector_status = "paused_budget"
     except Exception:

@@ -170,9 +170,11 @@ def memory_read(manager, session, request, *, work=None):
     from . import topics
     from .visibility import authorized, revision as fact_action_revision
     if name == "topic_read":
+        from . import vectors
         facts = authorized(manager)
+        hits = vectors.topic_hits(manager, q) if vectors._enabled(manager) and vectors._route(manager)[0] == "local" else ()
         with manager.facts.transaction() as db:
-            items = topics.candidates(db, q, limit=3, facts=facts)
+            items = topics.candidates(db, q, limit=3, facts=facts, vector_ids=hits)
         return {"items":items, "visible_ids":[]}
     if name == "timeline":
         from .queries import timeline
