@@ -52,10 +52,12 @@ class InvalidationTests(unittest.IsolatedAsyncioTestCase):
         row = self.rt.skills.propose(self.pid, dict(title=label, when="sorting",
             avoid="missing values", steps="sort by size", source_run=source.id), {source.id})
         use = self.start()
+        from src.agent.worker_mount import WorkerMount
+        use.worker_mount = WorkerMount(self.rt.workspaces, self.pid, use.id)
         target = label + ".txt"
         await self.rt.execute_tool(use.id, "skill_view",
             dict(skill_id=row["id"], version=1, target=target), "read")
-        (self.rt.workspaces.directory(self.pid) / target).write_text("1")
+        (use.worker_mount.path / target).write_text("1")
         await self.rt._publish(use, dict(type="completed"))
         self.assertEqual(self.rt.skills.db.get(self.pid, row["id"])["state"], "verified")
         return source, mid
