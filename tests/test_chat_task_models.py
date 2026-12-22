@@ -142,7 +142,13 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         self.app.state.session_manager.get_current = lambda: self.session
         self.session.get_segment_last_fired = lambda _: 0
         self.session.set_segment_last_fired = Mock()
-        state = self.session.reflection_state = {"thought": "Calm", "updated_at": time.time()}
+        from src.core.recent_thoughts import remember, scope
+        now = time.time()
+        previous = None
+        for i, text in enumerate(["Distant", "Curious", "Hopeful", "Calm"]):
+            state = self.session.reflection_state = {"thought": text, "updated_at": now - 60 * (3 - i)}
+            remember(self.session, previous, scope(self.app, self.session))
+            previous = state
         view = self.app.state.screen_observer = ScreenObserver(self.app)
         view.owner = view._identity(self.session)
         view.last = "A model train diagram {{char}}"
@@ -155,7 +161,7 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
             worker_inputs.append(str(run.envelope))
             await self.drive(run)
         self.runtime._drive.side_effect = drive
-        self.chat_replies = [[HANDOFF], [], ["Completed."], ["All right."]]
+        self.chat_replies = [[HANDOFF], [], ["Completed."], ["Ordinary reply."], ["All right."]]
         with (patch.object(pipeline, "get_registered", return_value=[ReflectionStateSegment, ToolCapabilitySegment]),
               patch.object(pipeline, "_segment_instances", {}),
               patch.object(pipeline._profile_loader, "load", return_value={}),
@@ -166,18 +172,31 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.recovery_calls)
             self.assertEqual(len(worker_inputs), 1)
             self.assertNotIn(view.last, worker_inputs[0])
+            for thought in ("Curious", "Hopeful"):
+                self.assertNotIn(thought, worker_inputs[0])
+                self.assertNotIn(thought, str(frames))
+                self.assertNotIn(thought, str(self.history.get_recent()))
             for model, payload in self.calls:
                 if model != "chat-model":
                     continue
                 messages = json.loads(payload)
-                self.assertIn("Calm", messages[0]["content"])
+                for thought in ("Calm", "Hopeful", "Curious"):
+                    self.assertEqual(messages[0]["content"].count(thought), 1)
+                    self.assertNotIn(thought, str(messages[1:]))
+                self.assertNotIn("Distant", payload)
                 self.assertEqual(messages[0]["content"].count(view.last), 1, messages[0]["content"][:230])
                 self.assertNotIn(view.last, str(messages[1:]))
             self.assertNotIn(view.last, str(frames))
             self.assertNotIn(view.last, str(self.history.get_recent()))
             view.observe.assert_not_awaited()
+            self.app.state.screen_observer = None
+            await self.send(message="Good morning")
+            system = json.loads(self.calls[-1][1])[0]["content"]
+            self.assertLess(system.index("Curious"), system.index("Hopeful"))
+            self.assertNotIn(view.last, system)
             self.session.reflection_state = {"thought": "", "updated_at": time.time()}
             await self.send(message="Hello")
+            self.assertNotIn("Hopeful", self.calls[-1][1])
             self.assertNotIn(view.last, self.calls[-1][1])
 
     async def test_pinned_reference_in_chat_and_reply_not_user_or_worker(self):

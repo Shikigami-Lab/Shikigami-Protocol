@@ -45,8 +45,8 @@ class ReflectionStateSegment(PromptSegment):
     priority = 75
     label = "当前内心状态"
     label_en = "Current inner state"
-    description = "注入最近一次自省的内心状态。单聊时附带该次自省仍有效的画面描述。"
-    description_en = "Include the latest reflection and, in direct chat, its screen description while still valid."
+    description = "单聊使用当前内心状态、近一小时内前两次想法，以及当前自省仍有效的画面描述。"
+    description_en = "In direct chat, include the current reflection, up to two earlier thoughts from the past hour and the current reflection’s valid screen description."
     is_core = False
     requires = ("engine:reflection",)
     default_trigger_mode = "always"

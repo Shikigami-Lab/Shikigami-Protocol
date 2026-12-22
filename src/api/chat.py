@@ -268,22 +268,30 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 )
             with source_version.capture():
                 messages = await asyncio.to_thread(assemble) if remote_memory else assemble()
+
             def character_messages(source):
-                # Resolve at each model call, since a tool can run past the caption lifetime.
+                # Add private context after the shared chat/worker prompt has been built.
                 stamp = prompt_extras.get("reflection_stamp")
-                service = getattr(request.app.state, "screen_observer", None)
-                if (not stamp or not service or session.id != session.profile_id
-                        or getattr(agent_run, "screen_result", None)):
+                if not stamp or session.id != session.profile_id:
                     return source
-                try:
-                    visual = service.reflection_context(session, stamp)
-                except Exception as error:
-                    logger.debug("Reflection screen unavailable (%s)", type(error).__name__)
+                from src.core.recent_thoughts import recent, timestamp
+                state = getattr(session, "reflection_state", None)
+                if not state or state.get("updated_at") != stamp:
                     return source
-                if not visual:
-                    return source
+                locale = get_locale()
+                earlier = recent(request.app, session, state, locale, include_latest=False)
                 result = [dict(m) for m in source]
-                _inject_context(result, visual)
+                if earlier:
+                    label = "Latest reflection at" if locale == "en" else "最近一次自省时间"
+                    _inject_context(result, f"{label} {timestamp(stamp)}\n{earlier}")
+                service = getattr(request.app.state, "screen_observer", None)
+                if service and not getattr(agent_run, "screen_result", None):
+                    try:
+                        visual = service.reflection_context(session, stamp)
+                        if visual:
+                            _inject_context(result, visual)
+                    except Exception as error:
+                        logger.debug("Reflection screen unavailable (%s)", type(error).__name__)
                 return result
 
             pinned_text = ""

@@ -46,7 +46,7 @@ class RecentThoughtTests(unittest.TestCase):
                 app=self.app, pipeline_mode=mode, extra_context={"ase_grounded_topics": mode == "ase"})
         return "\n".join(m["content"] for m in messages)
 
-    def test_proactive_adds_two_earlier_thoughts_and_chat_stays_current(self):
+    def test_proactive_includes_earlier_thoughts_but_shared_worker_prompt_does_not(self):
         text = self.build("ase")
         self.assertNotIn("discarded draft", text)
         self.assertNotIn("internal-only", text)
