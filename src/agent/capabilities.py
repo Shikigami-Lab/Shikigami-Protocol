@@ -140,7 +140,12 @@ def capability_context(access, *, origin='user'):
     if access.get('todo_enabled'):
         text += ('\nUse todo tools for lasting plans, not notebook prose alone. User todos and your own plans '
                  'are distinct owners. Use owner=ai for your ideas, exact IDs for changes, and source_path '
-                 'to link an existing notebook when useful. Mark done only after actual completion. '
+                 'to link a file. Paths are relative to /workspace. Use evidence_path for a result. '
+                 'Resolve relative plan dates with mcp__shikigami__calendar_resolve. '
+                 'Record the local date in the plan. Only supply a due_date from its result when a time is known. '
+                 'Pending publication means staged, visible with the same ID in this task. '
+                 'Do not create the item again. Finish the run to publish it. '
+                 'Mark done only after actual completion. '
                  'Do not turn every casual remark or notebook sentence into a task.')
         if origin == 'user':
             text += (' When the user states a specific future commitment or scheduled personal activity '

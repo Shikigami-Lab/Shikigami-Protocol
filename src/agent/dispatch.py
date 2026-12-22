@@ -34,7 +34,9 @@ async def dispatch(runtime, run, name, args, request_id):
                                          include_artifacts=run.access['workspace_enabled'])
     elif name == 'workspace_describe':
         from src.agent.workspace_catalog import FileDescription
+        from src.agent.workspace import worker_relative_path
         value = FileDescription.model_validate(args)
+        value.path = worker_relative_path(value.path)
         def describe():
             with runtime._state_lock:
                 runtime._authorize(run)

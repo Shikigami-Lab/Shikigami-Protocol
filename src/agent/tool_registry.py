@@ -90,3 +90,4 @@ def ensure_builtin_tools() -> None:
     import src.agent.diary_tools  # noqa: F401
     import src.agent.memory_tools  # noqa: F401
     import src.agent.screen_tool  # noqa: F401
+    import src.agent.calendar_tool  # noqa: F401

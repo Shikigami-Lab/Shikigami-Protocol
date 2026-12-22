@@ -102,12 +102,18 @@ class AutonomyRunner:
         if access.get('memory_enabled'):
             from src.api.memory import get_or_create_manager_for_session
             get_or_create_manager_for_session(runtime.app, session)
-        return build_messages(session, goal, session.conversation_store,
+        messages = build_messages(session, goal, session.conversation_store,
             n_history_turns=get_effective_max_history_turns(runtime.app, session.profile_id),
             preset=preset, app=runtime.app,
             extra_context={"include_tool_capability": runtime.autonomy_allowed(session.profile_id),
                            "agent_origin": "reflection",
                            "include_workspace_catalog": True})
+        if access.get("todo_enabled"):
+            from src.agent.todo_tools import reflection_plan_context
+            context = reflection_plan_context(runtime, session)
+            if context:
+                messages[0]["content"] += context
+        return messages
 
     async def start(self, session, goal, cycle_id, *, from_tool_results=False, project=None):
         if from_tool_results:

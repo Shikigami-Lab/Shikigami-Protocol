@@ -73,6 +73,7 @@ class _Run:
     screen_result: dict | None = field(default=None, repr=False)
     cleanup_failed: bool = False
     worker_mount: WorkerMount | None = None
+    todo_draft: object = field(default=None, repr=False)
     file_effects: dict = field(default_factory=dict, repr=False)
     workspace_warning: str = ''
     autonomy_summary: str = ''
@@ -489,7 +490,7 @@ class AgentRuntime:
                     run.artifacts, truncated = artifact_preview(changed)
                     event = {**event, 'artifacts': run.artifacts, 'artifacts_truncated': truncated,
                              'workspace_warning': run.workspace_warning}
-                    if run.file_effects:
+                    if run.file_effects or run.todo_draft:
                         from src.agent.file_effects import apply
                         try:
                             await self._workspace_io(run, apply, self, run, changed)
@@ -507,6 +508,7 @@ class AgentRuntime:
                     event = {'type': 'failed', 'error': 'Workspace changed or output could not be published. Review files before retrying.'}
                     projected['error'] = event['error']
             run.file_effects.clear()
+            run.todo_draft = None
             if run.worker_mount and not run.cleanup_failed:
                 await asyncio.to_thread(self._discard_workspace, run)
             # Publishing artifacts can yield. Check the original grant again

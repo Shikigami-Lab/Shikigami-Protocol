@@ -170,6 +170,19 @@ class AgentTodoTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("worker_conclusion", evidence("failed"))
         self.assertEqual(len(evidence("completed")["worker_conclusion"]), 4000)
 
+    async def test_calendar_rollover_and_no_invented_deadline(self):
+        from datetime import datetime
+        with patch("src.agent.calendar_tool.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2028, 2, 28, 23, 54)
+            date = await self.tool("calendar_resolve", {"days": 1})
+            self.assertEqual(date["date"], "2028-02-29")
+            self.assertNotIn("due_date", date)
+            row = await self.tool("calendar_resolve", {"date": "2029-01-01", "days": -1, "at": "13:15"})
+            self.assertEqual(datetime.fromtimestamp(row["due_date"]), datetime(2028, 12, 31, 13, 15))
+            with self.assertRaises(ValueError):
+                await self.tool("calendar_resolve", {"date": "2029-02-29"})
+        self.assertFalse(TodoStore(self.current.storage_root).get_all())
+
     async def test_page_after_filters(self):
         store = TodoStore(self.current.storage_root)
         for i in range(23):
@@ -214,6 +227,38 @@ class AgentTodoTests(unittest.IsolatedAsyncioTestCase):
         await self.tool("workspace_describe", {"path": "kite.md", "description": "Flier"}, "2")
         self.assertFalse(TodoStore(self.current.storage_root).get_all())
         return mount
+
+    async def test_pending_plan_read_update_and_cancel(self):
+        await self.stage_file()
+        plan, = (await self.tool("todo_list", {"owner": "ai"}))["todos"]
+        self.assertTrue(plan["pending_publication"])
+        result = await self.tool("todo_update", {"todo_id": plan["id"], "done": True}, "4")
+        self.assertTrue(result["done"])
+        self.assertFalse((await self.tool("todo_list", {}))["todos"])
+        await self.runtime._publish(self.run, {"type": "cancelled"})
+        self.assertFalse(TodoStore(self.current.storage_root).get_all())
+
+    async def test_virtual_workspace_prefix_and_traversal(self):
+        await self.stage_file()
+        plan, = (await self.tool("todo_list", {}))["todos"]
+        for index, path in enumerate(("/workspace/kite.md", "./kite.md")):
+            await self.tool("todo_update", {"todo_id": plan["id"], "source_path": path}, str(20 + index))
+        for path in ("/workspace/../private", "/workspace/", "./../private", "/other/kite.md"):
+            with self.assertRaises(ValueError):
+                await self.tool("todo_update", {"todo_id": plan["id"], "source_path": path}, "30")
+        await self.runtime._publish(self.run, {"type": "completed"})
+        self.assertEqual(TodoStore(self.current.storage_root).get_by_id(plan["id"]).source_path, "kite.md")
+
+    async def test_concurrent_edit_preserved(self):
+        from src.agent.worker_mount import WorkerMount
+        store = TodoStore(self.current.storage_root)
+        item = store.add("Inspect valves", owner="ai")
+        self.run.worker_mount = WorkerMount(self.runtime.workspaces, "a", self.run.id)
+        await self.tool("todo_update", {"todo_id": item.id, "done": True})
+        store.update(item.id, content="Inspect filter")
+        await self.runtime._publish(self.run, {"type": "completed"})
+        self.assertFalse(store.get_by_id(item.id).done)
+        self.assertEqual(store.get_by_id(item.id).content, "Inspect filter")
 
     async def test_new_file_links_commit_only_after_publish(self):
         await self.stage_file()

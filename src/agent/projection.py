@@ -96,6 +96,11 @@ def reply_evidence(agent_run, run_row, result, *, screen_allowed):
         'events': result['events'][-20:], 'actions': result['actions'][-20:],
         'artifacts': agent_run.artifacts, 'workspace_warning': agent_run.workspace_warning,
     }
+    evidence["committed_actions"] = [
+        {"tool": row["tool_name"], "result": row.get("result")}
+        for row in result["actions"][-20:] if row.get("status") == "done"
+        and row.get("tool_name", "").startswith("todo_")
+    ]
     if agent_run.task_matches:
         per_lookup = 10 // len(agent_run.task_matches)
         evidence['prior_task_matches'] = [

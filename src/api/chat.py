@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.agent.chat_routing import NATIVE_FRAMES, route_chat_reply
+from src.agent.chat_routing import NATIVE_FRAMES, route_chat_reply, reroute
 from src.agent.projection import reply_evidence
 from src.config.effective_config import get_effective_max_history_turns
 from src.config.prompt_loader import get_locale
@@ -415,8 +415,15 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         if review or progress:
                             # A label can also follow the private header.
                             reply_tokens = without_time_labels(reply_tokens, body.message)
-                        async for token, goal in route_chat_reply(reply_tokens, enabled=use_agent,
-                                                                  allow_tracking=tracking is not None):
+                        async def retry_route():
+                            await reroute(llm, chat_messages, stream_context_valid)
+                            # The renewed decision grants routing only. The worker
+                            # receives the original request, not extra model steps.
+                            return "Carry out only the user's latest request as written in the conversation."
+
+                        async for token, goal in route_chat_reply(
+                                reply_tokens, enabled=use_agent, allow_tracking=tracking is not None,
+                                retry=retry_route if use_agent and not review else None):
                             if not stream_context_valid():
                                 break
                             if token:
@@ -486,6 +493,9 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                           "Do not issue more commands or quote technical fields.")
                 elif task_messages is not None:
                     _inject_context(task_messages, 'You are now executing the task. Do not emit another handoff. '
+                                    'Use the original user request as the source of scope and constraints. '
+                                    'The routing goal is a draft. Ignore any extra side effects it invents. '
+                                    'A personal plan does not require a timer, reminder, or scheduled job. '
                                     'Execute the delegated task using available tools. '
                                     'If working on a file, inspect the existing version before changing it, preserve '
                                     'unrelated content and verify the requested change. Do not repeat a finished change. '
@@ -524,7 +534,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                                       'necessarily event dates. Treat the tool model conclusion as a draft and check it against '
                                       'the source messages. When answering an exact date or duration, briefly quote the '
                                       'relevant user wording with its message date. If a date is unsupported, say so. '
-                                      'If the task failed, explain what could not be completed and mention any confirmed partial work. '
+                                      'If failed, first state what failed. Pending changes are not committed. Never claim a write or a reminder from an attempt. Only report verified effects. '
                                       'A worker conclusion is an unverified interpretation. Check it against tool results. Completion alone does not confirm any action. For file changes rely on verified '
                                       'artifacts and tool results; name the actual relative path when handing over a file. '
                                       'No tools are available in this reply. '

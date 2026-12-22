@@ -114,6 +114,8 @@
 !src/agent/task_policy.py
 !src/agent/task_search.py
 !src/agent/todo_tools.py
+!src/agent/todo_draft.py
+!src/agent/calendar_tool.py
 !src/agent/tool_registry.py
 !src/agent/web_gateway.py
 !src/agent/workspace.py

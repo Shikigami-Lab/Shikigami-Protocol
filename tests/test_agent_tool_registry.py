@@ -54,10 +54,11 @@ class BuiltinRegistrationTests(TestCase):
         names = [spec.name for spec in all_business_tools()]
         self.assertEqual(names, ["history_search", "history_context", "memory_search",
                                  "web_search", "weather_query", "skill_view", "summary_search",
-                                 "summary_read", "memory_add", "memory_update", "observe_screen"])
+                                 "summary_read", "memory_add", "memory_update", "observe_screen", "calendar_resolve"])
 
     def test_builtin_capabilities_and_annotations(self):
-        expected = {"observe_screen": ("screen_enabled", True),
+        expected = {"calendar_resolve": ("todo_enabled", False),
+                    "observe_screen": ("screen_enabled", True),
                     "history_search": ("history_enabled", False),
                     "history_context": ("history_enabled", False),
                     "memory_search": ("memory_enabled", False),

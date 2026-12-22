@@ -175,9 +175,9 @@ def create_timer_mcp_app(
         """Create a lasting todo. owner=user for user responsibilities, ai for your plans.
 
         Default owner follows the task origin. Autonomous tasks may create only
-        ai plans. due_date is an optional Unix timestamp; pending user todos then
-        receive a one-time deadline reminder. Optional source_path links an
-        workspace file (pending_publication requires successful task completion); do not turn every sentence into a task.
+        ai plans. Only use due_date from calendar_resolve for a specified time. User todos then
+        receive a one-time deadline reminder. Optional source_path links a
+        workspace file. pending_publication is visible by ID in this run. Do not add it again.
         """
         args = TodoAddArgs(content=content, owner=owner, priority=priority, source_path=source_path,
                            due_date=due_date)
@@ -185,15 +185,18 @@ def create_timer_mcp_app(
 
     async def todo_update(todo_id: TodoId, ctx: Context, content: Content | None = None,
                           done: Annotated[bool, Field(strict=True)] | None = None,
+                          source_path: NotePath | None = None,
                           evidence_path: NotePath | None = None, due_date: DueDate | None = None,
                           clear_due_date: Annotated[bool, Field(strict=True)] = False):
         """Update by exact todo ID. Mark done only after actual completion.
 
         Omit due_date to preserve the deadline. Set clear_due_date=true to remove it.
-        Link an existing result file with evidence_path when useful. Autonomous
+        Link an input with source_path or an actual result with evidence_path. Autonomous
         tasks cannot modify user todos.
         """
         values = dict(todo_id=todo_id, content=content, done=done, evidence_path=evidence_path)
+        if source_path is not None:
+            values["source_path"] = source_path
         if clear_due_date and due_date is not None:
             raise ValueError('Cannot set and clear the deadline together')
         if clear_due_date or due_date is not None:

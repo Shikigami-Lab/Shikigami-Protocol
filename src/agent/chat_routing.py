@@ -124,7 +124,37 @@ def tracking_instruction(tasks, locale):
             'tracking_update also requires values.\n'+json.dumps(catalog,ensure_ascii=False))
 
 
-async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True, allow_tracking=False):
+async def reroute(llm, messages, valid):
+    """Re-decide from the trusted conversation once. Never execute malformed arguments."""
+    if not valid():
+        raise ValueError("Task context changed")
+    prompt = [dict(m) for m in messages]
+    prompt[0]["content"] += (
+        "\n[Routing retry] No action has run. Decide again using the original request only. "
+        "Classify only. If a tool is necessary return exactly {\"delegate\":true}. "
+        "Otherwise return {}. No XML, arguments, side effects or dialogue.")
+    raw = await llm.chat(prompt)
+    if not valid():
+        raise ValueError("Task context changed")
+    try:
+        text = raw.strip()
+        if text.startswith(OPEN) and text.endswith(CLOSE):
+            text = text[len(OPEN):-len(CLOSE)]
+        value = json.loads(text)
+        if isinstance(value, dict) and set(value) == {"delegate"} and value["delegate"] is True:
+            return
+        # Some models repeat the regular envelope despite the retry format.
+        if isinstance(value, dict) and set(value) == {"goal"}:
+            goal = value["goal"]
+            if isinstance(goal, str) and 0 < len(goal.strip()) <= 1000:
+                return
+    except (ValueError, AttributeError, RecursionError):
+        pass
+    raise ValueError("Could not confirm a valid task. No tool was started.")
+
+
+async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True, allow_tracking=False,
+                           retry=None):
     """Stream speech, withholding any control frame until the response ends."""
     pending = ""
     handoff = False
@@ -139,8 +169,12 @@ async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True, allow
             # character-reply recovery. Do not rerun any completed operation.
             if not handoff and pending[:native].strip() and OPEN not in pending[:native]:
                 yield pending[:native], None
-            async for _ in tokens:
-                pass  # Finish provider accounting before any recovery call.
+            tail = pending[-64:]
+            async for part in tokens:
+                tail = (tail + part)[-64:]
+            complete = any(tail.rstrip().endswith("</" + mark[1:] + " calls>") for mark in NATIVE_FRAMES)
+            if complete and retry and enabled and allow_delegation and not spoke and not pending[:native].strip():
+                yield "", await retry()
             return
         if not handoff:
             prefix, marker, _ = pending.partition(OPEN) if enabled else (pending, "", "")
@@ -183,6 +217,10 @@ async def route_chat_reply(tokens, *, enabled=True, allow_delegation=True, allow
         goal = value.get("goal") if isinstance(value, dict) else None
         if not isinstance(goal, str) or not 0 < len(goal.strip()) <= 1000:
             raise ValueError
-    except ValueError:
+    except (ValueError, RecursionError):
+        if (retry and enabled and allow_delegation and CLOSE in candidate
+                and candidate[len(OPEN):].lstrip().startswith('{"goal"')):
+            yield "", await retry()
+            return
         raise ValueError("Chat model returned an invalid task handoff.") from None
     yield "", goal.strip()

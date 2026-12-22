@@ -47,6 +47,15 @@ def validate_profile_id(profile_id):
     return profile_id
 
 
+def worker_relative_path(path):
+    """Accept only the virtual mount prefix, then apply normal path validation."""
+    if not path:
+        return path
+    value = path.removeprefix("/workspace/").removeprefix("./")
+    _parts(value)
+    return value
+
+
 def _parts(path):
     if not isinstance(path, str) or not path or len(path) > 1024:
         raise ValueError("Invalid workspace path")

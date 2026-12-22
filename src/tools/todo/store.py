@@ -229,11 +229,14 @@ class TodoStore:
     def update(self, todo_id: str, done: Optional[bool] = None, content: Optional[str] = None, *,
                due_date: Optional[float] = None, change_due_date: bool = False,
                evidence_path: Optional[str] = None, last_run_id: Optional[str] = None,
+               source_path: Optional[str] = None,
                expected_owner: Optional[str] = None, expected_content: Optional[str] = None) -> Optional[TodoItem]:
         if expected_owner is not None:
             _validate_owner(expected_owner)
         if content is not None:
             content = _content(content)
+        if source_path is not None:
+            source_path = _relative_path(source_path)
         if evidence_path is not None:
             evidence_path = _relative_path(evidence_path)
         if last_run_id is not None and not isinstance(last_run_id, str):
@@ -257,6 +260,8 @@ class TodoStore:
             if change_due_date:
                 item.planned_for = ""
                 item.due_date = due_date
+            if source_path is not None:
+                item.source_path = source_path
             if evidence_path is not None:
                 item.evidence_path = evidence_path
                 item.evidence_run_id = (last_run_id or "") if evidence_path else ""
@@ -264,6 +269,22 @@ class TodoStore:
                 item.last_run_id = last_run_id
             self._save()
             return item
+
+    def commit_changes(self, before, after):
+        """Publish one worker's edits without overwriting concurrent user changes."""
+        with self._lock:
+            items = {item.id: item for item in self._load()}
+            if before.keys() != after.keys() or any(items.get(k) != old for k, old in before.items()):
+                raise ValueError("Todo changed during task")
+            for key, item in after.items():
+                if item is None:
+                    items.pop(key, None)
+                elif item.id == key and (before[key] is None or before[key].owner == item.owner):
+                    items[key] = item
+                else:
+                    raise ValueError("Invalid todo identity")
+            self._items = list(items.values())
+            self._save()
 
     def apply_user_progress(self, expected, changes):
         """Compare the full selected snapshots and replace all rows in one file write."""

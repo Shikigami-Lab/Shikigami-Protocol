@@ -862,6 +862,22 @@ class LinkStore:
             db.execute("UPDATE actions SET error=? WHERE run_id=? AND call_id=?", (error, run_id, call_id))
             return {"status": "pending", "error": error}
 
+    def plan_sources(self, profile_id, ids):
+        """Resolve creation receipts, never a later worker's interpretation."""
+        result = {}
+        with self._transaction() as db:
+            rows = db.execute("""SELECT r.run_id,r.user_message_id,a.result
+                FROM runs r JOIN profiles p USING(profile_id) JOIN actions a USING(run_id)
+                WHERE r.profile_id=? AND r.revision=p.revision AND r.stale=0
+                  AND r.history_hidden=0 AND r.context_closed=0 AND r.origin='user'
+                  AND r.user_message_id IS NOT NULL AND a.status='done' AND a.tool_name='todo_add'
+                ORDER BY r.ordinal DESC LIMIT 500""", (profile_id,))
+            for row in rows:
+                item = json.loads(row["result"] or "{}").get("todo_id")
+                if item in ids:
+                    result[item] = (row["run_id"], row["user_message_id"])
+        return result
+
     def find_timer_run(self, profile_id: str, timer_id: str) -> str | None:
         """Find the newest current run with a completed timer_create receipt.
 

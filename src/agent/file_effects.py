@@ -23,7 +23,6 @@ def defer(run, path, key, operation):
 
 
 def apply(runtime, run, changed):
-    from src.agent.todo_tools import execute_todo
     published = {row["path"] for row in changed}
     with runtime._state_lock:
         runtime._check_workspace(run)
@@ -33,5 +32,5 @@ def apply(runtime, run, changed):
         for _, (name, args, request_id) in run.file_effects.values():
             if name == "workspace_describe":
                 runtime.catalog.describe(run.profile_id, **args)
-            else:
-                execute_todo(runtime, run, name, args, request_id, published=True)
+        if run.todo_draft:
+            run.todo_draft.commit(runtime, run)

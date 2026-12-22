@@ -32,6 +32,12 @@ def recent(runtime, profile_id, *, reflection=False, allow_details=True, last_us
                 "started_before" if rec["created_at"] < last_user_time else "started_after")
         if rec.get("tools"):
             data["attempts"] = {k[:64]: n for k, n in sorted(rec["tools"].items())[:6]}
+        if reflection and rec.get("tools"):
+            names = {key.removeprefix("mcp__shikigami__") for key in rec["tools"]}
+            if names <= {"read", "glob", "grep", "todo_list", "task_search", "task_context",
+                         "history_context", "history_search", "memory_search", "skill_view", "web_fetch", "web_search",
+                         "calendar_resolve"}:
+                data["inspection_only"] = True
         if details and rec.get("files"):
             data["changed_files"] = rec["files"]
         if details and rec.get("report") and reports_left:

@@ -740,6 +740,28 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([model for model, _ in self.calls], ["chat-model"])
         self.assertEqual("".join(frame.get("token", "") for frame in frames), "Which file should I use?")
 
+    async def test_redecide_control_only_outputs_without_passing_untrusted_parameters(self):
+        self.chat_replies = [["<｜｜DSML｜｜ calls>discard-this</｜｜DSML｜｜ calls>"],
+                             ['{"goal":"Inspect sample"}'], ["Checked."]]
+        frames = await self.send()
+        self.assertEqual("".join(f.get("token", "") for f in frames), "Checked.")
+        self.assertNotIn("discard-this", str(self.recovery_calls))
+        self.assertEqual(len(self.runtime.store.list_runs("fixture")), 1)
+
+    async def test_trailing_dialogue_reclassifies_without_leaking_or_running_twice(self):
+        self.chat_replies = [[HANDOFF + "unexpected commentary"], ['{"delegate":true}'], ["Done."]]
+        frames = await self.send(message="Prepare the register")
+        self.assertEqual("".join(f.get("token", "") for f in frames), "Done.")
+        self.assertEqual(len(self.runtime.store.list_runs("fixture")), 1)
+        self.assertNotIn("unexpected commentary", str(self.calls))
+
+    async def test_broken_complete_frame_retries_routing_once(self):
+        self.chat_replies = [['<shikigami-task>{"goal":"bad"</shikigami-task>'], ['{}']]
+        frames = await self.send()
+        self.assertFalse(self.runtime.store.list_runs("fixture"))
+        self.assertTrue(frames[-1].get("error"))
+        self.assertEqual(len(self.recovery_calls), 1)
+
     async def test_malformed_handoff_does_not_start_task_or_reach_chat(self):
         self.chat_replies = [['<shikigami-task>{"goal":"Incomplete"']]
         frames = await self.send()
