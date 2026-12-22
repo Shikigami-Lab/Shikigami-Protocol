@@ -156,7 +156,7 @@ def _prioritize(m, ordered, names, facts):
     return {**first, **names}
 
 
-def _page(todo, names, limit):
+def _page(todo, names, limit, *, preferred=()):
     page, rows = {}, []
     for f in todo[:40]:
         row = dict(n=len(rows)+1, id=f.id, content=f.content, subject=f.subject, kind=f.kind, category=f.category,
@@ -171,11 +171,23 @@ def _page(todo, names, limit):
         page[f.id] = f
         payload = prompt
     # Never displace a fact to fit extra context.
+    # Mark prior draft decisions separately from the old catalog under review.
+    # Retain the entire catalog and page even when optional context cannot fit.
+    context = {}
+    if preferred:
+        selected = set(preferred)
+        labels = [name for name in names if name in selected]
+        if labels:
+            candidate = json.dumps(dict(topics=list(names), preferred=labels, facts=rows),
+                                   ensure_ascii=False, separators=(",", ":"))
+            if len(candidate) <= limit:
+                context["preferred"] = labels
+                payload = candidate
     if isinstance(names, dict) and names:
         examples = {}
         for label, sample in names.items():
             examples[label] = sample
-            candidate = json.dumps(dict(topics=list(names), examples=examples, facts=rows),
+            candidate = json.dumps(dict(topics=list(names), examples=examples, facts=rows, **context),
                                    ensure_ascii=False, separators=(",", ":"))
             if len(candidate) > limit:
                 break
@@ -474,7 +486,8 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                 if len(ordered) < 40:
                     ordered.extend(f for f in todo if f.id in deferred and f.id not in retried)
                 prioritized = _prioritize(m, ordered, names, facts)
-                page, prompt = _page(ordered, prioritized, host.options(m)["page_chars"])
+                preferred = {labels[0] for labels in draft.choices.values() if labels} if draft else ()
+                page, prompt = _page(ordered, prioritized, host.options(m)["page_chars"], preferred=preferred)
             except BudgetDenied:
                 return result("paused_budget", "page_capacity")
 

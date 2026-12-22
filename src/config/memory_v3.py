@@ -132,6 +132,17 @@ def v3_override(cfg, key, locale):
     return _text(value, lang)
 
 
+def forget_setting(global_memory, local):
+    """Resolve each scope before inheriting. Only literal True grants permission."""
+    # AppConfig supplies a synthetic daily_curation_enabled=False, so consult
+    # it last. daily_forgetting_enabled was index cleanup, not model review.
+    for source, scope in (("profile", local), ("global", global_memory)):
+        for key in ("v3_allow_forget", "allow_forget", "daily_curation_enabled"):
+            if scope.get(key) is not None:
+                return scope[key] is True, source
+    return False, "default"
+
+
 def resolve_settings(global_memory, card):
     global_memory = global_memory or {}
     card = card or {}
@@ -139,12 +150,12 @@ def resolve_settings(global_memory, card):
     cfg = dict(DEFAULTS)
     cfg["v3_portrait_enabled"] = (card.get("user_portrait_config") or {}).get("enabled", True)
     cfg["v3_evolution_enabled"] = (card.get("persona_evolved") or {}).get("enabled", True)
-    cfg["v3_allow_forget"] = local.get("allow_forget", global_memory.get("allow_forget", False))
     for key in DEFAULTS:
         if key not in PROFILE_ONLY and global_memory.get(key) is not None:
             cfg[key] = global_memory[key]
         if key not in GLOBAL_ONLY and local.get(key) is not None:
             cfg[key] = local[key]
+    cfg["v3_allow_forget"], _ = forget_setting(global_memory, local)
     # Only an explicit boolean may authorize automatic remote indexing.
     cfg["v3_auto_rebuild"] = cfg["v3_auto_rebuild"] is True
     for key, daily in REVIEW_CLOCK.items():

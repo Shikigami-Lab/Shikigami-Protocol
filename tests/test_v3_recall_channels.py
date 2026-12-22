@@ -220,7 +220,7 @@ class HybridRanking(unittest.TestCase):
         self.m._cfg["vector_enabled"] = False
         self.assertEqual(recall.select(self.m, "Aster", limit=1)[0].id, first.id)
 
-    def test_no_stop_list_substrings_or_legacy_tokenizer(self):
+    def test_no_substrings_or_legacy_tokenizer(self):
         from src.memory.v3.lexical import bm25, tokens
         self.assertIn("not", list(tokens("I do not agree")))
         self.assertIn("之前", list(tokens("之前")))
@@ -230,3 +230,43 @@ class HybridRanking(unittest.TestCase):
         with patch("src.memory.fact_operations._terms", side_effect=AssertionError()), \
              patch("src.memory.recall_ranking.terms", side_effect=AssertionError()):
             self.assertEqual([r.id for r in recall.select(self.m, "XZ971")], [hit.id])
+
+    def test_bm25_stop_words_and_boundaries(self):
+        from src.memory.v3.lexical import bm25, tokens
+        self.assertEqual([], list(tokens("ＴＨＥ and is 我们的这个吗 请问这个是什么呢")))
+        self.assertEqual(["thea", "island", "and7", "orion"],
+                         list(tokens("Thea Island AND7 Orion")))
+        self.assertEqual(["铜", "银"], list(tokens("铜以及银")))
+        self.assertEqual(["琥珀", "标本"], list(tokens("琥珀以及标本吗")))
+        self.assertFalse(bm25([(1, "琥珀以及标本")], "珀以 及标 珀标"))
+        self.assertFalse(bm25([(1, "the 这个")], "THE 这个"))
+        self.assertEqual([1, 2], bm25([(1, "the and quartz 这个"), (2, "quartz")], "quartz"))
+
+    def test_bm25_preserves_meaningful_terms(self):
+        from src.memory.v3.lexical import tokens
+        for text, expected in [
+            ("A-17 BX_A US IT", "a 17 bx a us it"),
+            ("not no never without before May 2028-03-09 12.5 XZ971",
+             "not no never without before may 2028 03 09 12.5 xz971"),
+            ("我们不是没有三十件", "不是 是没 没有 有三 三十 十件"),
+            ("之前 之后 2028年3月9日 目的地 了解 和田", "之前 之后 2028 年 3 月 9 日 目的 的地 了解 和田"),
+        ]:
+            self.assertEqual(expected.split(), list(tokens(text)))
+
+    def test_indexed_hybrid_keeps_original_query(self):
+        both = self.fact("Quartz 石英")
+        other = self.fact("the 我们的 basalt")
+        self.m._cfg.update(vector_enabled=True, embedding=dict(provider="local", local_model="sample"),
+                           semantic_fact_quota=2, recent_fact_quota=0)
+        with patch.object(vectors, "_local") as local:
+            embed = local.return_value.embed
+            embed.side_effect = lambda texts: [[4, 1] if t.startswith("Quartz") else [1, 0] for t in texts]
+            self.assertGreater(vectors.sync(self.m)["indexed"], 0)
+            for query in ("the Quartz", "我们的石英", "我们的 the Quartz 石英"):
+                hits, _, trace = recall.ranked(self.m, query, limit=2, details=True)
+                embed.assert_called_with([query])
+                self.assertEqual(both.id, hits[0].id)
+                self.assertEqual(1, trace["channels"][both.id]["bm25"])
+                self.assertEqual(2, trace["channels"][both.id]["vector"])
+                self.assertEqual(1, trace["channels"][other.id]["vector"])
+                self.assertNotIn("bm25", trace["channels"][other.id])

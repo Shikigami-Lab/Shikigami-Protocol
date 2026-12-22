@@ -22,6 +22,6 @@ test('a paused entry stops the batch and identifies the next independent date', 
   });
   await ctx.generate();
   assert.deepEqual(sent,['2030-01-01','2030-01-02']);
-  assert.match(ctx.center.notice.reason,/2030-01-02.*2\/2.*Continue from 2030-01-03/);
+  assert.match(ctx.center.notice.diaryMessage,/2030-01-02.*2\/2.*Continue from 2030-01-03/);
   assert.equal(ctx.plan,null);
 });

@@ -80,6 +80,36 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         with self.store.transaction() as db:
             return operations.apply(db, reply["operations"], rows)
 
+    async def test_review_links_without_an_invented_message(self):
+        a, b = sample(1), sample(2)
+        self.seed(a,b)
+        op = dict(target("link", a), target_id=b.id, target_revision=fact_action_revision(b),
+                  relation="related_to")
+        receipt = (await self.page(op))[0]
+        self.assertEqual(receipt["status"], "applied", receipt)
+        self.assertEqual(self.store.get_all(), [a,b])
+        with self.store.transaction() as db:
+            edge, = topics.edges(db, a.id)
+            self.assertTrue(all(ref.startswith("record:") for ref in edge["evidence"]))
+        self.hidden.add(b.id)
+        rejected = (await self.page(op, review_all=True))[0]
+        self.assertEqual(rejected["status"], "blocked")
+
+    async def test_reassessment_is_read_only_and_binds_exact_versions(self):
+        row = sample(1)
+        self.seed(row)
+        issue = dict(id=row.id, operation_id="issue", op="keep", reason="missing_target_or_revision")
+        targets = decision._recheck_targets(self.manager, {"unresolved":[issue]}, {"R1":"issue"})
+        raw = json.dumps({"checks":[dict(ref="R1", decision="keep", reason="unchanged")]})
+        reply = decision._recheck_reply(raw, {"R1":"issue"}, targets)
+        self.assertEqual(reply["operations"][0]["expected_revision"], fact_action_revision(row))
+        self.assertEqual(reply["operations"][0]["id"], row.id)
+        for invalid in (raw.replace("R1","R2"), raw.replace("keep","archive"), "{}"):
+            with self.assertRaises(ValueError):
+                decision._recheck_reply(invalid, {"R1":"issue"}, targets)
+        self.hidden.add(row.id)
+        self.assertFalse(decision._recheck_targets(self.manager, {"unresolved":[issue]}, {"R1":"issue"}))
+
     async def test_delta_coverage_and_explicit_refresh(self):
         a, b = sample(1), sample(2, "Brass latch", "Fittings")
         self.seed(a, b)

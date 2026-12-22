@@ -140,7 +140,8 @@ class MemoryManager:
         if self.engine_version.profile_instance:
             self._cfg["memory_v2_enabled"] = self.engine_version.engine in ("v2", "v3")
         if managed:
-            from src.config.memory_v3 import DEFAULTS
+            from src.config.memory_v3 import DEFAULTS, forget_setting
+            self._cfg["v3_allow_forget"], _ = forget_setting(app_cfg, prof_cfg)
             from src.memory.v3.store import V3Store
             if app_cfg.get("semantic_distance") is None and prof_cfg.get("semantic_distance") is None:
                 self._cfg["semantic_distance"] = DEFAULTS["semantic_distance"]

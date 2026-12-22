@@ -26,10 +26,13 @@ def _profile(session):
 
 def options(manager):
     cfg = manager._cfg
-    return {name: cfg.get("v3_" + name, default) for name, default in (
+    from src.config.memory_v3 import forget_setting
+    result = {name: cfg.get("v3_" + name, default) for name, default in (
         ("min_turns", 10), ("idle_minutes", 30), ("force_turns", 60),
         ("auto_enabled", True), ("page_chars", 32000), ("mandate_page_size", 10),
-        ("max_requests", 8), ("allow_forget", cfg.get("allow_forget", False)))}
+        ("max_requests", 8))}
+    result["allow_forget"], _ = forget_setting(cfg, {})
+    return result
 
 
 def _ledger(manager, *, create=True):

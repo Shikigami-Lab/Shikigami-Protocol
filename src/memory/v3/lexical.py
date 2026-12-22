@@ -1,9 +1,56 @@
-"""Local BM25 over an already authorized projection. No language or intent rules."""
+"""Local BM25 over an already authorized projection."""
 from collections import Counter
 from math import log1p
 from unicodedata import normalize
 
 from ..recall import _rrf_merge
+
+
+# Apply identically to query and documents, before document length and DF.
+# Avoid modals, quantifiers, negation and temporal terms (including May).
+# Leave ambiguous US/IT searchable even after case folding.
+_EN_STOP = frozenset("""
+    a an the and or of to for with
+    is am are was were be been being
+    i you he she we they me him her them
+    my your his its our their this that these those
+""".split())
+
+# Do not strip individual characters inside words (目的地, 了解, 和田).
+# Split *before* forming pairs so neither edges nor joined fragments vote.
+_HAN_STANDALONE = frozenset("的了是和与吗呢啊吧我你他她它")
+_HAN_BREAK = tuple(
+    form for pronoun in "我你他她它" for form in (pronoun + "们的", pronoun + "们", pronoun + "的")
+) + ("这个", "那个", "这些", "那些", "以及", "请问", "什么")
+
+
+def _han_parts(run):
+    start = pos = 0
+    while pos < len(run):
+        if not run.startswith(_HAN_BREAK, pos):
+            pos += 1
+            continue
+        yield run[start:pos]
+        pos += next(len(word) for word in _HAN_BREAK if run.startswith(word, pos))
+        start = pos
+    yield run[start:].removesuffix("吗")
+
+
+def _han_tokens(run):
+    for part in _han_parts(run):
+        if not part or part in _HAN_STANDALONE:
+            continue
+        if len(part) == 1:
+            yield part
+        else:
+            for pos in range(len(part) - 1):
+                yield part[pos:pos + 2]
+
+
+def _identifier_part(text, start, end):
+    # Keep components of hyphenated/underscored codes in either order.
+    return ((start >= 2 and text[start - 1] in "-_" and text[start - 2].isalnum())
+            or (end + 1 < len(text) and text[end] in "-_" and text[end + 1].isalnum()))
 
 
 def tokens(text):
@@ -17,11 +64,7 @@ def tokens(text):
         if _han(c):
             while i < len(text) and _han(text[i]):
                 i += 1
-            if i == start + 1:
-                yield c
-            else:
-                for pos in range(start, i - 1):
-                    yield text[pos:pos + 2]
+            yield from _han_tokens(text[start:i])
         elif c.isdecimal():
             while i < len(text) and text[i].isdecimal():
                 i += 1
@@ -33,7 +76,9 @@ def tokens(text):
         elif c.isalpha():
             while i < len(text) and text[i].isalnum() and not _han(text[i]):
                 i += 1
-            yield text[start:i]
+            word = text[start:i]
+            if word not in _EN_STOP or _identifier_part(text, start, i):
+                yield word
 
 
 def _han(c):

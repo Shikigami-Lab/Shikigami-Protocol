@@ -103,11 +103,18 @@ test('shipping Vue compiles the settings panel and renders both locales', () => 
     ctx.locale = locale;
     ctx.snapshot = {model:{strict:true},paused_reason:'pricing_unknown',sources:{},
       version:{engine:'v3'},presets:['fake'],prompts:{anchor:{},management:{merged:'Merged',source:'default'},mandates:{},organize:{}},
-      effective:{v3_auto_enabled:false,v3_daily_cost:1,daily_run_at_hour:0,daily_run_at_minute:5},
+      effective:{v3_allow_forget:false,v3_auto_enabled:false,v3_daily_cost:1,daily_run_at_hour:0,daily_run_at_minute:5},
       values:{v3_daily_cost:1}};
     const walk = n => typeof n === 'string' ? n : Array.isArray(n) ? n.map(walk).join(' ') : n?.children ? walk(n.children) : '';
     const text = walk(render(ctx, []));
     assert.ok(text.includes(strings[locale].pricing_unknown));
+    assert.ok(text.includes(strings[locale].forgetHint));
+    assert.ok(text.includes(strings[locale][ctx.pid?'forgetInherit':'forgetDefault']));
+    assert.ok(!Object.hasOwn(ctx.groups,'forgetHint'));
+    ctx.snapshot.paused_reason='new_internal_reason';
+    const paused=walk(render(ctx, []));
+    assert.ok(paused.includes(strings[locale].generationPaused));
+    assert.ok(!paused.includes('new_internal_reason'));
     assert.ok(!component.template.includes('v3_prompts'));
     assert.ok(!text.includes(strings[locale].management));
     assert.ok(!text.includes('Merged'));

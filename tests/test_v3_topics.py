@@ -32,6 +32,40 @@ class TopicTests(unittest.TestCase):
         topics.init(self.db)
         self.a, self.b, self.c = map(event, [1, 2, 3])
 
+    def test_catalog_regroup_preserves_aliases_and_checks_scope(self):
+        db = self.db
+        a = topics.assign(db, self.a, "Proofing", [])
+        b = topics.assign(db, self.b, "Binding", [])
+        c = topics.assign(db, self.c, "Garden", [])
+        facts = [self.a, self.b, self.c]
+        before = topics.directory(db, facts=facts)
+        proposal = {a:"Bookmaking", b:"Bookmaking", c:"Garden"}
+        for choices, locked in (({a:"Bookmaking"}, set()), (proposal, {self.b.id}),
+                                ({**proposal, a:"Garden", c:"Flowers"}, set())):
+            with self.assertRaises(ValueError):
+                topics.regroup(db, facts, choices, locked=locked)
+            self.assertEqual(before, topics.directory(db, facts=facts))
+        self.assertEqual(topics.regroup(db, facts, proposal), 2)
+        entry, = [t for t in topics.directory(db, facts=facts) if t["name"] == "Bookmaking"]
+        self.assertEqual(set(entry["aliases"]), {"Proofing","Binding"})
+        self.assertEqual(topics.proposal("Binding", [entry]), "Bookmaking")
+        self.assertEqual(topics.for_fact(db, self.c.id), ["Garden"])
+        self.assertEqual(topics.primary_names(db, facts)[self.b.id], "Bookmaking")
+        self.assertEqual(len(topics.directory(db, facts=[self.c])), 1)
+
+    def test_record_relation_requires_both_visible_revisions(self):
+        db = self.db
+        self.a.evidence = self.b.evidence = []
+        facts = {f.id:f for f in (self.a, self.b)}
+        self.assertTrue(topics.reviewed_link(db, self.a, self.b))
+        self.assertFalse(topics.reviewed_link(db, self.a, self.b))
+        rows = list(db.execute("SELECT src,dst,relation,version,evidence FROM topic_edge WHERE active"))
+        self.assertEqual(len(list(topics.supported_edges(db, facts, rows))), 1)
+        self.assertFalse(list(topics.supported_edges(db, {self.a.id:self.a}, rows)))
+        self.b.content = "Correction"
+        self.assertFalse(list(topics.supported_edges(db, facts, rows)))
+        self.assertEqual(self.a.evidence, [])
+
     def test_names_aliases_scope_and_reassignment(self):
         db = self.db
         tid = topics.assign(db, self.a, "Ｋiln  １", ["kiln 1", "Heat", "heat"],

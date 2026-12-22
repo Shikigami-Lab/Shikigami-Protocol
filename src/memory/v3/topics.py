@@ -236,6 +236,54 @@ def proposal(label, directory, *, distinct=False):
     return known.get(name.casefold(), name)
 
 
+def regroup(db, facts, assignments, *, locked=()):
+    """Apply a complete, reviewed old-index ID -> canonical name map atomically.
+
+    The source memberships and summaries stay attached to the original IDs.
+    There is no numerical target. Never match a name from an invisible topic.
+    """
+    if not db.in_transaction:
+        raise ValueError("A caller-owned transaction is required")
+    entries, roots, members = _catalog(db, facts)
+    if set(entries) != set(assignments):
+        raise ValueError("Incomplete or stale topic map")
+    owners = dict(db.execute("SELECT key,topic_id FROM topic_name"))
+    groups = defaultdict(list)
+    names = {}
+    for tid, value in assignments.items():
+        label = _clean(value)
+        key = label.casefold()
+        names.setdefault(key, label)
+        groups[key].append(tid)
+    locked = set(locked)
+    plan = []
+    for key, ids in groups.items():
+        existing = owners.get(key)
+        if existing is not None and (existing not in roots or roots[existing] not in ids):
+            raise ValueError("Topic alias belongs to another group")
+        root = roots[existing] if existing else min(ids, key=lambda tid: (-len(members[tid]), tid))
+        if len(ids) > 1 or names[key] != entries[root]["name"]:
+            if any(members[tid] & locked for tid in ids):
+                raise ValueError("Topic assignment locked")
+            plan.append((root, names[key], ids, existing))
+    db.execute("SAVEPOINT regroup_catalog")
+    try:
+        for root, label, ids, existing in plan:
+            if existing is None:
+                db.execute("INSERT INTO topic_name VALUES(?,?,?)", (label.casefold(), label, root))
+            if label != entries[root]["name"]:
+                db.execute("UPDATE topic SET name=?,scope='',version=version+1 WHERE id=?", (label, root))
+            for src in ids:
+                if src != root:
+                    merge(db, src, root)
+        db.execute("RELEASE regroup_catalog")
+    except Exception:
+        db.execute("ROLLBACK TO regroup_catalog")
+        db.execute("RELEASE regroup_catalog")
+        raise
+    return len(groups)
+
+
 def merge(db, from_id, to_id):
     """Keep labels and membership rows intact as the undo record."""
     roots = _roots(db)
@@ -289,6 +337,26 @@ def _span_key(ref):
     return f"{ref['source']}:{ref['id']}#{ref['start_char']}-{ref['end_char']}"
 
 
+def _record_ref(fact):
+    """An assertion revision, never a fabricated chat reference."""
+    from .visibility import revision
+    return "record:" + _hash([fact.id, revision(fact)])
+
+
+def reviewed_link(db, source, target):
+    """Only connect an authorized pair, without asserting chronology or causality."""
+    from ..fact_operations import _protected
+    if (source.subject != target.subject or source.id == target.id
+            or any(not f.is_active() or _protected(f) or f.timeline.get("hidden")
+                   for f in (source, target))):
+        raise ValueError("Invalid record pair")
+    if db.execute("SELECT 1 FROM topic_edge WHERE src=? AND dst=? AND relation='related_to' AND active",
+                  (source.id, target.id)).fetchone():
+        return False
+    return link(db, source.id, target.id, "related_to",
+                evidence=[_record_ref(source), _record_ref(target)])
+
+
 def supported_edges(db, facts, rows, verify=None):
     """Require visible endpoints and independently authorized evidence for each edge."""
     pending = {}
@@ -299,6 +367,18 @@ def supported_edges(db, facts, rows, verify=None):
         if not citations:
             continue
         key = (src, dst, relation, version)
+        if any(key.startswith("record:") for key in citations):
+            # Callers supply the authorized projection. Both endpoints must
+            # still exist, be visible and match the original decision.
+            expected = {_record_ref(facts[src]), _record_ref(facts[dst])}
+            if (relation == "related_to" and len(expected) == 2 and expected <= citations
+                    and all(facts[k].is_active() for k in (src, dst))):
+                citations -= expected
+                if not citations:
+                    yield (src, dst, relation, version)
+                    continue
+            else:
+                continue
         refs = {_span_key(r) for fid in (src, dst) for r in facts[fid].evidence if r.get("quote_hash")}
         if citations <= refs:
             yield key

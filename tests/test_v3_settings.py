@@ -90,6 +90,83 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             await self.save(PROFILE, {"diary_recent_days": bad}, 422)
         await self.save(GLOBAL, {"v3_auto_rebuild": 1}, 422)
 
+    def test_forget_precedence_with_raw_and_defaulted_config(self):
+        from src.config.memory_v3 import resolve_settings
+        from src.memory.memory_manager import MemoryManager
+        from src.memory.v3.host import options
+
+        daily = "daily_curation_enabled"
+        flag = "v3_allow_forget"
+        for shared, local, expected in (
+            ({}, {}, False),
+            ({"daily_forgetting_enabled": True}, {}, False),
+            ({"allow_forget": True}, {}, True),
+            ({daily: True}, {}, True),
+            ({daily: True, flag: False}, {}, False),
+            ({daily: True, "allow_forget": False}, {}, False),
+            ({flag: True}, {daily: False}, False),
+            ({flag: False}, {daily: True}, True),
+            ({flag: True}, {"allow_forget": False, daily: True}, False),
+            ({daily: True}, {flag: False, "allow_forget": True}, False),
+            ({daily: True}, {flag: None, daily: None}, True),
+            ({daily: True}, {flag: "false"}, False),
+            ({daily: 1}, {}, False),
+        ):
+            with self.subTest(shared=shared, local=local), patch("src.memory.memory_manager.log_memory_startup"):
+                expanded = AppConfig(memory=shared).get_memory_config()
+                for cfg in (shared, expanded):
+                    self.assertIs(resolve_settings(cfg, {"memory_config": local})[flag], expected)
+                manager = MemoryManager("unit", str(self.reg.root), local, expanded)
+                self.assertIs(options(manager)["allow_forget"], expected)
+                manager.shutdown()
+
+    async def test_review_switch_round_trip_and_factory(self):
+        from datetime import datetime
+        from types import SimpleNamespace
+        from src.api.memory import get_or_create_manager_for_session
+        from src.memory.v3 import host
+
+        flag = "v3_allow_forget"
+        self.state.config.memory = dict(enabled=True, daily_curation_enabled=True, v3_auto_enabled=False)
+        Path(settings._YAML_PATH).write_text(json.dumps({"memory": self.state.config.memory}), encoding="utf8")
+        session = SimpleNamespace(profile_id="unit", storage_root=str(self.reg.root))
+        self.enterContext(patch("src.config.profile_loader.ProfileLoader.load",
+                                side_effect=lambda pid: json.loads(self.card.read_text(encoding="utf8"))))
+        self.enterContext(patch("src.memory.memory_manager.log_memory_startup"))
+        review = self.enterContext(patch("src.memory.v3.batch_review.run"))
+
+        async def check(expected, source):
+            view = await self.read(PROFILE)
+            self.assertIs(view["effective"][flag], expected)
+            self.assertEqual(view["sources"][flag], source)
+            self.assertEqual(flag in view["values"], source == "profile")
+            manager = get_or_create_manager_for_session(self.app, session)
+            self.assertIs(host.options(manager)["allow_forget"], expected)
+            self.assertIs(host.options(manager)["auto_enabled"], False)
+            review.reset_mock()
+            await host.scheduled_review(self.app, session, manager, datetime.now())
+            self.assertEqual(review.await_count, int(expected))
+            manager.shutdown()
+
+        await check(True, "global")
+        await self.save(PROFILE, {flag: False})
+        await check(False, "profile")
+        await self.save(PROFILE, {flag: None})
+        await check(True, "global")
+        await self.save(GLOBAL, {flag: False})
+        await check(False, "global")
+        cleared = await self.save(GLOBAL, {flag: None})
+        self.assertNotIn(flag, cleared["values"])
+        self.assertIs(cleared["effective"][flag], True)
+        await check(True, "global")
+        self.original["memory_config"]["daily_curation_enabled"] = False
+        self.card.write_text(json.dumps(self.original), encoding="utf8")
+        await self.save(PROFILE, {flag: True})
+        await check(True, "profile")
+        await self.save(PROFILE, {flag: None})
+        await check(False, "original")
+        self.assertEqual(json.loads(self.card.read_text(encoding="utf8")), self.original)
+
     def test_runtime_resolution(self):
         from src.config.memory_v3 import resolve_settings
         from src.config.memory_v3 import update_settings

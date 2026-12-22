@@ -310,7 +310,8 @@ def _rules(m, profile, purpose, locale):
     if not text.strip():
         raise ValueError("missing_template")
     if purpose == "anchor":
-        return text.strip() + '\nJSON {"core_anchor":"..."}'
+        output = "只返回一个 JSON 对象" if locale == "zh" else "JSON"
+        return text.strip() + "\n" + output + ' {"core_anchor":"..."}'
     protocol = get_prompt("memory_cognition.evidence", locale=locale)
     if not protocol:
         raise ValueError("missing_protocol")

@@ -3,6 +3,9 @@
   'use strict';
   const labels = {
     legacySettings: ['旧版设置（自动保存）', 'Legacy settings (autosave)'],
+    forgetInherit: ['沿用旧设置或全局设置', 'Use legacy or global settings'],
+    forgetDefault: ['沿用全局旧设置', 'Use legacy global settings'],
+    forgetHint: ['每一层先看这里的明确选择，再看旧版自主遗忘、定期审阅设置。人格未设置时再看全局，均未设置时关闭。选择“关闭”可阻止同层旧设置或上级设置重新开启。', 'At each level, your explicit choice takes priority over legacy autonomous forgetting, then scheduled review. Profiles fall back to global settings. The default is off. Choosing Off overrides legacy and inherited settings.'],
     scheduleReview: ['定期审阅', 'Scheduled review'],
     scheduleReviewHint: ['超过活跃上限时重新审阅符合条件的记忆，不按数量自动删除。审阅时间留空沿用上级或每日时间。', 'Exceeding the limit triggers another review of eligible memories without deleting by count. Blank times follow global or daily settings.'],
     curation_active_limit: ['触发审阅的记忆条数', 'Active memory limit (review threshold)'],
@@ -101,6 +104,7 @@
     model_missing: ['找不到指定模型，已暂停生成', 'Selected model unavailable. Generation paused.'],
     conflict: ['版本已变化，请刷新后重新确认。', 'Version changed. Reload and review your edits.'],
     invalid: ['请检查数字范围及继承值。最低轮数不能超过强制轮数。', 'Check numbers and inherited limits. Minimum turns cannot exceed forced turns.'],
+    generationPaused: ['生成已暂停，请检查记忆模型和额度设置。', 'Generation paused. Check the memory model and budget settings.'],
     failed: ['请求失败，请刷新后核对。', 'Request failed. Reload to verify.'],
     discard: ['放弃尚未保存的记忆设置？', 'Discard unsaved memory settings?'],
     save: ['保存设置', 'Save settings'], saved: ['设置已保存', 'Settings saved'],
@@ -347,7 +351,7 @@
         <p role="status" v-if="status && (!snapshot || (pid && snapshot.version.engine !== 'v3'))">{{ l[status] }}</p>
         <fieldset v-if="snapshot && (!pid || snapshot.version.engine === 'v3')" :disabled="switching || status==='saving'" style="min-width:0;border:0;padding:0;margin:0">
           <p class="form-hint" v-if="!pid">{{ l.shared }}</p>
-          <p class="form-hint" role="status" v-if="snapshot.paused_reason">{{ l[snapshot.paused_reason] || l.failed }}</p>
+          <p class="form-hint" role="status" v-if="snapshot.paused_reason">{{ ['disabled','generation_disabled','model_missing','pricing_unknown','output_unbounded'].includes(snapshot.paused_reason) ? l[snapshot.paused_reason] : l.generationPaused }}</p>
           <component v-for="(keys,group) in groups" :key="group" :is="group==='technical' ? 'details' : 'div'" class="settings-param-block">
             <summary v-if="group==='technical'" class="block-header">{{ l[group] }}</summary>
             <div v-else class="block-header">{{ l[group] }}</div>
@@ -361,6 +365,7 @@
             <label v-for="k in keys" :key="k" class="param-row mem-cfg-item">
               <span class="param-label">{{ l[k] }}
                 <small v-if="k==='extraction_llm_preset'" class="form-hint">{{ snapshot.model.model || l.unknown }} · {{ snapshot.model.strict ? l.strict : l.count }} · {{ l.pricing }} {{ snapshot.model.pricing_configured ? l.ready : l.unknown }}</small>
+                <small v-if="k==='v3_allow_forget'" class="form-hint">{{ l.forgetHint }}</small>
                 <small v-if="k==='enabled'" class="form-hint">{{ l.hint }}</small>
                 <small class="form-hint">{{ l.effective }} · {{ format(k) }} · {{ l[snapshot.sources[k]] }}</small>
                 <small v-if="group!=='scheduleReview' && dependency(k)" class="form-hint">{{ dependency(k) }}</small>
@@ -376,7 +381,7 @@
                 <option v-for="p in snapshot.presets" :key="p" :value="p">{{ p }}</option>
               </select>
               <select v-else-if="typeof snapshot.effective[k]==='boolean'" class="form-select" :name="k" v-model="draft[k]">
-                <option :value="null">{{ pid && !k.startsWith('group_chat_') ? l.inherit : l.default }}</option>
+                <option :value="null">{{ k==='v3_allow_forget' ? (pid ? l.forgetInherit : l.forgetDefault) : pid && !k.startsWith('group_chat_') ? l.inherit : l.default }}</option>
                 <option :value="true">{{ l.on }}</option><option :value="false">{{ l.off }}</option>
               </select>
               <input v-else class="seg-num-input" :name="k" :inputmode="cost(k) || k==='semantic_distance' ? 'decimal':'numeric'" v-model="draft[k]" :placeholder="pid && !k.startsWith('group_chat_') ? l.inherit : l.default">

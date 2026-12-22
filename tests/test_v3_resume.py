@@ -87,6 +87,74 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         return await runner.run(self.m, self.work, decide=decide, read=self.read,
                                 validate=lambda: self.valid, max_requests=limit, **options)
 
+    async def test_manual_recheck_preserves_writes_and_requires_each_citation(self):
+        self.work['rows']['r']['timestamp'] = 1700000000.0
+        bad = [dict(op='keep', id=str(i)) for i in range(3)] + [
+            dict(op='merge', id='x', target_id='y')]
+        def review(db, ops, rows, **kwargs):
+            receipts = []
+            for op in ops:
+                if op in bad:
+                    merge = op['op'] == 'merge'
+                    receipts.append(dict(op=op['op'], id=op['id'],
+                        status='blocked' if merge else 'invalid',
+                        reason='ineligible_review' if merge else 'missing_target_or_revision'))
+                else:
+                    receipts.extend(apply(db, [op], rows, **kwargs))
+            return receipts
+        self.ops.apply = review
+        stalled = await self.execute(AsyncMock(return_value={'operations': [A, *bad]}), 5)
+        self.assertEqual((stalled['status'], stalled['requests']), ('paused_no_progress', 2))
+        ids = [r['operation_id'] for r in stalled['unresolved']]
+        self.assertEqual(len(ids), 4)
+        empty = AsyncMock(return_value={'operations': []})
+        for options in ({'automatic': True}, {'limit': 0}, {}):
+            result = await self.execute(empty, **options)
+            self.assertEqual(result['unresolved'], stalled['unresolved'])
+        self.assertEqual(empty.await_count, 1)
+        keep = dict(op='keep', evidence=['r'], quote='blue', reason='retain separate records')
+        for attempt in (dict(op='keep'), dict(keep, quote='absent')):
+            result = await self.execute(AsyncMock(return_value={
+                'operations': [dict(attempt, resolves=ids[0])]}))
+            self.assertIn(ids[0], [r['operation_id'] for r in result['unresolved']])
+        async def reassess(page, context):
+            self.assertEqual(context['recheck'], ids)
+            self.assertEqual(context['results'][0], stalled['results'][0])
+            return {'operations': [A, *[dict(keep, resolves=k) for k in ids]]}
+        done = await self.execute(reassess)
+        self.assertEqual((done['status'], done['requests']), ('completed', 1))
+        self.assertEqual(self.effects(), ['red', 'ack:page'])
+        self.assertEqual((await self.execute(empty))['requests'], 0)
+
+    async def test_manual_recheck_pending_replay_after_ack_failure(self):
+        self.work['rows']['r']['timestamp'] = 1700000000.
+        def reject(*args, **kwargs):
+            return [dict(op='keep', status='invalid', reason='missing_target_or_revision', id='')]
+        with patch.object(self.ops, 'apply', side_effect=reject):
+            paused = await self.execute(AsyncMock(return_value={'operations': [
+                dict(op='keep', id='')]}), 2)
+        issue, = paused['unresolved']
+        response = dict(op='keep', reason='retain', resolves=issue['operation_id'],
+                        evidence=['r'], quote='red')
+        decide = AsyncMock(return_value={'operations': [response]})
+        with patch.object(self.scheduler, 'ack', side_effect=RuntimeError()):
+            failed = await self.execute(decide)
+        self.assertEqual(failed['status'], 'failed')
+        self.assertEqual(self.effects(), [])
+        done = await self.execute(decide, 0)
+        self.assertEqual((done['status'], decide.await_count), ('completed', 1))
+        self.assertEqual(done['results'][0]['resolves'], issue['operation_id'])
+        self.assertEqual(self.effects(), ['ack:page'])
+
+    async def test_matching_replayed_repair_does_not_write_twice(self):
+        bad = dict(A, evidence=['missing'])
+        paused = await self.execute(AsyncMock(return_value={'operations': [bad, A]}), 2)
+        issue, = paused['unresolved']
+        repair = dict(A, resolves=issue['operation_id'])
+        done = await self.execute(AsyncMock(return_value={'operations': [repair]}))
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(self.effects(), ['red', 'ack:page'])
+
     async def test_manual_retry_reassesses_rejected_dates_without_replaying_writes(self):
         def reject(*args, **kw):
             return [dict(op='add',status='invalid',reason='unverified_date',id=None)]
@@ -94,6 +162,9 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.ops, 'apply', side_effect=reject):
             paused = await self.execute(AsyncMock(return_value={'operations':[dict(A,event_date='2020-01-01')]}),2)
         self.assertEqual(paused['status'],'paused_no_progress')
+        empty = await self.execute(AsyncMock(return_value={'operations': []}))
+        self.assertEqual(empty['unresolved'], paused['unresolved'])
+        self.assertEqual(self.effects(), [])
         decide = AsyncMock(return_value={'operations':[dict(A,content='red, date not known')]})
         self.assertEqual((await self.execute(decide,automatic=True))['requests'],0)
         self.assertEqual((await self.execute(decide))['status'],'completed')

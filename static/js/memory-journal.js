@@ -69,7 +69,7 @@
                   reason+=this.t(' · 可从以下日期继续 ',' · Continue from ')+next.date;
                 else reason+=this.t(' · 恢复后从此日重新预览 ',' · Preview again after resolving the limit from ')+row.date;
               }
-              this.center.notice={status:outcome.status,reason,success:false};
+              this.center.notice={status:outcome.status,diaryMessage:reason,success:false};
               return true;
             }
             ++n;
@@ -180,7 +180,7 @@
             {{row.applied_action==='archive'?t('已归档','Archived'):t('已保留','Kept')}}
             <span v-if="row.outcome==='not_selected'"> · {{t('未选中归档','Not selected for archiving')}}</span>
             <span v-else-if="row.outcome==='blocked'"> · {{t('未满足变更条件','Change requirements not met')}}</span>
-          </small><small v-else>{{row.action==='archive'?t('归档','Archive'):t('保留','Keep')}}<span v-if="row.reason"> · {{row.reason}}</span></small></p>
+          </small><small v-else>{{row.action==='archive'?t('归档','Archive'):t('保留','Keep')}}<span v-if="row.reason"> · {{center.reviewReason(row.reason)}}</span></small></p>
         </article>
       </template>
       <template v-else-if="center.route.kind==='old'">

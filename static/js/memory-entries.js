@@ -179,13 +179,13 @@ window.MemoryEntries = {
     </p>
     <div v-for="(item,i) in center.result.items" :key="vectors?item.kind+':'+item.id:item.id ?? item.index ?? ('restricted-'+i)" class="mem-fact-row">
       <div class="me-text">
-        <small v-if="vectors">{{ item.kind }} · {{item.id}} · {{t('维度','Dimension')}} {{item.dimension}}</small>
+        <small v-if="vectors">{{ center.label(item.kind) }} · {{item.id}} · {{t('维度','Dimension')}} {{item.dimension}}</small>
         <div v-else class="me-meta">
           <span v-for="topic in item.topics" class="mem-cat-badge" :key="topic" :title="topic">{{topicLabel(topic)}}</span>
           <span v-if="!item.restricted && item.topics && !item.topics.length">{{t('未归入主题','Unassigned')}}</span>
           <span v-if="item.weight!=null" class="mem-weight-badge">{{t('权重','Weight')}} {{item.weight}}</span>
           <time>{{item.date || item.occurred_from || (item.updated_at?new Date(item.updated_at*1000).toLocaleDateString():'')}}</time>
-          <span>{{kind==='versions'?'#'+item.index:center.label(item.state)}} {{item.subject==='user'?t('用户','User'):item.subject==='assistant'?t('角色','Character'):item.subject}}</span>
+          <span>{{kind==='versions'?'#'+item.index:center.label(item.state)}} {{item.subject==='user'?t('用户','User'):item.subject==='assistant'?t('角色','Character'):center.label(item.subject)}}</span>
           <span v-if="item.pinned">{{center.label('pinned')}}</span>
           <span v-if="item.kind==='experience'">{{t('经历','Experience')}}</span>
           <span v-if="item.emotional_note" class="mem-emotional-badge">{{item.emotional_note}}</span>

@@ -87,11 +87,11 @@ const MemoryV3 = window.MemoryV3 = (() => {
     unchanged:['无变化','Unchanged'],paused:['已暂停','Paused'],rejected:['已拒绝','Rejected'],skipped:['已跳过','Skipped'],
     source_denied:['未获来源授权','Source access denied'],external_effect:['涉及外部操作','External effect'],
     already_undone:['已撤销','Already undone'],incomplete_receipt:['回执不完整','Incomplete receipt'],job_not_ready:['任务未就绪','Run not ready'],
-    stale_revision:['内容已更新','Revision changed'],conflict:['有冲突','Conflict'],unknown:['未知','Unknown'],
+    stale_revision:['内容已更新','Revision changed'],conflict:['有冲突','Conflict'],unknownValue:['未知','Unknown'],
     stale:['版本或内容已变化，请刷新后重新操作。','Memory changed. Refresh before trying again.'],
     denied:['未获授权或内容不可用。','Access denied or content unavailable.'],
     unavailable:['暂时无法核验结果，请刷新。','Cannot verify the result. Please refresh.'],
-    invalid:['请检查输入。','Check your input.'],unpriced:['未配置计价','Pricing not configured'],
+    invalid:['内容无效，请检查。','Invalid content. Please check the details.'],unpriced:['未配置计价','Pricing not configured'],
     migrate:['迁移预览','Migration preview'],rollback:['回退影响','Rollback impact'],restore:['恢复演练','Restore drill'],
     blockers:['阻止切换的原因','Switch blocked by'],backup:['普通备份','Ordinary backup'],
     create:['创建完整恢复点','Create full restore point'],verify:['演练并核验','Rehearse and verify'],
@@ -155,6 +155,99 @@ const MemoryV3 = window.MemoryV3 = (() => {
     portrait:['用户画像','User portrait'],evolution:['人格演化','Persona evolution'],anchor:['核心锚点','Core anchor'],
     management:['记忆管理','Memory management'],maintenance:['记忆维护','Maintenance'],
     write:['写入','Write'],mandates:['委托','Commitments'],delivering:['正在交付','Delivering'],
+    reassessed:['已重新评估，保留原记忆','Reassessed and kept'],
+    check_mandate:['检查长期委托','Check commitment'],record:['记录','Record'],
+    unknown_specialist:['不支持此类处理','Unsupported processing task'],
+    cognition_unavailable:['认知更新暂不可用','Cognitive updates unavailable'],
+    invalid_cognition:['认知更新内容无效','Invalid cognitive update'],
+    profile_changed:['人格已更改，请刷新。','Profile changed. Please refresh.'],
+    budget:['预算限制','Budget limit'],search:['搜索','Search'],
+    missing_target_or_revision:["缺少目标记忆或版本信息，请刷新后重新选择记忆。", "The memory or its version is missing. Refresh and select the memory again."],
+    ineligible_review:["该记忆不符合本次审阅条件，请检查是否仍有效、可见且有必要的来源依据。", "This memory cannot be reviewed. Check that it is active, visible and has the required sources."],
+    outside_review:["目标不在本次审阅范围内", "Memory outside this review"],
+    forget_disabled:["未开启自主遗忘", "Autonomous forgetting is off"],
+    inactive_target:["目标记忆已失效", "Memory no longer active"],
+    protected:["该记忆受保护", "Protected memory"],
+    unknown_target:["找不到目标记忆，请刷新。", "Memory not found. Please refresh."],
+    unknown_reference:["找不到引用的记录", "Referenced record not found"],
+    unknown_operation:["不支持此操作", "Unsupported action"],
+    unknown_job:["找不到整理任务", "Run not found"],
+    unknown_change:["找不到这次变更", "Change not found"],
+    not_found:["找不到记录，请刷新。", "Record not found. Please refresh."],
+    invalid_members_or_revisions:["成员记忆或版本信息无效", "Invalid memories or versions"],
+    missing_user_evidence:["缺少用户原话作为依据", "Missing supporting user message"],
+    missing_evidence:["缺少来源依据", "Supporting source missing"],
+    missing_exact_quote:["缺少准确的原文引用", "Exact source quote missing"],
+    ambiguous_quote:["原文引用匹配多处", "Quote matches multiple passages"],
+    invalid_quote_start:["引用位置无效", "Invalid quote position"],
+    full_source_required:["需要完整来源", "Full source required"],
+    source_changed:["来源已更改，请重新核对。", "Source changed. Check it again."],
+    invalid_source:["来源无效", "Invalid source"],
+    invalid_source_time:["来源时间无效", "Invalid source timestamp"],
+    mismatched_reference:["引用与来源不符", "Reference does not match the source"],
+    incompatible_provenance:["来源不兼容，无法合并", "Incompatible sources prevent merging"],
+    subject_mismatch:["记忆主体不一致", "Memory subjects differ"],
+    invalid_subject:["记忆主体无效", "Invalid memory subject"],
+    date_conflict:["日期冲突", "Conflicting dates"],
+    unverified_date:["日期尚未核实", "Date not verified"],
+    future_completion:["未来事件不能标为已完成", "A future event cannot be marked complete"],
+    existing_event:["事件已存在", "Event already exists"],
+    metrics_require_occurrence:["记录数值需要对应的事件", "Measurements require an event"],
+    invalid_metrics:["数值记录无效", "Invalid measurements"],
+    invalid_topics:["主题无效", "Invalid topics"],
+    invalid_weight:["记忆权重无效", "Invalid memory weight"],
+    invalid_protection:["保护设置无效", "Invalid protection setting"],
+    invalid_kind:["记录类型无效", "Invalid record type"],
+    invalid_group:["分组无效", "Invalid group"],
+    invalid_review:["审阅结果无效", "Invalid review result"],
+    invalid_job_id:["任务标识无效", "Invalid run identifier"],
+    invalid_fields:["操作字段无效", "Invalid action fields"],
+    unexpected_fields:["操作包含不支持的字段", "Unsupported action fields"],
+    missing_summary:["缺少摘要", "Summary missing"],
+    operation_conflict:["操作冲突", "Conflicting actions"],
+    same_target:["选择了相同的目标", "Same target selected twice"],
+    unconfirmed:["尚未确认", "Not confirmed"],
+    group_rolled_back:["同组操作失败，已撤回本组更改", "Group changes reverted after an action failed"],
+    no_change:["内容未变化", "No change"],
+    replay:["已处理过，未重复执行", "Already processed"],
+    review:["记忆审阅", "Memory review"],
+    duplicate_request:["重复请求", "Duplicate request"],
+    duplicate:["重复记录", "Duplicate entry"],
+    in_progress:["正在处理", "In progress"],
+    stale_page:["本页内容已变化，请刷新。", "Page changed. Please refresh."],
+    stale_engine:["记忆引擎已切换，请刷新。", "Memory engine changed. Please refresh."],
+    invalid_decision:["模型返回的整理决定无效", "Invalid memory decision from the model"],
+    awaiting_decision:["等待整理决定", "Awaiting a decision"],
+    specialist_pending:["等待专项处理", "Additional processing pending"],
+    specialist_unavailable:["专项处理暂不可用", "Additional processing unavailable"],
+    commitments_unavailable:["长期委托暂不可用", "Commitments unavailable"],
+    entry_unverified:["记录尚未核实", "Entry not verified"],
+    invalid_skip:["跳过记录的决定无效", "Invalid decision to skip an entry"],
+    unrelated:["与委托无关", "Unrelated to the commitment"],
+    insufficient_evidence:["依据不足", "Insufficient evidence"],
+    transport_budget:["请求受预算限制，请检查额度和计价。", "Request limited by budget. Check limits and pricing."],
+    invalid_usage:["用量数据无效", "Invalid usage data"],
+    model_mismatch:["实际模型与设置不符", "Model differs from settings"],
+    invalid_response:["模型响应无效", "Invalid model response"],
+    settlement_failed:["用量结算失败，请先核对账本。", "Settlement failed. Check usage first."],
+    network_error:["网络请求失败，请检查连接。", "Network request failed. Check your connection."],
+    step_failed:["整理步骤失败，请检查任务详情。", "Processing failed. Check run details."],
+    manual_repair_required:["请手动重建索引", "Rebuild the index manually"],
+    daily_cost:["每日金额已达上限或有费用待结算", "Daily cost limit reached or charges pending"],
+    auto:["自动", "Automatic"],
+    preview:["预览", "Preview"],
+    deleted:["已删除", "Deleted"],
+    fact:["事实", "Fact"],
+    topic:["主题", "Topic"],
+    self:["角色", "Character"],
+    third_party:["第三方", "Third party"],
+    shared:["共同经历", "Shared"],
+    group:["群聊", "Group chat"],
+    system:["系统", "System"],
+    proposed:["待批准", "Awaiting approval"],
+    updated:["已更新", "Updated"],
+    skip:["跳过", "Skip"],
+    commitment:["长期委托", "Commitment"],
     invalid_entry:['记录无效','Invalid entry'],ambiguous_entry:['记录不明确','Ambiguous entry'],
     group_conflict:['分组冲突','Group conflict'],outside_scope:['超出范围','Outside scope'],
     missing_disposition:['缺少处理决定','Missing decision'],stale_entry:['记录已更改','Entry changed'],
@@ -168,24 +261,32 @@ const MemoryV3 = window.MemoryV3 = (() => {
   const localized = {
     lang(zh,en) { return this.locale === 'en' ? en : zh; },
     label(code) {
-      const text = String(code ?? '');
+      const text = typeof code === 'string' ? code.trim() : '';
       const pair = labels[text] || labels[text.toLowerCase()];
-      return Array.isArray(pair) ? this.lang(...pair) : text || '—';
+      return Array.isArray(pair) ? this.lang(...pair) : text ? this.lang('未提供可显示的说明，请刷新后核对。','No details available. Refresh to check again.') : '—';
     },
     when(ts) { return Number.isFinite(ts) ? new Date(ts*1000).toLocaleString(this.locale==='en'?'en-GB':'zh-CN') : '—'; },
     money(n) {
-      if (!Number.isSafeInteger(n) || n < 0) return this.label('unknown');
+      if (!Number.isSafeInteger(n) || n < 0) return this.label('unknownValue');
       const s=String(n).padStart(10,'0'), fraction=s.slice(-9).replace(/0+$/,'');
       return '¥'+s.slice(0,-9)+(fraction?'.'+fraction:'');
     },
   };
+  // History can contain either a model explanation or a machine reason.
+  function reviewReason(reason,locale) {
+    const value=typeof reason==='string' ? reason.trim() : '';
+    if (!value || /^(unknown|未知)$/i.test(value) || Object.hasOwn(labels,value) ||
+        /^[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(value))
+      return localized.label.call({locale,lang:localized.lang},value || 'unavailable');
+    return value;
+  }
   components['memory-v3-sources'] = {
     props:['sources','locale'],methods:localized,
     template:`<details v-if="sources?.length" class="mv3-sources">
       <summary>{{ lang('查看来源','Sources') }} · {{ sources.length }}</summary>
       <div v-for="(source,i) in sources" :key="i">
         <template v-if="source.allowed === true">
-          <small>{{ label('allowed') }} · {{ source.source }} {{ source.id }} · {{ label(source.speaker_role) }} · {{ when(source.timestamp) }}</small>
+          <small>{{ label('allowed') }} · {{ label(source.source) }} {{ source.id }} · {{ label(source.speaker_role) }} · {{ when(source.timestamp) }}</small>
           <blockquote v-if="source.quote">{{ source.quote }}</blockquote>
         </template>
         <small v-else>{{ label('source_denied') }} · {{ label(source.reason) }}</small>
@@ -307,8 +408,9 @@ const MemoryV3 = window.MemoryV3 = (() => {
         const info=this.result?.overview;
         if (!this.confirmation && this.canBackfill(info)) return this.write('backfill',info.revision);
       },
+      reviewReason(reason) { return reviewReason(reason,this.locale); },
       labelsForNotice(reason) {
-        return this.label(Object.hasOwn(labels,reason)?reason:'unknown');
+        return this.label(reason);
       },
       classify(action) {
         if (this.route.kind!=='classification' || !this.result?.revision) return;
@@ -525,6 +627,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
       diagnostic(section,line) {
         if (section==='warnings' && line==='pending') return this.lang('存在待处理记录。','Some records are pending.');
         if (section==='warnings' && line==='denied') return this.lang('部分来源未通过校验。','Some sources failed verification.');
+        // Preview responses can include display-ready messages alongside status codes.
+        if (typeof line==='string' && line.trim().includes(' ')) return line.trim();
         return this.label(line);
       },
       canSwitch(item) {
@@ -599,7 +703,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         }
       },
       estimateCost(value) {
-        return Number.isFinite(value)?'¥'+(value/1e9).toFixed(9).replace(/\.?0+$/,''):this.label('unknown');
+        return Number.isFinite(value)?'¥'+(value/1e9).toFixed(9).replace(/\.?0+$/,''):this.label('unknownValue');
       },
       async trialRequest(path,body,signal) {
         const {key,version}=this.scope;
@@ -752,7 +856,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
     </div>
     <div v-if="migration.receipt" role="status" :class="{'mv3-warn':migration.receipt.warnings.length || migration.receipt.status==='unverified'}">
       {{ label(migration.receipt.action) }} · {{ label(migration.receipt.status) }}
-      <p v-for="warning in migration.receipt.warnings">{{ label(warning) }}</p>
+      <p v-for="warning in migration.receipt.warnings">{{ diagnostic('warnings',warning) }}</p>
     </div>
     <p v-if="migration.loading" role="status">{{ migration.step || (saving ? lang('正在提交…','Submitting…') : lang('正在读取…','Loading…')) }}</p>
     <template v-else-if="migration.data">
@@ -775,7 +879,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
               <input type="checkbox" data-v3-option="organize" v-model="migration.refine" :disabled="!plan.organize || !migration.data.counts.eligible">
               {{ lang('精细整理全部有效记忆','Refine topics for all eligible memories') }} ({{ migration.data.counts.eligible }}) · {{ plan.model || label('disabled') }}
             </label>
-            <p v-if="plan.organize">{{ lang('将向记忆模型发送记忆、主题和人格提示词，可能外发并收费。预计请求','Memories, topics and persona prompts go to the memory model. Data may leave this device and incur charges. Estimated requests') }} · {{ plan.pages ?? label('unknown') }} · {{ estimateCost(plan.topic_cost) }}</p>
+            <p v-if="plan.organize">{{ lang('将向记忆模型发送记忆、主题和人格提示词，可能外发并收费。预计请求','Memories, topics and persona prompts go to the memory model. Data may leave this device and incur charges. Estimated requests') }} · {{ plan.pages ?? label('unknownValue') }} · {{ estimateCost(plan.topic_cost) }}</p>
             <p v-else>{{ lang('请检查记忆开关、模型预设和分页容量。','Check memory settings, model preset and page capacity.') }}</p>
             <label class="mv3-vectors">
               <input type="checkbox" data-v3-option="index" v-model="migration.index" :disabled="!plan.vectors || !migration.data.counts.eligible">
@@ -862,9 +966,10 @@ const MemoryV3 = window.MemoryV3 = (() => {
         <span v-if="notice.action==='organize' || notice.action==='repair'">
           {{ notice.action==='organize'?' · ':'' }}{{ lang('向量索引','Vector index') }} ·
           {{ notice.index==='pending'?lang('待重建','Rebuild pending'):notice.index?label(notice.index):lang('未报告','Not reported') }}
-          · {{ lang('用量','Usage') }} · {{ notice.calls==null?label('unknown'):notice.calls+' '+lang('次','calls') }}
+          · {{ lang('用量','Usage') }} · {{ notice.calls==null?label('unknownValue'):notice.calls+' '+lang('次','calls') }}
           · {{ lang('费用','Cost') }} · {{ money(notice.cost) }}
         </span>
+        <span v-if="notice.diaryMessage"> · {{ notice.diaryMessage }}</span>
         <span v-if="notice.reason && notice.reason!==notice.index"> · {{ labelsForNotice(notice.reason) }}</span>
         <span v-if="notice.sent!=null"> · {{ notice.sent?lang('已发送','Sent'):lang('未发送','Not sent') }}</span>
         <span v-if="notice.requests!=null"> · {{ lang('本次请求','Requests this run') }} · {{ notice.requests }}</span>
@@ -872,7 +977,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         <span v-if="notice.organization"> · {{ label('needsReview') }} · {{ notice.organization.pending }}</span>
       </template>
       <button v-if="notice.reason==='scope_changed'" type="button" @click="$emit('refresh')">{{ lang('刷新','Refresh') }}</button>
-      <span v-if="notice.status==='paused_budget' && !notice.reason"> · {{ lang('请在总览检查剩余额度和计价设置。','Check remaining limits and pricing in Overview.') }}</span>
+      <span v-if="notice.status==='paused_budget' && !notice.reason && !notice.diaryMessage"> · {{ lang('请在总览检查剩余额度和计价设置。','Check remaining limits and pricing in Overview.') }}</span>
     </p>
     <section class="mv3-review" v-if="confirmation" ref="confirm" data-v3-review="confirmation" tabindex="-1" @keydown.esc.stop="cancel()">
       <h3>{{ confirmation.action==='repair' ? repairLabel(confirmation.provider) : label(confirmation.action) }} · {{ lang('确认前预览','Review before applying') }}</h3>
@@ -1024,7 +1129,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <template v-if="result.pending">
               <dl>
                 <dt>{{ lang('记忆模型','Memory model') }}</dt><dd>{{ result.model || label('disabled') }}</dd>
-                <dt>{{ lang('预计剩余页数与请求数','Est. pages and calls left') }}</dt><dd>{{ result.pages ?? label('unknown') }}</dd>
+                <dt>{{ lang('预计剩余页数与请求数','Est. pages and calls left') }}</dt><dd>{{ result.pages ?? label('unknownValue') }}</dd>
                 <dt>{{ lang('预计费用','Estimated cost') }}</dt><dd>{{ result.cost==null ? lang('费率或用量上限未知','Rate or usage bound unknown') : '¥0 – '+estimateCost(result.cost) }}</dd>
                 <dt>{{ lang('本批请求上限','Calls per run') }}</dt><dd>{{ result.limit }}</dd>
                 <dt>{{ lang('人格每日请求上限','Daily profile limit') }}</dt><dd>{{ result.daily_calls ?? '—' }}</dd>
@@ -1096,7 +1201,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <p v-else-if="result.vector_auto_rebuild && result.vector_pending && result.vector_provider!=='local'">{{ lang('空闲时将自动补齐。','Missing entries will be indexed automatically when idle.') }} {{ label('remoteDisclosure') }}</p>
             <p v-else-if="result.vector_status==='max_requests'">{{ lang('确认继续重建，只处理剩余索引。','Confirm another rebuild to process only the remaining entries.') }}</p>
             <p class="mv3-warn" v-if="['degraded','unavailable_index','untrusted_remote','paused_budget'].includes(result.vector_status)">
-              {{ lang('向量检索暂不完整，仍可使用 BM25 检索事实和主题。','Vector search is incomplete. BM25 remains available for facts and topics.') }}
+              {{ lang('向量检索暂不完整，仍可用关键词检索（BM25）查找事实和主题。','Vector search is incomplete. Keyword search (BM25) remains available for facts and topics.') }}
               {{ result.vector_status==='paused_budget' ? lang('请检查预算。','Check your budget.') : result.vector_provider==='local' ? lang('请检查本地模型并重建索引。','Check the local model and rebuild the index.') : lang('请检查远程向量服务配置和授权。','Check the remote embedding service settings and permissions.') }}
             </p>
             <div class="mv3-row">
@@ -1131,7 +1236,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
           <article>
             <h3>{{ lang('引擎与恢复','Engine and recovery') }} · {{ scope.version.engine }}</h3>
             <p>{{ lang('普通备份不包含完整恢复所需的全部数据。','An ordinary backup does not cover a full restore.') }}</p>
-            <p>{{ lang('普通备份','Ordinary backup') }} · {{ label(result.backup?.warnings?.length?'warnings':result.backup?.status || 'unknown') }}</p>
+            <p>{{ lang('普通备份','Ordinary backup') }} · {{ label(result.backup?.warnings?.length?'warnings':result.backup?.status || 'unknownValue') }}</p>
             <p>{{ lang('完整恢复点','Full restore point') }} · {{ result.restore_point?.verified===true && result.restore_point?.verified_at ? lang('验证通过','Verified')+' · '+when(result.restore_point.verified_at) : lang('尚未核验','Not verified') }}</p>
             <div class="mv3-row">
               <button :data-v3-action="mode" v-for="mode in ['rollback','restore']" type="button" @click="migrate(mode)">{{ label(mode) }}</button>
@@ -1158,5 +1263,5 @@ const MemoryV3 = window.MemoryV3 = (() => {
   </template>
 </section>`,
   };
-  return {resolve,invalidate,setMigrationPreview(provider) { migrationPreview=provider; }};
+  return {resolve,invalidate,reviewReason,setMigrationPreview(provider) { migrationPreview=provider; }};
 })();

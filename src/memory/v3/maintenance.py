@@ -101,7 +101,7 @@ def bind(reply, work, context):
     for op in commands:
         if any(k.startswith("_") for k in op):
             raise ValueError("reserved memory field")
-        if op.get("op") in ("archive", "merge", "consolidate") and "evidence" not in op:
+        if op.get("op") in ("archive", "merge", "consolidate", "link") and "evidence" not in op:
             op["_review"] = scope
         ids = [op[k] for k in ("id", "target_id") if k in op]
         members = op.get("member_ids", [])

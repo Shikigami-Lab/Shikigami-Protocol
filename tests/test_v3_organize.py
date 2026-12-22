@@ -29,6 +29,18 @@ def answer(page):
 
 
 class Organize(unittest.IsolatedAsyncioTestCase):
+    def test_prior_decisions_are_scoped_and_cannot_displace_records(self):
+        rows = [LongTermFact("Blue tile", id="t")]
+        catalog = {"Tile samples": "Old", "Tiles": "Current"}
+        prior = {"Tiles", "Hidden"}
+        _, prompt = organize._page(rows, catalog, 4096, preferred=prior)
+        data = json.loads(prompt)
+        self.assertEqual(data["preferred"], ["Tiles"])
+        self.assertEqual(data["topics"], list(catalog))
+        _, minimal = organize._page(rows, list(catalog), 4096)
+        _, compact = organize._page(rows, catalog, len(minimal), preferred=prior)
+        self.assertEqual(compact, minimal)
+
     def setUp(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = base / "profiles" / "fixture"

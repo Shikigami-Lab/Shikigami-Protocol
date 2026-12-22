@@ -154,6 +154,23 @@ def _target(op, rows):
                     op.get('occurred_from'), op.get('occurred_to'), anchors])
 
 
+def _date_source(op, rows):
+    # Date and wording can change on reassessment, never the cited spans.
+    return _target(dict(op, content=None, event_date=None), rows)
+
+
+def _reviewable(issue):
+    # A rejected no-op or an ineligible maintenance proposal has no effect
+    # to undo. Never waive a failed write, evidence check or mandate.
+    return not issue.get('grouped') and (
+        issue.get('op'), issue.get('status'), issue.get('reason')) in {
+        ('keep', 'invalid', 'missing_target_or_revision'),
+        ('archive', 'blocked', 'ineligible_review'),
+        ('merge', 'blocked', 'ineligible_review'),
+        ('consolidate', 'blocked', 'ineligible_review'),
+    }
+
+
 def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     from . import operations
     results = {r['operation_id']: r for r in state['results']}
@@ -163,12 +180,48 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     # deduplicates business events across pages via absolute evidence anchors.
     # Check every occurrence, including replays. None means standalone and
     # must never turn unrelated standalone operations into one group.
+    # A manual, cited no-change decision withdraws only the named rejected
+    # proposal. It cannot edit the old targets or acknowledge review coverage.
+    recheck = set(batch.get('recheck', ()))
+    repairs = []
     memberships = {}
     fresh = {}
     for op in batch['operations']:
+        fixed = op.get('resolves')
+        if (fixed in recheck and fixed in issues and _reviewable(issues[fixed])
+                and op["op"] == "keep" and "id" in op
+                and set(op) == {"op", "id", "expected_revision", "reason", "resolves"}
+                and isinstance(op["reason"], str) and op["reason"].strip()
+                and op["id"] == issues[fixed].get("id")
+                and batch["visible"] is not None and op["id"] in batch["visible"]):
+            from .store import load_fact
+            from .visibility import revision
+            target = load_fact(db, op["id"])
+            if target and target.is_active() and revision(target) == op["expected_revision"]:
+                oid = _digest([work["key"], "recheck", fixed, op["id"], op["expected_revision"]])
+                results[oid] = dict(operation_id=oid, op="keep", id=op["id"], status="unchanged",
+                                    reason="reassessed", resolves=fixed, revision=op["expected_revision"])
+                del issues[fixed]
+            continue
+        if (fixed in recheck and op['op'] == 'keep' and 'id' not in op
+                and 'group' not in op and 'protect' not in op):
+            if fixed in issues and _reviewable(issues[fixed]):
+                from .operations import review_citation
+                try:
+                    citation = review_citation(op, work['rows'])
+                except ValueError:
+                    continue  # Keep the original diagnostic and obligation.
+                oid = _digest([work['key'], 'recheck', fixed, citation])
+                results[oid] = dict(operation_id=oid, op='keep', id='', status='unchanged',
+                                    reason='reassessed', resolves=fixed, citation=citation)
+                del issues[fixed]
+            continue
         payload = {k: v for k, v in op.items() if k not in ('resolves', 'group', 'reason')}
         oid = _digest([work['key'], payload])
         memberships.setdefault(oid, set()).add(op.get('group'))
+        if (fixed in issues and op['op'] in _ACTIONS
+                and (oid not in results or (op['op'] == 'add' and 'group' not in op))):
+            repairs.append((oid, op, fixed))
         if oid not in results:
             fresh.setdefault(oid, op)
     conflicts = {oid for oid, names in memberships.items() if len(names) > 1}
@@ -237,16 +290,34 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
         row = dict(receipt, operation_id=oid)
         if row['status'] in ('invalid', 'blocked'):
             issues[oid] = dict(row, target=_target(fresh[oid], work['rows']))
+            if fresh[oid].get('group'):
+                issues[oid]['grouped'] = True
+            elif row['op'] == 'add' and row['reason'] == 'unverified_date':
+                issues[oid]['date_source'] = _date_source(fresh[oid], work['rows'])
         elif row['status'] in ('applied', 'unchanged'):
             applied += int(row['status'] == 'applied')
             results[oid] = row
             issues.pop(oid, None)
-            fixed = fresh[oid].get('resolves')
-            if (fixed in issues and issues[fixed].get('target')
-                    and issues[fixed]['target'] == _target(fresh[oid], work['rows'])):
-                del issues[fixed]
+            if (batch.get('date_retry') and row['op'] == 'add'
+                    and not fresh[oid].get('event_date') and 'group' not in fresh[oid]):
+                source = _date_source(fresh[oid], work['rows'])
+                matches = [k for k in batch['date_retry'] if source
+                           and issues.get(k, {}).get('date_source') == source]
+                if len(matches) == 1:
+                    del issues[matches[0]]
         else:
             raise ValueError('Unknown operation status')
+
+    # One verified operation may be cited by multiple corrections, including
+    # a later replay. Its receipt is reusable, its business effect is not.
+    for oid, op, fixed in repairs:
+        if (oid in results and fixed in issues and oid not in conflicts
+                and op.get('group') not in (conflicting_groups | denied_groups)
+                and (oid in fresh or not issues[fixed].get('grouped'))
+                and _allowed(op, batch['visible'])
+                and issues[fixed].get('target')
+                and issues[fixed]['target'] == _target(op, work['rows'])):
+            del issues[fixed]
 
     # Queued entries cannot ack until their individual receipts are verified.
     covered = {r['id'] for r in results.values() if r['op'] in ('record', 'skip_tracking')}
@@ -391,10 +462,13 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 # The previous owner vanished between admission and a durable
                 # decision. Let the host reconcile the attempt before retrying.
                 return report('interrupted', 'unknown_outcome')
+            manual_review = (not automatic and job['status'] in (
+                'paused_no_progress', 'failed', 'paused_budget'))
             # An old rejected ADD was keyed by its proposed date and text. A new
             # undated proposal cannot match that key. On explicit resume only,
             # re-evaluate the same frozen sources if no write ever succeeded.
             issues = state['unresolved']
+            date_retry = []
             if (not automatic and pending is None and max_requests
                     and job['status'] in ('paused_no_progress', 'failed')
                     and not state['progress_count'] and not state.get('cognition')
@@ -402,7 +476,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                             for r in state['results'])
                     and issues and all(r.get('op') == 'add' and r.get('status') == 'invalid'
                                        and r.get('reason') == 'unverified_date' for r in issues)):
-                state.update(unresolved=[], no_progress_count=0)
+                date_retry = [r['operation_id'] for r in issues if r.get('date_source')]
 
         while True:
             if state.get('specializing') and pending is None:
@@ -436,6 +510,10 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 if not all(isinstance(item, dict) for item in reads):
                     raise ValueError('Invalid read result')
                 context = dict(deepcopy(state), reads=reads)
+                recheck = [r['operation_id'] for r in state['unresolved']
+                           if manual_review and _reviewable(r)]
+                if recheck:
+                    context['recheck'] = list(recheck)
                 page = dict(deepcopy(work), allow_forget=allow_forget,
                             requests_left=max_requests - requests)
                 with store.transaction() as db:
@@ -449,7 +527,8 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 except (TypeError, ValueError):
                     return report('failed', 'invalid_decision')
                 try:
-                    pending = _json(dict(_decision(reply, page, reads), authorization=authorization))
+                    pending = _json(dict(_decision(reply, page, reads), recheck=recheck,
+                                         date_retry=date_retry, authorization=authorization))
                 except (TypeError, ValueError):
                     # Only a returned decision failed local validation. Never
                     # retry a transport exception or borrow from the next tick.

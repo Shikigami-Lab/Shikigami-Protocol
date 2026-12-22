@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=globalScreen"></script>
+  <script src="js/i18n.js?v=v3Reasons1"></script>
 </head>
 <body>
 
@@ -1144,7 +1144,7 @@
           </form>
           <details v-for="task in commitments.tasks" :key="task.id" class="schedule-item">
             <summary><strong>{{ task.title }}</strong>
-              <span>{{ t('commitmentStatus_' + task.status) }} · {{ task.topic }}</span>
+              <span>{{ t(['proposed','active','paused','revoked'].includes(task.status) ? 'commitmentStatus_' + task.status : 'commitmentStatusUnavailable') }} · {{ task.topic }}</span>
             </summary>
             <p>{{ task.instruction }}</p>
             <p class="form-hint">{{ t('commitmentColumns') }} · {{ task.fields.join(', ') }}</p>
@@ -6597,12 +6597,12 @@
 <script src="js/components.js?v=tools3"></script>
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=tokenRules1"></script>
+<script src="js/memory-v3-settings.js?v=v3Reasons1"></script>
 <script src="js/settings.js?v=globalScreen"></script>
-<script src="js/memory-entries.js?v=factLibrary1"></script>
+<script src="js/memory-entries.js?v=v3Reasons1"></script>
 <script src="js/memory-history.js?v=1"></script>
-<script src="js/memory-journal.js?v=1"></script>
-<script src="js/memory-v3.js?v=factLibrary1"></script>
+<script src="js/memory-journal.js?v=v3Reasons1"></script>
+<script src="js/memory-v3.js?v=v3Reasons1"></script>
 <script src="js/agent-ui.js?v=tools3"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>
@@ -6611,7 +6611,7 @@
 <script src="js/pet-settings.js?v=20261218appearance"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
 <script src="js/preferences.js?v=globalScreen"></script>
-<script src="js/memory-cognition.js?v=1"></script>
+<script src="js/memory-cognition.js?v=v3Reasons1"></script>
 <script src="js/app.js?v=globalScreen"></script>
 </body>
 </html>

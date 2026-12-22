@@ -117,6 +117,16 @@ def _evidence(op, rows):
     return primary, evidence
 
 
+def review_citation(op, rows):
+    """Validate a page-only no-change receipt without granting a fact action."""
+    if (op.keys() - {"op", "resolves", "reason", "evidence", "quote", "quotes", "quote_start"}
+            or op.get("op") != "keep" or not _text(op.get("reason"))):
+        raise ValueError("invalid_review")
+    _, evidence = _evidence(op, rows)
+    return [{k: item[k] for k in ("source", "id", "start_char", "end_char", "quote_hash")}
+            for item in evidence]
+
+
 def _measurements(raw):
     """Only validate the shape of model-supplied readings. Evidence is verified separately."""
     from ..timeline_query import label
@@ -381,7 +391,7 @@ def _write(db, op, by_id, targets, evidence, anchor, *, lock):
         raise Blocked("subject_mismatch")
     if not evidence:
         if any(not f.is_active() or f.timeline.get("hidden")
-               or (not f.evidence and action not in ("archive", "merge")) for f in members):
+               or (not f.evidence and action not in ("archive", "merge", "link")) for f in members):
             raise Blocked("ineligible_review")
     elif (subject != "self" or any(f.subject != "self" for f in members)
           or action in ("reinforce", "keep")) and not _has_user(evidence):
@@ -505,6 +515,10 @@ def _write(db, op, by_id, targets, evidence, anchor, *, lock):
         if lock:
             fact.curation_protected = True
     elif action == "link":
+        if not evidence:
+            if op.get("relation", "related_to") != "related_to":
+                raise Blocked("ineligible_review")
+            return fact.id, topics.reviewed_link(db, fact, members[1])
         refs = [f"{e['source']}:{e['id']}#{e['start_char']}-{e['end_char']}" for e in evidence]
         changed = topics.link(db, fact.id, members[1].id, op.get("relation", "related_to"), evidence=refs)
         return fact.id, changed
@@ -565,7 +579,7 @@ def _one(db, op, rows, allow_forget, facts, job_id, originals):
         raise ValueError("unexpected_fields")
     if action == "forget" and allow_forget is not True:
         raise Blocked("forget_disabled")
-    if review is not None and (action not in ("archive", "merge", "consolidate")
+    if review is not None and (action not in ("archive", "merge", "consolidate", "link")
                                or not isinstance(review, dict)
                                or op.keys() & {"evidence", "quotes", "quote", "quote_start"}):
         raise ValueError("invalid_review")

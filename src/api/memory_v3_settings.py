@@ -13,7 +13,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config.memory_v3 import (DEFAULTS, GLOBAL_ONLY, PROFILE_ONLY, RECALL_BOUNDS, REVIEW_CLOCK, check_turns, overrides,
+from src.config.memory_v3 import (DEFAULTS, GLOBAL_ONLY, PROFILE_ONLY, RECALL_BOUNDS, REVIEW_CLOCK, check_turns, forget_setting, overrides,
                                   prompt_preview, resolve_settings, update_settings)
 from src.memory.engine import EngineRegistry, StaleEngine
 from src.memory.timeline_query import enabled
@@ -111,6 +111,8 @@ def _view(state, card, version, locale):
         values["day_summary_enabled"] = cfg["day_summary_enabled"]
     sources = {k: "profile" if version and k in values else "global" if memory.get(k) is not None
                else "default" for k in DEFAULTS}
+    _, source = forget_setting(memory, local)
+    sources["v3_allow_forget"] = "original" if source == "profile" and "v3_allow_forget" not in values else source
     for key in REVIEW_CLOCK:
         if sources[key] == "default":
             sources[key] = "schedule"

@@ -2,13 +2,13 @@ memory_organize:
   organize:
     zh: |
       以当前人格整理本页旧记忆。中文记录用简体中文主题名。按以后会分别追问的具体事项分组，避免一条一名。
-      目录是参考，不是固定选项。没有合适主题时直接新建。若宽泛主题包含多种可独立追踪的事情，把具体事项作为主主题，原大类可作为关联。例如训练、饮食和睡眠应能分别查找。
+      先把完整目录看作长期检索索引。preferred 是前页已选的主主题，范围相符时优先复用。一次经历、心情和阶段变化只写入内容。只有现有目录无法容纳且值得长期单独检索时才新建。若宽泛主题包含多种可独立追踪的事情，把具体事项作为主主题，原大类可作为关联。例如训练、饮食和睡眠应能分别查找。
       对照 topics 和 examples 中的范围或代表片段，同一事项沿用原名，不按近义词、日期或阶段拆分。独立事项分开。旧粗分类只作线索，不直接当主题。
       每条选一个主主题，确有跨主题联系时补关联主题。相邻不代表相关。区分计划和完成，保留不确定性，无引文的记录不是原话。
     en: |
       Organize this page of older memories in character. Use Simplified Chinese topic names for Chinese records.
       Group by what someone would look up separately. Avoid one label per record. Compare scopes and examples.
-      The catalog is open. Create a topic when needed. If an umbrella covers independently tracked activities such as training, meals and sleep, use the specific topic as primary and keep the umbrella as an optional related topic.
+      Use the whole catalog as a long-term index. Prefer matching primary names chosen on previous pages (preferred), when provided. Create only when no existing scope fits and the subject warrants independent lookup. If an umbrella covers independently tracked activities such as training, meals and sleep, use the specific topic as primary and keep the umbrella as an optional related topic.
       Reuse exact names across synonyms, dates and stages. Separate distinct activities. Legacy categories are hints only.
       Choose one primary topic per fact and related topics only for clear connections. Proximity alone proves nothing.
       Preserve uncertainty and distinguish plans from outcomes. Uncited records are not quotes.

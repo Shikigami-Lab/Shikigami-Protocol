@@ -11,6 +11,28 @@ const center = ctx.window.SK_COMPONENTS['memory-v3-center'];
 const render = ctx.Vue.compile(center.template,{decodeEntities:s=>s});
 ctx.Vue.compile(ctx.window.MemoryEntries.template,{decodeEntities:s=>s});
 
+for (const locale of ['zh','en']) test(locale+' renders safe run reasons and diary notices',()=>{
+  const view={locale,scope:{version:{engine:'v3'}},...center.data(),...center.methods};
+  for (const [name,get] of Object.entries(center.computed)) Object.defineProperty(view,name,{get});
+  view.route={page:'jobs',kind:'job'};
+  view.result={cost:0,status:'paused_no_progress',reason:'missing_target_or_revision',
+    rejections:[{op:'archive',status:'blocked',reason:'ineligible_review'}]};
+  const text=screen(view).text;
+  assert.match(text,locale==='zh'?/缺少目标记忆或版本/:/memory or its version is missing/);
+  assert.match(text,locale==='zh'?/不符合本次审阅条件/:/cannot be reviewed/);
+  for(const reason of ['internal_new_code','unknown','__proto__','/sensitive/path']){
+    view.result.reason=reason;
+    view.notice={status:'failed',reason};
+    const shown=screen(view).text;
+    assert.doesNotMatch(shown,/internal_new_code|unknown|未知|__proto__|sensitive|missing_target_or_revision|ineligible_review/i);
+    assert.match(shown,locale==='zh'?/请刷新后核对/:/Refresh to check again/);
+  }
+  view.notice={status:'paused_budget',diaryMessage:'2030-01-02 · 2/2'};
+  assert.ok(screen(view).text.includes('2030-01-02 · 2/2'));
+  assert.equal(view.reviewReason('A complete explanation.'),'A complete explanation.');
+  assert.equal(view.reviewReason('ineligible_review'),view.label('ineligible_review'));
+});
+
 function screen(view) {
   const actions = {};
   function visit(node) {

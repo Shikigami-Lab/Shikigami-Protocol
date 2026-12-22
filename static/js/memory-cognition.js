@@ -16,6 +16,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
   beforeUnmount() { ++this.seq; window.removeEventListener('memory-v3-invalidated',this.invalidate); },
   methods: {
     tr(en,zh) { return this.locale === 'en' ? en : zh; },
+    historyReason(reason) { return window.MemoryV3.reviewReason(reason,this.locale); },
     label(field) {
       return ({content:this.tr('About you','用户画像'), core_anchor:this.tr('Core traits','核心锚点'),
         base_prompt:this.tr('Evolved personality','演化后的人格'), style_constraint:this.tr('Style','表达风格')})[field];
@@ -100,7 +101,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
             <summary>#{{h.version}} · {{new Date(h.updated_at*1000).toLocaleString()}}</summary>
             <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn','来源已撤回')}}</p>
             <template v-else>
-              <p v-if="h.reason">{{h.reason}}</p>
+              <p v-if="h.reason">{{historyReason(h.reason)}}</p>
               <div v-for="field in fields" :key="field" style="white-space:pre-wrap;overflow-wrap:anywhere">
                 <strong>{{label(field)}}</strong>
                 <p>{{tr('Before','修改前')}} · {{h[field+'_before'] || '—'}}</p>
