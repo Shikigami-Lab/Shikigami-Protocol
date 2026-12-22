@@ -63,10 +63,77 @@ class Commands(unittest.TestCase):
         self.assertEqual([r["id"] for r in edited.evidence], [2, 1])
         self.assertEqual(edited.timeline["topic"], "印刷")
 
+    def test_numeric_edit_roundtrip_keeps_other_readings_and_secondary_quote(self):
+        import json
+        from src.memory.v3.decision import _parse
+        self.rows["a"] = row(1, "Sample 12.5 ml, 8 cycles.")
+        self.rows["b"] = row(2, "It was a relief.")
+        self.rows["c"] = row(3, "Correction: 12.75 ml.")
+        measures = [dict(name="volume", value=12.5, unit="ml"),
+                    dict(name="cycles", value=8, unit="cycles")]
+        add = dict(self.add, quote=self.rows["a"]["content"], quotes={"b": self.rows["b"]["content"]},
+                   content="Sample 12.5 ml, 8 cycles. It was a relief.", activity="Mixing",
+                   metrics=measures, emotional_note="Relief")
+        op, = _parse(json.dumps({"operations": [add]}))["operations"]
+        self.assertEqual(op["evidence"], ["a", "b"])
+        self.assertEqual(self.apply(op), ["applied"])
+        first, = self.facts()
+        edit = change("update", first, "c", self.rows["c"]["content"],
+                      content="Sample 12.75 ml, 8 cycles. It was a relief.", topic="Samples")
+        self.assertEqual(self.apply(edit, edit), ["applied", "unchanged"])
+        result, = self.facts()
+        self.assertEqual(result.timeline["metrics"], [dict(measures[0], value=12.75), measures[1]])
+        self.assertEqual(result.timeline["activity"], first.timeline["activity"])
+        self.assertEqual(result.versions[-1]["timeline"]["metrics"], measures)
+        self.assertEqual(result.emotional_note, "Relief")
+        self.assertEqual([r["id"] for r in result.evidence], [3, 1, 2])
+        operations.revalidate_source(self.db, self.rows["b"], None)
+        self.assertFalse(self.facts()[0].is_active())
+
+    def test_extra_quote_cannot_bypass_page_or_authorization(self):
+        import json
+        from src.memory.v3.decision import _parse
+        op = dict(self.add, quotes={"b": self.rows["b"]["content"]})
+        def parse():
+            return _parse(json.dumps({"operations": [op]}))["operations"][0]
+        self.rows["b"]["denied"] = True
+        self.assertEqual(self.apply(parse()), ["blocked"])
+        op["quotes"] = {"unknown": "Not on this page"}
+        self.assertEqual(self.apply(parse()), ["invalid"])
+        op["quotes"] = {"c": "Fabricated"}
+        self.assertEqual(self.apply(parse()), ["invalid"])
+        self.assertFalse(self.facts())
+
+    def test_metric_delta_never_guesses_between_columns_or_source_values(self):
+        metric = dict(name="depth", unit="cm", value=15)
+        self.rows["a"] = row(1, "Sample 15cm")
+        self.apply(dict(self.add, content="Sample 15cm", quote="Sample 15cm", metrics=[metric]))
+        fact, = self.facts()
+        edit = dict(content="Sample 10cm", quote="10cm")
+        self.assertEqual(operations._metric_delta(fact, edit), [dict(metric, value=10)])
+        for patch_value in (dict(quote="110cm"), dict(quote="10cm/h"), dict(quote="10mm"),
+                            dict(content="New sample 10cm"), dict(content="Sample 10mm"),
+                            dict(quote="10cm or 10cm"), dict(event_date="2001-01-01")):
+            self.assertIsNone(operations._metric_delta(fact, dict(edit, **patch_value)))
+        fact.timeline["metrics"].append(dict(metric, name="height"))
+        self.assertIsNone(operations._metric_delta(fact, edit))
+
+    def test_explicit_metric_removal_and_replacement_win_over_compatibility(self):
+        self.rows["a"] = row(1, "Sample 15cm")
+        self.rows["b"] = row(2, "Correction 10cm")
+        self.rows["c"] = row(3, "Correction 11cm")
+        metric = dict(name="depth", unit="cm", value=15)
+        self.apply(dict(self.add, content="Sample 15cm", quote="Sample 15cm", metrics=[metric]))
+        edited = dict(metric, name="length", value=10)
+        self.apply(change("update", self.facts()[0], "b", "10cm", content="Sample 10cm", metrics=[edited]))
+        self.assertEqual(self.facts()[0].timeline["metrics"], [edited])
+        self.apply(change("update", self.facts()[0], "c", "11cm", content="Sample 11cm", metrics=[]))
+        self.assertEqual(self.facts()[0].timeline["metrics"], [])
+
     def test_correction_and_replay(self):
         first, second = self.pair()
         self.assertNotEqual(first.timeline["id"], second.timeline["id"])
-        edit = change("update", first, "b", "昨天印了三张", content="印了三张")
+        edit = change("update", first, "b", "昨天印了三张", content="印了三张", event_date="2024-01-03")
         self.assertEqual(self.apply(edit, edit, self.add), ["applied", "unchanged", "unchanged"])
         self.assertEqual(self.apply(dict(edit, content="印了九张")), ["blocked"])
         current = next(f for f in self.facts() if f.id == first.id)
@@ -342,14 +409,14 @@ class Commands(unittest.TestCase):
 
     def test_silent_field_changes_and_unsupported_dates(self):
         self.assertEqual(self.apply(dict(self.add, weight="bad"), dict(self.add, source="manual"),
-                                    dict(self.add, event_date="2013-02-02")),
+                                    dict(self.add, event_date="2013-02-30")),
                          ["invalid"] * 3)
         self.apply(self.add)
         fact, = self.facts()
         self.assertEqual(self.apply(change("reinforce", fact, "b", "更正", content="不应改写")),
                          ["invalid"])
 
-    def test_uncertain_add_retains_anchor_without_calendar_or_expiry(self):
+    def test_model_supplied_dates_survive_without_literal_calendar_text(self):
         for index, (quote, proposed) in enumerate([
                 ("早些时候试了纸样", "2023-12-01"), ("试过纸样", "2024-01-03"),
                 ("昨天或前天试了纸样", "2024-01-02")], 10):
@@ -360,34 +427,35 @@ class Commands(unittest.TestCase):
             self.assertEqual(self.apply(op, op), ["applied", "unchanged"])
             fact = next(f for f in self.facts() if f.evidence[0]["id"] == index)
             self.assertEqual((fact.event_date, fact.occurred_from, fact.occurred_to,
-                              fact.date_basis, fact.expires_at), (None, None, None, "unknown", None))
+                              fact.date_basis, fact.expires_at), (proposed, proposed, proposed, "unknown", None))
             self.assertTrue(fact.recorded_at)
             self.assertEqual(fact.evidence[0]["quote_hash"], message_hash(quote))
             self.assertEqual(fact.evidence[0]["timestamp"], self.rows["x"]["timestamp"])
 
-    def test_unknown_plan_remains_open_and_correction_requires_proof(self):
+    def test_unknown_plan_remains_open_until_explicit_date_update(self):
         self.rows["p"] = row(15, "过些时候再校样")
         plan = dict(self.add, evidence=["p"], quote="过些时候再校样", content="再校样",
-                    event_status="planned", event_date="2024-01-09", date_basis="relative")
+                    event_status="planned", date_basis="unknown")
         self.assertEqual(self.apply(plan), ["applied"])
         fact, = self.facts()
         self.assertEqual(fact.status_on(date(2030, 1, 1)), "planned")
         self.assertIsNone(fact.event_date)
         self.assertIsNone(fact.expires_at)
         edit = change("update", fact, "b", "更正", event_date="2024-01-09")
-        self.assertEqual(self.apply(edit), ["invalid"])
+        self.assertEqual(self.apply(edit), ["applied"])
+        self.assertEqual(self.facts()[0].event_date, "2024-01-09")
 
     def test_supported_range_and_conflicting_boundary(self):
         quote = "从2024-01-01到2024-01-02校样"
         self.rows["p"] = row(15, quote)
         op = dict(self.add, evidence=["p"], quote=quote, content="校样",
                   occurred_from="2024-01-01", occurred_to="2024-01-02")
-        self.assertEqual(self.apply(dict(op, occurred_to="2024-01-03"), op), ["invalid", "applied"])
+        self.assertEqual(self.apply(dict(op, occurred_to="2023-12-31"), op), ["invalid", "applied"])
         fact, = self.facts()
         self.assertEqual((fact.occurred_from, fact.occurred_to, fact.event_date),
                          ("2024-01-01", "2024-01-02", None))
 
-    def test_merge_cannot_rewrite_preference_with_character_echo(self):
+    def test_merge_accepts_user_with_character_context(self):
         self.rows.update(u=row(7, "看到了"), r=row(8, "你偏爱细纹纸", role="assistant"),
                          x=row(9, "我用纸"), y=row(10, "我用纸张"))
         for key in ("x", "y"):
@@ -397,15 +465,50 @@ class Commands(unittest.TestCase):
         a, b = self.facts()
         op = change("merge", a, "u", "看到了", target_id=b.id, target_revision=revision(b),
                     content="偏爱细纹纸", quotes={"r": "你偏爱细纹纸"})
-        self.assertEqual(self.apply(dict(op, evidence=["u", "r"])), ["blocked"])
+        self.assertEqual(self.apply(dict(op, evidence=["u", "r"])), ["applied"])
 
-    def test_character_echo_cannot_support_user_preference(self):
-        self.rows["u"] = row(7, "看到了")
-        self.rows["r"] = row(8, "你偏爱细纹纸", role="assistant")
-        op = dict(op="add", kind="stable", content="偏爱细纹纸", evidence=["u", "r"],
-                  quote="看到了", quotes={"r": "你偏爱细纹纸"})
-        self.assertEqual(self.apply(op), ["blocked"])
-        self.assertFalse(self.facts())
+    def test_mixed_user_evidence_is_order_independent_and_revocable(self):
+        self.rows["r"] = row(8, "细纹纸", role="assistant")
+        self.rows["u"] = row(7, "就选这个")
+        op = dict(op="add", kind="stable", content="偏爱细纹纸", evidence=["r"],
+                  quote="细纹纸", quotes={"u": "就选这个"})
+        mixed = dict(op, evidence=["r", "u"])
+        self.assertEqual(self.apply(op, dict(mixed, quotes={"u": "伪造"}), mixed),
+                         ["blocked", "invalid", "applied"])
+        fact, = self.facts()
+        self.assertEqual([e["speaker_role"] for e in fact.evidence], ["assistant", "user"])
+        operations.revalidate_source(self.db, self.rows["u"], None)
+        self.assertTrue(self.facts()[0].archived)
+
+    def test_explicit_subject_correction_requires_user_evidence(self):
+        self.rows["r"] = row(8, "试印", role="assistant")
+        self.apply(dict(self.add, subject="self"))
+        fact, = self.facts()
+        edit = change("update", fact, "r", "试印", subject="user")
+        mixed = dict(edit, evidence=["r", "b"], quotes={"b": "更正"})
+        self.assertEqual(self.apply(edit, mixed), ["blocked", "applied"])
+        current, = self.facts()
+        self.assertEqual(current.subject, "user")
+        self.assertEqual([e["id"] for e in current.evidence], [8, 2, 1])
+
+    def test_reinforce_requires_fresh_user_in_mixed_sources(self):
+        self.apply(self.add)
+        fact, = self.facts()
+        self.rows["r"] = row(8, "试印", role="assistant")
+        op = change("reinforce", fact, "r", "试印")
+        reused = dict(op, evidence=["r", "a"], quotes={"a": self.add["quote"]})
+        fresh = dict(op, evidence=["r", "b"], quotes={"b": "更正"})
+        self.assertEqual(self.apply(reused, fresh), ["unchanged", "applied"])
+        self.assertEqual([e["id"] for e in self.facts()[0].evidence], [1, 8, 2])
+
+    def test_literal_rewrite_also_keeps_implicit_routing_dependencies(self):
+        self.apply(dict(self.add, related_topics=["纸张"]))
+        fact, = self.facts()
+        edit = change("update", fact, "b", "昨天印了三张", content="印了三张")
+        self.assertEqual(self.apply(edit), ["applied"])
+        self.assertEqual(self.topics.for_fact(self.db, fact.id), ["印刷", "纸张"])
+        operations.revalidate_source(self.db, self.rows["a"], None)
+        self.assertTrue(self.facts()[0].archived)
 
     def test_topic_move_preserves_event_date_and_evidence(self):
         self.apply(self.add)
@@ -493,11 +596,17 @@ class Commands(unittest.TestCase):
         self.assertFalse(self.topics.directory(self.db))
         self.assertEqual(self.apply(self.add), ["applied"])
 
+    def test_completion_cannot_postdate_all_its_sources(self):
+        op = dict(self.add, event_date="2099-01-01")
+        self.assertEqual(self.apply(op), ["invalid"])
+        self.assertEqual(self.apply(dict(op, event_status="planned")), ["applied"])
+
     def test_anchored_plan(self):
         self.rows["a"] = row(1, "下周一试印")
         plan = dict(self.add, quote="下周一试印", content="试印", event_status="planned")
-        self.assertEqual(self.apply(dict(plan, event_date="2024-01-15"),
-                                    dict(plan, event_status="completed"), plan),
+        self.assertEqual(self.apply(dict(plan, event_date="2024-02-30"),
+                                    dict(plan, event_status="invalid", event_date="2024-01-08"),
+                                    dict(plan, event_date="2024-01-08", date_basis="relative")),
                          ["invalid", "invalid", "applied"])
         fact, = self.facts()
         self.assertEqual((fact.event_date, fact.date_basis, fact.event_status),
@@ -526,7 +635,7 @@ class Commands(unittest.TestCase):
     def test_link_target_revision_and_distinct_events(self):
         a, b = self.pair()
         link = change("link", a, "b", "更正", target_id=b.id)
-        merge = dict(link, op="merge", target_revision=revision(b), content="印刷")
+        merge = dict(link, op="merge", target_revision="stale", content="印刷")
         self.assertEqual(self.apply(link, dict(link, target_revision="old"), merge,
                                     dict(link, target_revision=revision(b))),
                          ["invalid", "blocked", "blocked", "applied"])
@@ -554,13 +663,13 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.facts(), [a, b])
         self.assertEqual(self.apply(link), ["applied"])
 
-    def test_plan_cannot_be_completed_by_reusing_its_own_quote(self):
-        self.rows["a"] = row(1, "今天准备试印")
+    def test_same_message_can_document_plan_and_completion(self):
+        self.rows["a"] = row(1, "今天准备试印，后来已完成")
         self.apply(dict(self.add, content="试印", event_status="planned", quote="今天准备试印"))
         fact, = self.facts()
-        done = change("update", fact, "a", "准备试印", event_status="completed")
-        self.assertEqual(self.apply(done), ["blocked"])
-        self.assertEqual(self.facts(), [fact])
+        done = change("update", fact, "a", "后来已完成", event_status="completed")
+        self.assertEqual(self.apply(done), ["applied"])
+        self.assertEqual(self.facts()[0].event_status, "completed")
 
     def test_merge_preserves_both_originals(self):
         self.add = dict(op="add", evidence=["a"], quote="印了两张", content="双色试印")

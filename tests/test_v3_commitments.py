@@ -172,11 +172,12 @@ class CommitmentTests(unittest.TestCase):
             self.apply(incomplete)
         self.assertEqual(self.rows(task), [])
 
-    def test_explicit_negation_is_not_a_positive_record(self):
+    def test_source_refusal_overrides_matching_quote(self):
         task = self.create()
-        for text in ("I did not complete 3 trials", "没有完成3次", "不要记录这3次"):
-            with self.subTest(text=text), self.assertRaises(ValueError):
-                self.apply(record(task, quote=text, values={"count": 3}))
+        for flag in ("no_record", "denied", "withdrawn", "foreign_speaker"):
+            ref = dict(source="single", speaker_role="user", id=1, **{flag: True})
+            with self.subTest(flag=flag), self.assertRaises(PermissionError):
+                self.apply(record(task, quote="3 trials", values={"count": 3}, source_refs=[ref]))
         self.assertEqual(self.rows(task), [])
 
     def test_preapproval_correction_does_not_touch_authorized_file(self):
@@ -267,7 +268,7 @@ class CommitmentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 outbox.prepare(op, dict(work, rows={"r": dict(row, **invalid)}))
         with self.assertRaises(ValueError):
-            outbox.prepare(dict(op, values={"count": 9}), work)
+            outbox.prepare(dict(op, quote="blue tile, 9 runs", values={"count": 9}), work)
         intent = outbox.prepare(op, work)
         receipt, fresh = outbox.deliver(self.service, version, work, intent, lambda pending: None)
         self.assertTrue(fresh)

@@ -402,6 +402,7 @@ async def trigger_evolution(
 
     locale = get_locale()
     from src.core.user_portrait import (
+        _address_forms_enabled,
         extract_style_address_form,
         format_mutual_address_facts,
         _resolve_user_intro,
@@ -409,7 +410,7 @@ async def trigger_evolution(
     explicit_name, _ = _resolve_user_intro(card, app)
     mutual_address = format_mutual_address_facts(
         explicit_name,
-        card.get("user_portrait") or {},
+        card.get("user_portrait") if _address_forms_enabled(card) else None,
         locale=locale,
         style_address_form="" if explicit_name else extract_style_address_form(card),
     )

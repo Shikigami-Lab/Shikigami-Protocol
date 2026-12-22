@@ -76,25 +76,60 @@ def _blocked_days(m):
     return set(m.facts.curation_snapshot()[-1].get("excluded_diary_dates", ()))
 
 
-def _read(m, *, day=None, offset=0, limit=None):
+def _legacy_index(store):
+    # Classic JSON is parsed once by DaySummaryStore and again on file changes.
+    # Index references to the loaded rows, without copying their text.
+    try:
+        stat = Path(store._path).stat()
+        stamp = stat.st_ino, stat.st_size, stat.st_mtime_ns
+    except FileNotFoundError:
+        stamp = None
+    cached = getattr(store, "_v3_index", None)
+    if cached and cached[0] == stamp and not store._unreadable:
+        return cached
+    rows = store.get_all(include_stale=True)
+    if store._unreadable or stamp != store._stamp:
+        raise StaleEngine("Legacy diary changed")
+    index = stamp, {row["date"]: row for row in rows}
+    store._v3_index = index
+    return index
+
+
+def _directory(m, db, stamp, day):
+    from .owner_facts import clean_boundary
+    legacy_stamp, legacy = _legacy_index(m.day_store)
+    if day:
+        legacy = {day: legacy[day]} if day in legacy else {}
+    native = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_days'").fetchone():
+        sql = "SELECT date,status,updated FROM v3_days"
+        rows = db.execute(sql + " WHERE date=?", (day,)) if day else db.execute(sql)
+        native = {date: (status, updated) for date, status, updated in rows}
+    unchanged = clean_boundary(db, stamp[2])
+    state = json.loads(db.execute("SELECT state FROM v3_fact_state").fetchone()[0])
+    blocked = set(state.get("curation", {}).get("excluded_diary_dates", ()))
+    policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
+    token = _hash(["days", stamp, m._cfg.get("enabled"), policy.stream_stamp()[1:],
+                   day, legacy_stamp, native, unchanged, sorted(blocked)])
+    return token, legacy, native, unchanged, blocked
+
+
+def _read(m, *, day=None, offset=0, limit=None, snapshot=""):
     if not host.is_v3(m) or not m._cfg.get("enabled"):
-        return [], 0
+        if snapshot:
+            raise StaleEngine("Day projection changed")
+        return [], 0, ""
     stamp = read_stamp(m)
-    legacy = {r["date"]: r for r in m.day_store.get_all(include_stale=True)
-              if not day or r["date"] == day}
     with m.facts._connection(write=False) as db:
-        from .owner_facts import clean_boundary
-        unchanged = clean_boundary(db, stamp[2])
-        native = {}
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_days'").fetchone():
-            native = dict(db.execute("SELECT date,status FROM v3_days WHERE ? IS NULL OR date=?", (day, day)))
+        token, legacy, native, unchanged, blocked = _directory(m, db, stamp, day)
+        if snapshot and snapshot != token:
+            raise StaleEngine("Day projection changed")
         dates = sorted((legacy.keys() | native.keys()) -
-                       {k for k, v in native.items() if v == "deleted"}, reverse=True)
+                       {k for k, v in native.items() if v[0] == "deleted"}, reverse=True)
         total = len(dates)
         keys = dates[offset:offset + limit if limit else None]
         rows = [db.execute("SELECT * FROM v3_days WHERE date=?", (key,)).fetchone()
                 for key in keys if key in native]
-    blocked = _blocked_days(m)
     evidence = {r["date"]: json.loads(r["refs"]) for r in rows
                 if r["status"] != "withdrawn" and r["date"] not in blocked}
     allowed = _verified(m, {k: v for k, v in evidence.items() if v})
@@ -134,27 +169,30 @@ def _read(m, *, day=None, offset=0, limit=None):
     items.sort(key=lambda item: item["date"], reverse=True)
     if read_stamp(m) != stamp:
         raise StaleEngine("Day projection changed")
-    return items, total
+    with m.facts._connection(write=False) as db:
+        if _directory(m, db, stamp, day)[0] != token:
+            raise StaleEngine("Day directory changed")
+    return items, total, token
 
 
-def list_days(m, offset=0, limit=20):
+def list_days(m, offset=0, limit=20, *, snapshot=""):
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Invalid day page")
-    items, total = _read(m, offset=offset, limit=limit)
-    return dict(items=items, total=total)
+    items, total, token = _read(m, offset=offset, limit=limit, snapshot=snapshot)
+    return dict(items=items, total=total, snapshot=token)
 
 
 def get_day(m, date_str):
     if not isinstance(date_str, str) or datetime.strptime(date_str, "%Y-%m-%d").date().isoformat() != date_str:
         raise ValueError("Invalid date")
-    items, _ = _read(m, day=date_str)
+    items, _, _ = _read(m, day=date_str)
     return items[0] if items else None
 
 
 def prompt_rows(m):
     if not m._cfg.get("day_summary_enabled"):
         return []
-    rows, _ = _read(m)
+    rows, _, _ = _read(m)
     return [dict(date=r["date"], summary=r["summary"], diary=r["diary"])
             for r in reversed(rows) if r["status"] == "completed"
             and (r["summary"] or r["diary"])]

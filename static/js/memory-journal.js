@@ -176,7 +176,11 @@
         <article v-for="row in review.items" :key="row.id">
           <label><input v-if="draft && row.action==='archive'" type="checkbox" v-model="selected" :value="row.id">
             {{row.content}}</label>
-          <p><small>{{row.action==='archive'?t('归档','Archive'):t('保留','Keep')}} · {{row.reason}}</small></p>
+          <p><small v-if="row.applied_action">
+            {{row.applied_action==='archive'?t('已归档','Archived'):t('已保留','Kept')}}
+            <span v-if="row.outcome==='not_selected'"> · {{t('未选中归档','Not selected for archiving')}}</span>
+            <span v-else-if="row.outcome==='blocked'"> · {{t('未满足变更条件','Change requirements not met')}}</span>
+          </small><small v-else>{{row.action==='archive'?t('归档','Archive'):t('保留','Keep')}}<span v-if="row.reason"> · {{row.reason}}</span></small></p>
         </article>
       </template>
       <template v-else-if="center.route.kind==='old'">

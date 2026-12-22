@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import time
 
+from src.config.memory_v3 import DEFAULTS
 from .. import embedding
 from ..recall import _rrf_merge
 from . import host, topics, visibility
@@ -141,25 +142,71 @@ def _unit(v):
     return array("f", (x / norm for x in v))
 
 
+def portrait_hits(manager, query, details):
+    """Compare only visible portrait summaries. Never upload them to a remote embedder."""
+    if not query or not details or not _enabled(manager):
+        return []
+    texts = [d["summary"].strip() for d in details if isinstance(d, dict)
+             and isinstance(d.get("summary"), str) and d["summary"].strip()]
+    if not texts:
+        return []
+    try:
+        route = _route(manager)
+        if route[0] != "local":
+            return []
+        model = _local(route[1], manager._cfg["embedding"].get("device"))
+        values = model.embed([query, *texts])
+        if len(values) != len(texts) + 1 or not _enabled(manager) or _route(manager) != route:
+            return []
+        vector = _unit(values[0])
+        ranked = sorted((1 - math.fsum(a*b for a,b in zip(vector, _unit(row), strict=True)), i)
+                        for i, row in enumerate(values[1:]))
+        threshold = manager._cfg.get("semantic_distance", DEFAULTS["semantic_distance"])
+        return [texts[i] for distance, i in ranked[:3] if distance < threshold]
+    except Exception:
+        manager.v3_vector_status = "degraded"
+        return []
+
+
 def _facts(facts):
-    from ..memory_manager import _vector_document_for_fact
-    return {("fact", f.id): (f.record_version, _vector_document_for_fact(f))
+    # Tags are editable metadata, never retrieval input. Stamps cover the text.
+    return {("fact", f.id): (f.record_version, f.content.strip())
             for f in facts if f.is_active() and f.content.strip()}
 
 
+class RecallInput(list):
+    """Request-local subset of a checked projection, never an index maintenance input."""
+
+    def __init__(self, facts, view):
+        super().__init__(facts)
+        self.view = view
+
+
 def _documents(m, allowed=None, *, include_topics=True, catalog_db=None):
+    if isinstance(allowed, RecallInput):
+        if allowed.view.manager is not m or allowed.view.store is not m.facts:
+            return {}
+        visible = {id(f) for f in allowed.view.allowed}
+        docs = _facts(f for f in allowed if id(f) in visible)
+        if include_topics:
+            _add_topics(docs, allowed.view.entries.values())
+        return docs
     facts = visibility.authorized(m, active=not include_topics)
     current = _facts(facts)
     docs = current if allowed is None else {k: v for k, v in _facts(allowed).items() if current.get(k) == v}
     if not include_topics:
         return docs
     with (nullcontext(catalog_db) if catalog_db is not None else m.facts._connection(write=False)) as db:
-        for row in topics.directory(db, facts=facts):
-            title = " ".join([row["name"], *row["aliases"], row["scope"]]).strip()
-            docs["topic", row["id"]] = (row["version"], title)
-            if row["summary"]:
-                docs["summary", row["id"]] = (row["version"], row["summary"])
+        _add_topics(docs, topics.directory(db, facts=facts))
     return docs
+
+
+def _add_topics(docs, entries):
+    for row in entries:
+        title = " ".join([row["name"], *row["aliases"], row["scope"]]).strip()
+        docs["topic", row["id"]] = (row["version"], title)
+        if row["summary"]:
+            docs["summary", row["id"]] = (row["version"], row["summary"])
 
 
 def upgrade_scope(m, *, db=None, docs=None):
@@ -377,7 +424,12 @@ def _rank(m, query, allowed, remote, include_topics, *, compare=False):
         return [], []
 
     def valid():
-        if not _enabled(m) or _scope(m) != scope:
+        if not _enabled(m):
+            return False
+        if isinstance(allowed, RecallInput):
+            return (m.facts is scope[0] and _route(m) == route
+                    and allowed.view.current(m, verify=True, stamp=scope[1]))
+        if _scope(m) != scope:
             return False
         current = _documents(m, allowed, include_topics=include_topics)
         return all(current.get(k) == docs[k] for k in rows)
@@ -390,7 +442,7 @@ def _rank(m, query, allowed, remote, include_topics, *, compare=False):
         if len(v) != len(q):
             raise ValueError("incompatible query vector")
         distance = 1 - math.fsum(a * b for a, b in zip(q, v))
-        if distance < float(m._cfg.get("semantic_distance", .45)):
+        if distance < float(m._cfg.get("semantic_distance", DEFAULTS["semantic_distance"])):
             scores[kind].append((distance, key))
         elif compare and kind == "fact" and distance < 1:
             # These are authorized comparison candidates, not evidence for
@@ -411,7 +463,9 @@ def _rank(m, query, allowed, remote, include_topics, *, compare=False):
 def recall_hits(manager, query, allowed, *, include_topics=True, allow_remote=False, compare=False):
     """Return fact IDs and fused topic/summary IDs from one scoped query embedding."""
     try:
-        return _rank(manager, query, list(allowed), allow_remote, include_topics, compare=compare)
+        if not isinstance(allowed, RecallInput):
+            allowed = list(allowed)
+        return _rank(manager, query, allowed, allow_remote, include_topics, compare=compare)
     except BudgetDenied:
         manager.v3_vector_status = "paused_budget"
     except Exception:
@@ -420,7 +474,7 @@ def recall_hits(manager, query, allowed, *, include_topics=True, allow_remote=Fa
 
 
 def hits(manager, query, allowed, *, allow_remote=False):
-    """Rank only matching, authorized active facts. An empty channel permits lexical fallback."""
+    """Rank only matching, authorized active facts. An unavailable index contributes no results."""
     if not allowed:
         return []
     return recall_hits(manager, query, allowed, include_topics=False, allow_remote=allow_remote)[0]

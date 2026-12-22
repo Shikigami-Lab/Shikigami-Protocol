@@ -142,8 +142,7 @@ def _index(db, pid, instance, records, query):
         if not db.execute("SELECT 1 FROM v3_activity WHERE notification_id=?",
                           (ref["notification_id"],)).fetchone():
             continue
-        if query and (query in label or label in query or query in row["title"].casefold()
-                      or names.get(query) == tid or roots.get(query, query) == tid):
+        if query and (query == label or names.get(query) == tid or roots.get(query, query) == tid):
             matched.add(tid)
         result.append(ref)
     if query:
@@ -172,7 +171,7 @@ def ingest(manager, session, app):
 
 
 def related(manager, session, app, query):
-    """Local topic, label or object lookup. Never route query to research."""
+    """Resolve only an exact topic address or object ID."""
     if not isinstance(query, str) or not query.strip():
         return []
     return _collect(manager, session, app, topics._clean(query[-2000:]).casefold())

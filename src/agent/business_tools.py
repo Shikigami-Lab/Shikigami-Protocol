@@ -725,8 +725,12 @@ def _memory_search_wrapper(call_tool):
         returned ID from source_message_ids when available and original wording matters.
         Empty results do not mean nothing was ever said or remembered.
         Supply exact topic and activity to count recorded completed user events.
-        V3 timeline=true also accepts topic alias/ID, date prefix, event ID or literal
-        content, and optional kind. total counts recorded matches, completed excludes
+        When the topic is unknown, set query and activity to the same activity name.
+        An exact topic or alias always takes precedence.
+        If unclassified is positive, read the topic timeline without the activity
+        filter to check missing labels before claiming complete coverage.
+        V3 timeline=true also accepts a topic alias/ID, event ID or fact ID,
+        and optional kind. total counts recorded matches, completed excludes
         plans and inferences. history=true requires host approval for this exact
         query in this turn. Keep query and filters unchanged with next_cursor.
         YYYY-MM-DD start_date is inclusive and end_date exclusive.

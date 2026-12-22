@@ -25,6 +25,8 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.ledger = BudgetLedger(Path(tmp.name) / 'usage.db', Limits(), strict=False)
         self.target = LongTermFact('Ceramic tile', id='f_tile')
+        self.enterContext(patch("src.memory.v3.decision.write_candidates",
+                                side_effect=lambda m, rows, q: ([f for f in rows if f.id == self.target.id], [])))
         self.in_transaction = False
         store = SimpleNamespace(transaction=self.transaction, get_recallable=lambda: [
             self.target, LongTermFact('unrelated marker')])
@@ -32,7 +34,7 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
                                  facts=store, _cfg={}, _global_memory_cfg={})
         topics = SimpleNamespace(directory=lambda db: [
             dict(id='t1', name='Ceramics', aliases=['Clay'], summary='long digest')])
-        mock = patch.object(v3, 'topics', topics, create=True)
+        mock = patch('src.memory.v3.topics.directory', topics.directory)
         mock.start()
         self.addCleanup(mock.stop)
         self.profile = dict(display_name='Unit7', base_prompt='retired voice',

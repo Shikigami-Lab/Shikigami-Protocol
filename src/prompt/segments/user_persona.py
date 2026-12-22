@@ -62,6 +62,19 @@ def _matching_contextual_details(
     return matched
 
 
+def _portrait_details(ctx, manager, portrait):
+    from src.memory.v3.host import is_v3
+    if is_v3(manager):
+        from src.memory.v3.vectors import portrait_hits
+        return portrait_hits(manager, ctx.user_msg, portrait.get("contextual_details") or [])
+    scan = [ctx.user_msg or ""]
+    try:
+        scan.extend(str(t.get("content") or "") for t in ctx.store.get_recent(4))
+    except Exception:
+        pass
+    return _matching_contextual_details(portrait, "\n".join(scan))
+
+
 def _resolve_intro_and_name(global_persona: Dict[str, Any], profile_persona: Dict[str, Any]) -> tuple:
     """Return (name, introduction). profile 字段优先于全局，留空继承。"""
     name = (profile_persona.get("name") or global_persona.get("name") or "").strip()
@@ -89,6 +102,9 @@ class UserPersonaSegment(PromptSegment):
         # Only an explicitly set name is used as the user's name. Without one, a form of
         # address from the style rules may still be stated, but never as a name.
         style_address_form = "" if name else extract_style_address_form(ctx.profile)
+        app = ctx.extras.get("app")
+        managers = getattr(app.state, "memory_managers", {}) if app else {}
+        manager = managers.get(getattr(ctx.session, "profile_id", "")) if managers else None
         portrait_enabled = portrait_cfg.get("enabled", True)
         portrait_text = (portrait_block.get("content") or "").strip() if portrait_enabled else ""
         recent_context = ""
@@ -99,26 +115,12 @@ class UserPersonaSegment(PromptSegment):
                 ttl_hours=recent_context_ttl_hours(portrait_cfg),
                 now_ts=time.time(),
             )
-            scan_parts = [ctx.user_msg or ""]
-            try:
-                scan_parts.extend(
-                    str(turn.get("content") or "")
-                    for turn in ctx.store.get_recent(4)
-                )
-            except Exception:
-                pass
-            contextual_details = _matching_contextual_details(
-                portrait_block,
-                "\n".join(scan_parts),
-            )
+            contextual_details = _portrait_details(ctx, manager, portrait_block)
 
         # Mutual address goes on its own lines, not inside the portrait prose: the address
         # table is kept exact, while the portrait is rewritten on every refresh.
         address_line = ""
         if portrait_enabled and portrait_cfg.get("address_forms_enabled", True):
-            app = ctx.extras.get("app")
-            managers = getattr(app.state, "memory_managers", {}) if app else {}
-            manager = managers.get(ctx.session.profile_id) if managers else None
             addresses = manager.get_address_facts() if manager and manager._cfg.get("enabled") else []
             address_line = format_mutual_address_facts(
                 name,

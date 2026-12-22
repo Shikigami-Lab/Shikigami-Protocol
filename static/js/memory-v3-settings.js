@@ -11,7 +11,7 @@
     curation_run_at_hour: ['审阅小时（0–23）', 'Review hour (0–23)'],
     curation_run_at_minute: ['审阅分钟（0–59）', 'Review minute (0–59)'],
     recall: ['记忆召回', 'Memory recall'],
-    recallHint: ['每天从昨天向前计算完整随记，不足时不补更早的日期。填 0 关闭对应引用，留空恢复继承或默认值。', 'Full diary days count back from yesterday. Missing days are skipped. Enter 0 to omit a category or clear to inherit.'],
+    recallHint: ['近期随记从昨天往前按天完整引用，缺少的日期不往前补。检索命中事实后，按来源日期引用较早的随记，不按关键词搜索随记。填 0 关闭对应引用，留空恢复继承或默认值。', 'Recent diary entries are included in full, counting back from yesterday. Missing days do not extend the date range. Earlier diaries follow the source dates of retrieved facts. Diary entries are never searched by keyword. Enter 0 to omit a category or clear to inherit.'],
     diary_recent_days: ['完整引用最近几天的随记（0–365）', 'Recent days with full diary entries (0–365)'],
     diary_older_limit: ['更早随记的精选句数（0–50）', 'Selected sentences from older entries (0–50)'],
     reflection_fact_limit: ['自省事实条数（0–100）', 'Reflection facts (0–100)'],
@@ -54,7 +54,7 @@
     automation: ['整理与遗忘', 'Organization and forgetting'], budget: ['请求与费用', 'Requests and cost'],
     cognition: ['画像与每日摘要', 'Profile and daily summary'], prompts: ['记忆系统', 'Memory'],
     enabled: ['记忆总开关', 'Memory'], vector_enabled: ['按含义查找记忆', 'Search by meaning'],
-    vectorHint: ['本地索引可在整理后自动重建。远程索引可在维护中手动重建。远程嵌入服务会收到查询文本，可能产生费用。', 'Local indexes can rebuild automatically after organization. Review remote rebuilds in Maintenance. Remote embedding services receive query text and may incur charges.'],
+    vectorHint: ['开启后，事实和主题同时按词项（BM25）和语义检索。关闭向量或向量不可用时，仍会使用 BM25。本地索引可在整理后自动重建。远程索引可在维护中手动重建。远程嵌入服务会收到查询文本，可能产生费用。', 'Facts and topics use BM25 and semantic search together. BM25 stays available when vectors are off or unavailable. Local indexes can rebuild automatically after organization. Review remote rebuilds in Maintenance. Remote embedding services receive query text and may incur charges.'],
     extraction_llm_preset: ['记忆模型', 'Memory model'], active: ['当前模型', 'Active model'],
     v3_auto_enabled: ['自动整理', 'Automatic maintenance'], v3_min_turns: ['最低轮数', 'Minimum turns'],
     v3_idle_minutes: ['空闲分钟', 'Idle minutes'], v3_force_turns: ['强制整理轮数', 'Force after turns'],
@@ -347,7 +347,7 @@
         <p role="status" v-if="status && (!snapshot || (pid && snapshot.version.engine !== 'v3'))">{{ l[status] }}</p>
         <fieldset v-if="snapshot && (!pid || snapshot.version.engine === 'v3')" :disabled="switching || status==='saving'" style="min-width:0;border:0;padding:0;margin:0">
           <p class="form-hint" v-if="!pid">{{ l.shared }}</p>
-          <p class="form-hint" role="status" v-if="snapshot.paused_reason">{{ l[snapshot.paused_reason] }}</p>
+          <p class="form-hint" role="status" v-if="snapshot.paused_reason">{{ l[snapshot.paused_reason] || l.failed }}</p>
           <component v-for="(keys,group) in groups" :key="group" :is="group==='technical' ? 'details' : 'div'" class="settings-param-block">
             <summary v-if="group==='technical'" class="block-header">{{ l[group] }}</summary>
             <div v-else class="block-header">{{ l[group] }}</div>

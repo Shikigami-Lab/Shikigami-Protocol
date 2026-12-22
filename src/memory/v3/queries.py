@@ -17,8 +17,12 @@ from . import topics, visibility
 from .host import is_v3
 
 
-def read_stamp(manager):
-    """Also fence changes between projection, page assembly and tool delivery."""
+def read_stamp(manager, *, include_catalog=False):
+    """Preserve the fact/authority stamp used for resumable organization.
+
+    Readers without their own catalog signature opt into the directory fence.
+    Organization advances its own catalog between pages and checks it separately.
+    """
     if not is_v3(manager):
         raise ValueError("Not a V3 manager")
     version, store = manager.engine_version, manager.facts
@@ -32,7 +36,11 @@ def read_stamp(manager):
         raise ValueError("Wrong memory audience")
     try:
         with store._connection(write=False) as db:
-            revision = db.execute("SELECT revision FROM v3_fact_state").fetchone()[0]
+            if include_catalog:
+                from .store import projection_revisions
+                revision = projection_revisions(db)
+            else:
+                revision = db.execute("SELECT revision FROM v3_fact_state").fetchone()[0]
     except StaleEngine as exc:
         raise ValueError("Stale memory version") from exc
     return (version.token(), revision, generation, policy.version(),
@@ -43,10 +51,16 @@ def ranked_items(manager, facts):
     """Resolve redirects against all visible active members, even outside the page."""
     if not facts:
         return []
+    stamp = read_stamp(manager, include_catalog=True)
     visible = visibility.authorized(manager, active=True)
     with manager.facts._connection(write=False) as db:
         primary = topics.primary_names(db, visible)
-    return [item(f, topic=primary[f.id]) for f in facts if f.id in primary]
+        labels = activity_labels(db, visible)
+    items = [dict(item(f, topic=primary[f.id]), activity=labels.get(f.id, ""))
+             for f in facts if f.id in primary]
+    if read_stamp(manager, include_catalog=True) != stamp:
+        raise ValueError("Ranked items changed")
+    return items
 
 
 def item(f, *, topic=""):
@@ -104,9 +118,32 @@ def _topic_ids(db, facts, query):
             members[tid].add(fid)
     roots = {tid: root if root in members else tid for tid, root in topics._roots(db).items()
              if tid in members}
-    targets = {roots[tid] for tid, key in db.execute("SELECT topic_id,key FROM topic_name")
-               if tid in roots and query in (key, tid)}
+    key = _key(query)
+    targets = {roots[key]} if key in roots else {
+        roots[tid] for (tid,) in db.execute("SELECT topic_id FROM topic_name WHERE key=?", (key,))
+        if tid in roots
+    }
     return {fid for tid, root in roots.items() if root in targets for fid in members[tid]}
+
+
+def completed_event(f):
+    return (f.subject == "user" and f.status_on() == "completed" and not f.timeline.get("legacy")
+            and any(r.get("speaker_role") == "user" for r in f.evidence))
+
+
+def activity_labels(db, facts):
+    """Resolve explicit labels first, then model-selected spans of authorized records."""
+    by_id = {f.id: f for f in facts}
+    labels = {f.id: f.timeline["activity"] for f in facts if f.timeline.get("activity")}
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_activity_span'").fetchone():
+        return labels
+    for fid, rev, start, end in db.execute(
+            "SELECT fact_id,revision,first_char,last_char FROM v3_activity_span"):
+        f = by_id.get(fid)
+        if (f and fid not in labels and visibility.revision(f) == rev
+                and 0 <= start < end <= len(f.content)):
+            labels[fid] = f.content[start:end]
+    return labels
 
 
 def _measurements(group):
@@ -141,27 +178,33 @@ def timeline(manager, query, *, start="", end="", limit=10, cursor="", history=F
             raise ValueError("Invalid date")
     if start and end and start >= end:
         raise ValueError("Invalid interval")
-    stamp = read_stamp(manager)
+    stamp = read_stamp(manager, include_catalog=True)
     facts = visibility.authorized(manager, history=history)
-    q, activity, kind = map(_key, (query, activity, kind))
+    q = query.strip()
+    activity, kind = map(_key, (activity, kind))
     with manager.facts._connection(write=False) as db:
+        labels = activity_labels(db, facts)
         matches = _topic_ids(db, facts, q)
         primary = topics.primary_names(db, facts)
-    date_query = re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){0,2}", q)
+    if not matches and activity and _key(q) == activity:
+        matches = {f.id for f in facts}
+    if not matches:
+        matches = {f.id for f in facts if q in (f.id, topics._event(f))}
+    if not matches and manager._cfg.get("vector_enabled"):
+        from .vectors import hits
+        matches = set(hits(manager, q, facts))
     groups = defaultdict(list)
+    unclassified = set()
     for f in facts:
-        if (kind and f.kind != kind) or (activity and _key(f.timeline.get("activity", "")) != activity):
+        if f.id not in matches or (kind and f.kind != kind):
+            continue
+        if activity and _key(labels.get(f.id, "")) != activity:
+            if (not labels.get(f.id) and f.event_date and completed_event(f)
+                    and (not start or start <= f.event_date) and (not end or f.event_date < end)):
+                unclassified.add(topics._event(f) or f.id)
             continue
         key = topics._event(f) or f.id
-        if matches:
-            hit = f.id in matches
-        elif date_query:
-            hit = (f.event_date or "").startswith(q)
-        else:
-            hit = (q in (key.casefold(), f.id.casefold(), _key(primary[f.id]))
-                   or q in f.content.casefold())
-        if hit:
-            groups[key].append(f)
+        groups[key].append(f)
 
     rows, days = [], set()
     sums = defaultdict(Decimal)
@@ -175,9 +218,7 @@ def timeline(manager, query, *, start="", end="", limit=10, cursor="", history=F
         if (start or end) and (not day or day < start or end and day >= end):
             continue
         group.sort(key=lambda f: f.id)
-        done = bool(day) and all(
-            f.subject == "user" and f.status_on() == "completed" and not f.timeline.get("legacy")
-            and any(r.get("speaker_role") == "user" for r in f.evidence) for f in group)
+        done = bool(day) and all(completed_event(f) for f in group)
         if activity and not done:
             excluded += 1
             continue  # Existing activity contract counts only confirmed user completions.
@@ -201,12 +242,14 @@ def timeline(manager, query, *, start="", end="", limit=10, cursor="", history=F
             raise ValueError("Stale timeline cursor")
         offset = int(position)
     items = [dict(item(group[0], topic=primary[group[0].id]), date=day or None,
+                  activity=labels.get(group[0].id, ""),
                   metrics=_metrics(values), completed=done,
                   detail_count=len(group)) for day, _, group, values, done in rows[offset:offset+limit]]
     following = offset + len(items)
-    if read_stamp(manager) != stamp or not manager._cfg.get("enabled"):
+    if read_stamp(manager, include_catalog=True) != stamp or not manager._cfg.get("enabled"):
         raise ValueError("Timeline changed")
-    return dict(items=items, visible_ids=[r["id"] for r in items], total=len(rows),
+    return dict(items=items, unclassified=len(unclassified - groups.keys()),
+                visible_ids=[r["id"] for r in items], total=len(rows),
                 completed=completed, days=len(days), by_kind=dict(kinds), completed_by_month=dict(months),
                 measurement_sums=_metrics(sums), excluded=excluded, undated=undated,
                 coverage="Authorized records only. Undated records excluded from date ranges.",

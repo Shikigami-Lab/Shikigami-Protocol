@@ -296,7 +296,7 @@ class Permissions(unittest.IsolatedAsyncioTestCase):
         self.reflection["enabled"] = True
         self.defaults.update(autonomy_independent=True, autonomy_enabled=True, memory_enabled=True)
         run = self.prepare()
-        recalled = await self.rt.execute_tool(run.id, "memory_search", {"query": "tokens"}, "lookup")
+        recalled = await self.rt.execute_tool(run.id, "memory_search", {"query": self.m.facts.get_active()[0].id}, "lookup")
         self.assertIn("I prefer round tokens.", str(recalled["facts"]))
         self.m._cfg["enabled"] = False
         disabled = await host.process(self.app, self.session, reason="manual", decide=decide)

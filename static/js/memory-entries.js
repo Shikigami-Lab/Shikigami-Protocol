@@ -57,12 +57,19 @@ window.MemoryEntries = {
     },
     path(item) { return 'facts/'+encodeURIComponent(item.id)+'/'; },
     begin(item) {
-      this.center.edit = item ? {id:item.id,revision:item.revision,content:item.content,original:item.content}
+      this.center.edit = item ? {id:item.id,revision:item.revision,content:item.content,original:item.content,
+          topicRevision:item.topic_revision,primary:item.topics?.[0]||'',related:item.topics?.slice(1)||[],
+          editingTopics:false,active:item.state==='active'}
         : {revision:this.center.result.revision,content:'',topic:'',weight:1,kind:'stable'};
       this.$nextTick(() => this.$refs.content?.focus());
     },
     save() {
       const {id,revision,content,original,...fields} = this.edit;
+      if (id != null && fields.editingTopics) {
+        if (this.locked || !fields.primary.trim() || !fields.active) return;
+        return this.center.write(this.path({id})+'membership',revision,{
+          topic_revision:fields.topicRevision,primary:fields.primary.trim(),related:fields.related.filter(Boolean)});
+      }
       if (this.locked || !content.trim() || content.trim() === original) return;
       if (id != null) return this.center.write(this.path({id})+'correct',revision,{content:content.trim()});
       if (!fields.topic?.trim()) delete fields.topic;
@@ -136,7 +143,22 @@ window.MemoryEntries = {
     </form>
     <form v-if="edit" @submit.prevent="save">
       <fieldset class="me-tools" :disabled="locked">
-        <textarea required maxlength="8000" rows="3" ref="content" v-model="edit.content" :aria-label="t('事实正文','Fact text')"></textarea>
+        <label v-if="edit.active && edit.topicRevision">
+          <input type="checkbox" v-model="edit.editingTopics" :disabled="edit.content!==edit.original">
+          {{ t('单独调整主题','Edit topics separately') }}
+        </label>
+        <template v-if="edit.editingTopics">
+          <div class="me-text"><strong>{{ edit.original }}</strong></div>
+          <p>{{ t('手动归类会保留，可在维护页撤销最近一次调整。','Manual choices are preserved. Undo the latest change in Maintenance.') }}</p>
+          <label>{{t('主主题','Primary topic')}} <input list="me-topics" required maxlength="256" v-model.trim="edit.primary"></label>
+          <label v-for="(_,i) in edit.related" :key="i">{{t('关联主题','Related topic')}}
+            <input list="me-topics" maxlength="256" v-model.trim="edit.related[i]">
+            <button type="button" @click="edit.related.splice(i,1)">{{t('移除','Remove')}}</button>
+          </label>
+          <button type="button" @click="edit.related.push('')">{{t('添加关联','Add related topic')}}</button>
+        </template>
+        <textarea v-else required maxlength="8000" rows="3" ref="content" v-model="edit.content" :aria-label="t('事实正文','Fact text')"></textarea>
+        <datalist v-if="edit.editingTopics" id="me-topics"><option v-for="tag in center.result.topics" :key="tag.id" :value="tag.name"></option></datalist>
         <template v-if="edit.id==null">
           <label>{{t('主题','Topic')}} <input list="me-topics" maxlength="256" v-model.trim="edit.topic" :placeholder="t('选择或输入主题','Select or enter a topic')"></label>
           <datalist id="me-topics"><option v-for="tag in center.result.topics" :key="tag.id" :value="tag.name">{{topicLabel(tag.name)}}</option></datalist>
@@ -147,7 +169,7 @@ window.MemoryEntries = {
           <label>{{t('事件日期','Event date')}} <input type="date" v-model="edit.event_date"></label>
           <label>{{t('情感备注','Emotion note')}} <input v-model="edit.emotional_note"></label>
         </template>
-        <button type="submit" data-v3-action="save" :disabled="!edit.content.trim() || edit.content.trim()===edit.original">{{t('保存','Save')}}</button>
+        <button type="submit" data-v3-action="save" :disabled="edit.editingTopics ? !edit.primary.trim() : !edit.content.trim() || edit.content.trim()===edit.original">{{t('保存','Save')}}</button>
         <button type="button" data-v3-action="cancel" @click="center.edit=null">{{t('取消','Cancel')}}</button>
       </fieldset>
     </form>

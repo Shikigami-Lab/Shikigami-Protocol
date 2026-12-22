@@ -13,11 +13,11 @@ from src.core.persona_evolution import (DEFAULT_BASELINE_REVIEW_INTERVAL, _is_ba
                                         _validate_evolution_output)
 from src.core.user_portrait import (_merge_address_forms, _normalize_address_forms,
                                     _normalize_portrait_payload, _resolve_user_intro,
-                                    extract_style_address_form, format_mutual_address_facts,
+                                    format_mutual_address_facts,
                                     list_address_form_names,
                                     recent_context_status, recent_context_ttl_hours)
 from src.memory.engine import StaleEngine
-from src.memory.source_guard import epoch
+from src.memory.source_guard import bind_card, epoch
 from src.memory.source_policy import SourcePolicy
 from src.prompt.macros import build_macro_table, expand_macros
 from src.utils.persona_context import persona_prompt_parts, resolve_user_name
@@ -159,7 +159,9 @@ def effective_with_evolution_refs(m, profile):
         return profile, []
     if not _owner(m, profile):
         raise StaleEngine("profile_changed")
-    card = deepcopy(profile)
+    # Runtime attributes never enter serialized cards or user settings.
+    card = bind_card(deepcopy(profile), m._storage_root)
+    card.memory_engine = "v3"
     scope = _scope(m)
     verify = _verify(m)
     with m.facts.transaction() as db:
@@ -171,6 +173,8 @@ def effective_with_evolution_refs(m, profile):
                 draft = _baseline(profile, kind, False)
             card[field] = _block(profile, kind, draft, scope[0])
             if kind == "portrait":
+                if not _address_enabled(profile):
+                    card[field].pop("address_forms", None)
                 card["user_portrait_config"] = dict(profile.get("user_portrait_config") or {}, enabled=enabled)
             else:
                 card[field]["enabled"] = enabled
@@ -315,7 +319,12 @@ def _rules(m, profile, purpose, locale):
     if purpose == "portrait":
         schema.update(content="...", recent_context="...",
                       contextual_details=[{"summary": "...", "keywords": ["...", "..."]}])
-        text += "\n" + ("只引用用户原话。" if zh else "Cite only user messages.")
+        text += ("\n只引用用户原话。把明确且持续的相处约定写入 content，保留适用条件、例外和更正，"
+                 "让日常回复可以直接遵循。转述和角色台词不代表用户偏好。短期状态只放 recent_context。"
+                 if zh else "\nCite only user messages. Preserve enduring interaction agreements in content "
+                 "so ordinary replies can follow them, including conditions, exceptions and corrections. "
+                 "Distinguish reported speech and fictional dialogue from preferences. "
+                 "Keep temporary states in recent_context only.")
         if _address_enabled(profile):
             address = get_prompt("user_portrait.address_forms", locale=locale)
             criteria = address.partition("━━ 判定标准" if zh else "━━ Criteria")[2]
@@ -352,8 +361,7 @@ def _messages(app, profile, card, work, purpose, rules, locale):
         values.update(recent_conversation="input.rows", conversation_context="input.rows")
         # Evolution receipts cannot attest to portrait-derived address forms.
         data["mutual_address"] = format_mutual_address_facts(
-            name, portrait if purpose == "portrait" else None, locale=locale,
-            style_address_form=extract_style_address_form(card))
+            name, portrait if purpose == "portrait" else None, locale=locale)
         if purpose == "portrait":
             data.update(base_prompt="\n".join(persona_prompt_parts(card)), introduction=intro, user_name=name,
                         known_address_forms=list_address_form_names(portrait),
@@ -539,12 +547,16 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                 rules = _rules(m, profile, purpose, locale)
                 card = effective(m, profile)
                 system, prompt = _messages(app, profile, card, work, purpose, rules, locale)
+                # A portrait request includes the effective persona. Its switch
+                # may change independently of the loaded card during a send.
+                evolution_enabled = card["persona_evolved"]["enabled"]
                 admit = work.get("_admit_send")
 
                 def valid():
                     if (host.current_manager(app, session) is not m or not host._enabled(m, session)
                             or m.engine_registry.inspect() != version or _scope(m) != scope
                             or host._profile(session) != profile or not _enabled(m, profile, kind)
+                            or (purpose == "portrait" and _enabled(m, profile, "evolution") != evolution_enabled)
                             or _rules(m, profile, purpose, locale) != rules):
                         return False
                     if admit is not None:

@@ -87,7 +87,7 @@ class UndoTests(unittest.TestCase):
 
     def test_revalidated_withdrawal_is_final(self):
         self.write("add", 1)
-        r = self.write("update", 2, self.facts()[0], content="Amber glaze")
+        r = self.write("update", 2, self.facts()[0], content="Amber glaze", topic="Kiln", related_topics=[])
         operations.revalidate_source(self.db, self.rows["1"], None)
         self.assertTrue(self.facts()[0].versions[-1]["source_changed"])
         with self.assertRaises(operations.Blocked):
@@ -282,7 +282,7 @@ class UndoTests(unittest.TestCase):
         facts = manager.facts
         with facts.transaction() as self.db:
             self.write("add", 1)
-            r = self.write("update", 2, self.facts()[0], content="Amber glaze")
+            r = self.write("update", 2, self.facts()[0], content="Amber glaze", topic="Kiln", related_topics=[])
         allowed = visibility.authorized(manager, history=True)
         with facts._connection(write=False) as db:
             self.assertTrue(undo.preview(db, r["change_id"], allowed=allowed)["can_undo"])

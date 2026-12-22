@@ -5,6 +5,28 @@ import unittest
 
 
 class SettingsLayout(unittest.TestCase):
+    def test_vector_recall_copy(self):
+        scripts = Path(__file__).resolve().parents[1] / "static" / "js"
+        settings = (scripts / "memory-v3-settings.js").read_text(encoding="utf-8")
+        panel = (scripts / "memory-v3.js").read_text(encoding="utf-8")
+        hint = settings.split("vectorHint: [", 1)[1].split("]", 1)[0]
+        warning = panel.split("'paused_budget'].includes(result.vector_status)", 1)[1].split("</p>", 1)[0]
+        for copy in (hint, warning):
+            self.assertIn("BM25", copy)
+            self.assertNotIn("不会改用关键词检索", copy)
+        self.assertIn("关闭向量或向量不可用时", hint)
+        self.assertIn("when vectors are off or unavailable", hint)
+
+    def test_diary_recall_copy(self):
+        settings = Path(__file__).resolve().parents[1] / "static/js/memory-v3-settings.js"
+        hint = settings.read_text(encoding="utf-8").split("recallHint: [", 1)[1].split("]", 1)[0]
+        self.assertIn("近期随记从昨天往前按天完整引用", hint)
+        self.assertIn("按来源日期引用较早的随记", hint)
+        self.assertIn("不按关键词搜索随记", hint)
+        self.assertIn("Recent diary entries are included in full", hint)
+        self.assertIn("Earlier diaries follow the source dates of retrieved facts", hint)
+        self.assertIn("Diary entries are never searched by keyword", hint)
+
     def test_scope_actions(self):
         subprocess.run(["node", "-e", r"""
 const assert = require('node:assert/strict');

@@ -147,6 +147,38 @@ def _receipt(db, cid, change, job_id):
     return proof
 
 
+def link_evidence(db, pending):
+    """Collect only citations belonging to live link changes, excluding undone receipts."""
+    tables = db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
+                        "AND name IN ('v3_changes','v3_undo')").fetchone()[0]
+    if tables != 2:
+        return {}
+    wanted = {key[:3]: key for key in pending}
+    found = {key: {} for key in pending}
+    sources = sorted({key[0] for key in pending})
+    # Restrict interactive reads to the seed IDs. A full review may exceed
+    # SQLite's bound-variable limit, so use one scan of link receipts there.
+    params = sources if len(sources) <= 500 else []
+    clause = " AND c.result_id IN (" + ",".join("?" for _ in params) + ")" if params else ""
+    for cid, owner, raw, checksum, *change in db.execute("""
+            SELECT c.operation_id,u.job_id,u.proof,u.checksum,c.payload_hash,
+                   c.result_id,c.action,c.targets,c.evidence
+            FROM v3_changes c JOIN v3_undo u ON u.change_id=c.operation_id
+            WHERE c.action='link' AND u.undone IS NULL""" + clause + ' ORDER BY u.seq', params):
+        try:
+            receipt = json.loads(raw)
+            key = wanted.get(tuple(receipt["edge"]))
+            if key is None or _hash([owner, cid, change, receipt]) != checksum:
+                continue
+            for ref in json.loads(change[-1]):
+                span = topics._span_key(ref)
+                if span in pending[key] and ref.get("quote_hash"):
+                    found[key][span] = ref
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return {key: list(refs.values()) for key, refs in found.items() if refs.keys() == pending[key]}
+
+
 def _prior(fact, expected):
     if not fact.versions or fact.versions[-1].get("source_changed"):
         raise Blocked("source_denied")

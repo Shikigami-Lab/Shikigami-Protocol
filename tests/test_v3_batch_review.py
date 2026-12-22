@@ -10,7 +10,7 @@ from unittest.mock import patch
 import test_v3_api as fixture
 from src.core import daily_memory_job as daily
 from src.memory.source_policy import SourcePolicy
-from src.memory.v3 import host, specialist
+from src.memory.v3 import host, specialist, store, visibility
 from src.memory.v3.budget import BudgetDenied, BudgetLedger, Limits
 
 
@@ -40,6 +40,112 @@ class ReviewTests(IsolatedAsyncioTestCase):
         old = await self.call("maintenance/old")
         return await self.call("maintenance/review", self.write(old, **kwargs))
 
+    def grant_legacy(self):
+        version = self.m.engine_version
+        policy = SourcePolicy.for_session(self.session)
+        grant = (policy.version(), visibility.epoch(self.m._storage_root),
+                 version.profile_instance, version.generation,
+                 self.m.facts.registry.generation_epoch(version))
+        with self.m.facts.transaction() as db:
+            facts = store.load_facts(db)
+            for f in facts:
+                f.evidence = []
+                f.kind = "address"
+            store.save_facts(db, facts)
+            db.execute("""CREATE TABLE IF NOT EXISTS v3_legacy_inheritance(
+                fact_id TEXT PRIMARY KEY, revision TEXT, policy_version INTEGER,
+                source_epoch TEXT, instance TEXT, generation TEXT, epoch INTEGER)""")
+            granted = next(f for f in facts if f.id == self.a.id)
+            db.execute("INSERT INTO v3_legacy_inheritance VALUES(?,?,?,?,?,?,?)",
+                       (granted.id, visibility.revision(granted), *grant))
+
+    async def test_activity_labels_use_current_scoped_event_and_never_overwrite(self):
+        from src.memory.v3 import queries
+        self.m._cfg.update(v3_allow_forget=True, curation_active_limit=100)
+        with self.m.facts.transaction() as db:
+            facts = store.load_facts(db)
+            for f in facts:
+                f.kind, f.event_status, f.event_date = "event", "completed", "2026-04-10"
+            facts[1].timeline["activity"] = "existing"
+            store.save_facts(db, facts)
+
+        def annotate(*args, prompt, **kwargs):
+            rows = json.loads(prompt)["records"]
+            return json.dumps({"items": [dict(id=r["id"], action="keep", reason="useful",
+                                          activity=r["subject"]["content"].split()[0]) for r in rows]})
+        self.send.side_effect = annotate
+        def lookup():
+            return queries.timeline(self.m, "Tiles", activity="Matte")
+        self.assertEqual((lookup()["completed"], lookup()["unclassified"]), (0, 1))
+        now = datetime(2030, 2, 4, 9)
+        await host.scheduled_review(self.app, self.session, self.m, now)
+        self.assertEqual(lookup()["visible_ids"], [self.a.id])
+        self.assertEqual(queries.timeline(self.m, "Tiles", activity="existing")["visible_ids"], [self.b.id])
+        self.assertEqual(queries.timeline(self.m, "Matte", activity="Matte")["visible_ids"], [self.a.id])
+        self.assertEqual(queries.timeline(self.m, "Tiles", activity="Matte", end="2026-04-10")["items"], [])
+        self.assertEqual(queries.ranked_items(self.m, [facts[0]])[0]["activity"], "Matte")
+        await host.scheduled_review(self.app, self.session, self.m, now + timedelta(days=4))
+        self.send.assert_awaited_once()
+        with self.m.facts.transaction() as db:
+            current = store.load_facts(db)
+            self.assertEqual(current, facts)
+            current[0].content = "Replacement"
+            store.save_delta(db, [current[0]])
+        self.assertEqual(lookup()["completed"], 0)
+
+    async def test_activity_annotation_must_be_grounded_in_same_record(self):
+        from src.memory.v3.batch_review import _activity_spans
+        for value in (None, "Satin", 7, "", {"note": "Matte"}):
+            response = {"items": [dict(id=1, action="keep", activity=value)]}
+            self.assertFalse(_activity_spans(response, {1:self.a}))
+        response = {"items": [dict(id=1, action="archive", activity="Matte")]}
+        self.assertFalse(_activity_spans(response, {1:self.a}))
+
+    async def test_timer_reviews_only_granted_legacy_without_inventing_sources(self):
+        self.grant_legacy()
+        self.m._cfg.update(v3_allow_forget=True)
+        await host.scheduled_review(self.app, self.session, self.m, datetime(2030, 2, 4, 9))
+        self.send.assert_awaited_once()
+        record, = json.loads(self.send.await_args.kwargs["prompt"])["records"]
+        subject = record["subject"]
+        self.assertEqual(self.a.content, subject["content"])
+        self.assertFalse(subject["has_evidence"])
+        self.assertNotIn("source_dates", subject)
+        self.assertFalse(subject.get("protected"))
+        row = self.m.facts.get_by_id(self.a.id)
+        self.assertTrue(row.archived)
+        self.assertFalse(row.evidence)
+        self.assertFalse(self.m.facts.get_by_id(self.b.id).archived)
+
+    async def test_legacy_revocation_blocks_preview_apply(self):
+        self.grant_legacy()
+        view = await self.preview()
+        self.assertEqual([self.a.id], [r["id"] for r in view["items"]])
+        SourcePolicy.for_session(self.session).restrict("single", self.a.evidence[0]["id"], "deleted")
+        await self.call("maintenance/apply", self.write(view, review_id=view["review_id"],
+                                                       fact_ids=[self.a.id]), code=409)
+        self.assertFalse(self.m.facts.get_by_id(self.a.id).archived)
+
+    async def test_retention_reason_is_context_and_manual_remains_protected(self):
+        with self.m.facts.transaction() as db:
+            facts = store.load_facts(db)
+            for f in facts:
+                if f.id == self.a.id:
+                    f.retention_reason = "Earlier rationale"
+                else:
+                    f.is_manual = True
+                    f.source = "manual"
+            store.save_facts(db, facts)
+        view = await self.preview()
+        self.assertEqual([(self.a.id, "archive")], [(r["id"], r["action"]) for r in view["items"]])
+        self.assertIn("Earlier rationale", self.send.await_args.kwargs["prompt"])
+
+    async def test_merge_without_target_fails_instead_of_silent_keep(self):
+        self.send.side_effect = None
+        self.send.return_value = json.dumps(dict(items=[dict(id=1, action="merge", reason="same")]))
+        self.assertEqual("failed", (await self.preview(fact_ids=[self.a.id]))["status"])
+        self.assertFalse(any(x["reviewed"] for x in (await self.call("maintenance/old"))["items"]))
+
     async def test_override_reaches_review_and_invalidates_old_selection(self):
         self.m._cfg["v3_prompts"] = {"review":{"zh":"Review amber","en":"Review amber"}}
         result = await self.preview()
@@ -59,6 +165,12 @@ class ReviewTests(IsolatedAsyncioTestCase):
         self.assertEqual("applied", row["status"])
         detail = await self.call("maintenance/history/" + row["review_id"])
         self.assertEqual({self.a.id, self.b.id}, {d["id"] for d in detail["items"]})
+        actions = {r["id"]:r for r in detail["items"]}
+        self.assertEqual(actions[self.a.id]["applied_action"], "archive")
+        self.assertEqual(actions[self.b.id]["model_action"], "archive")
+        self.assertEqual(actions[self.b.id]["applied_action"], "keep")
+        self.assertEqual(actions[self.b.id]["outcome"], "not_selected")
+        self.assertNotIn("redundant", str(detail))
         self.assertEqual([self.b.id], [x["id"] for x in (await self.call("maintenance/old"))["items"]])
         path = "jobs/" + row["job_id"]
         job = await self.call(path)

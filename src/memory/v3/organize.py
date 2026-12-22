@@ -10,6 +10,7 @@ from uuid import uuid4
 from src.config.prompt_loader import get_locale, get_prompt
 from src.prompt.macros import build_macro_table, expand_macros
 from src.utils.persona_context import persona_prompt_parts, resolve_user_name
+from src.config.memory_v3 import DEFAULTS
 from ..engine import StaleEngine
 from ..extraction_batches import message_hash
 from . import cognition, host, specialist, topics, vectors, visibility
@@ -67,9 +68,10 @@ def _view(m):
         legacy = {r[0] for r in db.execute("SELECT fact_id FROM v3_legacy_ids")} if "v3_legacy_ids" in tables else set()
         done = dict(db.execute("SELECT fact_id,revision FROM v3_organized")) if "v3_organized" in tables else {}
         names = _catalog(db, facts) if "topic" in tables else {}
-    # Store position is the original import order. A checkpoint is independent of coarse membership.
+        from .classification import locks
+        protected = locks(db)
     rows = [f for f in facts if f.id in legacy]
-    todo = [f for f in rows if f.id not in done or done[f.id] != visibility.revision(f)]
+    todo = [f for f in rows if f.id not in protected and done.get(f.id) != visibility.revision(f)]
     if read_stamp(m) != stamp:
         raise StaleEngine("Index view changed")
     counts = dict(total=len(rows), pending=len(todo), covered=len(rows)-len(todo), topics=len(names),
@@ -133,7 +135,6 @@ def _prioritize(m, ordered, names, facts):
     # Topic vectors need not exist yet during initial migration. Nearby
     # previously classified facts can still contribute their topic.
     pending = ordered[0]
-    query = pending.content
     with m.facts._connection(write=False) as db:
         primary = topics.primary_names(db, facts)
         peers = [f for f in facts if primary[f.id] in names and f.id != pending.id]
@@ -149,8 +150,8 @@ def _prioritize(m, ordered, names, facts):
                               reverse=True)
                 ids = {name: tid for tid, name in db.execute("SELECT id,name FROM topic")}
                 vector_ids = list(dict.fromkeys(ids[primary[key]] for score, key in near[:8]
-                                                if score > 1 - m._cfg.get("semantic_distance", .45)))
-        selected = topics.candidates(db, query, facts=facts, vector_ids=vector_ids)
+                                                if score > 1 - m._cfg.get("semantic_distance", DEFAULTS["semantic_distance"])))
+        selected = topics.candidates(db, pending.content, facts=facts, vector_ids=vector_ids)
     first = {t["name"]: names[t["name"]] for t in selected if t["name"] in names}
     return {**first, **names}
 
@@ -214,7 +215,7 @@ def upgrade_config(app, m):
                 remote=bool(vector and vector[0] != "local"), embedding=vector[1] if vector else None)
 
 
-def estimate(app, session, m, todo, names):
+def estimate(app, session, m, todo, names, *, settings=None, include_vectors=True):
     """Estimate against today's catalog. Generated topics can change later pages."""
     from types import SimpleNamespace
     from . import remote_vectors
@@ -224,7 +225,7 @@ def estimate(app, session, m, todo, names):
     if not todo:
         result.update(organize=False, vectors=False, remote=False, pages=0)
         return result
-    if result["remote"]:
+    if include_vectors and result["remote"]:
         result["batches"] = (n + 63) // 64
         # Use an isolated policy holder. Only quote known fixed-window rates.
         holder = SimpleNamespace(_cfg=m._cfg, _profile_id=m._profile_id)
@@ -241,7 +242,8 @@ def estimate(app, session, m, todo, names):
     if not result["organize"]:
         return result
     try:
-        settings = _settings(app, session, m)
+        if settings is None:
+            settings = _settings(app, session, m)
         result["prompt_key"] = _prompt_key(settings)
         template, inputs, protocol = settings[:3]
         system = expand_macros(template, build_macro_table(*inputs, now=datetime.now())) + "\n" + protocol
@@ -269,12 +271,8 @@ def estimate(app, session, m, todo, names):
 
 
 def _numbered(db, page, data, names):
-    distinct = data.get("distinct_topics", {})
-    if not isinstance(distinct, dict):
-        distinct = {}
     def resolve(label):
-        reason = distinct.get(label)
-        return topics.proposal(label, names, distinct=isinstance(reason, str) and bool(reason.strip()))
+        return topics.proposal(label, names)
 
     by_number = {str(i): key for i, key in enumerate(page, 1)}
     choices = defaultdict(dict)
@@ -392,8 +390,9 @@ def _legacy_apply(db, page, data, names):
             topics.link(db, src, dst, rel, evidence=refs)
 
 
-def _claim(db, job):
-    db.execute("CREATE TABLE IF NOT EXISTS v3_organized(fact_id TEXT PRIMARY KEY, revision TEXT NOT NULL)")
+def _claim(db, job, *, legacy=True):
+    if legacy:
+        db.execute("CREATE TABLE IF NOT EXISTS v3_organized(fact_id TEXT PRIMARY KEY, revision TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS v3_organizer(id INTEGER PRIMARY KEY, owner TEXT, expires REAL)")
     return db.execute("""INSERT INTO v3_organizer VALUES(1,?,?)
         ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,expires=excluded.expires
@@ -405,7 +404,21 @@ def _owns(db, job):
                            (job, time.time())).fetchone())
 
 
-async def process(app, session, m, *, ledger=None, transport=None, expected_fingerprint=None, expected_scope=None):
+def _budget_reason(exc):
+    reason = str(exc)
+    if reason == "daily request limit":
+        return "daily_calls"
+    if reason == "daily amount unavailable":
+        return "daily_amount"
+    if "ledger" in reason:
+        return "ledger_unavailable"
+    if "rate" in reason or "bound" in reason:
+        return "rate_unknown"
+    return "budget_denied"
+
+
+async def process(app, session, m, *, ledger=None, transport=None, expected_fingerprint=None,
+                  expected_scope=None, draft=None):
     """One explicit click. Only committed pages survive an interruption."""
     job = "organize:" + uuid4().hex
     calls = 0
@@ -417,7 +430,9 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                 and Path(session.storage_root).absolute() == m.engine_registry.root)
 
     def result(state, reason=""):
-        receipt = dict(status=state, reason=reason, requests=calls, job_id=job, **counts)
+        resumable = bool(counts["pending"] and state in ("paused_budget", "failed"))
+        receipt = dict(status=state, reason=reason, requests=calls, job_id=job, sent=calls > 0,
+                       can_resume=resumable, **counts)
         if expected_scope and state == "completed":
             receipt["upgrade_scope"] = expected_scope
         return receipt
@@ -430,9 +445,11 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
         deferred = set()
         retried = set()
         while True:
-            view = _view(m)
+            view = draft.view() if draft else _view(m)
             counts, todo, names, stamp, facts = view
             settings = _settings(app, session, m)
+            if draft and settings != draft.settings:
+                return result("conflict", "scope_changed")
             current = _digest(settings, *view)
             if (not bound() or (expected is not None and current != expected)
                     or (expected_scope and vectors.upgrade_scope(m) != expected_scope)):
@@ -447,7 +464,7 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
             if calls >= limit:
                 return result("paused_budget", "max_requests")
             with m.facts.transaction() as db:
-                claimed = bool(_claim(db, job))
+                claimed = bool(_claim(db, job, legacy=draft is None))
             if not claimed:
                 return result("busy")
             template, inputs, protocol = settings[:3]
@@ -464,7 +481,13 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
             def valid():
                 # The transport invokes this again after budget reservation.
                 # Neither legacy membership nor checkpoints bump the fact revision.
-                if not bound() or fingerprint(app, session, m) != current:
+                if not bound():
+                    return False
+                if draft:
+                    fresh_view = type(draft)(app, session, m)
+                    if fresh_view.scope != draft.scope or fresh_view.choices != draft.choices:
+                        return False
+                elif fingerprint(app, session, m) != current:
                     return False
                 with m.facts._connection(write=False) as db:
                     return _owns(db, job) and (not expected_scope or
@@ -488,9 +511,12 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                     return result("conflict", "scope_changed")
                 if expected_scope and vectors.upgrade_scope(m, db=db) != expected_scope:
                     return result("conflict", "scope_changed")
-                missing = _apply(db, page, raw, names) or set()
+                missing = draft.save(db, page, raw, names) if draft else _apply(db, page, raw, names) or set()
                 retried.update(deferred.intersection(page))
                 deferred.update(missing)
+                if draft:
+                    expected = None
+                    continue
                 accepted = page.keys() - missing
                 if expected_scope:
                     expected_scope = vectors.upgrade_scope(m, db=db)
@@ -498,13 +524,15 @@ async def process(app, session, m, *, ledger=None, transport=None, expected_fing
                 # a fresh configuration or a new source scope between requests.
                 catalog = _catalog(db, facts)
                 remaining = [f for f in todo if f.id not in accepted]
-                expected = _digest(settings, counts, remaining, catalog, stamp, facts)
-    except BudgetDenied:
-        return result("paused_budget", "budget_denied")
+                revision = db.execute("SELECT revision FROM v3_fact_state").fetchone()[0]
+                next_stamp = (stamp[0], revision, *stamp[2:])
+                expected = _digest(settings, counts, remaining, catalog, next_stamp, facts)
+    except BudgetDenied as exc:
+        return result("paused_budget", _budget_reason(exc))
     except (PermissionError, StaleEngine):
         return result("conflict", "scope_changed")
     except Exception:
-        return result("failed", "page_failed")
+        return result("failed", "unknown_outcome" if calls else "page_failed")
     finally:
         if claimed:
             try:

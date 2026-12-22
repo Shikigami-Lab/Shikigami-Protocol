@@ -41,10 +41,10 @@ class Consistency(unittest.IsolatedAsyncioTestCase):
             catalog = topics.directory(db, facts=active)
             _, _, coverage = maintenance.select(db, active, catalog, [], "policy", date.today())
             maintenance.acknowledge(db, {b.id: coverage[b.id]})
-            rows, view, _ = maintenance.select(db, active, catalog, [], "policy", date.today())
+            rows, view, _ = maintenance.select(db, active, catalog, [b], "policy", date.today())
             self.assertEqual({r.id for r in rows}, {a.id, b.id})
             self.assertEqual(view["pending_ids"], [a.id])
-            organize._apply(db, {b.id:b}, json.dumps({"groups":{"阳台园艺与日常养护":[1]}}),
+            organize._apply(db, {b.id:b}, json.dumps({"groups":{"阳台园艺":[1]}}),
                             {"阳台园艺":"松土"})
             self.assertEqual(topics.for_fact(db, b.id), ["阳台园艺"])
 
@@ -55,18 +55,25 @@ class Consistency(unittest.IsolatedAsyncioTestCase):
         shared = self.fact("两边使用同一张封面", "《风铃》展台")
         with self.m.facts.transaction() as db:
             topics.assign(db, shared, "《风铃》展台", ["《风车》图册"])
-        rows, _, _ = recall.ranked(self.m, "这两个项目有什么联系？", limit=3,
+        with self.m.facts._connection(write=False) as db:
+            ids = [t["id"] for t in topics.directory(db, facts=[a,b,shared])]
+        self.m._cfg["vector_enabled"] = True
+        with patch("src.memory.v3.vectors.recall_hits", return_value=([],ids)):
+            rows, _, _ = recall.ranked(self.m, "这两个项目有什么联系？", limit=3,
                                    context="风铃做完了吗？\n风车呢？", details=True)
         self.assertEqual({r.id for r in rows}, {a.id, b.id, shared.id})
+        self.m._cfg["vector_enabled"] = False
         rows, _, _ = recall.ranked(self.m, "聊聊电池", limit=3,
                                    context="风铃做完了吗？\n风车呢？", details=True)
         self.assertFalse(rows)
 
     def test_reuse_and_distinguish(self):
-        self.assertEqual(topics.proposal("阳台园艺与日常养护", ["阳台园艺"]), "阳台园艺")
-        self.assertEqual(topics.proposal("阳台园艺与日常养护", []), "阳台园艺")
+        # A model or the owner must supply the alias; spelling is not evidence.
+        heading = {"name":"阳台园艺", "aliases":["阳台园艺与日常养护"]}
+        self.assertEqual(topics.proposal("阳台园艺与日常养护", [heading]), "阳台园艺")
+        self.assertEqual(topics.proposal("阳台园艺与日常养护", []), "阳台园艺与日常养护")
         self.assertEqual(topics.proposal("设备维修与每周财务审计", ["设备维修"]), "设备维修与每周财务审计")
-        self.assertEqual(topics.proposal("Photography and weekly logs", []), "Photography")
+        self.assertEqual(topics.proposal("Photography and weekly logs", []), "Photography and weekly logs")
         self.assertEqual(topics.proposal("摄影与法律", ["摄影"]), "摄影与法律")
         self.assertEqual(topics.proposal("登山与每周计划", [], distinct=True), "登山与每周计划")
         self.assertEqual(topics.proposal("窑炉 12", ["窑炉 1"]), "窑炉 12")

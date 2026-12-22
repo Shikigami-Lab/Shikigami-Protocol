@@ -123,6 +123,14 @@ const MemoryV3 = window.MemoryV3 = (() => {
     rebuild:['重建索引','Rebuild index'],
     remoteDisclosure:['将把有效记忆、主题及总结发送给配置的嵌入服务，可能产生费用。','This will send active memories, topics and summaries to the configured embedding service and may incur charges.'],
     resume:['继续整理','Resume'],manual:['手动整理','Run now'],
+    discarded:['预览已丢弃','Preview discarded'],
+    classification:['重新整理全部活跃记忆','Reclassify all active memories'],
+    page_capacity:['单页放不下，请检查单页字符设置、主题目录和过长记录。增加费用额度无效。','Page too small. Check the page character limit, topic list and long entries. Increasing the budget will not help.'],
+    partial_assignment:['模型漏分了部分记忆，已保存完成项。请确认后继续。','Some assignments were missing. Completed items are saved. Confirm to continue.'],
+    daily_calls:['今日请求次数已用完，次日可继续。','Daily call limit reached. Resume tomorrow.'],
+    daily_amount:['今日剩余金额不足，请核对预留费用或次日继续。','Insufficient daily funds. Check reservations or resume tomorrow.'],
+    rate_unknown:['缺少可信费率或用量上限，请检查模型计价和输出设置。','Check model rates and output limits before resuming.'],
+    budget_denied:['请求未获批准，请检查费用账本与模型设置。','Request denied. Check usage and model settings.'],
     organize:['整理旧记忆主题','Organize old memories'],
     backfill:['核验并恢复旧库索引','Verify and restore the legacy index'],
     remote_pending:['远程索引待重建，请前往维护','Remote index pending. Rebuild it in Maintenance.'],
@@ -140,8 +148,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
     topic_merge:['合并主题','Merge topics'],undone:['已撤销','Undone'],
     merges:['合并历史','Merge history'],
     request_limit:['已达请求上限','Request limit reached'],timeout:['请求超时','Request timed out'],
-    revoked:['授权已撤销','Authorization revoked'],scope_changed:['权限或范围已变化','Scope changed'],
-    unknown_outcome:['结果待核实','Outcome unverified'],no_progress:['无进展','No progress'],
+    revoked:['授权已撤销','Authorization revoked'],scope_changed:['记忆、权限或设置已变化，请刷新后重新预览。','Memory, permissions or settings changed. Refresh and preview again.'],
+    unknown_outcome:['已暂停，可能已计费。请先核对用量，再决定是否重试。','Paused. Charges may apply. Check usage before retrying.'],no_progress:['无进展','No progress'],
     reserved:['已预留','Reserved'],sending:['发送中','Sending'],settled:['已结算','Settled'],
     ledger_unavailable:['无法读取费用账本','Ledger unavailable'],day:['日摘要','Daily summary'],
     portrait:['用户画像','User portrait'],evolution:['人格演化','Persona evolution'],anchor:['核心锚点','Core anchor'],
@@ -188,6 +196,12 @@ const MemoryV3 = window.MemoryV3 = (() => {
   components['memory-v3-center'] = {
     computed:{
       center(){return this;},
+      topicMatches() {
+        const rows=this.result?.items || [];
+        const q=this.query.trim().toLowerCase();
+        return q ? rows.filter(row=>[row.content,...row.before,...row.after,...row.aliases]
+          .some(text=>text.toLowerCase().includes(q))) : rows;
+      },
       listsPage(){return lists.includes(this.route.kind);},
       maintenance(){return ['advanced','recovery','jobs','overview','old','audits','audit'].includes(this.route.page);}
     },
@@ -195,13 +209,14 @@ const MemoryV3 = window.MemoryV3 = (() => {
     data() {
       return {pages,stats:null,route:{page:'facts'},result:null,notice:null,error:'',busy:false,saving:false,
         controller:null,confirmation:null,migration:null,edit:null,mergeSource:null,mergeUndo:null,
-        query:'',state:'all',date:'',backstack:[],focusOrigin:null};
+        query:'',topicOffset:0,state:'all',date:'',backstack:[],focusOrigin:null};
     },
     watch:{
       // Load migration progress only on demand in Maintenance.
       async result(page) {
         if (!page || !this.controller || this.route.kind!=='advanced') return;
         const signal=this.controller.signal;
+        page.loadingOverview=true;
         try {
           const overview=await this.request('overview',signal);
           if (this.current(signal) && page===this.result) {
@@ -212,6 +227,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
           if (!this.current(signal) || page!==this.result) return;
           if (['stale','denied'].includes(e.message)) this.fail(e,signal);
           else page.overviewError=true;
+        } finally {
+          if (this.current(signal) && page===this.result) page.loadingOverview=false;
         }
       },
     },
@@ -289,6 +306,14 @@ const MemoryV3 = window.MemoryV3 = (() => {
       backfill() {
         const info=this.result?.overview;
         if (!this.confirmation && this.canBackfill(info)) return this.write('backfill',info.revision);
+      },
+      labelsForNotice(reason) {
+        return this.label(Object.hasOwn(labels,reason)?reason:'unknown');
+      },
+      classify(action) {
+        if (this.route.kind!=='classification' || !this.result?.revision) return;
+        if (action==='generate' && !this.result.can_generate || action==='apply' && !this.result.ready) return;
+        return this.write('classification/'+action,this.result.revision);
       },
       reviewOrganization() {
         const info=this.result?.overview;
@@ -380,6 +405,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         if (this.scope.signal.aborted) return;
         const signal=this.begin();
         this.route=route;
+        this.topicOffset=0;
         this.query=route.q||'';
         this.state=route.state||'all';
         this.edit=this.result=null;
@@ -412,8 +438,10 @@ const MemoryV3 = window.MemoryV3 = (() => {
           this.$nextTick(()=>{
             const content=this.$refs.content;
             content?.focus?.({preventScroll:true});
-            const host=content?.closest?.('.settings-body');
-            if(host && !keepNotice) host.scrollTop=0;
+            const host=content?.closest?.('.memory-canvas-body, .settings-body');
+            if (keepNotice && (kind==='classification' || this.notice?.action==='membership')) {
+              this.$refs.receipt?.scrollIntoView?.({block:'start'});
+            } else if (host && !keepNotice) host.scrollTop=0;
           });
         } catch(e) {this.fail(e,signal);}
         finally {if (this.current(signal)) this.busy=false;}
@@ -459,8 +487,13 @@ const MemoryV3 = window.MemoryV3 = (() => {
           if (!this.current(signal)) return;
           if (typeof data.status!=='string') throw Error('unavailable');
           const success=['applied','completed'].includes(data.status) && !data.warnings?.length;
-          this.notice={status:data.status,reason:data.reason,success};
+          this.notice={status:data.status,reason:data.reason,success,sent:data.sent};
+          if (path==='classification/generate') Object.assign(this.notice,{
+            requests:data.requests,cost:data.usage?.cost,action:'classification'});
           if (path==='backfill') this.notice.action='backfill';
+          if (path.endsWith('/membership')) this.notice.action='membership';
+          if (success && path==='classification/undo') this.notice.status='undone';
+          if (success && path==='classification/cancel') this.notice.status='discarded';
           if (path==='organize' || path==='advanced/repair') {
             const organizing=path==='organize';
             const index=data.vector_status ?? (organizing ? null : data.status==='completed'?'ready':data.status);
@@ -475,7 +508,12 @@ const MemoryV3 = window.MemoryV3 = (() => {
           if (!success && this.edit) return;
           this.mergeSource=null;
           const {page,kind}=this.route;
-          const keep=['timeline','facts','job','recovery','merges','vectors','old','audits'].includes(kind);
+          if (kind==='timeline' && path.endsWith('/membership')) {
+            this.backstack=[];
+            this.saving=false;
+            return await this.load({page:'topics',kind:'topics',path:'topics'},true);
+          }
+          const keep=['classification','timeline','facts','job','recovery','merges','vectors','old','audits'].includes(kind);
           this.backstack=keep?this.backstack.map(r=>({...r,offset:0,snapshot:null})):[];
           this.saving=false;
           const route=keep?{...this.route,offset:0,snapshot:null}:{page,kind:page,path:page};
@@ -811,19 +849,29 @@ const MemoryV3 = window.MemoryV3 = (() => {
       <button type="button" @click="$emit('refresh')">{{ lang('刷新','Refresh') }}</button>
     </p>
     <p v-if="busy && !migration" role="status">{{ saving ? lang('正在提交…','Submitting…') : lang('正在读取…','Loading…') }}</p>
-    <p v-if="notice" role="status" :class="notice.neutral?'':notice.success?'mv3-ok':'mv3-warn'">
-      <span v-if="notice.action==='backfill'">{{ label('backfill') }} · </span>
-      <span v-if="notice.action==='organize'">{{ lang('主题整理','Topic organization') }} · </span>
-      <span v-if="notice.action!=='repair'">{{ label(notice.status) }}</span>
-      <span v-if="notice.action==='organize' || notice.action==='repair'">
-        {{ notice.action==='organize'?' · ':'' }}{{ lang('向量索引','Vector index') }} ·
-        {{ notice.index==='pending'?lang('待重建','Rebuild pending'):notice.index?label(notice.index):lang('未报告','Not reported') }}
-        · {{ lang('用量','Usage') }} · {{ notice.calls==null?label('unknown'):notice.calls+' '+lang('次','calls') }}
-        · {{ lang('费用','Cost') }} · {{ money(notice.cost) }}
-      </span>
-      <span v-if="notice.reason && notice.reason!==notice.index"> · {{ label(notice.reason) }}</span>
-      <span v-if="notice.requests!=null"> · {{ lang('本次请求','Requests this run') }} · {{ notice.requests }}</span>
-      <span v-if="notice.organization"> · {{ label('needsReview') }} · {{ notice.organization.pending }}</span>
+    <p v-if="notice" ref="receipt" role="status" :class="notice.neutral?'':notice.success?'mv3-ok':'mv3-warn'">
+      <template v-if="notice.action==='classification'">
+        <strong>{{ notice.reason ? labelsForNotice(notice.reason) : notice.success ? lang('预览已生成','Preview ready') : label(notice.status) }}</strong>
+        <br>
+        <span>{{ notice.sent ? lang('已发送','Sent') : lang('未发送','Not sent') }} · {{ lang('本次请求','Calls') }} {{ notice.requests }} · {{ lang('费用','Cost') }} {{ estimateCost(notice.cost) }}</span>
+      </template>
+      <template v-else>
+        <span v-if="notice.action==='backfill'">{{ label('backfill') }} · </span>
+        <span v-if="notice.action==='organize'">{{ lang('主题整理','Topic organization') }} · </span>
+        <span v-if="notice.action!=='repair'">{{ label(notice.reason==='partial_assignment'?'partial':notice.status) }}</span>
+        <span v-if="notice.action==='organize' || notice.action==='repair'">
+          {{ notice.action==='organize'?' · ':'' }}{{ lang('向量索引','Vector index') }} ·
+          {{ notice.index==='pending'?lang('待重建','Rebuild pending'):notice.index?label(notice.index):lang('未报告','Not reported') }}
+          · {{ lang('用量','Usage') }} · {{ notice.calls==null?label('unknown'):notice.calls+' '+lang('次','calls') }}
+          · {{ lang('费用','Cost') }} · {{ money(notice.cost) }}
+        </span>
+        <span v-if="notice.reason && notice.reason!==notice.index"> · {{ labelsForNotice(notice.reason) }}</span>
+        <span v-if="notice.sent!=null"> · {{ notice.sent?lang('已发送','Sent'):lang('未发送','Not sent') }}</span>
+        <span v-if="notice.requests!=null"> · {{ lang('本次请求','Requests this run') }} · {{ notice.requests }}</span>
+        <span v-if="notice.organization"> · {{ lang('已处理','Processed') }} {{ notice.organization.covered }}</span>
+        <span v-if="notice.organization"> · {{ label('needsReview') }} · {{ notice.organization.pending }}</span>
+      </template>
+      <button v-if="notice.reason==='scope_changed'" type="button" @click="$emit('refresh')">{{ lang('刷新','Refresh') }}</button>
       <span v-if="notice.status==='paused_budget' && !notice.reason"> · {{ lang('请在总览检查剩余额度和计价设置。','Check remaining limits and pricing in Overview.') }}</span>
     </p>
     <section class="mv3-review" v-if="confirmation" ref="confirm" data-v3-review="confirmation" tabindex="-1" @keydown.esc.stop="cancel()">
@@ -850,7 +898,12 @@ const MemoryV3 = window.MemoryV3 = (() => {
       <div v-for="key in ['changes','conflicts']" :key="key">
         <strong>{{ label(key) }} · {{ confirmation.result[key]?.length || 0 }}</strong>
         <p v-for="item in confirmation.result[key]">{{ label(item.op) }}
-          <span v-if="item.op==='topic_merge' && item.source_name && item.target_name">{{ item.source_name }} → {{ item.target_name }}</span>
+          <span v-if="item.source && item.destination">
+            {{ lang('主记录 / 关联','Primary / related') }} · {{ item.source.name }} ({{ item.source.primary }} / {{ item.source.related }})
+            → {{ item.destination.name }} ({{ item.destination.primary }} / {{ item.destination.related }})
+            · {{ lang('重复','Duplicates') }} {{ item.duplicates }}
+          </span>
+          <span v-else-if="item.op==='topic_merge' && item.source_name && item.target_name">{{ item.source_name }} → {{ item.target_name }}</span>
           <template v-else>{{ item.id }}<span v-if="item.target_id"> → {{ item.target_id }}</span></template>
           {{ item.reason ? label(item.reason) : '' }}
         </p>
@@ -957,7 +1010,77 @@ const MemoryV3 = window.MemoryV3 = (() => {
           </article>
         </template>
 
+        <article v-if="route.kind==='classification'">
+          <p v-if="result.stale" class="mv3-warn">{{ label('scope_changed') }}</p>
+          <template v-else>
+            <div class="mv3-progress">
+              <strong>{{ scope.version.profile_id }}</strong>
+              <span>{{ lang('活跃','Active') }} {{ result.total }}</span>
+              <span>{{ lang('人工保留','Locked') }} {{ result.locked }}</span>
+              <span>{{ lang('待处理','Pending') }} {{ result.pending }}</span>
+              <span>{{ lang('当前主题','Current topics') }} {{ result.topics }}</span>
+            </div>
+            <small>{{ lang('仅处理已授权记录。归档、到期、拒记和撤权项不参与，手动调整保持不变。','Only authorized memories. Archived, expired, rejected and revoked items are excluded. Manual choices stay locked.') }}</small>
+            <template v-if="result.pending">
+              <dl>
+                <dt>{{ lang('记忆模型','Memory model') }}</dt><dd>{{ result.model || label('disabled') }}</dd>
+                <dt>{{ lang('预计剩余页数与请求数','Est. pages and calls left') }}</dt><dd>{{ result.pages ?? label('unknown') }}</dd>
+                <dt>{{ lang('预计费用','Estimated cost') }}</dt><dd>{{ result.cost==null ? lang('费率或用量上限未知','Rate or usage bound unknown') : '¥0 – '+estimateCost(result.cost) }}</dd>
+                <dt>{{ lang('本批请求上限','Calls per run') }}</dt><dd>{{ result.limit }}</dd>
+                <dt>{{ lang('人格每日请求上限','Daily profile limit') }}</dt><dd>{{ result.daily_calls ?? '—' }}</dd>
+                <dt>{{ lang('全局每日请求上限','Daily global limit') }}</dt><dd>{{ result.global_calls ?? '—' }}</dd>
+                <dt>{{ lang('每日费用上限','Daily cost cap') }}</dt><dd>{{ estimateCost(result.budget?.daily_cost) }}</dd>
+                <dt>{{ lang('剩余额度','Remaining budget') }}</dt><dd>{{ estimateCost(result.budget?.remaining_cost) }}</dd>
+              </dl>
+              <p class="mv3-warn">{{ lang('生成预览会把人格提示词、主题和记忆正文发给模型，可能外发并计费。新增主题和漏项会改变估算。不会请求远程嵌入。','Preview sends persona prompts, topics and memory text to the model. External processing and charges may apply. New topics and omissions affect estimates. No remote embedding requests.') }}</p>
+              <p v-if="result.reason || result.budget?.reason" class="mv3-warn">{{ labelsForNotice(result.reason || result.budget.reason) }}</p>
+              <p v-if="!result.model" class="mv3-warn">{{ lang('请在记忆设置中选择可用的模型。','Select a model in memory settings.') }}</p>
+            </template>
+            <template v-if="result.saved">
+              <div class="mv3-progress">
+                <span>{{ lang('新主题','New topics') }} {{ result.added }}</span>
+                <span>{{ lang('原归属不变','Unchanged') }} {{ result.kept }}</span>
+                <span>{{ lang('更换主主题','Moved') }} {{ result.moved }}</span>
+                <span>{{ lang('主记录','Primary') }} {{ result.primary }}</span>
+                <span>{{ lang('关联','Related') }} {{ result.related }}</span>
+              </div>
+              <p>{{ lang('预览已保存，当前目录未改变。应用只调整归属，不会合并主题。','Preview saved. Current topics are unchanged. Applying changes moves records without merging topics.') }}</p>
+              <details v-if="result.combined?.length">
+                <summary>{{ lang('检查多个主题归入同一主主题','Review topics grouped together') }} · {{ result.combined.length }}</summary>
+                <p v-for="group in result.combined" :key="group.destination">{{ group.sources.join(' · ') }} → {{ group.destination }}</p>
+              </details>
+            </template>
+          </template>
+          <div class="mv3-row">
+            <button v-if="result.can_generate" class="mv3-primary" type="button" data-v3-action="generate-preview" @click="classify('generate')">{{ result.saved ? lang('确认发送剩余项','Send remaining items') : lang('确认发送并生成预览','Send and generate preview') }}</button>
+            <button v-if="result.ready" class="mv3-primary" type="button" data-v3-action="apply-preview" @click="classify('apply')">{{ lang('应用变更（不再生成）','Apply without generating again') }}</button>
+            <button v-if="result.saved" type="button" @click="classify('cancel')">{{ lang('丢弃预览','Discard preview') }}</button>
+            <button v-if="result.can_undo" type="button" @click="classify('undo')">{{ lang('撤销上次主题调整','Undo last assignment batch') }}</button>
+          </div>
+          <template v-if="result.items?.length">
+            <small>{{ lang('每行首项为主主题，其余为关联。','First topic is primary, followed by related topics.') }}</small>
+            <form class="mv3-row" @submit.prevent>
+              <input v-model="query" @input="topicOffset=0" class="form-input" type="search" :aria-label="label('search')" :placeholder="lang('主题、别名或正文','Topic, alias or text')">
+              <span>{{ topicMatches.length }}</span>
+            </form>
+            <div v-if="topicMatches.length>20" class="mv3-row mv3-pages">
+              <button type="button" :disabled="!topicOffset" @click="topicOffset-=20">{{ lang('上一页','Previous') }}</button>
+              <span>{{ topicOffset+1 }}–{{ Math.min(topicOffset+20,topicMatches.length) }}</span>
+              <button type="button" :disabled="topicOffset+20>=topicMatches.length" @click="topicOffset+=20">{{ lang('下一页','Next') }}</button>
+            </div>
+            <div class="mv3-log" v-for="row in topicMatches.slice(topicOffset,topicOffset+20)" :key="row.id">
+              <strong v-if="row.locked">{{ lang('人工保留','Locked') }} · </strong>{{ row.content }}
+              <p><small>{{ row.before.join(' · ') || '—' }}</small>
+                <template v-if="result.saved"> → {{ row.after.join(' · ') || lang('待处理','Pending') }}</template>
+              </p>
+            </div>
+          </template>
+        </article>
         <template v-if="route.kind==='advanced'">
+          <article>
+            <h3>{{ label('classification') }}</h3>
+            <button type="button" data-v3-action="classification" :disabled="result.loadingOverview" @click="drill('classification','classification')">{{ result.loadingOverview ? lang('正在核对目录…','Checking topics…') : lang('本地估算、查看预览或撤销','Estimate locally, review or undo') }}</button>
+          </article>
           <article>
             <h3>{{ lang('事实与向量对账','Facts and vector index') }}</h3>
             <dl>
@@ -973,7 +1096,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <p v-else-if="result.vector_auto_rebuild && result.vector_pending && result.vector_provider!=='local'">{{ lang('空闲时将自动补齐。','Missing entries will be indexed automatically when idle.') }} {{ label('remoteDisclosure') }}</p>
             <p v-else-if="result.vector_status==='max_requests'">{{ lang('确认继续重建，只处理剩余索引。','Confirm another rebuild to process only the remaining entries.') }}</p>
             <p class="mv3-warn" v-if="['degraded','unavailable_index','untrusted_remote','paused_budget'].includes(result.vector_status)">
-              {{ lang('语义搜索可能漏掉记忆，仍可用关键词搜索。','Semantic search may miss memories. Keyword search remains available.') }}
+              {{ lang('向量检索暂不完整，仍可使用 BM25 检索事实和主题。','Vector search is incomplete. BM25 remains available for facts and topics.') }}
               {{ result.vector_status==='paused_budget' ? lang('请检查预算。','Check your budget.') : result.vector_provider==='local' ? lang('请检查本地模型并重建索引。','Check the local model and rebuild the index.') : lang('请检查远程向量服务配置和授权。','Check the remote embedding service settings and permissions.') }}
             </p>
             <div class="mv3-row">

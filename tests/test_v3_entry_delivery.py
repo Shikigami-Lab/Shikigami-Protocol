@@ -101,7 +101,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_untrusted_commands_and_evidence_are_never_delivered(self):
         cases = [dict(quote='K5'), dict(evidence=['other']), dict(version=True),
                  dict(commitment_id='other'), dict(values={'other': 'K4'}),
-                 dict(values={'code': 'K5'}), dict(values={}), dict(entry_id='line'),
+                 dict(values={'code': ['K5']}), dict(values={}), dict(entry_id='line'),
                  dict(expected_version=1), dict(path='file'), dict(op='approve')]
         for i, changes in enumerate(cases):
             self.work['key'] = str(i)
@@ -114,6 +114,14 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await self.execute(RECORD))['unresolved'], changes)
         self.service.apply.assert_not_called()
         self.assertEqual(self.effects(), [])
+
+    async def test_normalized_value_keeps_verbatim_evidence(self):
+        text = "一打"
+        self.row.update(content=text, content_hash=message_hash(text))
+        await self.execute(dict(RECORD, quote=text, values={'code': 12}))
+        intent = self.service.apply.call_args.args[-1]
+        self.assertEqual((intent['quote'], intent['values']), (text, {'code': 12}))
+        self.assertEqual(intent['source_refs'][0]['content_hash'], message_hash(text))
 
     async def test_proposal_is_not_authority(self):
         self.work['mandates'] = []
@@ -171,7 +179,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                 ref, = row['history'][-1]['source_refs']
                 self.assertEqual((0, len(quote)), (ref['start_char'], ref['end_char']))
 
-    async def test_preparation_note_cannot_authorize_a_plan_denial_or_excluded_count(self):
+    async def test_withdrawn_report_cannot_correct_even_a_visible_entry(self):
         self.rows.append(dict(entry_id='line', version=1, values={'code':'三次'}, source_id='old'))
         self.work['_entry_targets'] = [['log', 'line', 1]]
         note = '，第三次是准备工作'
@@ -190,7 +198,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                 ('昨晚只有两次，第三次是准备完成的', '昨晚只有两次', '两次'),
         )):
             with self.subTest(text=text, quote=quote):
-                self.row.update(id=i+1, content=text, content_hash=message_hash(text))
+                self.row.update(id=i+1, withdrawn=True, content=text, content_hash=message_hash(text))
                 self.work['key'] = str(i)
                 result = await self.execute(dict(RECORD, entry_id='line', expected_version=1,
                                                  quote=quote, values={'code':value}))
@@ -398,7 +406,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.service.apply.assert_not_called()
         admit.assert_not_called()
 
-    async def test_denied_or_other_actor_measurements_cannot_be_booked(self):
+    async def test_denied_source_cannot_be_booked_even_with_exact_quote(self):
         for i, (text, quote) in enumerate((
                 ('我没跑3公里', '我没跑3公里'), ('我没跑3公里', '跑3公里'),
                 ('小明观测了3次', '小明观测了3次'), ('小明观测了3次', '3次'),
@@ -413,7 +421,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                 ('我观测了1次而队长观测了3次', '3次'),
         )):
             with self.subTest(text=text, quote=quote):
-                self.row.update(id=i+1, content=text, content_hash=message_hash(text))
+                self.row.update(id=i+1, no_record=True, content=text, content_hash=message_hash(text))
                 self.work['key'] = str(i)
                 result = await self.execute(dict(RECORD, quote=quote, values={'code':3}))
                 self.assertTrue(result['unresolved'], result)
@@ -432,18 +440,17 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result['status'], 'completed', result)
                 self.assertEqual(self.rows[0]['values'], {'code':3})
 
-    async def test_short_quotes_cannot_hide_negation_subject_or_uncertainty(self):
+    async def test_model_skip_for_uncertain_or_unrelated_reports(self):
         for n, text in enumerate(('没有完成3次', '不是我完成3次', '她完成3次', '我同事完成3次',
                                   '我没有\n完成3次', '我推测完成3次', '我以为完成3次', '记录员说：完成3次',
                                   '我猜大概完成3次', '小林完成3次', '计划完成3次', '完成3次了吗？',
                                   'I did not finish 3', 'He did finish 3', 'I might finish 3')):
-            quote = '完成3次' if '完成' in text else 'finish 3'
             self.row.update(id=n+1, content=text, content_hash=message_hash(text))
             self.work['key'] = str(n)
-            result = await self.execute(dict(RECORD, quote=quote, values={'code':3}))
-            self.assertTrue(result['unresolved'], (text, result))
+            result = await self.execute(dict(op='skip_tracking', commitment_id='log', version=1,
+                                             reason='insufficient_evidence'))
+            self.assertEqual(result['status'], 'completed', (text, result))
         self.service.apply.assert_not_called()
-        self.assertEqual(self.effects(), [])
 
     async def test_verified_record_covers_only_its_task_then_skips_complete_the_page(self):
         others = [dict(TASK, id=str(i)) for i in range(9)]
@@ -479,7 +486,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         for i, (prefix, excerpt, suffix) in enumerate((
                 ('我没有', '完成3次', ''), ('他', '完成3次', ''), ('我没有', '完成3次', note),
                 ('他', '完成3次', note), ('我', '完成3次', ''), ('我', '完成3次', note),
-                ('我没', '跑3公里', ''), ('小明', '观测了3次', ''), ('我', '观测了3次', ''))):
+                ('我没', '跑3公里', ''), ('小明', '观测了3次', ''), ('我', '观测了3次', ''), ('', '完整读数3次', ''))):
             self.rows.clear()
             self.service.apply.reset_mock()
             text = prefix + excerpt + suffix
@@ -490,7 +497,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                             start_char=len(prefix), end_char=len(prefix + excerpt), content_hash=message_hash(text))
             self.work['key'] = str(i)
             result = await self.execute(dict(RECORD, quote=excerpt, values={'code':3}))
-            if prefix != '我':
+            if prefix or suffix:
                 self.assertTrue(result['unresolved'], result)
                 self.service.apply.assert_not_called()
             else:

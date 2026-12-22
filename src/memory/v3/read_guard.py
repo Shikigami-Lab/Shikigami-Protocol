@@ -1,12 +1,25 @@
 """Scope background prompts to the current generation, including time spent awaiting the model."""
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 import sqlite3
+import time
 
 from src.memory.engine import StaleEngine
 from src.memory.source_guard import epoch
 from src.memory.source_policy import SourcePolicy
 from .host import current_manager, is_v3
+
+
+_background_guard = ContextVar("v3_background_guard", default=None)
+
+
+def bind_expiry(manager, deadline, guard=None):
+    """Carry a request's earliest dependency deadline through model delivery."""
+    if guard is None:
+        guard = _background_guard.get()
+    if guard is not None and guard.manager is manager:
+        guard.deadline = min(guard.deadline, deadline)
 
 
 def _stat(path):
@@ -27,9 +40,10 @@ class ReadGuard:
         self.marker = epoch(self.root)
         self._stamp = None
         self.activities = []
+        self.deadline = float("inf")
 
     def current(self, *, chunk=False):
-        if (self.manager is not current_manager(self.app,self.session)
+        if (time.time() >= self.deadline or self.manager is not current_manager(self.app,self.session)
                 or self.marker is None or getattr(self.session,"retired",False)):
             return False
         try:
@@ -70,6 +84,10 @@ def background_read(fn):
         if not is_v3(m):
             return await fn(self, session, *args, **kwargs)
         guard = ReadGuard(self._app, session, m)
-        with guard.snapshot.capture():
-            return await fn(self, session, *args, memory_valid=guard.current, **kwargs)
+        token = _background_guard.set(guard)
+        try:
+            with guard.snapshot.capture():
+                return await fn(self, session, *args, memory_valid=guard.current, **kwargs)
+        finally:
+            _background_guard.reset(token)
     return scoped

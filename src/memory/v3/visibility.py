@@ -266,12 +266,22 @@ def authorized(manager, *, active=False, history=False):
                 and policy.permits_projection() and (not grants or policy.version() == rules)
                 and (not isinstance(store, V3Store) or store.snapshot_current(token)))
 
+    checks = []
+
     def verify(evidence):
-        return _verify(manager, policy, evidence, current, stamp)
+        valid = _verify(manager, policy, evidence, current, stamp)
+        checks.append({k: evidence[k] for k in valid if evidence[k]})
+        return valid
+
+    def recheck():
+        # Message bodies and digest quotations may lack a reliable change token.
+        return current() and all(_verify(manager, policy, refs, current, stamp) == refs.keys()
+                                 for refs in checks if refs)
 
     visible = verify({f.id: f.evidence for f in candidates})
     projected = _Projection((_project(f, visible) for f in candidates if f.id in visible), verify)
     for f in projected:
         if not f.evidence and not f.is_manual and f.id in grants:
             f._legacy_inherited = True
+    projected.recheck = recheck
     return projected

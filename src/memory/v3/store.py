@@ -24,8 +24,10 @@ def load_facts(db: sqlite3.Connection) -> list[LongTermFact]:
     return [LongTermFact.from_dict(json.loads(row[0])) for row in rows]
 
 
-def save_facts(db: sqlite3.Connection, facts: list[LongTermFact]) -> None:
-    """Replace the ordered snapshot, retaining unchanged rows and version history."""
+def save_facts(db: sqlite3.Connection, facts: list[LongTermFact], *, incremental=False) -> None:
+    """Default to full replacement for import, restore and legacy callers."""
+    if incremental:
+        return save_delta(db, facts)
     if not db.in_transaction:
         raise RuntimeError("Fact writes require a transaction")
     ids = {fact.id for fact in facts}
@@ -34,9 +36,56 @@ def save_facts(db: sqlite3.Connection, facts: list[LongTermFact]) -> None:
     rows = [(fact.id, index, _encode(fact.to_dict())) for index, fact in enumerate(facts)]
     old = dict(db.execute("SELECT id,payload FROM v3_facts"))
     removed = [(key,) for key in old if key not in ids]
+    changed = {key for key, _, payload in rows if key in old and payload != old[key]}
+    _persist(db, facts, rows, changed, removed)
+
+
+def load_fact(db, key):
+    row = db.execute("SELECT payload FROM v3_facts WHERE id=?", (key,)).fetchone()
+    if not row:
+        return None
+    fact = LongTermFact.from_dict(json.loads(row[0]))
+    if fact.id != key:
+        raise ValueError("Mismatched fact ID")
+    return fact
+
+
+def save_delta(db, facts, *, removed=(), positions=None):
+    """Only explicit removals delete rows. Existing positions may have gaps."""
+    if not db.in_transaction:
+        raise RuntimeError("Fact writes require a transaction")
+    removed = set(removed)
+    positions = positions or {}
+    ids = {f.id for f in facts}
+    if (len(ids) != len(facts) or ids.intersection(removed) or positions.keys() - ids
+            or any(type(pos) is not int or pos < 0 for pos in positions.values())
+            or not all(isinstance(k, str) and k for k in ids.union(removed))):
+        raise ValueError("Invalid or repeated fact ID")
+    rows, changed = [], set()
+    next_position = None
+    for fact in facts:
+        old = db.execute("SELECT position,payload FROM v3_facts WHERE id=?", (fact.id,)).fetchone()
+        payload = _encode(fact.to_dict())
+        if old:
+            position = positions.get(fact.id, old[0])
+            if payload != old[1]:
+                changed.add(fact.id)
+            elif position == old[0]:
+                continue
+        else:
+            if next_position is None:
+                last = db.execute("SELECT COALESCE(MAX(position),-1) FROM v3_facts").fetchone()[0]
+                next_position = max(last, max(positions.values(), default=-1)) + 1
+            position = next_position
+            next_position += 1
+        rows.append((fact.id, position, payload))
+    if rows or removed:
+        _persist(db, facts, rows, changed, [(k,) for k in removed])
+
+
+def _persist(db, facts, rows, changed, removed):
     # The temporary marker follows command savepoints. Failed command groups
     # must not retire good caches or summaries.
-    changed = {key for key, _, payload in rows if key in old and payload != old[key]}
     if (removed or changed) and db.execute(
             "SELECT 1 FROM sqlite_temp_master WHERE name='projection_changed'").fetchone():
         from . import topics
@@ -46,6 +95,10 @@ def save_facts(db: sqlite3.Connection, facts: list[LongTermFact]) -> None:
         for f in facts:
             if f.id in changed and f.archive_reason != "consolidated":
                 topics.invalidate(db, f.id)
+    if (removed or changed) and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_activity_span'").fetchone():
+        db.executemany("DELETE FROM v3_activity_span WHERE fact_id=?",
+                       [*removed, *((key,) for key in changed)])
     db.executemany("DELETE FROM v3_facts WHERE id=?", removed)
     db.executemany("""INSERT INTO v3_facts(id,position,payload) VALUES(?,?,?)
         ON CONFLICT(id) DO UPDATE SET position=excluded.position,payload=excluded.payload
@@ -92,11 +145,13 @@ def restore_metadata(db, fact):
             return None
         restored.versions = [*fact.versions, dict(fact.snapshot(), source_changed=True)]
         restored.updated_at = time.time()
-        names = json.loads(memberships)
-        if names:
-            topics.assign(db, restored, names[0], names[1:])
-        else:
-            db.execute("DELETE FROM topic_member WHERE fact_id=?", (fact.id,))
+        # A later owner assignment is independent of the withdrawn model edit.
+        if not topics.owner_assigned(db, fact.id):
+            names = json.loads(memberships)
+            if names:
+                topics.assign(db, restored, names[0], names[1:], restore=True)
+            else:
+                db.execute("DELETE FROM topic_member WHERE fact_id=?", (fact.id,))
         # A subsequent withdrawal may also revoke an earlier metadata edit.
         db.execute("""INSERT INTO v3_metadata SELECT fact_id,?,previous,memberships
                       FROM v3_metadata WHERE fact_id=? AND version=?""",
@@ -185,14 +240,45 @@ def withdraw_sources(root, stream, ids=None, *, span=None, instance="", retire=T
     return generations
 
 
+def _init_catalog_revision(db):
+    """A catalog edit invalidates projections, never a fact-only write token."""
+    db.execute("""CREATE TABLE IF NOT EXISTS v3_catalog_state(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL)""")
+    db.execute("INSERT OR IGNORE INTO v3_catalog_state VALUES(1,0)")
+    # Derived activity annotations are scoped to a single authorized fact version.
+    db.execute("""CREATE TABLE IF NOT EXISTS v3_activity_span(
+        fact_id TEXT PRIMARY KEY, revision TEXT NOT NULL, first_char INTEGER NOT NULL,
+        last_char INTEGER NOT NULL)""")
+    existing = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+    for table in ("v3_activity_span", "topic", "topic_name", "topic_member", "topic_edge", "topic_digest", "topic_coverage"):
+        for event in ("INSERT", "UPDATE", "DELETE"):
+            # Replace the previous experimental fences on reopen, atomically.
+            old = f"fence_{table}_{event}"
+            if old in existing:
+                db.execute(f"DROP TRIGGER {old}")
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS catalog_{table}_{event}
+                AFTER {event} ON {table} BEGIN
+                UPDATE v3_catalog_state SET revision=revision+1 WHERE singleton=1;
+                END""")
+
+
+def projection_revisions(db):
+    """Read both counters from the same SQLite snapshot."""
+    row = db.execute("""SELECT f.revision,c.revision FROM v3_fact_state f
+        CROSS JOIN v3_catalog_state c WHERE f.singleton=1 AND c.singleton=1""").fetchone()
+    if row is None:
+        raise StaleEngine("Missing projection revision")
+    return tuple(row)
+
+
 class V3Store(LongTermStore):
     def __init__(self, registry: EngineRegistry, version: EngineVersion):
         if version.engine != "v3":
             raise StaleEngine("V3 pointer required")
         self.registry = registry
         self.version = version
-        # Keep legacy integer snapshot tokens. Only the low 64 bits are the
-        # database counter, so switching away and back invalidates old tokens.
+        # Keep legacy integer fact revisions. Projection tokens pair the
+        # generation-bound fact revision with the independent catalog counter.
         self._revision_base = int(version_key(version), 16) << 64
         self.path = registry.root / "memory_v3" / version.generation / "memory.sqlite3"
         self._lock = RLock()
@@ -200,6 +286,8 @@ class V3Store(LongTermStore):
             from . import operations, runner, scheduler, topics
             for module in (operations, scheduler, topics, runner):
                 module.init(db)
+            db.execute("CREATE INDEX IF NOT EXISTS v3_fact_position ON v3_facts(position)")
+            _init_catalog_revision(db)
         # Base initialization calls our _load. The legacy path only supplies
         # the profile root to source_guard during manual delete/clear.
         super().__init__(str(registry.root))
@@ -256,9 +344,10 @@ class V3Store(LongTermStore):
 
     def _refresh(self):
         with self._lock, self._connection(write=False) as db:
-            revision = self._revision_base + db.execute("SELECT revision FROM v3_fact_state").fetchone()[0]
+            fact_revision, catalog_revision = projection_revisions(db)
+            revision = self._revision_base + fact_revision
             if revision == self._revision:
-                return
+                return catalog_revision
             state = json.loads(db.execute("SELECT state FROM v3_fact_state").fetchone()[0])
             facts = load_facts(db)
             with _WRITE_LOCK:
@@ -267,6 +356,7 @@ class V3Store(LongTermStore):
                 self._offsets = state.get("offsets", {})
                 self._curation = state.get("curation", {})
                 self._revision = revision
+            return catalog_revision
 
     def _commit(self, facts, cursors, *, expected_revision=None, curation=None, offsets=None):
         with self._lock, self.transaction() as db:
@@ -303,13 +393,14 @@ class V3Store(LongTermStore):
 
     def read_snapshot(self):
         with self._lock:
-            self._refresh()
-            return self._revision, deepcopy(self._facts)
+            catalog = self._refresh()
+            return (self._revision, catalog), deepcopy(self._facts)
 
     def snapshot_current(self, token):
         try:
             with self._connection(write=False) as db:
-                return token == self._revision_base + db.execute("SELECT revision FROM v3_fact_state").fetchone()[0]
+                revision, catalog = projection_revisions(db)
+                return token == (self._revision_base + revision, catalog)
         except (StaleEngine, sqlite3.Error, OSError):
             return False
 

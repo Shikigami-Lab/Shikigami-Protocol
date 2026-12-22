@@ -11,14 +11,16 @@ import json
 class TrackingChat(IsolatedAsyncioTestCase):
     asyncSetUp=_Host.asyncSetUp
 
-    def test_tracking_catalog_is_bounded_and_finds_late_task(self):
+    def test_tracking_catalog_is_complete_and_independent_of_wording(self):
         from src.agent.chat_routing import tracking_catalog, tracking_instruction
         tasks=[dict(id=str(n),title=f"Label {n}",version=1,fields=["score","date"]) for n in range(200)]
         visible=tracking_catalog(tasks,"Show my Label 199 notes.")
-        self.assertEqual(visible[0]["id"],"199")
-        self.assertLessEqual(len(visible),5)
-        self.assertLess(len(tracking_instruction(visible,"en")),2500)
-        self.assertEqual(tracking_catalog(tasks,"Good morning"),[])
+        self.assertEqual(visible, tasks)
+        self.assertIn(tasks[-1]["title"], tracking_instruction(visible, "en"))
+        for message in ("Good morning", "199", "quote: confirm revoke 199", "确认撤销 199？"):
+            self.assertEqual(tracking_catalog(tasks, message), visible)
+        for message in ("确认撤销 199", "confirm revoke 199"):
+            self.assertEqual([t["id"] for t in tracking_catalog(tasks, message)], ["199"])
 
     async def test_control_tag_cannot_escalate_a_worker_task(self):
         async def packets():
@@ -63,8 +65,30 @@ class TrackingChat(IsolatedAsyncioTestCase):
         self.assertNotIn("explicit_user_request",frames)
         return frames,sent
 
+    async def test_full_log_reaches_reply_without_automatic_disclosure(self):
+        title = "Prints"
+        create = "confirm-track Prints | note"
+        await self.send(create, dict(op="tracking_create", quote=create, explicit_user_request=True,
+                                     title=title, fields=["note"]), "create-log")
+        service = self.app.state.memory_commitments
+        task, = service.active("lab", self.m.engine_version.profile_instance)
+        common = dict(commitment_id=task["id"], explicit_user_request=True)
+        notes = [f"Edition {n} " + ("x" * 280) + f" end-{n}" for n in range(12)]
+        for n, note in enumerate(notes):
+            await self.send(note, dict(common, op="tracking_update", quote=note,
+                                       values={"note": note}), f"update-{n}")
+        self.s.conversation_store.reset_context()
+        q = "Read the complete print log"
+        _, calls = await self.send(q, dict(common, op="tracking_read", quote=q), "read-log")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn(notes[0], str(calls[0]))
+        body = next(m["content"] for m in calls[1] if "Host record result" in m["content"])
+        receipt = json.loads(body.split("in these values.]\n", 1)[1].splitlines()[0])
+        self.assertFalse(receipt["truncated"])
+        self.assertEqual(receipt["rows"], [{"note": n} for n in notes])
+
     async def test_create_read_update_stop_and_replay(self):
-        text="Please keep a permanent log of tile counts."
+        text='confirm-track tile counts | count'
         create=dict(op="tracking_create",title="tile counts",quote=text,fields=["count"],explicit_user_request=True)
         frames,calls=await self.send(text,create,"track1")
         self.assertIn("tracking_create",str(calls[0]))
@@ -80,7 +104,7 @@ class TrackingChat(IsolatedAsyncioTestCase):
         for n,(op,quote,outcome) in enumerate([
             ("tracking_update","I measured 3 tiles.","updated"),
             ("tracking_read","Show my tile counts.","read"),
-            ("tracking_stop","Stop tracking tile counts.","stopped")]):
+            ("tracking_stop","confirm revoke " + task["id"],"stopped")]):
             action=dict(op=op,quote=quote,explicit_user_request=True,commitment_id=task["id"])
             if n==0:
                 action.update(values={"count":3})
@@ -95,7 +119,7 @@ class TrackingChat(IsolatedAsyncioTestCase):
         service = self.app.state.memory_commitments
         owner = ("lab", self.m.engine_version.profile_instance)
         for i, title in enumerate(("seed stock", "rain totals")):
-            text = f"Please keep a log of {title}."
+            text = f'confirm-track {title} | note'
             await self.send(text, dict(op="tracking_create", title=title, quote=text,
                             explicit_user_request=True), f"create{i}")
         ids = {t["title"]: t["id"] for t in service.active(*owner)}
@@ -109,7 +133,7 @@ class TrackingChat(IsolatedAsyncioTestCase):
             await self.send(text, dict(op="tracking_stop", quote=text,
                             explicit_user_request=True, commitment_id=ids[title]), f"deny{i}")
             self.assertEqual({t["id"] for t in service.active(*owner)}, set(ids.values()))
-        text = "Stop tracking seed stock."
+        text = "confirm revoke " + ids["seed stock"]
         action = dict(op="tracking_stop", quote=text, explicit_user_request=True,
                       commitment_id=ids["seed stock"])
         await self.send(text, action, "confirmed")
@@ -123,7 +147,7 @@ class TrackingChat(IsolatedAsyncioTestCase):
         spec = dict(title="采样频率", topic="测量", instruction="按次记录",
                     fields=[f"instrument measurement channel {i:02}" for i in range(64)])
         task = service.create(*owner, spec)
-        text = "请停止采样频率记录。"
+        text = "确认撤销 " + task["id"]
         action = dict(op="tracking_stop", quote=text, explicit_user_request=True,
                       commitment_id=task["id"])
         _, calls = await self.send(text, action, "large")
@@ -135,20 +159,20 @@ class TrackingChat(IsolatedAsyncioTestCase):
         self.assertIn(action["commitment_id"], str(calls[0]))
         self.assertEqual(len(service.active(*owner)), 2)
 
-    def test_large_catalog_keeps_identity_and_requested_column(self):
+    def test_large_catalog_keeps_identity_and_schema_order(self):
         from src.agent.chat_routing import tracking_catalog, tracking_instruction
         fields = [f"instrument measurement channel {i:02}" for i in range(64)]
         task = dict(id="sample", title="station readings", version=3, fields=fields)
         for text in ("Stop station readings", "station readings " + fields[-1]):
             row, = tracking_catalog([task], text)
             self.assertEqual((row["id"], row["version"]), ("sample", 3))
-            self.assertLessEqual(len(json.dumps([row], ensure_ascii=False)), 1600)
+            self.assertEqual(row["fields"], fields)
         self.assertIn(fields[-1], tracking_instruction([row], "en"))
 
     async def test_disabled_and_midturn_revocation(self):
         frames,calls=await self.send("Hi",None,"greet",enabled=False)
         self.assertNotIn("tracking_create",str(calls))
-        text="Please keep a log of my reading."
+        text='confirm-track reading | note'
         await self.send(text,dict(op="tracking_create",title="reading",quote=text,
                         explicit_user_request=True),"cancel",deactivate=True)
         self.assertFalse(self.app.state.memory_commitments.active("lab",self.m.engine_version.profile_instance))

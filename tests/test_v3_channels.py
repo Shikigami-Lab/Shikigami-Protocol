@@ -56,6 +56,11 @@ class Channels(IsolatedAsyncioTestCase):
     async def snapshot(self):
         query = "violet"
         m = self.manager
+        # Controlled semantic hit; authorization must still be checked by every caller.
+        m._cfg.update(vector_enabled=True, embedding=dict(provider="local", local_model="fixture"))
+        ids = [f.id for f in m.facts.get_all()]
+        self.enterContext(patch("src.memory.v3.vectors.recall_hits", return_value=(ids, [])))
+        self.enterContext(patch("src.memory.v3.vectors.hits", return_value=ids))
         messages = pipeline.build_messages(self.session,query,self.chat,app=self.app)
         return dict(
             chat=json.dumps(messages,ensure_ascii=False),
@@ -63,6 +68,89 @@ class Channels(IsolatedAsyncioTestCase):
             listed=(await handle_list("all",self.session,self.app)).context_for_llm,
             recalled=(await handle_recall(query,self.session,self.app)).context_for_llm,
             read=str(memory_read(m,self.session,{"name":"memory_search","query":query})["items"]))
+
+    async def test_secondary_quote_survives_a_numeric_correction_in_chat(self):
+        from src.memory.v3 import decision, queries
+        def say(text):
+            turn = self.ledger.accept("single", [self.ledger.instance], None, {"message":text})
+            mid = self.chat.append("user", text, turn=turn)
+            self.chat.append("assistant", "OK", turn=turn, speaker="example", final_status="completed")
+            return mid
+
+        def prompt():
+            self.chat.reset_context()
+            messages = pipeline.build_messages(self.session, "Orchard", self.chat, app=self.app)
+            return " ".join(m["content"] for m in messages if m["role"] == "system")
+
+        primary = say("Orchard harvest 18kg.")
+        secondary = say("I was thrilled.")
+
+        async def write(work, context):
+            refs = {r["id"]: key for key, r in work["rows"].items()}
+            return decision._parse(json.dumps({"operations":[dict(
+                op="add", kind="event", topic="Orchard", event_status="completed", event_date="2020-05-11",
+                evidence=[refs[primary]], quote="18kg", quotes={refs[secondary]:"I was thrilled."},
+                content="Orchard harvest 18kg. I was thrilled.", emotional_note="Thrilled",
+                metrics=[dict(name="harvest", value=18, unit="kg")])]}))
+
+        result = await process(self.app, self.session, reason="manual", decide=write)
+        self.assertEqual(result["status"], "completed", result)
+        f, = self.manager.facts.get_active()
+        correction = await self.change("Actually 16kg.", op="update", id=f.id,
+                                       expected_revision=fact_action_revision(f), topic="Orchard",
+                                       event_date=f.event_date, event_status="completed",
+                                       content="Orchard harvest 16kg. I was thrilled.")
+        row, = queries.timeline(self.manager, "Orchard")["items"]
+        self.assertEqual(row["source_message_ids"], [correction, primary, secondary])
+        self.assertEqual(row["metrics"][0]["value"], 16)
+        text = prompt()
+        for mid in (primary, secondary, correction):
+            self.assertIn(f"[single:{mid}]", text)
+        self.assertNotIn("18kg", text)
+        SourcePolicy(self.root).restrict("single", secondary, "deny_model")
+        self.assertNotIn("thrilled", prompt())
+        self.assertFalse(queries.timeline(self.manager, "Orchard")["items"])
+
+    async def test_independent_link_rechecks_its_own_source(self):
+        from src.memory.v3 import recall, maintenance, visibility, topics
+        from datetime import date
+        await self.change("Etching", op="add", content="Etching", topic="Art")
+        await self.change("Marble", op="add", content="Marble", topic="Supplies")
+        m = self.manager
+        a, b = sorted(m.facts.get_active(), key=lambda f: f.content)
+        mid = await self.change("These belong to the same exhibition.", op="link",
+                                id=a.id, expected_revision=fact_action_revision(a),
+                                target_id=b.id, target_revision=fact_action_revision(b))
+
+        def verify(linked):
+            rows, _, trace = recall.ranked(m, "Etching", limit=3)
+            self.assertEqual([f.id for f in rows], [a.id, b.id] if linked else [a.id])
+            self.assertEqual(b.id in trace["links"], linked)
+            visible = visibility.authorized(m, active=True)
+            self.assertEqual(len(visible), 2)
+            with m.facts.transaction() as db:
+                catalog = topics.directory(db, facts=visible)
+                _, review, _ = maintenance.select(db, visible, catalog, [], "rule", date.today(),
+                                                   verify=visible.verify, review_all=True)
+            self.assertEqual(bool(review["links"]), linked)
+
+        verify(True)
+        with m.facts.transaction() as db:
+            db.execute("UPDATE v3_undo SET undone=1 WHERE change_id IN "
+                       "(SELECT operation_id FROM v3_changes WHERE action='link')")
+        verify(False)
+        with m.facts.transaction() as db:
+            db.execute("UPDATE v3_undo SET undone=NULL")
+        verify(True)
+        SourcePolicy(self.root).restrict("single", mid, "deny_model")
+        verify(False)
+
+    async def test_explicit_vector_distance_is_authoritative(self):
+        from src.config.memory_v3 import DEFAULTS, resolve_settings
+        self.assertEqual(self.manager._cfg["semantic_distance"], DEFAULTS["semantic_distance"])
+        self.assertEqual(resolve_settings({"semantic_distance": .45}, {})["semantic_distance"], .45)
+        self.assertEqual(resolve_settings({"semantic_distance": .45},
+                         {"memory_config": {"semantic_distance": 0}})["semantic_distance"], 0)
 
     async def test_source_hidden_after_completing_window(self):
         secret = "violet-pigment-41"
@@ -119,7 +207,7 @@ class Channels(IsolatedAsyncioTestCase):
                           expected_revision=fact_action_revision(restored))
         for name, value in (await self.snapshot()).items():
             self.assertNotIn(tag,value,name)
-        request = {"name":"history_search","query":"violet"}
+        request = {"name":"history_search","query":"single:1"}
         self.assertNotIn(tag, str(memory_read(self.manager, self.session, request)))
         self.assertIn(tag, self.chat.get_all()[0].content)
         self.assertEqual(len(self.chat.get_all()),6)

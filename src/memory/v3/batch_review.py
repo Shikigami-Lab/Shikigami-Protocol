@@ -1,12 +1,11 @@
 """Generation-local old-entry review. Only approved archive IDs can reach operations."""
-from dataclasses import replace
 from datetime import date
 import json
 from time import time
 from uuid import uuid4
 
 from .. import batch_curation as legacy
-from ..curation import _curation_keep_reason
+from ..fact_operations import _protected
 from src.config.memory_v3 import task_instruction
 from src.config.prompt_loader import get_locale
 from . import host, operations, queries, runner, specialist, visibility
@@ -51,6 +50,35 @@ def _unsent(manager, key):
         bool(attempt.get("usage")) and all(r["state"] == "reserved" for r in attempt["usage"]))
 
 
+def _needs_activity(f):
+    return (f.kind in ("event", "experience") and f.event_date
+            and not f.timeline.get("activity") and queries.completed_event(f))
+
+
+def _activity_targets(subjects):
+    return {n: f for n, f in enumerate(subjects, 1) if _needs_activity(f)}
+
+
+def _activity_spans(response, targets):
+    """An optional verbatim field chosen by the reviewer, never inferred from a query."""
+    spans = []
+    for item in response.get("items", []):
+        if not isinstance(item, dict):
+            continue
+        value = item.pop("activity", None)
+        f = targets.get(item["id"]) if type(item.get("id")) is int else None
+        if f is None or item.get("action") != "keep" or not isinstance(value, str):
+            continue
+        value = value.strip()
+        if not 0 < len(value) <= 64 or not value.isprintable():
+            continue
+        # Verify the model's citation in this fact only. Store offsets, never free-form text.
+        pos = f.content.find(value)
+        if pos >= 0:
+            spans.append((f.id, visibility.revision(f), pos, pos + len(value)))
+    return spans
+
+
 def snapshot(app, m):
     cfg = m._cfg
     limit, size = legacy.review_options(cfg)
@@ -58,14 +86,15 @@ def snapshot(app, m):
     prompt = task_instruction(m._cfg, "review", get_locale())
     rules = digest(prompt, cfg.get("extraction_llm_preset"), limit)
     active = visibility.authorized(m, active=True)
-    facts = sorted((f for f in active if f.evidence and not f.retention_reason
-                    and not operations.future_commitment(f)
-                    and not _curation_keep_reason(f)), key=lambda f: (f.updated_at, f.id))
+    facts = sorted((f for f in active if not _protected(f)
+                    and (f.evidence or visibility.is_legacy_inherited(f))), key=lambda f: (f.updated_at, f.id))
     with m.facts._connection(write=False) as db:
         previous = {k: (sig, over) for k, sig, over in db.execute(
             "SELECT id,signature,over_limit FROM batch_coverage")}
         last = _last(db)
-    keys = {f.id: digest(rules, visibility.revision(f), legacy.batch_review_key(f)) for f in facts}
+    # Revisit only eligible records processed before activity labels existed.
+    keys = {f.id: digest(("activity-v1", rules) if _needs_activity(f) else rules,
+                         visibility.revision(f), legacy.batch_review_key(f)) for f in facts}
     pending = []
     for f in facts:
         prior, over = previous.get(f.id, (None, False))
@@ -112,7 +141,12 @@ def commit(db, key, decisions, selected, facts):
         r["operation_id"] = r["change_id"]
     after = {f.id: visibility.revision(f) for f in load_facts(db) if f.id in scope}
     for decision in decisions:
-        if decision["id"] in after:
+        applied = decision["id"] in after
+        decision["applied_action"] = "archive" if applied else "keep"
+        decision["outcome"] = ("not_selected" if decision["action"] == "archive" and not applied
+                               else "blocked" if decision.get("model_action",decision["action"]) != decision["action"]
+                               else "applied")
+        if applied:
             decision["revision"] = after[decision["id"]]
     db.execute("UPDATE batch_reviews SET status='applied',changed=?,decisions=? WHERE id=?",
                (json.dumps(list(scope)), json.dumps(decisions), key))
@@ -163,22 +197,35 @@ async def run(app, session, m, *, now=None, body=None):
             return db.execute("SELECT 1 FROM runner_lease WHERE owner=? AND expires>?",
                               (key, time())).fetchone() is not None
 
-    status, items = "interrupted", []
+    status, items, original = "interrupted", [], {}
+    spans = []
     try:
         if subjects:
-            batch = legacy.make_review_batch(subjects, facts, info["active"], info["active_limit"])
-            # No cross-entry transformation without a complete V3 evidence proof.
-            batch = replace(batch, groups=())
-            system, prompt = legacy.review_batch_messages(batch, review_prompt=task_instruction(m._cfg, "review", get_locale()))
+            batch = legacy.ReviewBatch(tuple((f, None) for f in subjects), info["active"],
+                                       info["active_limit"], frozenset(), independent=True)
+            targets = _activity_targets(subjects) if automatic else {}
+            if targets:
+                with m.facts._connection(write=False) as db:
+                    labels = queries.activity_labels(db, subjects)
+                targets = {n: f for n, f in targets.items() if f.id not in labels}
+            system, prompt = legacy.review_batch_messages(
+                batch, review_prompt=task_instruction(m._cfg, "review", get_locale()),
+                activity_targets=targets)
             raw = await specialist.generate(app, m, purpose="review", job_id=key, valid=valid,
                                             system=system["content"], prompt=prompt["content"])
-            decisions, _ = legacy.validate_batch_review(batch, json.loads(raw), independent=True)
+            response = json.loads(raw)
+            if targets and isinstance(response, dict) and isinstance(response.get("items"), list):
+                spans = _activity_spans(response, targets)
+            decisions, original = legacy.validate_batch_review(batch, response)
             items = [dict(id=d["fact_id"], content=d["content"], action=d["action"],
                           reason=d["reason"]) for d in decisions]
         with m.facts.transaction() as db:
             if not valid():
                 raise Blocked("stale_revision")
-            safe = [dict(id=d["id"], action=d["action"], revision=visibility.revision(f))
+            # Store only validated action codes. Free-form model explanations
+            # may contain withdrawn or unrelated material.
+            safe = [dict(id=d["id"], action=d["action"], model_action=original[f.id]["action"],
+                         revision=visibility.revision(f))
                     for d, f in zip(items, subjects, strict=True)]
             db.executemany("INSERT OR REPLACE INTO batch_coverage VALUES(?,?,?,?)",
                            [(f.id, keys[f.id], info["active"] > info["active_limit"], key) for f in subjects])
@@ -187,6 +234,8 @@ async def run(app, session, m, *, now=None, body=None):
                        (json.dumps(safe), outcome, key))
             if automatic and subjects:
                 commit(db, key, safe, [d["id"] for d in safe if d["action"] == "archive"], subjects)
+                if spans:
+                    db.executemany("INSERT OR REPLACE INTO v3_activity_span VALUES(?,?,?,?)", spans)
                 outcome = "applied"
             else:
                 db.execute("UPDATE runner_jobs SET status='completed',finished_at=? WHERE page=?", (time(), key))

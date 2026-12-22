@@ -10,9 +10,10 @@ from zoneinfo import ZoneInfo
 from src.config.prompt_loader import get_locale, get_prompt
 from src.prompt.macros import build_macro_table, expand_macros
 from src.utils.persona_context import persona_prompt_parts, resolve_user_name
-from ..fact_operations import _protected, extraction_candidate_query, rank_related
+from ..fact_operations import _protected, extraction_candidate_query
 from .visibility import revision as fact_action_revision
-from . import maintenance
+from . import lexical, maintenance
+from ..recall import _rrf_merge
 from .budget import BudgetDenied, Call
 from .specialist import quote
 from .cost_report import InputMeter
@@ -110,34 +111,42 @@ def _check_reads(reads, filtered, directory):
 
 
 def write_candidates(m, active, query):
-    """Reuse local recall for paraphrases without sending another request."""
-    from ..recall import _rrf_merge
-    from ..recall_ranking import terms
+    """One local embedding per page. Never send the source page to a remote index."""
     from . import vectors
-    from .recall import _bm25
-
-    by_id = {f.id: f for f in active}
-    if not query.strip() or not by_id:
+    if not query.strip() or not active:
         return [], []
-    from . import topics
-    primary = {}
-    if hasattr(m.facts, "_connection"):
-        with m.facts._connection(write=False) as db:
-            primary = topics.primary_names(db, active)
-    bags = {k: terms(" ".join([f.content, primary.get(k, ""),
-                              *(f.timeline.get(field) or "" for field in ("entity", "activity")),
-                              *map(str, f.tags or [])])) for k, f in by_id.items()}
-    lexical = _bm25(bags, query)
-    semantic, related = [], []
+    ids, related = [], []
     if vectors._enabled(m) and vectors._route(m)[0] == "local":
-        semantic, related = vectors.recall_hits(m, query, active, compare=True)
-    ranked = _rrf_merge(lexical, [key for key in semantic if key in by_id])
-    return [by_id[key] for key in ranked[:6]], related
+        ids, related = vectors.recall_hits(m, query, active, compare=True)
+    by_id = {f.id: f for f in active}
+    ranked = _rrf_merge(lexical.fact_hits(active, query), [k for k in ids if k in by_id])
+    return [by_id[key] for key in ranked[:max(6, len(query.splitlines()))]], related
+
+
+def _bind_candidates(commands, candidates):
+    """Resolve only the exact page we sent. Never read a newer revision on behalf of a model."""
+    by_id = {r["id"]: r for r in candidates}
+    for op in commands:
+        if op.get("op") not in ("update", "keep", "reinforce", "archive", "forget", "link", "merge"):
+            continue
+        for slot, key, revision in (("ref", "id", "expected_revision"),
+                                    ("target_ref", "target_id", "target_revision")):
+            if slot in op:
+                index = op[slot]
+                if type(index) is not int or not 1 <= index <= len(candidates):
+                    continue  # The schema validator rejects unconsumed fields.
+                row = candidates[index - 1]
+                if key in op and op[key] != row["id"]:
+                    continue
+                del op[slot]
+                op[key] = row["id"]
+            if isinstance(op.get(key), str) and op[key] in by_id:
+                op.setdefault(revision, by_id[op[key]]["revision"])
 
 
 def _resolve_topics(reply, directory):
     from .topics import proposal
-    names = [t["name"] for t in directory]
+    names = directory
     for op in reply["operations"]:
         if op.get("op") not in ("add", "update"):
             continue
@@ -145,12 +154,23 @@ def _resolve_topics(reply, directory):
         # Only an identical redundant copy is safe to discard.
         if "event_status" in op and op.get("status") == op["event_status"]:
             op.pop("status", None)
-        reason = op.pop("distinct_topic", None)
+        op.pop("distinct_topic", None)  # Compatibility with previously issued instructions.
         if isinstance(op.get("topic"), str) and op["topic"].strip():
-            op["topic"] = proposal(op["topic"], names, distinct=isinstance(reason, str) and bool(reason.strip()))
+            op["topic"] = proposal(op["topic"], names)
         related = op.get("related_topics")
         if isinstance(related, list) and all(isinstance(t, str) and t.strip() for t in related):
-            op["related_topics"] = [proposal(t, names) for t in related]
+            op["related_topics"] = list(dict.fromkeys(
+                v for t in related if (v := proposal(t, names)) != op.get("topic")))
+
+
+def _source_dates(fact, zone):
+    days = set()
+    for ref in fact.evidence:
+        if ref.get("local_date"):
+            days.add(ref["local_date"])
+        elif type(ref.get("timestamp")) in (int, float):
+            days.add(_local_time(ref["timestamp"], zone).date().isoformat())
+    return sorted(days)
 
 
 def _materials(m, profile, work, context, now, zone, service=None):
@@ -169,7 +189,7 @@ def _materials(m, profile, work, context, now, zone, service=None):
     query = extraction_candidate_query(rows.values())
     review = {}
     verify_entries = None
-    primary, nearest = {}, []
+    primary, memberships, nearest, labels = {}, {}, [], {}
     work['_coverage'] = {}
     work['_review'] = {}
     if getattr(m.facts, 'version', None) is not None:
@@ -181,17 +201,20 @@ def _materials(m, profile, work, context, now, zone, service=None):
         with m.facts.transaction() as db:
             catalog = topics.directory(db, facts=filtered)
             if db is not None and active:
-                primary = topics.primary_names(db, filtered)
-                nearest = [t["id"] for t in topics.candidates(db, query, facts=filtered, vector_ids=topic_hits)]
+                from .queries import activity_labels
+                labels = activity_labels(db, active)
+                memberships = topics.visible_memberships(db, filtered)
+                primary = {key: names[0] for key, names in memberships.items() if names}
+                nearest = lexical.topic_hits(catalog, query, topic_hits)
                 extra, review, work['_coverage'] = maintenance.select(
                     db, active, catalog, ranked, work.get('_review_rules', ''), now.date(),
-                    review_all=work.get('review_all') is True)
+                    review_all=work.get('review_all') is True, verify=verify_entries)
                 work['_review'] = {f.id: fact_action_revision(f) for f in extra}
                 ranked = list({f.id: f for f in [*ranked, *extra]}.values())
         _check_reads(context.get('reads'), filtered, catalog)
     else:  # Unversioned test adapters
         active = m.facts.get_recallable()
-        ranked = rank_related(active, query, limit=6)
+        ranked, _ = write_candidates(m, active, query)
         with m.facts.transaction() as db:
             catalog = topics.directory(db)
     directory = [_select(t, ('id', 'name', 'aliases', 'scope')) for t in catalog]
@@ -199,12 +222,17 @@ def _materials(m, profile, work, context, now, zone, service=None):
         if t["id"] in nearest:
             t["match_rank"] = nearest.index(t["id"]) + 1
     candidates = [dict(id=f.id, revision=fact_action_revision(f),
-                       content=f.content if f.id in work['_review'] else f.content[:600],
-                       event_id=f.timeline.get('id'), weight=f.weight, retention_reason=f.retention_reason[:200],
+                       content=f.content, related_topics=memberships.get(f.id, [])[1:],
+                       source_dates=_source_dates(f, zone),
+                       event_id=f.timeline.get('id'), weight=f.weight, retention_reason=f.retention_reason,
+                       metrics=f.timeline.get('metrics', []), activity=labels.get(f.id, f.timeline.get('activity')),
+                       emotional_note=f.emotional_note,
                        status=f.status_on(now.date()), expires_at=f.expires_at,
                        subject=f.subject, kind=f.kind, event_date=f.event_date,
                        topic=primary.get(f.id, f.timeline.get('topic')), event_status=f.event_status, protected=_protected(f))
                   for f in ranked]
+    for index, row in enumerate(candidates, 1):
+        row['ref'] = index
     work['visible_ids'] = [f.id for f in ranked]
     cfg = profile.get('user_portrait_config') or {}
     portrait = (profile.get('user_portrait') or {}) if cfg.get('enabled', True) else {}
@@ -244,6 +272,14 @@ def _parse(text):
         _json(result).encode()  # Reject non-finite numbers and unpaired surrogates.
     except (ValueError, RecursionError):
         raise ValueError('invalid memory JSON') from None
+    # Accept an unambiguous batch of commands in the former envelope.
+    # A bare empty array cannot acknowledge a page or silently skip it.
+    if isinstance(result, list) and result:
+        if all(isinstance(item, dict) and set(item) == {"name", "query"} for item in result):
+            result = {"operations": [], "reads": result}
+        elif all(isinstance(item, dict) and isinstance(item.get("op"), str)
+                 and not ({"name", "query"} & item.keys()) for item in result):
+            result = {"operations": result}
     if (not isinstance(result, dict) or set(result) - {'operations', 'reads', 'continue', 'remaining', 'cognition'}
             or not isinstance(result.get('operations'), list)
             or not all(isinstance(op, dict) for op in result['operations'])
@@ -251,11 +287,37 @@ def _parse(text):
             or not isinstance(result.get('remaining', []), (str, list))
             or type(result.get('continue', False)) is not bool):
         raise ValueError('invalid memory decision')
-    for read in result.get('reads', []):
-        if (not isinstance(read, dict) or set(read) != {'name', 'query'}
-                or read['name'] not in ('history_search', 'memory_search', 'topic_read', 'timeline', 'entry_page')
-                or not isinstance(read['query'], str) or not 0 < len(read['query'].strip()) <= 256):
-            raise ValueError('invalid memory read')
+    # Canonicalize redundant transport forms. Source spans, target scope
+    # and optimistic concurrency still go through the ordinary write checks.
+    for op in result["operations"]:
+        if op.get("op") not in ("add", "update", "keep", "reinforce", "archive", "forget", "merge", "link"):
+            continue
+        if "revision" in op:
+            revision = op.pop("revision")
+            if op.setdefault("expected_revision", revision) != revision:
+                raise ValueError("conflicting revision")
+        refs, quotes = op.get("evidence"), op.get("quotes")
+        if (isinstance(refs, list) and refs and isinstance(refs[0], str)
+                and isinstance(quotes, dict) and refs[0] in quotes):
+            first = quotes[refs[0]]
+            if op.setdefault("quote", first) != first:
+                raise ValueError("conflicting primary evidence")
+        # Some providers put secondary citations only in the keyed quote map.
+        # Bind those keys to this page too. _evidence validates every exact span.
+        if (op["op"] in ("add", "update") and isinstance(refs, list) and refs
+                and isinstance(quotes, dict)):
+            refs.extend(key for key in quotes if key not in refs)
+    reads = result.get("reads", [])
+    valid = [r for r in reads if isinstance(r, dict) and set(r) == {"name","query"}
+             and r["name"] in ("history_search", "memory_search", "topic_read", "timeline", "entry_page")
+             and isinstance(r["query"], str) and 0 < len(r["query"].strip()) <= 256]
+    if len(valid) != len(reads):
+        # Only a read-only step may proceed with a subset. Invalid input never
+        # authorizes a write, a new capability, a specialist or an acknowledgement.
+        if not valid or result["operations"] or result.get("cognition"):
+            raise ValueError("invalid memory read")
+        result.update(reads=valid, remaining=["Some read requests were invalid. Check context.reads."],
+                      **{"continue": True})
     return {'reads': [], 'continue': False, 'remaining': [], **result}
 
 
@@ -320,21 +382,11 @@ def _recent_entries(service, version, mandates, verify, reads=()):
                     evidence[row['entry_id']] = [dict(r, speaker_role='user') for r in refs]
             allowed = verify(evidence) if evidence else set()
             rows = [r for r in rows if r['entry_id'] in allowed or r['entry_id'] in imported]
-        entries = []
-        for row in rows:
-            values = _select(row['values'], current['fields'])
-            entry = dict(entry_id=row['entry_id'], version=row['version'], values=values)
-            if len(_json(values)) > 512:
-                # Short measurements take precedence over long annotations.
-                # Keep the revision visible and mark the preview as incomplete.
-                small = {}
-                for key, val in sorted(values.items(), key=lambda kv: len(_json(kv[1]))):
-                    preview = val[:96] + '…' if isinstance(val, str) and len(val) > 96 else val
-                    if len(_json({**small, key:preview})) <= 512:
-                        small[key] = preview
-                entry.update(values=small, truncated=True)
-            entries.append(entry)
-        task['recent_entries'] = entries
+        task['recent_entries'] = [
+            dict(entry_id=row['entry_id'], version=row['version'],
+                 values=_select(row['values'], current['fields']))
+            for row in rows
+        ]
 
 
 def make_decider(m, profile, app, ledger, *, transport=None):
@@ -392,6 +444,7 @@ def make_decider(m, profile, app, ledger, *, transport=None):
         response = await asyncio.to_thread(client.generate, call, system=system, prompt=prompt,
                                            admit_send=guard, **route)
         reply = _parse(response.text)
+        _bind_candidates(reply["operations"], data["candidates"])
         _resolve_topics(reply, data["topics"])
         if not user_evidence and isinstance(reply.get('cognition'), list):
             reply['cognition'] = [kind for kind in reply['cognition'] if kind != 'portrait']

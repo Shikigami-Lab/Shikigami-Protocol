@@ -166,9 +166,9 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(a["reason"], "request_limit")
         self.assertTrue(b["can_generate"])
 
-    def recall(self, query):
+    def recall(self, query, *source_days):
         from src.memory.recall_service import journal_context
-        return journal_context(NS(session=self.session, extras={}, user_msg=query), self.m)
+        return journal_context(NS(session=self.session, extras={}, user_msg=query, _memory_source_days=source_days), self.m)
 
     def test_recent_days_are_complete_and_older_snippets_are_separate(self):
         self.m._cfg.update(recall_budget=1, diary_older_limit=1)
@@ -178,8 +178,9 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
             text = self.recall("Prism")
             for n in range(2,9):
                 self.assertEqual(text.count(f"Prism {n}。Full text {n}。"),1)
-            self.assertIn("Prism 1。",text)
-            self.assertNotIn("Full text 1。",text)
+            self.assertNotIn("Prism 1。",text)
+            linked = self.recall("Unrelated", "2092-02-01")
+            self.assertIn("Prism 1。Full text 1。", linked)
             self.assertNotIn("Prism 9",text)
             self.m._cfg.update(diary_recent_days=2,diary_older_limit=0)
             self.m.day_store.invalidate(["2092-02-07"])
@@ -200,12 +201,12 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diary.list_days(self.m)["total"], 8)
         row = diary.get_day(self.m, "2092-02-02")
         self.assertEqual((row["legacy"], row["summary"], row["sources"]), (True, "", []))
-        self.assertIn("Prism 2", self.recall("2092-02-02"))
+        self.assertIn("Prism 2", self.recall("Unrelated", "2092-02-02"))
         self.m._cfg["recall_budget"] = 1
-        self.assertIn("Prism", self.recall("Prism"))
+        self.assertIn("Prism", self.recall("Prism", "2092-02-02"))
         self.m._cfg["recall_budget"] = 384
         self.policy.restrict("single", 1, "no_record")
-        self.assertFalse(self.recall("Prism"))
+        self.assertFalse(self.recall("Prism", "2092-02-02"))
         self.assertEqual(Path(self.m.day_store._path).read_bytes(), before)
 
     async def test_preview_history_and_page_settings(self):
@@ -247,7 +248,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
                                      date=day, revision=item["revision"], overwrite=True)
         self.assertEqual(result["status"], "completed")
         self.assertTrue(self.chat.delete_by_id(mid))
-        self.assertFalse(self.recall(day))
+        self.assertFalse(self.recall("Unrelated", day))
         self.assertEqual(diary.get_day(self.m, day)["status"], "withdrawn")
         self.assertFalse(diary.preview(self.app, self.session, self.m, day, day)["items"][0]["can_generate"])
 
@@ -292,14 +293,14 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
             ])
         rows = {r["date"]: management.day_item(self.m, r) for r in management.days(self.m)}
         self.assertEqual(rows[days[0]]["diary"], "Crystal")
-        self.assertIn("Crystal", self.recall(days[0]))
+        self.assertIn("Crystal", self.recall("Unrelated", days[0]))
         self.assertEqual(rows[days[1]]["diary"], "Mosaic")
         self.assertEqual(rows[days[1]]["sources"], [])
-        self.assertIn("Mosaic", self.recall(days[1]))
-        self.assertIn("Mosaic", self.recall("你还记得 2 月 3 日写了什么吗？"))
+        self.assertIn("Mosaic", self.recall("Unrelated", days[1]))
+        self.assertNotIn("Mosaic", self.recall("你还记得 2 月 3 日写了什么吗？"))
         self.assertNotIn("Mosaic", self.recall("2091年2月3日的随记"))
         self.assertEqual([r["date"] for r in diary.prompt_rows(self.m)], days[:2]+days[3:])
-        self.assertIn("Lattice", self.recall(days[3]))
+        self.assertIn("Lattice", self.recall("Unrelated", days[3]))
         for day in days[2:3]:
             self.assertEqual(rows[day]["status"], "withdrawn")
             self.assertIsNone(rows[day]["diary"])
@@ -315,10 +316,10 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         with self.m.facts.transaction() as db:
             save_facts(db, [fact])
         self.m.day_store.add_summary(day, "Canvas", experience_ids=[fact.id])
-        self.assertIn("Canvas", self.recall(day))
+        self.assertIn("Canvas", self.recall("Unrelated", day))
         self.policy.restrict("single", 101, "no_record")
         self.assertIsNone(diary.get_day(self.m, day)["diary"])
-        self.assertFalse(self.recall(day))
+        self.assertFalse(self.recall("Unrelated", day))
 
     @patch("time.time", return_value=at(22))
     async def test_manual_api(self, _clock):
@@ -358,15 +359,15 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
             response = await client.post("generate", json=dict(await preview(), overwrite=True))
             self.assertEqual(response.json().get("status"), status, response.text)
             if status == "paused_budget":
-                self.assertIn("Prism", self.recall("Prism"))
+                self.assertIn("Prism", self.recall("Prism", "2092-02-02"))
         self.assertEqual(diary.list_days(self.m)["total"], 1)
-        self.assertIn("Triangle", self.recall("Triangle"))
+        self.assertIn("Triangle", self.recall("Triangle", "2092-02-02"))
         self.assertEqual((await client.post("delete", json=body)).status_code, 409)
         fresh = (await client.get("http://localhost" + path + "/" + day)).json()
         delete = dict(date=day, revision=fresh["revision"])
         self.assertEqual((await client.post("delete", json=delete)).json()["status"], "deleted")
         self.assertFalse(diary.list_days(self.m)["items"])
-        self.assertFalse(self.recall("Prism"))
+        self.assertFalse(self.recall("Prism", "2092-02-02"))
         self.assertEqual(self.m.day_store.get_all()[0]["summary"], "Prism")
 
     async def tick(self, now=at(3)):

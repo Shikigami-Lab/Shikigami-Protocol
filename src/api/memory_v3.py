@@ -16,7 +16,7 @@ from src.memory.source_policy import SourcePolicy
 from src.memory.v3 import diary, host, management as mg, queries, visibility
 from src.memory.v3.api_guard import HEADER, admit_request, require_current
 from src.memory.v3.operations import Blocked
-from src.memory.v3 import owner_facts
+from src.memory.v3 import classification, owner_facts, topics as topics_store
 from src.memory.v3.store import load_facts
 
 
@@ -276,7 +276,9 @@ def facts(request: Request, q: str = Query("", max_length=256), offset: int = Qu
             return bool(row["emotional_note"].strip()), row["id"]
         return row[sort], row["id"]
 
-    rows = [_library_item(f, labels, readonly) for f in selected.values()]
+    with m.facts._connection(write=False) as db:
+        topic_revision = classification.revision(db)
+    rows = [dict(_library_item(f, labels, readonly), topic_revision=topic_revision) for f in selected.values()]
     rows.sort(key=sort_key, reverse=order == "desc")
     # Do not expose restricted text, identifiers, or membership through filters.
     if (restricted and state in ("all", "archived") and not (tid or topic or category or date_from or date_to or q.strip())
@@ -300,7 +302,10 @@ def fact_detail(key: str, request: Request):
     rows = [*allowed, *extra]
     f = mg.find(rows, key)
     labels, _ = _labels(m, {r.id for r in rows})
+    with m.facts._connection(write=False) as db:
+        topic_revision = classification.revision(db)
     return _library_item(f, labels, {r.id for r in extra}) | {
+        "topic_revision": topic_revision,
         "sources": [] if f in extra else mg.sources(m, f.evidence)}
 
 
@@ -340,7 +345,13 @@ def versions(key: str, request: Request, offset: int = Query(0, ge=0),
 def days(request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
          snapshot: str = ""):
     m = request.state.manager
-    page = _page(request, mg.days(m), offset, limit, snapshot)
+    if offset and not snapshot:
+        raise StaleEngine("Missing day snapshot")
+    if snapshot:
+        page = diary.list_days(m, offset, limit, snapshot=snapshot)
+    else:
+        page = diary.list_days(m, offset, limit)
+    page.update(offset=offset, limit=limit)
     page["items"] = [mg.day_item(m, row) for row in page["items"]]
     return page
 
@@ -397,6 +408,14 @@ _PARAMS = {"correct": {"content": str}, "pin": {"pinned": bool}, "restore": {"in
 
 def _validate(action, body, preview):
     fields = {"expected_revision": str, **_PARAMS.get(action, {})}
+    if action == "membership":
+        fields["topic_revision"] = str
+        if "primary" in body:
+            fields["primary"] = str
+        if "related" in body:
+            fields["related"] = list
+        if not ("primary" in body or "related" in body):
+            raise ValueError("Missing topic change")
     if action == "create_fact":
         fields["content"] = str
         for name in ("category", "topic", "event_date", "kind", "emotional_note"):
@@ -429,6 +448,16 @@ def _signed(request, db, action, key, body, allowed, preview):
     state = request.state
     data = {k: v for k, v in body.items() if k not in ("signature", "request_id")}
     plan = mg.preview(state.manager, state.session, db, allowed, action, key, data)
+    if action == "merge":
+        entries, members = mg.catalog(db, allowed)
+        target = body["target_id"]
+        primary_names = topics_store.primary_names(db, allowed)
+
+        def side(tid):
+            primary = sum(primary_names[fid] == entries[tid]["name"] for fid in members[tid])
+            return dict(name=entries[tid]["name"], primary=primary, related=len(members[tid])-primary)
+        plan["changes"][0].update(source=side(key), destination=side(target),
+                                  duplicates=len(members[key] & members[target]))
     signature = None
     if plan["can_apply"]:
         fingerprint = mg.digest(state.authority, state.stamp, action, key, data, plan["changes"])
@@ -585,10 +614,80 @@ async def dispatch(request: Request, body: dict):
     if action == "organize":
         if result.get("upgrade_scope"):
             receipt["upgrade_scope"] = result["upgrade_scope"]
-        receipt.update(organization={k:result[k] for k in ("total","covered","pending","topics")},
+        receipt.update(sent=result.get("sent"), can_resume=result.get("can_resume"),
+                       usage=host.budget_snapshot(m, result["job_id"]) if result.get("job_id") else None,
+                       organization={k:result[k] for k in ("total","covered","pending","topics")},
                        requests=result["requests"], vector_status=result.get("vector_status"))
     with m.facts.transaction() as db:
         mg.finish(db, body["request_id"], receipt)
     if status == "conflict":
         raise Blocked("stale_revision")
     return receipt
+
+
+@router.get("/classification")
+def classification_plan(request: Request):
+    state = request.state
+    _check_write(request)
+    return classification.Draft(request.app, state.session, state.manager).describe()
+
+
+@router.post("/classification/{action}")
+async def classify(action: Literal["generate", "apply", "cancel", "undo"], request: Request, body: dict):
+    _validate("classification", body, False)
+    state = request.state
+    m = state.manager
+    _check_write(request)
+    draft = classification.Draft(request.app, state.session, m)
+    with m.facts.transaction() as db:
+        prior = mg.begin(db, body["request_id"], mg.digest("classification", action, body), state.authority)
+        if prior:
+            return prior
+        mg.expect(draft.key, body["expected_revision"])
+        draft.check(db)
+        if action == "undo":
+            receipt = classification.undo(db, draft.facts, draft.authority)
+        elif action == "cancel":
+            classification.cancel(db)
+            receipt = dict(status="applied")
+        elif draft.stale:
+            raise Blocked("stale_revision")
+        elif action == "apply":
+            if draft.todo or not draft.choices:
+                raise Blocked("stale_revision")
+            receipt = classification.assign(db, draft.facts, draft.choices, authority=draft.authority)
+            classification.cancel(db)
+        elif not draft.todo:
+            raise Blocked("stale_revision")
+        _check_write(request)
+        if action != "generate":
+            return mg.finish(db, body["request_id"], receipt)
+    from src.memory.v3 import organize
+    receipt = await organize.process(request.app, state.session, m, draft=draft)
+    _check_write(request)
+    receipt["usage"] = host.budget_snapshot(m, receipt["job_id"])
+    with m.facts.transaction() as db:
+        return mg.finish(db, body["request_id"], receipt)
+
+
+@router.post("/facts/{key}/membership")
+def membership(key: str, request: Request, body: dict):
+    state = request.state
+    m = state.manager
+    _validate("membership", body, False)
+    _check_write(request)
+    facts = {f.id: f for f in visibility.authorized(m, active=True)}
+    if key not in facts:
+        raise Blocked("source_denied")
+    with m.facts.transaction() as db:
+        prior = mg.begin(db, body["request_id"], mg.digest("membership", key, body), state.authority)
+        if prior:
+            return prior
+        mg.expect(visibility.revision(facts[key]), body["expected_revision"])
+        mg.expect(classification.revision(db), body["topic_revision"])
+        old = topics_store.for_fact(db, key)
+        labels = [body.get("primary", old[0] if old else "")] + body.get("related", old[1:])
+        result = classification.assign(db, facts, {key: labels}, manual=True,
+                                       authority=state.stamp[:1] + state.stamp[2:])
+        _check_write(request)
+        return mg.finish(db, body["request_id"], result)

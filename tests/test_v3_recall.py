@@ -21,6 +21,14 @@ from src.prompt.base import ReflectionBuildContext
 from src.prompt.segment_config import SegmentConfig, SegmentMeta
 
 
+def vector_fixture(case, *rows, topic_ids=()):
+    """Fixed synthetic ranking, independent of question and document wording."""
+    case.m._cfg.update(vector_enabled=True, semantic_fact_quota=30)
+    def result(manager, query, allowed, **kwargs):
+        return [row.id for row in (rows or ([] if topic_ids else allowed))], list(topic_ids)
+    return case.enterContext(patch("src.memory.v3.vectors.recall_hits", side_effect=result))
+
+
 class Recall(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "profiles" / "sample"
@@ -92,9 +100,14 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.m._cfg.update(recent_days=2,recent_fact_quota=1,semantic_fact_quota=0,vector_enabled=True)
         with patch("src.memory.v3.vectors.recall_hits",return_value=([other.id], [])) as call:
             rows,_,trace = ranked(self.m,"ceramic",limit=1,details=True)
-            self.assertEqual(rows[0].id,new.id)
-            self.assertEqual(trace['channels'][new.id]['recent'],1)
+            self.assertEqual(1, len(rows))
+            self.assertIn("bm25", trace["channels"][rows[0].id])
             call.assert_not_called()
+            self.m._cfg.update(semantic_fact_quota=2)
+            call.return_value = ([old.id, new.id], [])
+            rows,_,trace = ranked(self.m,"ceramic",limit=2,details=True)
+            self.assertEqual(trace['channels'][new.id]['recent'],1)
+            call.return_value = ([other.id], [])
             self.m._cfg.update(recent_fact_quota=0,semantic_fact_quota=1)
             rows,_,trace = ranked(self.m,"zephyr",limit=3,details=True)
             self.assertEqual([row.id for row in rows],[other.id])
@@ -127,6 +140,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(chat, "get_provider", return_value=NS(stream_chat=answer)))
         self.enterContext(patch.object(chat, "get_effective_max_history_turns", return_value=4))
         self.enterContext(patch("src.core.broadcast.broadcast.push"))
+        vector_fixture(self)
         body = chat.ChatRequest(session_id="sample", message="lattice", request_id="sample-1", conversation_only=True)
         stream = await chat.chat_endpoint(NS(app=self.app), body)
         frames = [frame async for frame in stream.body_iterator]
@@ -225,6 +239,9 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         tid = self._consolidate_folds()
         text, trace = self.prompt("Paper")
         self.assertIn("lengths increased", text)
+        vector_fixture(self, topic_ids=[tid])
+        text, trace = self.prompt("Paper")
+        self.assertIn("lengths increased", text)
         self.assertNotIn("37 mm", text)
         self.assertTrue(trace["summaries"])
         self.assertIn("lengths increased", self.reflect("Paper"))
@@ -235,12 +252,13 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         with patch("src.memory.v3.vectors.recall_hits", return_value=([], [tid])):
             self.assertIn("lengths increased", self.prompt("momentum")[0])
         self.m._cfg["vector_enabled"] = False
-        self.assertIn("37 mm", self.prompt("2022-03-01")[0])
-        self.assertIn("51 mm", self.prompt("Paper 51mm")[0])
+        self.assertIn("37 mm", self.prompt(self.rows[0].id)[0])
+        self.assertIn("51 mm", self.prompt(self.rows[1].id)[0])
         SourcePolicy(self.root).restrict("single", 1, "deny_model")
         self.assertNotIn("lengths increased", self.prompt("Paper")[0])
         self.assertNotIn("lengths increased", self.reflect("Paper"))
         self.assertNotIn("37 mm", self.prompt("2022-03-01")[0])
+        self.assertNotIn("37 mm", self.prompt(self.rows[0].id)[0])
 
     def test_context_graph_and_event_dedup(self):
         seed = self.fact("Mint pigment")
@@ -253,46 +271,53 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             topics.assign(db, seed, "Paper", ["Tints"], aliases=["Sheets"])
             topics.link(db, seed.id, peer.id, "continues", evidence=["single:1#0-12"])
             topics.link(db, peer.id, far.id, "continues", evidence=["single:2#0-9"])
+        vector_fixture(self, seed, twin)
         text, trace = self.prompt("Mint")
         self.assertEqual(1, text.count("Mint"))
         self.assertIn("Burnisher", text)
         self.assertNotIn("Silk spool", text)
         self.assertEqual(seed.id, trace["links"][peer.id]["anchor"])
+        self.m._cfg["vector_enabled"] = False
         self.assertNotIn("Mint", self.prompt("Sheet")[0])
         self.assertNotIn("Mint", self.prompt("Pap")[0])
         self.assertIn("Mint", self.prompt("Sheets")[0])
         self.assertIn("Mint", self.prompt("Paper")[0])
         self.chat.append("user", "Mint pigment")
-        self.assertIn("Mint", self.prompt("后来呢")[0])
+        self.assertNotIn("Mint", self.prompt("后来呢")[0])
 
-    def test_topic_and_conversational_overlap_do_not_fill_slots(self):
+    def test_vector_preserves_long_record(self):
         self.fact("最近一次调整了窗帘", "器具", tags=["器具"])
         self.fact("最近一次检查了风向标", "气象")
         target = self.fact("量筒校准完成" + "蓝色刻线" * 120, "器具", kind="event",
                            event_status="completed", event_date="2021-08-12", updated_at=1)
+        vector_fixture(self, target)
         text, trace = self.prompt("最近一次器具量筒校准是什么时候？")
-        self.assertEqual([x["id"] for x in trace["chosen"]], [target.id])
+        self.assertIn(target.id, [x["id"] for x in trace["chosen"]])
+        self.assertNotIn("exact", trace["reasons"].values())
         self.assertIn(target.content, text)
 
     def test_context_alone_does_not_answer_a_new_question(self):
         from src.memory.v3.recall import ranked
-        earlier = self.fact("Pressed the copper plate", "Printmaking")
+        self.fact("Pressed the copper plate", "Printmaking")
         direct = self.fact("I planted rosemary", "Gardening")
+        vector_fixture(self, direct)
         rows, _, _ = ranked(self.m,"rosemary",limit=12,context="copper plate",details=True)
         self.assertEqual([f.id for f in rows],[direct.id])
+        self.m._cfg["vector_enabled"] = False
         rows, _, _ = ranked(self.m,"后来呢",limit=12,context="copper plate",details=True)
-        self.assertEqual([f.id for f in rows],[earlier.id])
+        self.assertFalse(rows)
 
-    def test_event_beats_recent_context_and_same_day_topic(self):
+    def test_event_and_context_compete_without_intent_filter(self):
         from src.memory.v3.recall import ranked
         day = "2021-08-12"
         event = self.fact("窑炉点火完成", "设备", kind="event", event_status="completed",
                           event_date=day, updated_at=1)
         self.fact("窑炉点火指南", "设备")
         self.fact("砂轮更换", "设备", kind="event", event_status="completed", event_date=day)
+        vector_fixture(self)
         for query in ("窑炉点火是什么时候？", "2021年8月12日设备窑炉点火"):
-            rows, _, _ = ranked(self.m, query, limit=1, context="砂轮更换 点火指南", details=True)
-            self.assertEqual(rows[0].id, event.id)
+            rows, _, _ = ranked(self.m, query, limit=3, context="砂轮更换 点火指南", details=True)
+            self.assertIn(event.id, {r.id for r in rows})
 
     def test_exposure_rotates_peers_even_if_marked_used(self):
         import time
@@ -301,6 +326,8 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         first = self.fact("clay bowl")
         second = self.fact("clay vase")
         samples = {semantic_version(first): [(time.time(), 1)] * 8}
+        self.m._cfg["recent_fact_quota"] = 0
+        vector_fixture(self).side_effect = [([first.id, second.id], []), ([first.id], [])]
         with patch("src.memory.activation.history", return_value=samples):
             for query, expected in (("clay", second), ("clay bowl", first)):
                 rows, _, _ = ranked(self.m, query, limit=1, details=True)
@@ -312,6 +339,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.fact("Lattice prediction", role="assistant")
         self.fact("Lattice plan", kind="event", event_date="2020-01-01", event_status="planned")
         self.fact("Lattice old", expires_at=1)
+        vector_fixture(self)
         self.assertIn("snowflake", self.reflect("Lattice"))
         self.assertIn("Paper", self.reflect("Lattice"))
         self.assertNotIn("Sealed", self.reflect("Lattice"))
@@ -349,6 +377,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         from src.memory.recall_service import estimate
         self.fact("Fold " + "x" * 96)
         self.m._cfg["recall_budget"] = 48
+        vector_fixture(self)
         text, trace = self.prompt("fold")
         self.assertIn("Paper", text)
         self.assertIn("x"*96,text)
@@ -358,6 +387,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         from src.memory.v3.recall import select
         f = self.fact("Spiral stencil", topic="Stencilwork")
 
+        vector_fixture(self)
         def check(visible):
             self.assertEqual(visible, "stencil" in self.prompt("spiral")[0])
             self.assertEqual(visible, "stencil" in self.reflect("spiral"))
@@ -385,6 +415,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.fact("Bolt 71 mm", "Metal")
         target = self.fact("Felt 71 mm", "Fabric")
         self.chat.append("user", "Bolt Metal")
+        vector_fixture(self, target)
         text, trace = self.prompt("felt 71mm", max_facts_override=1)
         self.assertEqual(target.id, trace["chosen"][0]["id"])
         self.assertNotIn("Bolt", text)
@@ -393,11 +424,14 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.fact("width 43 mm", "Shapes")
         target = self.fact("height 43 mm", "Solids")
         self.chat.append("user", "width")
+        vector_fixture(self, target)
         _, trace = self.prompt("Solids 43")
-        self.assertEqual([x["id"] for x in trace["chosen"]], [target.id])
+        self.assertIn(target.id, [x["id"] for x in trace["chosen"]])
+        self.assertNotIn("exact", trace["reasons"].values())
 
     def test_time_as_subject_is_searchable(self):
         self.fact("time dilation", "Physics")
+        vector_fixture(self)
         self.assertIn("dilation", self.prompt("time")[0])
 
     def test_manager_replaced_during_vector_query(self):
@@ -424,12 +458,16 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         SourcePolicy(self.root).restrict("single", 1, "deny_model")
         self.assertFalse(select(self.m, "Marble", proactive=True))
 
-    def test_date_match_does_not_retrieve_wrong_year(self):
+    def test_free_text_date_vs_structured_range(self):
         self.fact("Round plate", "Kiln", kind="event", event_date="2020-01-07", event_status="completed")
         self.fact("Hexagonal plate", "Kiln", kind="event", event_date="2021-01-07", event_status="completed")
+        vector_fixture(self)
         text, _ = self.prompt("Kiln 2020年1月7日")
         self.assertIn("Round", text)
-        self.assertNotIn("Hexagonal", text)
+        self.assertIn("Hexagonal", text)
+        from src.memory.v3.queries import timeline
+        page = timeline(self.m, "Kiln", start="2020-01-07", end="2021-01-07")
+        self.assertEqual([self.rows[0].id], page["visible_ids"])
 
     def test_date_question_and_directory_have_independent_counts(self):
         from src.memory import recall_service as service
@@ -441,12 +479,15 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         with patch("src.memory.v3.topics.directory",return_value=[
                 dict(id=str(i), name="long topic label "+str(i),aliases=[]) for i in range(25)]):
             service.directory_context(ctx,self.m)
+        self.assertFalse(service.journal_context(ctx,self.m))
+        ctx._memory_source_days = ["2024-05-04"]
         self.assertIn("kiln",service.journal_context(ctx,self.m))
         self.assertEqual(trace["directory"]["shown"],25)
 
     def test_independent_switches_and_diary_epoch(self):
         f = self.fact("Lattice red")
-        self.m.day_store.add_summary("2020-02-03", "Lattice diary", experience_ids=[f.id])
+        from datetime import date, timedelta
+        self.m.day_store.add_summary((date.today()-timedelta(days=1)).isoformat(), "Lattice diary", experience_ids=[f.id])
         self.segments.set_meta(SegmentMeta("long_term_facts", enabled=False))
         text, _ = self.prompt("Lattice")
         self.assertNotIn("red", text)
@@ -456,6 +497,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("diary", self.prompt("Lattice")[0])
         self.segments.set_meta(SegmentMeta("long_term_facts"))
         self.segments.set_meta(SegmentMeta("mid_term_memory", enabled=False))
+        vector_fixture(self)
         self.assertIn("red", self.prompt("Lattice")[0])
 
     def test_vector_rank_failure_and_revocation_in_flight(self):
@@ -473,7 +515,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             _, trace = self.prompt("Hollow")
             self.assertEqual([f.id, g.id], seen)
             self.assertEqual(g.id, trace["chosen"][0]["id"])
-            self.assertEqual({"keyword", "vector", "recent"}, set(trace.get("channels", {}).get(g.id, ())))
+            self.assertEqual({"vector", "bm25", "recent"}, set(trace.get("channels", {}).get(g.id, ())))
             self.assertEqual("vector", self.prompt("quadrilateral")[1]["chosen"][0]["reason"])
             stub.side_effect = RuntimeError("offline")
             self.assertIn("triangle", self.prompt("Hollow")[0])
@@ -486,6 +528,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.m._cfg.update(max_facts_in_prompt=30, recall_budget=1)
         for n in range(32):
             self.fact(f"Notebook color {chr(65+n)} entry {n} " + "例"*80)
+        vector_fixture(self)
         text,trace=self.prompt("Notebook color")
         self.assertEqual(len(trace["chosen"]),30)
         self.assertEqual(text.count("例"*80),30)
@@ -499,6 +542,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         with self.m.facts.transaction() as db:
             topics.assign(db, f, "Paper", [f"Label{i}" for i in range(70)])
         self.m._cfg["recall_budget"] = 112
+        vector_fixture(self, f)
         text, trace = self.prompt("width 731mm")
         self.assertIn("731 mm", text)
         self.assertIn("未全载", text)
@@ -518,39 +562,37 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.m._cfg["vector_enabled"] = enabled
             with patch("src.memory.v3.vectors.recall_hits", return_value=([], [tid])) as hits:
                 text, info = self.prompt("港口维护有哪些记录？")
+                if not enabled:
+                    hits.assert_not_called()
                 self.assertIn("港口维护", text)
                 self.assertNotIn("折叠货架", text)
                 self.assertEqual(enabled, hits.called)
                 self.assertEqual(3, len(info["chosen"]))
-                self.assertFalse(self.prompt("港口")[1]["chosen"])
+                self.assertEqual(3, len(self.prompt("港口")[1]["chosen"]))
                 from src.memory.v3.recall import ranked
                 limited, _, _ = ranked(self.m, "港口维护有哪些记录？", details=True, limit=2)
                 self.assertEqual(len(limited), 2)
 
-    def test_separate_days_compete_before_extra_matches(self):
+    def test_multiple_days_remain_candidates(self):
         self.fact("烘焙曲奇", event_date="2024-06-03")
         self.fact("烘焙曲奇饼干", event_date="2024-06-03")
         self.fact("领取包裹", event_date="2024-06-04")
-        text, _ = self.prompt("2024年6月3日的烘焙曲奇和2024年6月4日的取件分别如何？",
-                              max_facts_override=2)
-        self.assertIn("烘焙", text)
-        self.assertIn("领取包裹", text)
-        self.fact("烘焙曲奇饼干", event_date="2024-06-04")
-        text, _ = self.prompt("2024年6月3日烘焙曲奇饼干和2024年6月4日包裹呢？",
-                              max_facts_override=2)
-        self.assertIn("领取包裹", text)
-        self.assertNotIn("2024-06-04 烘焙", text)
+        self.assert_vector_candidates("2024年6月3日烘焙曲奇和2024年6月4日取件")
 
-    def test_quantity_requires_subject_unit_and_activity_across_channels(self):
-        wrong = [self.fact("搬运了42公斤"), self.fact("搬运了42分钟", subject="self"),
-                 self.fact("缝纫用了42分钟"), self.fact("搬运了24分钟")]
-        for enabled in (False, True):
-            self.m._cfg["vector_enabled"] = enabled
-            with patch("src.memory.v3.vectors.recall_hits", return_value=([x.id for x in wrong], [])):
-                self.assertFalse(self.prompt("我哪次搬运了42分钟？")[1]["chosen"])
-        target = self.fact("搬运了42分钟")
-        self.m._cfg["vector_enabled"] = False
-        self.assertEqual([target.id], [x["id"] for x in self.prompt("我哪次搬运了42分钟？")[1]["chosen"]])
+    def assert_vector_candidates(self, query):
+        vector_fixture(self)
+        trace = self.prompt(query)[1]
+        self.assertEqual({f.id: "vector" for f in self.rows}, trace["reasons"])
+
+    def test_quantity_does_not_filter_vector_candidates(self):
+        rows = [self.fact("搬运了42公斤"), self.fact("搬运了42分钟", subject="self"),
+                self.fact("缝纫用了42分钟"), self.fact("搬运了24分钟"), self.fact("仓库通风")]
+        self.m._cfg["vector_enabled"] = True
+        with patch("src.memory.v3.vectors.recall_hits", return_value=([rows[-1].id], [])):
+            trace = self.prompt("我哪次搬运了42分钟？")[1]
+            self.assertEqual({r.id for r in rows}, set(trace["reasons"]))
+            self.assertEqual("vector", trace["reasons"][rows[-1].id])
+            self.assertNotIn("exact", trace["reasons"].values())
 
     def test_followup_and_immediate_switch(self):
         self.fact("第一次染布用茜草", "印染")
@@ -559,17 +601,19 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.chat.append("user", "配餐")
         self.chat.append("user", "第一次染布")
         self.chat.append("assistant", "第一次呢？")
+        vector_fixture(self).side_effect = [([self.rows[1].id, self.rows[2].id], [])] * 2 + [([self.rows[2].id], [])]
         text, _ = self.prompt("第二次呢？")
         self.assertIn("靛蓝", text)
-        self.assertNotIn("豆腐", text)
-        self.assertIn("靛蓝", self.prompt("第二次呢？", max_facts_override=1)[0])
+        self.assertIn("豆腐", text)
+        self.assertEqual(1, len(self.prompt("第二次呢？", max_facts_override=1)[1]["chosen"]))
         switched, _ = self.prompt("配餐呢？")
         self.assertIn("豆腐", switched)
         self.assertNotIn("靛蓝", switched)
         self.m._cfg["vector_enabled"] = True
-        with patch("src.memory.v3.vectors.recall_hits") as hits:
+        with patch("src.memory.v3.vectors.recall_hits", return_value=([], [])) as hits:
             self.assertIn("靛蓝", self.prompt("第二次呢？")[0])
-            hits.assert_not_called()
+            hits.assert_called_once()
+            self.assertEqual("第二次呢？", hits.call_args.args[1])
 
     def test_one_summary_per_topic_before_second_paragraph(self):
         for label, body in (("制图", "标好坐标\n画出边界"), ("装订", "封面贴膜")):
@@ -577,49 +621,27 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             with self.m.facts.transaction() as db:
                 tid = next(e["id"] for e in topics.directory(db) if e["name"] == label)
                 topics.summarize(db, self.rows, tid, [f.id], body)
+        with self.m.facts._connection(write=False) as db:
+            tids = [e["id"] for e in topics.directory(db)]
+        vector_fixture(self, topic_ids=tids)
         text, info = self.prompt("制图和装订有哪些记录")
         self.assertEqual(2, len(set(info["summaries"])), text)
 
-    def test_ordinal_uses_dated_activity_peers_and_abstains_on_ties(self):
-        def event(day, activity, body, topic="工坊", **extra):
-            row = self.fact(body, topic, kind="event", event_status="completed",
-                            date_basis="explicit", event_date=day, **extra)
-            row.timeline["activity"] = activity
-            return row
-
-        late = event("2023-07-18", "工坊巡检机床", "在南楼巡检")
-        early = event("2023-03-21", "车床机组检修", "在北楼核查")
-        event("2023-01-08", "工坊编写教材", "在库房写教案")
-        event("2023-01-10", "巡检机床", "在中庭巡检", subject="self")
-        self.fact("巡检宜穿蓝色外套", "工坊")
-        self.save()
-
-        def chosen(query):
-            return [x["id"] for x in self.prompt(query)[1]["chosen"]]
-
+    def test_ordinal_ranks_visible_records_without_counting(self):
+        early = self.fact("北楼巡检", event_date="2023-03-21")
+        late = self.fact("南楼巡检", event_date="2023-07-18")
+        other = self.fact("中庭巡检", subject="self")
+        vector_fixture(self)
         q = "第一次巡检在哪儿？"
-        self.assertEqual([early.id], chosen(q))
-        self.chat.append("user", q)
-        self.assertEqual([late.id], chosen("第二次呢？"))
-        self.assertEqual([late.id], chosen("第2次巡检呢？"))
-        self.assertFalse(chosen("第三次呢？"))
-        with patch("src.memory.v3.vectors.recall_hits") as hits:
-            self.m._cfg["vector_enabled"] = True
-            self.assertEqual([early.id], chosen(q))
-            self.assertEqual([late.id], chosen("第二次呢？"))
-            hits.assert_not_called()
-            self.m._cfg["vector_enabled"] = False
-        early.date_basis = "inferred"
-        self.save()
-        self.assertFalse(chosen("第二次呢？"))
-        early.date_basis = "explicit"
-        self.save()
-        self.assertFalse(chosen("第一次清点在哪儿？"))
-        event("2023-03-21", "机床巡检", "在东楼巡检")
-        self.save()
-        self.assertFalse(chosen(q))
+        self.assertEqual({early.id, late.id, other.id}, set(self.prompt(q)[1]["reasons"]))
+        SourcePolicy(self.root).restrict("single", other.evidence[0]["id"], "deny_model")
+        self.m._cfg["vector_enabled"] = True
+        with patch("src.memory.v3.vectors.recall_hits", return_value=([other.id, early.id, late.id], [])) as hits:
+            for query in (q, "第2次巡检呢？", "第三次巡检"):
+                self.assertEqual({early.id: "vector", late.id: "vector"}, self.prompt(query)[1]["reasons"])
+            self.assertEqual(3, hits.call_count)
 
-    def test_ordinal_resolves_visible_topic_redirect_once(self):
+    def test_ordinal_does_not_depend_on_topic_redirect(self):
         from src.memory.v3.recall import ranked
         attrs = dict(kind="event", event_status="completed", date_basis="explicit")
         self.fact("西馆布展", "旧展厅", event_date="2022-01-02", **attrs)
@@ -627,40 +649,34 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         with self.m.facts.transaction() as db:
             ids = {e["name"]: e["id"] for e in topics.directory(db)}
             topics.merge(db, ids["旧展厅"], ids["新展厅"])
-        with patch.object(topics, "primary_names", wraps=topics.primary_names) as resolve:
-            rows, _, _ = ranked(self.m, "第二次布展在哪儿？", limit=1, details=True)
-            self.assertEqual([late.id], [f.id for f in rows])
-            resolve.assert_called_once()
+        vector_fixture(self)
+        rows, _, _ = ranked(self.m, "第二次布展在哪儿？", limit=2, details=True)
+        self.assertEqual({self.rows[0].id, late.id}, {f.id for f in rows})
         with self.m.facts.transaction() as db:
             topics.undo_merge(db, ids["旧展厅"])
-        self.assertFalse(self.prompt("第二次布展在哪儿？")[1]["chosen"])
+        self.assert_vector_candidates("第二次布展在哪儿？")
 
-    def test_ordinal_distinguishes_activities_with_common_suffix(self):
+    def test_ordinal_keeps_activities_with_common_suffix(self):
         for i, label in enumerate(("击剑训练", "跳远训练", "击剑训练"), 1):
-            f = self.fact(label + str(i), "校队", kind="event", event_status="completed",
-                          event_date=f"2021-01-0{i}", date_basis="explicit")
-            f.timeline["activity"] = label
-        self.save()
-        self.chat.append("user", "第一次击剑训练在哪？")
-        for q in ("第二次击剑训练在哪？", "第二次呢？"):
-            self.assertEqual([f.id], [r["id"] for r in self.prompt(q)[1]["chosen"]])
+            self.fact(label + str(i), "校队", event_date=f"2021-01-0{i}")
+        self.assert_vector_candidates("第二次击剑训练在哪？")
 
-    def test_numeric_rejects_generic_activity_and_unknown_measure(self):
+    def test_unknown_measure_is_not_a_veto(self):
         self.fact("划船训练36分钟", "体能")
         for q in ("攀岩训练36分钟", "划船36圈", "划船36趟"):
-            with self.subTest(q=q):
-                self.assertFalse(self.prompt(q)[1]["chosen"])
+            self.assert_vector_candidates(q)
 
     def test_date_specific_measurements(self):
-        a = self.fact("铺设12米", event_date="2023-01-03")
-        b = self.fact("铺设19米", event_date="2023-01-09")
+        self.fact("铺设12米", event_date="2023-01-03")
+        self.fact("铺设19米", event_date="2023-01-09")
         self.fact("铺设12米", event_date="2023-01-09")
         for q in ("2023年1月3日铺设12米和2023年1月9日铺设19米",
                   "2023年1月3日和2023年1月9日分别铺设12米、19米"):
-            self.assertEqual({a.id, b.id}, {r["id"] for r in self.prompt(q)[1]["chosen"]})
+            self.assert_vector_candidates(q)
 
     def test_topic_request_with_quantifier(self):
         f = self.fact("悬挂帘幕", "舞台布置")
+        vector_fixture(self)
         self.assertEqual([f.id], [r["id"] for r in self.prompt("舞台布置都有哪些记录？")[1]["chosen"]])
 
     def test_ordinal_body_anchor_and_related_measured_activities(self):
@@ -671,52 +687,43 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         early.timeline["activity"] = "绘制肖像"
         late.timeline.update(activity="图像描绘", metrics=[dict(name="耗时", value=27, unit="分钟")])
         self.save()
-        q = "第一次速写在哪？"
-        self.assertEqual([early.id], [x["id"] for x in self.prompt(q)[1]["chosen"]])
-        self.chat.append("user", q)
-        self.assertEqual([late.id], [x["id"] for x in self.prompt("第二次呢？")[1]["chosen"]])
+        vector_fixture(self, late)
+        self.assertEqual({late.id: "vector"}, self.prompt("第一次速写在哪？")[1]["reasons"])
 
     def test_clause_measure_activity_and_full_unit(self):
         self.fact("游泳消耗了80千卡")
         self.fact("跑步80千瓦")
-        for q in ("我跑步消耗了80千卡吗", "我跑步80千卡吗"):
-            with self.subTest(q=q):
-                self.assertFalse(self.prompt(q)[1]["chosen"])
+        self.assert_vector_candidates("我跑步80千卡吗")
         target = self.fact("跑步消耗了80千卡")
-        text, trace = self.prompt("我跑步消耗了80千卡吗")
-        self.assertEqual([target.id], [r["id"] for r in trace["chosen"]], text)
-        self.assertNotIn("游泳", text)
+        vector_fixture(self, target)
+        self.assertEqual(target.id, self.prompt("我跑步消耗了80千卡吗")[1]["chosen"][0]["id"])
 
-    def test_clause_days_cannot_borrow_each_others_activity(self):
+    def test_clause_days_do_not_bind_activities(self):
         self.fact("游泳80分钟", event_date="2024-01-01")
         self.fact("跑步60分钟", event_date="2024-01-02")
-        q = "2024年1月1日跑步80分钟和2024年1月2日游泳60分钟"
-        self.assertFalse(self.prompt(q)[1]["chosen"])
-        a = self.fact("跑步80分钟", event_date="2024-01-01")
-        b = self.fact("游泳60分钟", event_date="2024-01-02")
-        text, trace = self.prompt(q)
-        self.assertEqual({a.id, b.id}, {r["id"] for r in trace["chosen"]}, text)
+        self.assert_vector_candidates("2024年1月1日跑步80分钟和2024年1月2日游泳60分钟")
 
     def test_clause_day_separate_events_and_subject(self):
-        a = self.fact("排练小提琴", event_date="2024-01-01")
-        b = self.fact("购琴", event_date="2024-01-01")
-        self.fact("购琴", event_date="2024-01-01", subject="self")
-        text, trace = self.prompt("2024年1月1日我排练小提琴和购琴的情况", max_facts_override=2)
-        self.assertEqual({a.id, b.id}, {r["id"] for r in trace["chosen"]}, text)
-        self.assertFalse(self.prompt("2024年1月1日我慢跑了吗")[1]["chosen"])
+        self.fact("排练小提琴", event_date="2024-01-01")
+        self.fact("购琴", event_date="2024-01-01")
+        self.fact("购琴", event_date="2024-01-01", subject="self", role="assistant")
+        self.assert_vector_candidates("2024年1月1日我排练小提琴和购琴的情况")
 
     def test_clause_exact_topic_search_tool_obeys_limit(self):
         from src.agent.business_tools import MemorySearchArgs, _v3_search
         ids = {self.fact(t, "展台搭建").id for t in ("拼接底座", "固定顶棚", "铺设电线")}
-        self.fact("为展台搭建裁剪布料", "缝制")
+        body = self.fact("为展台搭建裁剪布料", "缝制")
+        vector_fixture(self, body, *self.rows[:-1])
         for limit in (1, 3):
             result = _v3_search(self.m, MemorySearchArgs(query="展台搭建有哪些记录", limit=limit))
             found = {r["id"] for r in result["facts"]}
             self.assertEqual(limit, len(found))
-            self.assertLessEqual(found, ids)
+            self.assertLessEqual(found, ids | {body.id})
+            self.assertIn(body.id, found)
 
     def test_clause_measure_stays_with_its_evidence(self):
         row = self.fact("划船15分钟，骑行40分钟", event_date="2024-02-01")
-        self.assertFalse(self.prompt("划船40分钟")[1]["chosen"])
+        vector_fixture(self)
+        self.assertIn(row.content, self.prompt("划船40分钟")[0])
         self.assertEqual([row.id], [r["id"] for r in self.prompt("骑行40分钟")[1]["chosen"]])
-        self.assertFalse(self.prompt("2024年2月1日和2024年2月2日分别骑行40分钟")[1]["chosen"])
+        self.assert_vector_candidates("2024年2月1日和2024年2月2日分别骑行40分钟")

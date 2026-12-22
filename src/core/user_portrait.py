@@ -43,15 +43,8 @@ MAX_CHANGELOG_ENTRIES = 20
 
 
 # ── Mutual address ───────────────────────────────────────────────────────────
-#
-# The user's name comes only from user_persona.name. A character card's style rules
-# may say how the character addresses the user (称呼用户为「投喂者」 / call the user
-# "feeder"). That is a form of address, not a name: it is kept apart from the name and
-# only ever phrased as "you usually address them as X". Extraction is deliberately
-# conservative and yields nothing for pronouns, placeholders, negated or conditional
-# rules, passive or self-referential phrasing, rules about how others address the
-# character, and conflicting rules.
 
+# Classic/V2 compatibility. No new language rules belong here.
 # Generic person words are never a name or a form of address.
 _GENERIC_PERSON_WORDS = frozenset({
     "你", "您", "你们", "您们", "他", "她", "它", "他们", "她们", "它们", "ta",
@@ -162,6 +155,10 @@ def extract_style_address_form(card: Optional[Dict[str, Any]]) -> str:
     rules contain exactly one distinct, affirmative, unconditional rule such as
     称呼用户为「X」 or call the user "X".
     """
+    # Only Classic/V2 callers infer an address from style. V3 already
+    # supplies the complete persona and explicit user_persona.name to chat.
+    if getattr(card, "memory_engine", None) == "v3":
+        return ""
     style = _effective_style_constraint(card or {})
     if not style:
         return ""
@@ -213,9 +210,7 @@ def format_mutual_address_facts(
 ) -> str:
     """Plain mutual-address facts for prompts. No meta instructions.
 
-    user_name is the explicit user_persona.name. style_address_form (from
-    extract_style_address_form) is used only when no name is set, and is phrased as
-    the form the character usually uses, never as a name.
+    Explicit names win. Only legacy callers supply a style-based fallback.
     """
     name = (user_name or "").strip()
     style_form = "" if name else (style_address_form or "").strip()
@@ -719,9 +714,6 @@ async def trigger_portrait_refresh(
 
     # ── 收集输入 ─────────────────────────────────────────────────────────────
     name, introduction = _resolve_user_intro(card, app)
-    # The user's name is only ever the explicit setting; a style-rule form of address is
-    # passed separately and phrased as how the character usually addresses them.
-    style_address_form = "" if name else extract_style_address_form(card)
     max_conv_turns = int(cfg.get("max_input_conv_turns", 60))
     conversation = _get_recent_conversation_text(storage_root, max_conv_turns, _human_label(app))
     day_summaries = _get_recent_day_summaries_text(storage_root, 7) if cfg.get("use_day_summary_as_input", True) else ""
@@ -770,7 +762,8 @@ async def trigger_portrait_refresh(
     else:
         base_prompt_text = (card.get("base_prompt") or "").strip()
 
-    known_forms = list_address_form_names(portrait)
+    address_portrait = portrait if _address_forms_enabled(card) else {}
+    known_forms = list_address_form_names(address_portrait)
     if locale == "zh":
         known_address_forms = "、".join(f"「{n}」" for n in known_forms)
     else:
@@ -791,9 +784,9 @@ async def trigger_portrait_refresh(
         mutual_address=_placeholder(
             format_mutual_address_facts(
                 user_name,
-                portrait,
+                address_portrait,
                 locale=locale,
-                style_address_form=style_address_form,
+                style_address_form="" if name else extract_style_address_form(card),
             ),
             "（双方称呼尚未确认）",
             "(mutual address forms not yet confirmed)",

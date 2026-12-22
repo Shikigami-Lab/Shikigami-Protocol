@@ -51,6 +51,8 @@ class Timeline(unittest.TestCase):
                    reference=f"single:{mid}", content_hash=message_hash(text))
         op = dict(dict(op="add", kind="event", event_status="completed", topic="Tray",
                        activity="fill", content=text, evidence=["r"], quote=text), **fields)
+        if op["kind"] == "event":
+            op.update(event_date="2021-04-03", date_basis="explicit")
         with self.store.transaction() as db:
             result, = operations.apply(db, [op], {"r": row})
         self.assertEqual(result["status"], "applied", result)
@@ -64,6 +66,7 @@ class Timeline(unittest.TestCase):
         row = dict(self.chat.get_memory_source_message(mid), source="single",
                    reference=f"single:{mid}", content_hash=message_hash(text))
         edit = dict(op="update", id=first.id, expected_revision=fact_action_revision(first),
+                    event_date="2021-04-03", date_basis="explicit",
                     content="6 L", topic="Tray", activity="fill", event_status="completed",
                     evidence=["r"], quote=text,
                     metrics=[dict(name="volume", value=6, unit="L")])
@@ -130,7 +133,8 @@ class Timeline(unittest.TestCase):
         self.assertEqual(seen, expected)
         page = self.query("Fluid", start="2020-01-01", end="2021-01-01", kind="event")
         self.assertEqual((page["total"], page["completed"], page["by_kind"]), (3, 2, {"event":3}))
-        self.assertEqual(self.query("2021-06")["completed"], 2)
+        self.assertEqual(self.query("2021-06")["total"], 0)
+        self.assertEqual(self.query("Tray", start="2021-06-01", end="2021-07-01")["completed"], 2)
         json.dumps(page, allow_nan=False)
 
     def test_stale_cursor_query_generation_and_inflight_revocation(self):
@@ -222,13 +226,14 @@ class Timeline(unittest.TestCase):
         with self.store.transaction() as db:
             save_facts(db, [f])
         page = memory_read(self.m, self.session, dict(name="timeline", query="Tray"))
-        ranked = self.tool(query="Tray")
+        self.assertEqual([r["id"] for r in self.tool(query="Tray")["facts"]], [f.id])
+        ranked = self.tool(query=f.id)
         for row in (page["items"][0], ranked["facts"][0]):
             self.assertEqual(row["revision"], fact_action_revision(f))
             self.assertNotIn("superseded", str(row))
         self.assertEqual(self.query(f.timeline["id"])["visible_ids"], [f.id])
         self.assertEqual(self.query(f.id)["visible_ids"], [f.id])
-        self.assertEqual(self.query("7 ml")["visible_ids"], [f.id])
+        self.assertFalse(self.query("7 ml")["visible_ids"])
 
     def test_wrong_persona_and_cursor_after_switch_back(self):
         self.insert()
@@ -301,3 +306,20 @@ class Timeline(unittest.TestCase):
                         self.app, self.session, "memory_search", dict(query="Tray", history=True)))
                 return await pending
         self.assertFalse(asyncio.run(read_late())["ok"])
+
+    def test_exact_topic_addresses_only_and_withdrawal(self):
+        f = self.insert()
+        with self.store.transaction() as db:
+            topics.assign(db, f, "Tray", [], aliases=["Glass vessel"])
+            tid = topics.directory(db)[0]["id"]
+        self.m._cfg["vector_enabled"] = True
+        with patch("src.memory.v3.vectors.hits", return_value=[]) as vectors:
+            for q in ("TRAY", "Glass  Vessel", tid, f.id, topics._event(f)):
+                self.assertEqual([f.id], self.query(q)["visible_ids"])
+            vectors.assert_not_called()
+            for q in ("Tra", "Glass", "vessel", "tray 7 ml", f.content, "2021-04"):
+                self.assertFalse(self.query(q)["items"])
+            self.policy.restrict("single", f.evidence[0]["id"], "deny_model")
+            vectors.return_value = [f.id]
+            for q in ("Tray", "Glass vessel", tid, f.id):
+                self.assertFalse(self.query(q)["items"])

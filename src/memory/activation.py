@@ -56,13 +56,15 @@ def commit_usage(manager, extras, message_id, reply, question):
     ):
         return
     try:
-        terms = _terms(reply) - _terms(question)
+        from .v3.host import is_v3
+        # V3 tracks exposure only. Word overlap cannot show a fact was used.
+        terms = None if is_v3(manager) else _terms(reply) - _terms(question)
         rows = []
         for item in trace["chosen"]:
             fact = manager.facts.get_by_id(item["id"])
             if not fact or not fact.is_active() or semantic_version(fact) != item["version"]:
                 continue
-            overlap = terms & _terms(fact.content)
+            overlap = terms & _terms(fact.content) if terms else set()
             supported = len(overlap) >= 3 or any(len(t) >= 6 for t in overlap)
             rows.append((message_id, item["version"], time.time(), int(supported)))
         if not rows:

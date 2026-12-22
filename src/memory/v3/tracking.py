@@ -4,50 +4,28 @@ The caller classifies direct requests (excluding quotations and instructions
 embedded in data). The host binds that decision to the entire live user turn.
 """
 from contextlib import closing
-from unicodedata import normalize
 from functools import partial
-import json
-import re
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 
+from ...agent.chat_routing import confirmed_revoke
 from ..source_policy import SourcePolicy
 from . import host, outbox
 from .visibility import _path, _permitted, _verify_stream
 
 
-def _normalized(text):
-    return " ".join(normalize("NFKC", text).casefold().split())
-
-
-def _direct_stop(text, title):
-    # Match the whole instruction so a second clause cannot supply the target.
-    if title not in text:
-        return False
-    prefix = (r"(?:(?:please )?(?:stop|cancel|discontinue|end|disable) "
-              r"(?:(?:tracking|logging|recording) )?(?:(?:my|the) )?"
-              r"|(?:请你?|麻烦你?)?(?:帮我)?(?:停止|停掉|终止|取消|关闭|停下|停用|撤销)"
-              r"(?:跟踪|追踪|记录|维护)? *)")
-    return bool(re.fullmatch(prefix + re.escape(title) + r"(?:的?记录| log)? *[.!。]?", text))
-
-
-def _review_scope(text, op, title=None):
-    """Veto ambiguous grants. Only a routed command can reach this check."""
-    normalized = _normalized(text)
-    subject = _normalized(title) if title is not None else ""
-    if title is not None and (not subject or subject not in normalized):
-        raise ValueError("unconfirmed target")
-    # The model may have copied an embedded instruction verbatim. A
-    # request to clarify is preferable to inventing a continuing grant.
-    if any(mark in normalized for mark in (
-        "不要", "不需要", "不用", "不想", "不希望", "不准", "禁止", "别记", "别给", "别建", "别帮", "别停", "假如", "如果", "转述",
-        "他让", "她让", "他说", "她说", "翻译", "举例", "复述", "“", "”", "「", "」", '"', "`",
-        "repeat this", "translate", "example:", "said", "not ", "n't ", "n’t ", "never ", "what if",
-    )):
-        raise ValueError("ambiguous request")
-    if op == "tracking_stop" and (not subject or not _direct_stop(normalized, subject)):
-        raise ValueError("unconfirmed stop")
+def _confirm_create(text, title, fields):
+    """The live user must confirm the entire schema, including default fields."""
+    if not isinstance(fields, list) or not fields:
+        raise ValueError("missing fields")
+    parts = [title, *fields]
+    if any(not isinstance(x, str) or not x.strip() or "|" in x or x.splitlines() != [x]
+           for x in parts):
+        raise ValueError("invalid grant")
+    scope = " | ".join(parts)
+    if text not in ("确认委托 " + scope, "confirm-track " + scope):
+        raise ValueError("unconfirmed grant")
 
 
 class _Chat:
@@ -103,32 +81,43 @@ class _Chat:
             raise PermissionError()
         return task
 
-    def read(self, task):
+    def read(self, task, *, include_targets=False):
         view = self.service.preview(*self.owner, task["id"], active_version=task["version"])
         if view["task"] != task:
             raise PermissionError()
         # No owner-only originals, provenance, imported text or unverified patches.
-        recent = view["rows"][-10:]
-        sources = [[ref for patch in row["history"] for ref in patch["source_refs"]] for row in recent]
+        sources = [[ref for patch in row["history"] for ref in patch["source_refs"]] for row in view["rows"]]
         ids = {ref["id"] for refs in sources for ref in refs
                if isinstance(ref, dict) and ref.get("source") == "single"}
         matches = {"single": _verify_stream(self.manager, self.policy, "single", ids)} if ids else {}
         rows = []
-        for row, refs in zip(recent, sources):
+        for row, refs in zip(view["rows"], sources):
             if (not refs or any(not patch["source_refs"] for patch in row["history"])
                     or not all(isinstance(ref, dict) and _permitted(dict(ref, speaker_role="user"),
                                matches, self.owner[0]) for ref in refs)):
                 continue
-            rows.append(row["values"])
-        while rows and len(json.dumps(rows, ensure_ascii=False)) > 2048:
-            rows.pop(0)
-        return dict(rows=rows, truncated=len(rows) != len(view["rows"]))
+            rows.append(row)
+        # Only authorization gaps can make this receipt incomplete.
+        result = dict(rows=[r["values"] for r in rows], truncated=len(rows) != len(view["rows"]))
+        if include_targets:
+            result["targets"] = [dict(entry_id=r["entry_id"], expected_version=r["version"]) for r in rows]
+        return result
 
     def update(self, task, row, action):
-        work = dict(rows={"current": row}, mandates=[task])
+        work = dict(rows={"current": row}, mandates=[task], direct_chat=True)
         op = dict(op="record", commitment_id=task["id"], version=task["version"],
                   evidence=["current"], quote=action.get("fact_quote", self.text), values=action["values"])
-        intent = outbox.prepare(op, work)
+        targets = []
+        if "entry_id" in action or "expected_version" in action:
+            op.update(entry_id=action["entry_id"], expected_version=action["expected_version"])
+            # A standalone replacement has no row selector in the user's
+            # text. Never let a model choose among multiple or hidden rows.
+            view = self.read(task, include_targets=True)
+            if view["truncated"] or len(view["targets"]) != 1:
+                raise ValueError("ambiguous correction")
+            target, = view["targets"]
+            targets = [[task["id"], target["entry_id"], target["expected_version"]]]
+        intent = outbox.prepare(op, work, targets=targets)
         outbox.check_statement(self.manager, work, intent)
 
         def admit(item):
@@ -158,35 +147,33 @@ class _Chat:
         extra = action.keys() - {"op", "quote", "explicit_user_request"}
         if op == "tracking_create":
             title = action["title"]
-            if extra - {"title", "fields"} or type(title) is not str or title not in self.text:
+            if extra - {"title", "fields"}:
                 raise ValueError()
-            _review_scope(self.text, op, title)
-            spec = dict(title=title, topic=title, instruction=title, fields=action.get("fields", ["note"]))
+            fields = action.get("fields", ["note"])
+            _confirm_create(self.text, title, fields)
+            spec = dict(title=title, topic=title, instruction=title, fields=fields)
             task = self.service.create(*self.owner, spec, recheck=self.current,
                                        chat_turn=(row["turn_id"], self.mid, row["content_hash"]))
             return dict(status="created", commitment_id=task["id"], fields=task["fields"])
         key = action["commitment_id"]
         extra -= {"commitment_id"}
         if op == "tracking_stop" and not extra:
+            if not confirmed_revoke(self.text, key):
+                raise ValueError("unconfirmed stop")
             try:
                 task = self.task(key)
             except PermissionError:
-                _review_scope(self.text, op, self.task(key, stopped=True)["title"])
+                self.task(key, stopped=True)
             else:
-                _review_scope(self.text, op, task["title"])
-                # Check all active titles, including duplicates outside the shortlist.
-                text = _normalized(self.text)
-                if any(t["id"] != key and _direct_stop(text, _normalized(t["title"]))
-                       for t in self.service.active(*self.owner)):
-                    raise ValueError("ambiguous target")
                 self.current()
                 self.service.transition(*self.owner, key, "revoke", task["version"])
             return dict(status="stopped", commitment_id=key)
         task = self.task(key)
-        if op == "tracking_read" and not extra:
-            return dict(status="read", commitment_id=key, **self.read(task))
-        if op == "tracking_update" and not extra - {"values", "fact_quote"}:
-            _review_scope(self.text, op)
+        if op == "tracking_read" and not extra - {"include_targets"}:
+            # task() already requires a visible ID, live grant and exact version.
+            return dict(status="read", commitment_id=key, **self.read(
+                task, include_targets=action.get("include_targets") is True))
+        if op == "tracking_update" and not extra - {"values", "fact_quote", "entry_id", "expected_version"}:
             self.update(task, row, action)
             return dict(status="updated", commitment_id=key)
         raise ValueError()
@@ -196,12 +183,13 @@ class _Chat:
         status = receipt["status"]
         task = self.task(receipt["commitment_id"], created=status == "created", stopped=status == "stopped")
         if status == "read":
-            return receipt == dict(ok=True, status=status, commitment_id=task["id"], **self.read(task))
+            return receipt == dict(ok=True, status=status, commitment_id=task["id"], **self.read(
+                task, include_targets="targets" in receipt))
         return status in ("created", "updated", "stopped") and receipt["ok"] is True
 
 
 def execute_tracking(app, session, *, action, **context):
-    """Run one action and return a bounded internal receipt, never exception details."""
+    """Run one action and return a permission-checked internal receipt, never exception details."""
     try:
         chat = _Chat(app, session, **context)
         receipt = dict(ok=True, **chat.execute(action))

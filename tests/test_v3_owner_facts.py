@@ -80,9 +80,9 @@ class OwnerFacts(IsolatedAsyncioTestCase):
         f = self.seed("Shapes", "Copper triangle")
         path = "facts/" + f.id
         item = await self.call(path)
-        self.assertEqual([r.id for r in recall.select(self.m, f.content)], [f.id])
+        self.assertEqual([r.id for r in recall.select(self.m, f.id)], [f.id])
         await self.confirm(path + "/archive", item)
-        self.assertFalse(recall.select(self.m, f.content))
+        self.assertFalse(recall.select(self.m, f.id))
         self.assertFalse(visibility.authorized(self.m))
         await self.call(path + "/delete/preview", {"expected_revision": item["revision"]}, 409)
         await self.confirm(path + "/unarchive", await self.call(path))
@@ -91,7 +91,7 @@ class OwnerFacts(IsolatedAsyncioTestCase):
         await self.call(path, code=404)
         row, = (await self.call("recovery"))["items"]
         await self.confirm("recovery/" + f.id + "/restore", row)
-        self.assertEqual([r.id for r in recall.select(self.m, f.content)], [f.id])
+        self.assertEqual([r.id for r in recall.select(self.m, f.id)], [f.id])
         self.assertEqual(visibility.authorized(self.m)[0].content, f.content)
 
     async def test_experience_interval_and_sort(self):

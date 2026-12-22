@@ -40,6 +40,23 @@ class VectorTests(unittest.TestCase):
         self.c = LongTermFact("clay", id="c")
         self.save(self.a, self.b, self.c)
 
+    def test_v3_tags_are_not_retrieval_input(self):
+        self.a.tags = ["silica"]
+        self.assertEqual(vectors._facts([self.a])["fact", self.a.id][1], "sand")
+
+    def test_portrait_never_uses_substrings_or_remote_fallback(self):
+        from types import SimpleNamespace
+        from src.prompt.segments.user_persona import _portrait_details
+        ctx = SimpleNamespace(user_msg="education")
+        portrait = {"contextual_details": [{"keywords": ["cat"], "summary": "clay"}]}
+        with patch("src.prompt.segments.user_persona._matching_contextual_details",
+                   side_effect=AssertionError("legacy matcher called")):
+            self.assertEqual(_portrait_details(ctx, self.m, portrait), [])
+            ctx.user_msg = "clay"
+            self.assertEqual(_portrait_details(ctx, self.m, portrait), ["clay"])
+            self.m._cfg["vector_enabled"] = False
+            self.assertEqual(_portrait_details(ctx, self.m, portrait), [])
+
     def test_comparison_candidates_do_not_relax_chat_threshold(self):
         vectors.sync(self.m)
         active = visibility.authorized(self.m, active=True)
@@ -115,6 +132,9 @@ class VectorTests(unittest.TestCase):
             f.evidence = [dict(source="single", id=mid, timestamp=chat.get_all()[-1].timestamp,
                                speaker_role="user", content_hash=message_hash(f.content))]
         with m.facts.transaction() as db:
+            # The setup replaces the initial sample corpus. Persist authorized
+            # membership sources before attaching the shared topic.
+            save_facts(db, facts)
             for f in facts:
                 tid = topics.assign(db, f, "clay", [])
             topics.consolidate(db, facts, ["1", "2"], "quartz")
@@ -220,7 +240,7 @@ class VectorTests(unittest.TestCase):
         self.model.embed.assert_called_with(["clay"])
         self.assertEqual(vectors.status(m)["vector_pending"], 0)
 
-    def test_recall_uses_real_vector_channel_and_falls_back_to_keywords(self):
+    def test_vector_error_preserves_bm25(self):
         from src.memory.v3 import recall
         m = self.m
         vectors.sync(m)

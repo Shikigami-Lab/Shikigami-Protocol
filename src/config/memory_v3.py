@@ -6,7 +6,7 @@ from src.config.prompt_loader import get_prompt
 DEFAULTS = {
     "curation_active_limit": DEFAULT_CURATION_ACTIVE_LIMIT, "curation_batch_size": DEFAULT_CURATION_BATCH_SIZE,
     "curation_interval_days": 1, "curation_run_at_hour": None, "curation_run_at_minute": None,
-    "recent_days": 3, "recent_fact_quota": 3, "semantic_fact_quota": 2, "semantic_distance": 0.45,
+    "recent_days": 3, "recent_fact_quota": 3, "semantic_fact_quota": 2, "semantic_distance": 0.60,
     "max_facts_in_prompt": 8, "max_history_turns": 60, "reflection_history_enabled": False,
     "diary_recent_days": 7, "diary_older_limit": 3, "reflection_fact_limit": 4,
     "topic_summary_limit": 2, "topic_directory_limit": 40, "v3_auto_rebuild": False,

@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import sqlite3
 import time
 import uuid
@@ -23,10 +22,6 @@ from ..source_policy import SourcePolicy, V3Extraction
 _SPEC = {"title", "topic", "instruction", "fields"}
 _COMMON = {"op", "operation_id", "source_id", "source_refs", "evidence", "quote"}
 _RECORD = {"commitment_id", "version", "entry_id", "expected_version", "values"}
-# Conservative veto for explicit denials in a cited span. The host still has
-# to validate the whole source and its speaker before issuing an intent.
-_DENIAL = re.compile(r"(?:不要|别|禁止)(?:记|录|登)|没(?:有)?(?:完成|进行|做|参加|发生)|未(?:完成|发生)"
-                     r"|\b(?:did not|didn['’]t|do not|don['’]t|never)\b", re.I)
 _NEXT = {
     ("proposed", "approve"): "active", ("active", "pause"): "paused",
     ("paused", "resume"): "active", ("proposed", "revoke"): "revoked",
@@ -702,9 +697,7 @@ class Commitments:
         sources = intent.get("source_refs", [])
         if type(sources) is not list:
             raise ValueError("Invalid sources")
-        quote = _text(intent.get("quote"), 16384)
-        if not proposal and _DENIAL.search(quote):
-            raise ValueError("Explicit denial in evidence")
+        _text(intent.get("quote"), 16384)
         refs = intent.get("evidence")
         if type(refs) is not list or not refs:
             raise ValueError("Missing evidence")

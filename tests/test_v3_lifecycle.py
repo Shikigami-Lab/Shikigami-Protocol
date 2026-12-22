@@ -62,12 +62,12 @@ class HostLifecycle(unittest.IsolatedAsyncioTestCase):
         updated, = self.manager.facts.get_active()
         self.assertEqual(updated.id, fact.id)
         self.assertIn("glossy", updated.content)
-        self.assertIn("glossy", str(memory_read(self.manager, self.session, {"name":"memory_search","query":"glossy"})))
+        self.assertIn("glossy", str(memory_read(self.manager, self.session, {"name":"memory_search","query":updated.id})))
         self.assertNotIn("matte", str(memory_read(self.manager, self.session, {"name":"memory_search","query":"matte"})))
         self.turn("Forget my preference for a glossy finish.")
         await self.apply(dict(op="forget",id=fact.id,expected_revision=fact_action_revision(updated)))
         self.assertFalse(self.manager.facts.get_active())
-        self.assertFalse(memory_read(self.manager, self.session, {"name":"memory_search","query":"glossy"})["items"])
+        self.assertFalse(memory_read(self.manager, self.session, {"name":"memory_search","query":updated.id})["items"])
         self.assertEqual(len(self.chat.get_all()),8)
 
     async def test_reset_freezes_source_not_next_turn(self):
@@ -103,7 +103,7 @@ class HostLifecycle(unittest.IsolatedAsyncioTestCase):
             if len(sent) == 1:
                 body = {"operations":[dict(op,op="add",kind="stable",category="preference")]}
             elif len(sent) == 2:
-                body = {"operations":[], "reads":[{"name":"memory_search","query":"cobalt"}]}
+                body = {"operations":[], "reads":[{"name":"memory_search","query":self.manager.facts.get_active()[0].id}]}
             else:
                 found = materials["context"]["reads"][0]["items"][0]
                 body = {"operations":[dict(op,op="update",id=found["id"],expected_revision=found["revision"])]}
@@ -208,7 +208,7 @@ class HostLifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_reset_and_recall_refuse_restricted_evidence(self):
         from src.memory.source_policy import SourcePolicy
         self.turn("Quoted phrase")
-        q = {"name": "history_search", "query":"Quoted"}
+        q = {"name": "history_search", "query":"single:1"}
         self.assertIn("Quoted", str(memory_read(self.manager,self.session,q)))
         SourcePolicy(self.root).restrict("single", 1, "deny_model")
         self.assertNotIn("Quoted", str(memory_read(self.manager,self.session,q)))
@@ -220,7 +220,7 @@ class HostLifecycle(unittest.IsolatedAsyncioTestCase):
         note = "The rare slip is coral-trace."
         self.turn(note)
         await self.apply(dict(op="add",content=note,topic="Ceramic method"))
-        req = {"name":"memory_search","query":"coral"}
+        req = {"name":"memory_search","query":self.manager.facts.get_active()[0].id}
         self.assertIn("coral-trace",str(memory_read(self.manager,self.session,req)))
         SourcePolicy(self.root).restrict("single",1,"deny_model")
         self.assertNotIn("coral-trace",str(memory_read(self.manager,self.session,req)))
@@ -328,7 +328,7 @@ class HostLifecycle(unittest.IsolatedAsyncioTestCase):
         self.turn("Use the sample.")
         async def decide(work, context):
             if not context["reads"]:
-                return {"operations":[],"reads":[{"name":"memory_search","query":"violet"}]}
+                return {"operations":[],"reads":[{"name":"memory_search","query":self.manager.facts.get_active()[0].id}]}
             self.assertIn("violet",str(context["reads"]))
             SourcePolicy(self.root).restrict("single",1,"deny_model")
             return {"operations":[]}

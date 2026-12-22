@@ -4,7 +4,6 @@
   - 合并全局 + profile 级别记忆配置
   - auto_extract: 每 freq 轮触发 LLM 提取事实并写入 facts + vectors
   - generate_day_summary: 生成昨日对话摘要
-  - _build_retrieval_query: 三轴向量检索查询
   - status(): 返回当前记忆系统状态
 """
 from src.usage.context import attributed
@@ -141,7 +140,10 @@ class MemoryManager:
         if self.engine_version.profile_instance:
             self._cfg["memory_v2_enabled"] = self.engine_version.engine in ("v2", "v3")
         if managed:
+            from src.config.memory_v3 import DEFAULTS
             from src.memory.v3.store import V3Store
+            if app_cfg.get("semantic_distance") is None and prof_cfg.get("semantic_distance") is None:
+                self._cfg["semantic_distance"] = DEFAULTS["semantic_distance"]
             projection_root = str(v3_projection_root(self.engine_registry, self.engine_version))
             self.facts = V3Store(self.engine_registry, self.engine_version)
         else:
@@ -166,7 +168,7 @@ class MemoryManager:
             os.path.isfile(os.path.join(projection_root, "chroma_db", "chroma.sqlite3"))))
 
         # BM25 关键词检索（可选依赖 rank_bm25，缺失时静默降级）
-        self.bm25 = BM25Retriever()
+        self.bm25 = None if managed else BM25Retriever()
 
         # turn_counter（用于 auto_extract 频率控制）
         self._meta_path = os.path.join(projection_root, "memory_meta.json")
@@ -711,19 +713,21 @@ class MemoryManager:
 
     def _build_day_summary_context(self, date_str: str, msg_count: int, profile: Dict, app) -> Dict[str, str]:
         """Collect existing diary continuity and relationship context."""
-        # How to refer to the user: a system word like 「用户」 in the prompt pushes the diary toward a
-        # report tone, so the default config name counts as unset. Order: the user's own name, a custom
-        # config name, how the character usually addresses them, then a neutral word.
+        from src.config.app_config import AppConfig
         from src.config.prompt_loader import get_locale
         from src.core.user_portrait import _resolve_user_intro, extract_style_address_form
-        _cfg2 = getattr(getattr(app, "state", None), "config", None) if app else None
-        _configured = str(getattr(_cfg2, "user_name", "") or "").strip() if _cfg2 else ""
-        user_name = (
-            _resolve_user_intro(profile or {}, app)[0]
-            or ("" if _configured.casefold() in {"用户", "user", "the user"} else _configured)
-            or extract_style_address_form(profile or {})
-            or ("them" if get_locale() == "en" else "对方")
-        )
+
+        config = getattr(getattr(app, "state", None), "config", None)
+        sender = str(getattr(config, "user_name", "") or "").strip()
+        user_name = _resolve_user_intro(profile or {}, app)[0]
+        if not user_name:
+            if self.engine_version.engine == "v3":
+                user_name = sender if sender != AppConfig.user_name else ""
+            else:
+                # Classic/V2 diary compatibility, including localized sender defaults.
+                user_name = (sender if sender.casefold() not in {"用户", "user", "the user"}
+                             else "") or extract_style_address_form(profile)
+        user_name = user_name or ("them" if get_locale() == "en" else "对方")
 
         # Historical backfills must only see diary entries before the date being summarized.
         # V3 page receipts only cover today's sources. Do not import untracked diary text.
@@ -1268,28 +1272,11 @@ class MemoryManager:
                               recent_turns: List[Dict],
                               profile: Dict,
                               user_name: str = "用户") -> str:
-        """三轴向量检索查询构建。认用户用 sender。"""
-        # 轴1：当前用户消息
-        parts = [user_msg.strip()]
+        """Extension compatibility only. No in-tree engine calls this method.
 
-        # 轴2：最近 3 条人类消息（最多 200 字）
-        def _is_human(t):
-            s = (t.get("sender") or "").strip()
-            return s == user_name or (not s and t.get("role") == "user")
-        user_msgs = [t.get("content", "") for t in recent_turns if _is_human(t)][-3:]
-        ctx_text = " ".join(user_msgs)[:200]
-        if ctx_text:
-            parts.append(ctx_text)
-
-        # 轴3：profile 身份锚关键词
-        anchors = profile.get("memory_anchor_keywords", [])
-        if anchors:
-            parts.append(" ".join(anchors[:5]))
-        else:
-            parts.append(self._profile_id)
-
-        query = " ".join(parts)[:400]
-        return query
+        Caller-provided history and card keywords have no source authorization.
+        """
+        return user_msg.strip()
 
     # ── 私有方法 ──────────────────────────────────────────────────────────────
 

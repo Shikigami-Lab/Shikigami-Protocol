@@ -2,8 +2,7 @@
 from dataclasses import astuple
 from hashlib import sha256
 import json
-import re
-from unicodedata import normalize
+import math
 
 from ..extraction_batches import message_hash
 from ..source_policy import SourcePolicy, intersects_mask
@@ -11,38 +10,28 @@ from .operations import _evidence
 
 
 class StaleEntry(ValueError):
-    """A correction target changed before submission, with no matching write."""
+    """The destination cannot be verified before submission."""
 
 
 ACTIONS = {'record', 'propose_tracking'}
 _COMMON = {'op', 'reason', 'resolves', 'evidence', 'quote', 'quote_start'}
 _RECORD = {'commitment_id', 'version', 'values', 'entry_id', 'expected_version'}
 _PROPOSAL = {'title', 'topic', 'instruction', 'fields'}
-_BOUNDARY = re.compile(r'[。！!；;]|\.(?!\d)')
-_PREPARATION_NOTE = re.compile(r'[,，][^,，。！？!?；;]*(?:是|属于|算作)准备(?:工作|阶段|环节)(?:而已)?[。.!！]?\s*$')
-_UNCERTAIN = re.compile(
-    r'[?？没沒未不]|别记|禁止|'
-    r'猜|推测|以为|可能|也许|似乎|大概|估计|应该|听说|假如|如果|计划|打算|将要|希望|明天|下次|吗|'
-    r"\b(?:no|not|never|neither|without|maybe|perhaps|probably|guess|think|believe|suspect|"
-    r"might|may|would|could|should|will|if|plan(?:ned)?|tomorrow|suppose|unsure)\b|n['’]t\b", re.I)
-_OTHER = re.compile(
-    r'他|她|别人|对方|朋友|同事|同学|同伴|队友|家人|邻居|你|有人|据说|转述|'
-    r'(?:说|表示|写道|告诉我|提到)\s*[:,“"]|看到|看见|目睹|'
-    r'\b(?:he|she|they|him|her|them|you|your|his|their|friend|colleague|someone|another)\b', re.I)
-_ACTION = re.compile(r'完成|做了|做完|参加|跑|骑行|徒步|提交|进行了|执行了|观测|观察|测量|测了|看了|记录了|练习|测试')
-_QUANTIFIED_ACTION = re.compile(r'[了过]\s*(?:\d|[零一二两三四五六七八九十百千])')
-_BARE_MEASURE = re.compile(
-    r'(?<![\u4e00-\u9fff])([\u4e00-\u9fff]+)\s*\d+(?:\.\d+)?\s*(?:公里|千米|米|次|趟|圈|组|遍|小时|分钟)')
-_SELF_CONTEXT = re.compile(
-    r'我本人|自己|本人|我|今天|昨天|昨晚|今晚|今早|昨早|早上|上午|中午|下午|晚上|'
-    r'刚刚?|已经|一共|总计|共|又|也|才|已|\s')
-_OTHER_ACTION = re.compile(
-    r'\b(?!I\b|we\b|already\b|just\b|have\b)\w+\s+'
-    r'(?:completed|finished|performed|ran|submitted|did|observed|measured|recorded|counted)\b', re.I)
+
+
+def _window_scope(manager, work):
+    """All versions frozen for this source, including already covered pages."""
+    with manager.facts._connection(write=False) as db:
+        row = db.execute("SELECT pages FROM v3_windows WHERE id=? AND issued=?",
+                         (work['window'], work['key'])).fetchone()
+    if not row or not row[0]:
+        raise ValueError('stale_window')
+    page = json.loads(row[0])[0]
+    return dict(page['done'] + page['pending'])
 
 
 def check_statement(manager, work, intent):
-    """Check the sentence enclosing the quote, including text outside this page."""
+    """Check the entire source turn, including text outside this page."""
     row = work['rows'][intent['evidence'][0]]
     ref, = intent['source_refs']
     text = row['content']
@@ -53,7 +42,7 @@ def check_statement(manager, work, intent):
         version = manager.engine_version
         policy = SourcePolicy(manager._storage_root, version.profile_instance, profile_id=version.profile_id)
         record = _verify_stream(manager, policy, 'single', {row['id']}).get(row['id'])
-        if not record or record[:3] != (row['timestamp'], 'user', row['content_hash']):
+        if not record or record[3] or record[:3] != (row['timestamp'], 'user', row['content_hash']):
             raise ValueError('changed_original')
         text = record[4]
         if text[row['start_char']:row['end_char']] != row['content']:
@@ -61,53 +50,22 @@ def check_statement(manager, work, intent):
     start, end = ref['start_char'], ref['end_char']
     if message_hash(text) != ref['content_hash'] or text[start:end] != intent['quote']:
         raise ValueError('changed_quote')
-    # A later measurement cannot override an explicit refusal elsewhere
-    # in the same turn, even if a model cites only the measurement.
-    whole = normalize("NFKC", text).casefold()
-    if any(mark in whole for mark in ("不要记录", "不要记", "不许记", "别记录", "别记", "不用记",
-            "不要帮我记", "do not record", "don't record", "don’t record", "don't log",
-            "don’t log", "do not log", "do not track", "don't track", "don’t track")):
-        raise ValueError("declined_tracking")
-    left = 0
-    for match in _BOUNDARY.finditer(text, 0, start):
-        left = match.end()
-    stop = _BOUNDARY.search(text, end - 1)
-    right = stop.end() if stop else len(text)
-    if intersects_mask(row.get('masked_spans'), left, right):
+    if intersects_mask(row.get('masked_spans'), 0, len(text)):
         raise ValueError('masked_context')
-    sentence = normalize('NFKC', text[left:right])
-    sentence = re.sub(r'(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])', '', sentence)
     if intent['op'] == 'propose_tracking':
-        if re.search(r'不要|别记|禁止|拒绝|\bnot\b|n[’\x27]t\b', sentence, re.I):
-            raise ValueError('declined_tracking')
         return
-    if _UNCERTAIN.search(sentence) or _OTHER.search(sentence):
-        raise ValueError('uncertain_statement')
-    if '准备' in sentence:
-        # A trailing classification can explain an exclusion, never supply the
-        # recorded value. Use original offsets even when the quote spans both.
-        note = _PREPARATION_NOTE.search(text, left, right)
-        if not note or sentence.count('准备') != 1:
-            raise ValueError('uncertain_statement')
-        fact_quote = text[start:min(end, note.start())]
-        if not all(_supported(value, fact_quote) for value in intent['values'].values()):
-            raise ValueError('unsupported_values')
-    # A named actor before an action is not an implicit first-person report.
-    for clause in re.split(r'[,，而但]', sentence):
-        action = _ACTION.search(clause)
-        if action and _SELF_CONTEXT.sub('', clause[:action.start()]):
-            raise ValueError('unclear_actor')
-        # With an unfamiliar predicate, a leading noun could be another actor.
-        # Do not infer self from the speaker or from a cropped quantity alone.
-        if not action and (marker := _QUANTIFIED_ACTION.search(clause)):
-            lead = clause[:marker.start()].strip()
-            if '我' not in lead and '本人' not in lead and len(_SELF_CONTEXT.sub('', lead)) > 1:
-                raise ValueError('unclear_actor')
-        elif not action and (measure := _BARE_MEASURE.search(clause)):
-            if len(_SELF_CONTEXT.sub('', measure[1])) > 2:
-                raise ValueError('unclear_actor')
-        if _OTHER_ACTION.search(clause):
-            raise ValueError('unclear_actor')
+    # A scheduled continuation includes the preceding authorized tail, not
+    # necessarily the entire first page. Bind it to the same message boundary.
+    if row['content'] != text:
+        previous = work.get('state', {}).get('previous_page', ())
+        prefix = ''.join(r['content'] for r in previous
+                         if r['source'] == row['source'] and r['id'] == row['id'])
+        if (not prefix or 'window' not in work or 'authorization' not in work
+                or row['end_char'] != len(text) or not text[:row['start_char']].endswith(prefix)):
+            raise ValueError('incomplete_context')
+    if 'window' in work and 'authorization' in work:
+        # Ephemeral host-only data. Removed before admission or file access.
+        intent['_window_scope'] = _window_scope(manager, work)
 
 
 def init(db):
@@ -128,10 +86,9 @@ def _positive(value):
     return type(value) is int and value > 0
 
 
-def _supported(value, quote):
-    if type(value) in (int, float):
-        return re.search(r'(?<![\d.+-])' + re.escape(str(value)) + r'(?!\d|\.\d)', quote)
-    return _text(value) and value in quote
+def _valid_value(value):
+    """Validate storage format only. The exact quote anchors the model's interpretation."""
+    return _text(value) or type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def prepare(op, work, targets=()):
@@ -140,7 +97,8 @@ def prepare(op, work, targets=()):
     if not isinstance(refs, list) or len(refs) != 1 or not _text(refs[0]):
         raise ValueError('invalid_evidence')
     row = work['rows'].get(refs[0])
-    if not row or row.get('source') != 'single' or row.get('role') != 'user' or row.get('foreign_speaker'):
+    if not row or row.get('source') != 'single' or row.get('role') != 'user' or any(
+            row.get(flag) for flag in ('foreign_speaker', 'no_record', 'denied', 'withdrawn')):
         raise ValueError('invalid_speaker')
     anchor, evidence = _evidence(op, work['rows'])
     if op['op'] == 'record':
@@ -157,8 +115,8 @@ def prepare(op, work, targets=()):
         if not isinstance(values, dict) or values.keys() - set(task['fields']):
             raise ValueError('invalid_fields')
         values = {k: v for k, v in values.items() if v is not None and v != ''}
-        if not values or not all(_supported(v, op['quote']) for v in values.values()):
-            raise ValueError('unsupported_values')
+        if not values or not all(_valid_value(v) for v in values.values()):
+            raise ValueError('invalid_values')
         intent = {k: op[k] for k in _RECORD if k in op}
         intent['values'] = values
     elif op['op'] == 'propose_tracking':
@@ -271,8 +229,12 @@ def deliver(service, version, work, intent, admit):
     recovered = None
     if record:
         task = next(t for t in work['mandates'] if t['id'] == intent['commitment_id'])
-        if task not in service.active(*owner):
+        active = service.active(*owner)
+        if task not in active:
             raise PermissionError()
+        scope = intent.pop('_window_scope', None)
+        if 'window' in work and (not scope or scope.get(task['id']) != task['version']):
+            raise StaleEntry('stale_window')
         if target:
             view = service.preview(*owner, task['id'])
             if view['task'] != task:

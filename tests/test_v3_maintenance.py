@@ -15,6 +15,15 @@ from src.memory.v3 import decision, maintenance, operations, queries, runner, st
 from src.memory.v3.budget import BudgetLedger, Limits
 
 
+def topic_timeline(manager, name, **kwargs):
+    # Resolve fixture labels locally. Runtime reads use opaque IDs only.
+    facts = visibility.authorized(manager, history=kwargs.get("history", False))
+    with manager.facts._connection(write=False) as db:
+        catalog = topics.directory(db, facts=facts)
+    tid = next((t["id"] for t in catalog if t["name"] == name), "absent-id")
+    return queries.timeline(manager, tid, **kwargs)
+
+
 def sample(n, text="Chalk stencil", topic="Signage", **fields):
     return LongTermFact(text, id=f"f_{n}", updated_at=float(n), source="auto", is_manual=False,
                         kind=fields.pop("kind", "stable"), timeline=dict(topic=topic, id=f"event_{n}"),
@@ -98,7 +107,9 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         prompt = self.inputs[-1]
         self.assertIn("maintenance", prompt)
         ids = [c["id"] for c in prompt["candidates"]]
-        self.assertTrue({"f_1", "f_503"} <= set(ids))
+        self.assertIn("f_1", ids)
+        self.assertIn("f_503", ids)
+        self.assertNotIn("f_504", ids)
         self.assertLessEqual(len(ids), 12)
         self.assertNotIn("Hidden ink", str(prompt))
         self.assertEqual(list(prompt["rows"]), ["R"])
@@ -130,27 +141,43 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
             operations.undo(db, receipts[0]["change_id"], allowed=[merged])
         self.assertEqual([f.evidence for f in self.store.get_active()], [a.evidence, b.evidence])
 
-    async def test_unproven_duplicates_cannot_swallow_facts_or_metadata(self):
+    async def test_paraphrase_merge_keeps_history_and_checks_revision(self):
         dest = sample(7, "Prefers linen", "Cloth")
-        different = sample(1, "Prefers silk", "Cloth")
-        sources = [different, sample(2, dest.content, "Cloth", tags=["winter"]),
-                   sample(3, dest.content, "Cloth", emotional_note="Gift"),
-                   sample(4, dest.content, "Furniture"), sample(5, dest.content, "Cloth")]
-        neighbor = sample(6, "Reference swatch")
-        self.hidden.add(neighbor.id)
-        self.seed(*sources, dest, neighbor)
-        with self.store.transaction() as db:
-            topics.link(db, sources[-1].id, neighbor.id, "related_to")
-        commands = [dict(target("merge", f), target_id=dest.id, target_revision=fact_action_revision(dest),
-                         content=dest.content) for f in sources]
-        receipts = await self.page(*commands)
-        self.assertEqual([r["reason"] for r in receipts[:len(commands)]], ["unproven_duplicate"] * len(commands))
-        self.assertEqual(self.store.get_all(), [*sources, dest, neighbor])
-        with self.store.transaction() as db:
-            self.assertTrue(topics.edges(db, sources[-1].id))
-        result = (await self.page(target("archive", different)))[0]
-        self.assertEqual(result["status"], "applied", result)
-        self.assertEqual(self.store.get_by_id(different.id).archive_reason, "archived")
+        other = sample(1, "Linen is my first choice", "Materials", tags=["winter"])
+        self.seed(other, dest)
+        merge = dict(target("merge", other), target_id=dest.id, content="Prefers linen in winter")
+        stale = (await self.page(dict(merge, target_revision="old")))[0]
+        self.assertEqual(stale["status"], "blocked")
+        receipt = (await self.page(dict(merge, target_revision=fact_action_revision(dest))))[0]
+        self.assertEqual(receipt["status"], "applied")
+        old, current = self.store.get_all()
+        self.assertEqual(old.tags, ["winter"])
+        self.assertTrue(old.archived)
+        self.assertEqual(current.content, merge["content"])
+        self.assertEqual(current.versions[-1]["content"], dest.content)
+
+    async def test_merge_keeps_target_kind_and_expiry(self):
+        a = sample(1, "Only for now", kind="temporary", expires_at=4102444800)
+        b = sample(2, "Short term")
+        self.seed(a, b)
+        op = dict(target("merge", a), target_id=b.id, target_revision=fact_action_revision(b))
+        self.assertEqual((await self.page(op))[0]["status"], "applied")
+        dest, = self.store.get_active()
+        self.assertEqual((dest.kind, dest.expires_at), ("stable", None))
+
+    async def test_uncited_review_checks_scope_and_preserves_absence_of_quotes(self):
+        a, b, c = [sample(i) for i in (1, 2, 3)]
+        for f in (a, b, c):
+            f.evidence = []
+        self.seed(a, b, c)
+        op = dict(target("merge", a), target_id=b.id, target_revision=fact_action_revision(b))
+        self.hidden.add(b.id)
+        self.assertEqual((await self.page(op))[0]["status"], "blocked")
+        self.hidden.clear()
+        receipts = await self.page(op, target("archive", c))
+        self.assertEqual([r["status"] for r in receipts[:2]], ["applied", "applied"])
+        dest, = self.store.get_active()
+        self.assertEqual((dest.id, dest.evidence), (b.id, []))
 
     async def test_only_whitespace_differs_in_duplicate_text(self):
         a, b = sample(1, "Blue   linen"), sample(2, "Blue linen")
@@ -161,23 +188,23 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current.content, b.content)
         self.assertCountEqual(current.evidence, a.evidence + b.evidence)
 
-    async def test_reciting_one_original_does_not_prove_a_merge(self):
-        for mid, text in enumerate(("Prefers linen", "Prefers silk"), 1):
+    async def test_model_can_merge_using_existing_quote(self):
+        for mid, text in enumerate(("Prefers linen", "Likes linen best"), 1):
             await self.page(dict(op="add", content=text, topic="Cloth", evidence=["R"], quote=text),
                             mid=mid, text=text)
         a, b = self.store.get_active()
         op = dict(target("merge", a), target_id=b.id, target_revision=fact_action_revision(b),
                   content=b.content, evidence=["R"], quote=b.content)
         receipt = (await self.page(op, mid=2, text=b.content))[0]
-        self.assertEqual(receipt["status"], "blocked", receipt)
-        self.assertEqual(self.store.get_active(), [a, b])
+        self.assertEqual(receipt["status"], "applied", receipt)
+        self.assertEqual(self.store.get_active()[0].content, b.content)
 
     async def test_events_are_distinct_and_cannot_bypass_protection(self):
         a, b = (sample(i, kind="event", event_status="completed", event_date="2024-01-01") for i in (1, 2))
         lock, other = sample(3, pinned=True), sample(4, subject="self")
         self.seed(a, b, lock, other)
         merge = dict(target("merge", a), target_id=b.id, target_revision=fact_action_revision(b), content=b.content)
-        receipts = await self.page(merge, target("archive", lock), dict(target("archive", other), expected_revision="old"))
+        receipts = await self.page(dict(merge, target_revision="old"), target("archive", lock), dict(target("archive", other), expected_revision="old"))
         self.assertTrue(all(r["status"] == "blocked" for r in receipts[:3]), receipts)
         self.assertEqual(len(self.store.get_active()), 4)
         op = dict(op="consolidate", member_ids=[b.id, a.id], content="Two stencil sessions",
@@ -230,7 +257,7 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(self.inputs[-1]["maintenance"]["pending_ids"], [a.id, b.id])
 
     async def test_failed_group_not_covered_and_stale_undo_blocked(self):
-        a, b = sample(1), sample(2, retention_reason="preserve")
+        a, b = sample(1, retention_reason="preserve"), sample(2, curation_protected=True)
         self.seed(a, b)
         results = await self.page(*(dict(target("archive", f), group="both") for f in (a, b)))
         self.assertEqual([r["status"] for r in results[:2]], ["blocked", "blocked"])
@@ -271,15 +298,13 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         text = "2025-03-02 灌装12.50 ml，封口3次。"
         volume = dict(name="volume", value=12.5, unit="ml")
         seals = dict(name="seals", value=3, unit="次")
-        damaged = [None, dict(volume, value=True), dict(volume, value=2.5), dict(volume, unit="m"),
-                   dict(volume, value=3), dict(volume, unit=""), dict(volume, value=1e16)]
         op = dict(op="add", topic="Vials", activity="fill", kind="event", event_status="completed",
-                  content="一次灌装", metrics=[volume, *damaged, seals], evidence=["R"], quote=text)
+                  content="一次灌装", event_date="2025-03-02", metrics=[volume, seals], evidence=["R"], quote=text)
         result = (await self.page(op, text=text))[0]
         self.assertEqual(result["status"], "applied", result)
         first, = self.store.get_active()
-        self.assertEqual(first.timeline["invalid_metrics"], len(damaged))
-        self.assertCountEqual(queries.timeline(self.manager, "Vials")["measurement_sums"], [volume, seals])
+        self.assertNotIn("invalid_metrics", first.timeline)
+        self.assertCountEqual(topic_timeline(self.manager, "Vials")["measurement_sums"], [volume, seals])
 
         corrected = dict(volume, value=8, unit="毫升")
         edit = dict(target("update", first), metrics=[corrected], evidence=["R"], quote="改为8毫升")
@@ -289,22 +314,18 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current.evidence[0]["id"], 9001)
         self.assertEqual(current.versions[-1]["timeline"], first.timeline)
         self.assertNotIn("invalid_metrics", current.timeline)
-        data = queries.timeline(self.manager, "Vials")
+        data = topic_timeline(self.manager, "Vials")
         self.assertEqual((data["total"], data["measurement_sums"]), (1, [corrected]))
         edit = dict(target("update", current), content="容量未确定", evidence=["R"], quote="容量未确定")
         await self.page(edit, text=edit["quote"], mid=9002)
-        self.assertFalse(queries.timeline(self.manager, "Vials")["measurement_sums"])
+        self.assertFalse(topic_timeline(self.manager, "Vials")["measurement_sums"])
 
-    async def test_measurement_must_fit_both_quote_and_source_token(self):
-        text = "2025-03-03 measured 12 ml and 7 g"
-        op = dict(op="add", kind="experience", event_status="completed", content="Dispensed",
-                  metrics=[dict(name="mass", unit="g", value=7), dict(name="length", unit="m", value=2)],
-                  evidence=["R"], quote="2 m")
-        receipt = (await self.page(op, text=text))[0]
-        self.assertEqual(receipt["status"], "applied", receipt)
-        fact, = self.store.get_active()
-        self.assertEqual(fact.timeline["metrics"], [])
-        self.assertEqual(fact.timeline["invalid_metrics"], 2)
+    async def test_non_numeric_metric_is_invalid(self):
+        op = dict(op="add", kind="experience", content="Dispensed", topic="Vials",
+                  metrics=[dict(name="mass", unit="g", value=True)], evidence=["R"], quote="sample")
+        receipt = (await self.page(op, text="sample"))[0]
+        self.assertEqual(receipt["status"], "invalid")
+        self.assertFalse(self.store.get_active())
 
     def test_prompt_explains_measurements(self):
         from src.config.prompt_loader import get_prompt
@@ -340,6 +361,31 @@ class CorrectionWithdrawal(unittest.TestCase):
         from datetime import datetime
         return decision._materials(self.manager, {}, {"rows": {}}, {}, datetime.now(), "UTC")
 
+    def test_legacy_merge_carries_revision_but_not_revoked_grant(self):
+        from src.memory.source_guard import epoch
+        m = self.manager
+        v = m.engine_version
+        a, b = sample(1), sample(2)
+        a.evidence, b.evidence = [], []
+        with m.facts.transaction() as db:
+            store.save_facts(db, [a, b])
+            db.execute("CREATE TABLE v3_legacy_inheritance(fact_id,revision,policy_version,"
+                       "source_epoch,instance,generation,epoch)")
+            for f in (a, b):
+                db.execute("INSERT INTO v3_legacy_inheritance VALUES(?,?,?,?,?,?,?)",
+                           (f.id, visibility.revision(f), 0, epoch(m._storage_root),
+                            v.profile_instance, v.generation, m.facts.registry.generation_epoch(v)))
+        scope = {f.id: visibility.revision(f) for f in visibility.authorized(m)}
+        op = dict(target("merge", a), target_id=b.id, target_revision=scope[b.id], _review=scope)
+        with m.facts.transaction() as db:
+            self.assertEqual(operations.apply(db, [op], {})[0]["status"], "applied")
+        merged, = visibility.authorized(m)
+        self.assertTrue(visibility.is_legacy_inherited(merged))
+        self.assertFalse(merged.evidence)
+        with m.facts.transaction() as db:
+            db.execute("UPDATE v3_legacy_inheritance SET source_epoch='revoked'")
+        self.assertFalse(visibility.authorized(m))
+
     def test_withdraw_each_metadata_source(self):
         m = self.manager
         for field, value in (("topic", "Indigo"), ("related_topics", ["Indigo"]),
@@ -364,32 +410,30 @@ class CorrectionWithdrawal(unittest.TestCase):
                 self.assertGreater(restored.record_version, changed.record_version)
                 with m.facts.transaction() as db:
                     self.assertEqual(topics.for_fact(db, first.id), ["Dyes", "Pigments"])
-                self.assertIn(first.id, queries.timeline(m, "Pigments")["visible_ids"])
+                self.assertIn(first.id, topic_timeline(m, "Pigments")["visible_ids"])
                 self.assertNotIn("Indigo", str(self.materials()))
-                self.assertFalse(queries.timeline(m, "Indigo", history=True)["items"])
+                self.assertFalse(topic_timeline(m, "Indigo", history=True)["items"])
                 self.chat.delete_by_id(original)
                 self.assertNotIn(first.id, [f.id for f in visibility.authorized(m, history=True)])
 
     def test_metadata_rollback_stops_at_latest_correction(self):
         m = self.manager
-        base = dict(kind="event", event_status="completed", topic="Filling")
+        base = dict(kind="event", event_status="completed", topic="Filling", event_date="2025-02-04")
         old = dict(name="volume", value=0.5, unit="ml")
         new = dict(old, value=0.3)
         self.write("2025-02-04 .5 ml", dict(base, op="add", content="Sample .5 ml", metrics=[old]))
         first, = m.facts.get_active()
         self.assertEqual(first.timeline["metrics"], [old])
         edit = dict(target("update", first), **base, metrics=[new])
-        for text in ("Still .5 ml", "Sample .5ml", "The old .5 ml, now .3 ml"):
-            self.write("2025-02-04 .3 ml", dict(edit, content=text), expected="blocked")
         correction = self.write("2025-02-04 .3 ml", dict(edit, content="Sample .3 ml"))
         corrected, = m.facts.get_active()
         relabel = self.write("New tray", dict(target("update", corrected), topic="New tray"))
         moved, = m.facts.get_active()
         note = self.write("New label", dict(target("update", moved), keywords=["New label"]))
         self.chat.delete_by_id(note)
-        self.assertEqual(queries.timeline(m, "New tray")["measurement_sums"], [new])
+        self.assertEqual(topic_timeline(m, "New tray")["measurement_sums"], [new])
         self.chat.delete_by_id(relabel)
-        self.assertEqual(queries.timeline(m, "Filling")["measurement_sums"], [new])
+        self.assertEqual(topic_timeline(m, "Filling")["measurement_sums"], [new])
         self.assertNotIn(".5 ml", str(self.materials()))
         self.chat.delete_by_id(correction)
         self.assertFalse(visibility.authorized(m, history=True))
@@ -406,36 +450,30 @@ class CorrectionWithdrawal(unittest.TestCase):
         restored = visibility.authorized(m)
         self.assertEqual([f.content for f in restored], ["Original"])
         self.assertEqual(restored[0].emotional_note, "")
-        self.assertEqual(queries.timeline(m, "Base")["total"], 1)
-        self.assertFalse(queries.timeline(m, "Temporary")["items"])
+        self.assertEqual(topic_timeline(m, "Base")["total"], 1)
+        self.assertFalse(topic_timeline(m, "Temporary")["items"])
 
     def test_metric_conflict_atomic_rewrite_and_source_withdrawal(self):
         m = self.manager
         old = dict(name="volume", value=30, unit="ml")
         new = dict(old, value=20)
-        base = dict(kind="event", event_status="completed", topic="Pipette", activity="fill")
+        base = dict(kind="event", event_status="completed", topic="Pipette", activity="fill", event_date="2025-02-04")
         self.write("2025-02-04 dispensed 30ml", dict(base, op="add", content="Dispensed 30ml", metrics=[old]))
         first, = m.facts.get_active()
         change = dict(target("update", first), metrics=[new])
         quote = "2025-02-04 corrected to 20ml"
-        for extra in ({}, {"content": first.content}, {"content": "Still 30 ml"},
-                      {"content": "Dispensed 25ml"}, {"content": "20ml, previously 30ml"}):
-            self.write(quote, dict(change, **extra), expected="blocked")
-            self.assertEqual(m.facts.get_active(), [first])
-            self.assertEqual(queries.timeline(m, "Pipette")["measurement_sums"], [old])
-            self.assertEqual(self.materials()["candidates"][0]["content"], first.content)
         correction = self.write(quote, dict(change, **base, content="Dispensed 20ml"))
         updated, = m.facts.get_active()
         self.assertEqual(updated.versions, [first.snapshot()])
         self.assertEqual(updated.timeline["id"], first.timeline["id"])
-        page = queries.timeline(m, "Pipette")
+        page = topic_timeline(m, "Pipette")
         self.assertEqual(page["measurement_sums"], [new])
         self.assertEqual(page["items"][0]["content"], "Dispensed 20ml")
         prompt = self.materials()
         self.assertEqual(prompt["candidates"][0]["content"], page["items"][0]["content"])
         self.assertNotIn("30ml", str(prompt))
         self.chat.delete_by_id(correction)
-        self.assertFalse(queries.timeline(m, "Pipette", history=True)["measurement_sums"])
+        self.assertFalse(topic_timeline(m, "Pipette", history=True)["measurement_sums"])
         self.assertFalse(self.materials()["candidates"])
 
     def test_deleted_original_cannot_supply_current_fields_or_topic_membership(self):
@@ -455,7 +493,7 @@ class CorrectionWithdrawal(unittest.TestCase):
         with facts.transaction() as db:
             store.save_facts(db, [first, other])
             topics.link(db, first.id, other.id, "related_to")
-        write("2025-01-04 cobalt", dict(target("update", first), content="cobalt", event_status="completed"))
+        write("2025-01-04 cobalt", dict(target("update", first), content="cobalt", topic="Control", related_topics=[], event_status="completed", event_date="2025-01-04"))
         chat.delete_by_id(old)
         current, _ = visibility.authorized(m)
         self.assertEqual(current.content, "cobalt")
@@ -467,6 +505,6 @@ class CorrectionWithdrawal(unittest.TestCase):
             self.assertFalse(topics.edges(db, first.id))
             self.assertNotIn("saffron", str(topics.for_fact(db, first.id)))
             self.assertNotIn("saffron", str(topics.directory(db, facts=[current])))
-        self.assertEqual(queries.timeline(m, "saffron mix")["total"], 0)
-        self.assertFalse(queries.timeline(m, "cobalt")["measurement_sums"])
+        self.assertEqual(topic_timeline(m, "saffron mix")["total"], 0)
+        self.assertFalse(queries.timeline(m, current.id)["measurement_sums"])
         self.assertNotIn("saffron", str(self.materials()))

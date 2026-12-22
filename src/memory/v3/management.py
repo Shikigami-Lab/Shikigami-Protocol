@@ -10,7 +10,7 @@ from . import owner_facts
 from ..source_policy import SourcePolicy, intersects_mask
 from . import host, operations, outbox, topics, vectors, visibility
 from .operations import Blocked
-from .store import load_facts, save_facts
+from .store import load_fact, load_facts, save_delta
 
 
 def digest(*parts):
@@ -308,8 +308,9 @@ def find(items, key):
 
 
 def _fact_target(db, allowed, action, key, data, *, owner_store=None):
-    facts = load_facts(db)
-    f = find(facts, key)
+    f = load_fact(db, key)
+    if f is None:
+        raise Blocked("not_found")
     if action == "recover":
         item = next((r for r in recovery([f], allowed) if r["can_restore"]), None)
         if not item:
@@ -320,8 +321,8 @@ def _fact_target(db, allowed, action, key, data, *, owner_store=None):
     if not f.evidence and not f.is_manual:
         if (action in ("pin", "correct") and owner_store is not None
                 and not f.archived and visibility.is_legacy_inherited(find(allowed, key))):
-            return facts, f, None
-        return facts, f, owner_facts.transition(f, allowed, action)
+            return f, None
+        return f, owner_facts.transition(f, allowed, action)
     if (action == "unarchive" and f.archive_reason not in ("archived", "consolidated")
             or action == "archive" and f.archive_reason == "archived"):
         raise Blocked("stale_revision")
@@ -332,13 +333,13 @@ def _fact_target(db, allowed, action, key, data, *, owner_store=None):
         fields = dict(previous(f, allowed)).get(data["index"])
     if action in ("recover", "restore") and fields is None:
         raise Blocked("source_denied")
-    return facts, f, fields
+    return f, fields
 
 
 def edit(db, allowed, action, key, data, *, owner_store=None):
-    facts, f, fields = _fact_target(db, allowed, action, key, data, owner_store=owner_store)
+    f, fields = _fact_target(db, allowed, action, key, data, owner_store=owner_store)
     if isinstance(fields, LongTermFact):
-        facts[facts.index(f)] = fields
+        f = fields
     elif action in ("archive", "delete", "unarchive"):
         f.versions.append(f.snapshot())
         f.updated_at = time.time()
@@ -366,13 +367,16 @@ def edit(db, allowed, action, key, data, *, owner_store=None):
         f.updated_at = time.time()
         f.curation_protected = True
         f.review_note = ""
-    keep_archive = action == "recover" and isinstance(fields, dict) and fields.get("archived")
+    # An inherited transition supplies the complete signed replacement, including
+    # its archive mode when restoring a deletion of an already archived item.
+    keep_archive = isinstance(fields, LongTermFact) or (
+        action == "recover" and isinstance(fields, dict) and fields.get("archived"))
     if not keep_archive and (f.archive_reason == "consolidated" or action in ("recover", "restore")):
         f.archived, f.archive_reason, f.archive_revision = False, "", ""
     if action in ("pin", "correct") and not f.evidence and not f.is_manual:
         owner_facts.advance_revision(owner_store, db, f, data["expected_revision"])
     topics.invalidate(db, key)
-    save_facts(db, facts)
+    save_delta(db, [f])
     return [key]
 
 
@@ -441,7 +445,7 @@ def create_fact(db, data):
     if topic or category != "other":
         topics.assign(db, fact, topic or category, [])
         fact.timeline["topic"] = topics.for_fact(db, fact.id)[0]
-    save_facts(db, [*load_facts(db), fact])
+    save_delta(db, [fact])
     return dict(status="applied", reason="", changed_ids=[fact.id])
 
 

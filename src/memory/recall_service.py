@@ -49,41 +49,23 @@ def pack(trace, header, rows):
     return content
 
 
-def journal_rows(manager, query, *, permitted=None, entries=None, limit=3, before=None):
+def journal_rows(manager, query, *, permitted=None, limit=3):
     if limit <= 0:
         return
     qt = terms(query)
-    # V3 passes only the model-visible projection. Applying the legacy date
-    # filter again would discard unrelated entries on an expired fact's day.
-    blocked = manager.facts.excluded_diary_dates() if entries is None else set()
-    source = manager.day_store.get_all() if entries is None else entries
-    days = [row for row in source if row["date"] not in blocked
+    blocked = manager.facts.excluded_diary_dates()
+    days = [row for row in manager.day_store.get_all() if row["date"] not in blocked
             and (permitted is None or permitted(row))]
-    requested = set()
-    if entries is not None:
-        for year, month, day in re.findall(
-                r"(?<!\d)(?:(\d{4})\s*[-年/]\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", query):
-            suffix = f"-{int(month):02}-{int(day):02}"
-            found = [row["date"] for row in days if row["date"].endswith(suffix)]
-            if year:
-                requested.add(year + suffix)
-            elif found:
-                requested.add(max(found))
-        requested.update(re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", query))
     matches = []
     for pos, row in enumerate(days):
         day = row["date"]
-        if before and day >= before:
-            continue
-        if requested and day not in requested:
-            continue
         for part in re.split(r"(?<=[。！？!?])|(?<=\. )|\n", row["summary"]):
             text = part.strip()
             if not text:
                 continue
             common = terms(text) & qt
-            score = len(common) + 3 * any(t[0].isdigit() for t in common) + 6 * (day in query or day in requested)
-            if score or (entries is None and not qt and pos >= len(days) - 3):
+            score = len(common) + 3 * any(t[0].isdigit() for t in common) + 6 * (day in query)
+            if score or (not qt and pos >= len(days) - 3):
                 matches.append((score, day, text, row.get("field", "")))
     matches.sort(key=lambda row: (row[0], row[1]), reverse=True)
     seen = set()
@@ -215,7 +197,7 @@ def _journal(ctx, manager, trace):
     english = get_locale() == "en"
     days = prompt_rows(manager)
     lines = []
-    snippets = []
+    excerpts_by_day = {}
     for row in days:
         day = row["date"]
         if day >= today.isoformat():
@@ -223,7 +205,8 @@ def _journal(ctx, manager, trace):
         bodies = []
         for key, label in (("summary","Summary · " if english else "摘要 · "), ("diary","")):
             if body := row.get(key):
-                snippets.append({"date": day, "summary": body, "field": label})
+                if older and day < first:
+                    excerpts_by_day.setdefault(day, []).append(label + body)
                 bodies.append(label + body)
         if bodies and first <= day:
             lines.append(day + " " + "\n".join(bodies))
@@ -233,9 +216,13 @@ def _journal(ctx, manager, trace):
         header = "[Recent diaries · personal impressions]" if english else "【近期完整随记 · 主观感受】"
         parts.append("\n".join([header, *lines]))
     excerpts = []
-    for _, line, day in journal_rows(manager, ctx.user_msg, entries=snippets, limit=older, before=first):
-        excerpts.append(line)
-        if day not in trace["journals"]:
+    # Reuse source days of the authorized semantic hits for this same chat.
+    # Journal text never becomes an embedding request or a keyword index.
+    for day in getattr(ctx, "_memory_source_days", ()):
+        if len(excerpts) >= older:
+            break
+        if day in excerpts_by_day and day not in trace["journals"]:
+            excerpts.append(day + " " + "\n".join(excerpts_by_day[day]))
             trace["journals"].append(day)
     if excerpts:
         header = "[Earlier diary excerpts · personal impressions]" if english else "【往日随记摘录 · 主观感受】"
@@ -249,24 +236,39 @@ def directory_context(ctx, manager):
     return _private(ctx, manager, _directory)
 
 
+def _chat_view(ctx, manager):
+    from .v3.recall import RecallView
+    from .v3.read_guard import bind_expiry
+    view = getattr(ctx, "_memory_view", None)
+    if view is None:
+        view = ctx._memory_view = RecallView(manager, details=True)
+        bind_expiry(manager, view.expiry, ctx.extras.get("read_guard"))
+    elif not view.current(manager, verify=True):
+        raise ValueError("Stale recall view")
+    return view
+
+
 def _directory(ctx, manager, trace):
-    from .v3 import topics, visibility
-    from .v3.recall import _topic_request
-    allowed = visibility.authorized(manager)
-    with manager.facts._connection(write=False) as db:
-        entries = topics.directory(db, facts=allowed)
+    hits = ()
+    if getattr(ctx, "store", None) is None:
+        # Standalone directory requests have no chat build to share membership with.
+        from .v3 import topics, visibility
+        allowed = visibility.authorized(manager)
+        with manager.facts._connection(write=False) as db:
+            entries = topics.directory(db, facts=allowed)
+    else:
+        view = _chat_view(ctx, manager)
+        hits = view.topic_hits
+        priorities = {tid: i for i, tid in enumerate(hits)}
+        entries = sorted(view.entries.values(), key=lambda e: priorities.get(e["id"], len(hits)))
     app, guard = ctx.extras["app"], ctx.extras.get("read_guard")
-    query = normalize(ctx.user_msg or "")
-    words = terms(query)
-    entries.sort(key=lambda e: (not _topic_request(query, e),
-                                -len(words & terms(" ".join([e["name"], *e["aliases"]])))))
     directory = _names([(e["id"], e["name"]) for e in entries], trace, get_locale(), app, ctx.session,
                        limit=manager._cfg.get("topic_directory_limit", 40))
     if not guard or not ctx.user_msg or ctx.extras.get("local_preview"):
         return directory
     import json
     from .v3 import activity
-    related = activity.related(manager, ctx.session, app, ctx.user_msg)
+    related = activity.related(manager, ctx.session, app, hits[0]) if hits else []
     if not related or not activity.check(manager, ctx.session, app, related):
         return directory
     lines = [directory] if directory else []
@@ -308,17 +310,20 @@ def _names(entries, trace, locale, app, session, *, limit=40):
 
 
 def _facts(ctx, manager, trace, limit):
-    from .v3.recall import followup, pair_reference, ranked
+    from .v3.recall import _ranked
     store = getattr(ctx, "store", None)
     history = min(8, getattr(ctx, "n_history_turns", 0) or 0)
     turns = store.get_recent(history) if store and history > 0 else ()
     recent_turns = [t["content"][:300] for t in turns if t["role"] == "user"
-                    and not followup(t["content"]) and t["content"] != ctx.user_msg]
-    recent = "\n".join(recent_turns[-2 if pair_reference(ctx.user_msg) else -1:])
-    facts, summaries, info = ranked(
-        manager, ctx.user_msg, limit=limit, context=recent, details=True,
+                    and t["content"] != ctx.user_msg]
+    recent = "\n".join(recent_turns[-2:])
+    facts, summaries, info = _ranked(
+        manager, ctx.user_msg, limit=limit, context=recent, details=True, view=_chat_view(ctx, manager),
         allow_remote=ctx.extras.get("allow_remote_memory") is True and ctx.extras.get("agent_origin") == "user",
         preview=ctx.extras.get("local_preview"), exclude=ctx.extras.get("current_address_fact_ids") or ())
+    ctx._memory_source_days = list(dict.fromkeys(
+        ref["local_date"] for f in facts if f.id in info.get("channels", {})
+        for ref in f.evidence if ref.get("local_date")))
     trace.update(info)
     return _render(trace, facts, summaries, get_locale(), summary_limit=manager._cfg.get("topic_summary_limit", 2))
 
@@ -328,13 +333,19 @@ def _render(trace, facts, summaries, locale, *, summary_limit=2):
     title = "[Memories · plans are tentative]" if en else "【记忆·计划不等于完成】"
     lines = []
     for f in facts:
-        ref = next(iter(f.evidence), None)
-        source = f" [{ref['source']}:{ref['id']}]" if ref else ""
-        if not ref and not f.is_manual:
+        # One corrected statement can still depend on several authorized messages.
+        refs = dict.fromkeys((ref["source"], ref["id"]) for ref in f.evidence)
+        source = "".join(f" [{stream}:{mid}]" for stream, mid in refs)
+        if not refs and not f.is_manual:
             source = (" [Legacy memory; no transcript. Do not quote.]" if en
                       else " [旧版记忆，未附原话，不可当作原话引用]")
         line = " ".join(filter(None, (f.event_date, f.contextual_content()))) + source
-        lines.append((f, line, trace["reasons"][f.id]))
+        reason = trace["reasons"][f.id]
+        if reason in ("related", "member", "context", "comparison"):
+            if f.subject == "user":
+                line = ("[User] " if en else "【用户】") + line
+            line = ("[Background only] " if en else "【仅作背景】") + line
+        lines.append((f, line, reason))
     # Give each matching topic a turn before repeating a topic.
     seen_topics = set()
     first, rest = [], []

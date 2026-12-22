@@ -3,8 +3,9 @@ from collections import defaultdict
 from hashlib import sha256
 import json
 
-from ..fact_operations import _protected, rank_related
+from ..fact_operations import _protected
 from .visibility import revision
+from .lexical import fact_hits
 
 
 def init(db):
@@ -19,29 +20,7 @@ def refresh(db):
     return db.execute("UPDATE v3_review SET signature='' WHERE signature<>''").rowcount
 
 
-def duplicate(db, source, target):
-    """Only bookkeeping and citation differences may disappear in an old-only merge."""
-    from . import topics
-
-    def assertion(fact):
-        data = fact.snapshot()
-        for key in ("id", "updated_at", "recorded_at", "record_version", "change_type", "evidence"):
-            data.pop(key)
-        data["timeline"].pop("id", None)
-        data["content"] = " ".join(fact.content.split())
-        return data
-
-    if not source.content.strip() or assertion(source) != assertion(target):
-        return False
-    if topics.for_fact(db, source.id) != topics.for_fact(db, target.id):
-        return False
-    # Applying a merge invalidates links on both ends, including incoming ones.
-    pair = (source.id, target.id)
-    return not db.execute("SELECT 1 FROM topic_edge WHERE active AND (src IN (?,?) OR dst IN (?,?)) LIMIT 1",
-                          pair + pair).fetchone()
-
-
-def select(db, active, catalog, ranked, rules, today, *, review_all=False):
+def select(db, active, catalog, ranked, rules, today, *, review_all=False, verify=None):
     """Return a small comparison set, its public description and private coverage."""
     from . import topics
     primary = topics.primary_names(db, active)
@@ -49,15 +28,9 @@ def select(db, active, catalog, ranked, rules, today, *, review_all=False):
     previous = {k: (sig, seq) for k, sig, seq in db.execute(
         "SELECT fact_id,signature,rowid FROM v3_review")}
     edges = defaultdict(list)
-    refs = {f"{r['source']}:{r['id']}#{r.get('start_char')}-{r.get('end_char')}"
-            for f in active for r in f.evidence if r.get("quote_hash")}
-    for src, dst, label, version, evidence in db.execute(
-            "SELECT src,dst,relation,version,evidence FROM topic_edge WHERE active ORDER BY src,dst,relation"):
-        if src not in by_id or dst not in by_id:
-            continue
-        citations = json.loads(evidence)
-        if not citations or not refs.issuperset(citations):
-            continue
+    rows = db.execute("SELECT src,dst,relation,version,evidence FROM topic_edge "
+                      "WHERE active ORDER BY src,dst,relation")
+    for src, dst, label, version in topics.supported_edges(db, by_id, rows, verify):
         for key in (src, dst):
             edges[key].append((src, dst, label, version))
     summaries = {t["name"]: t["summary"] for t in catalog if t.get("summary")}
@@ -103,13 +76,9 @@ def select(db, active, catalog, ranked, rules, today, *, review_all=False):
         group = (primary[f.id] or f.category, f.subject)
         peers = [p for p in buckets[group] if p.id not in selected]
         linked = [by_id[b if a == f.id else a] for a, b, *_ in edges[f.id]]
-        matches = rank_related(peers, f.content, limit=2)
-        # A changed fact may have landed under a competing heading. Show the
-        # nearest same-subject alternative, never merge on overlap alone.
-        alternatives = [other for other in active if other.subject == f.subject
-                        and other.id not in selected and primary[other.id] != primary[f.id]]
-        cross = rank_related(alternatives, f.content, limit=1)
-        for peer in [*linked, *cross, *matches, *peers]:
+        # BM25 can surface shared terms across headings. Only the model decides to merge.
+        related = fact_hits((item for item in active if item.id not in selected), f.content)
+        for peer in [*linked, *(by_id[key] for key in related[:2]), *ranked, *peers]:
             if peer.id not in selected:
                 selected[peer.id] = peer
                 break

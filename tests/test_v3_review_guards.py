@@ -36,69 +36,25 @@ class EvidenceTests(TestCase):
         fact, = self.facts()
         self.assertEqual(fact.timeline["metrics"], [metric])
         self.assertNotIn("invalid_metrics", fact.timeline)
-        self.assertEqual(list(operations._quantities(text, "分钟")), [(2, 6, 30)])
-        self.assertEqual(list(operations._quantities("三十分钟的课程", "分钟")), [(0, 4, 30)])
-        self.assertEqual(list(operations._quantities("练了30分钟了", "分钟")), [(2, 6, 30)])
 
-    def test_particle_does_not_split_compound_units(self):
-        for text, unit in (("30分钟的课程", "分"), ("30分钟/次的安排", "分钟"),
-                           ("30毫米的纸条", "毫"), ("30m²的展台", "m"), ("30ml的溶液", "m")):
-            self.assertEqual(list(operations._quantities(text, unit)), [], text)
-        self.assertEqual(list(operations._quantities("30分钟/次的安排", "分钟/次")), [(0, 6, 30)])
-
-    def test_chinese_integer_spans_and_boundaries(self):
-        for number, value in (("零", 0), ("两", 2), ("十", 10), ("十一", 11),
-                              ("四十", 40), ("一百四十", 140), ("两千零六", 2006)):
-            text = "🎵合奏" + number + " 分钟。"
-            self.assertEqual(list(operations._quantities(text, "分钟")),
-                             [(3, len(text) - 1, value)], text)
-        for text in ("四五分钟", "一百二分钟", "四十多分钟", "约四十分钟", "大概 四十分钟",
-                     "四十分钟左右", "三十到四十分钟", "三四十分钟", "十几分钟",
-                     "四点五分钟", "负四十分钟", "1四十分钟", "四十秒", "四十分钟/次",
-                     "一百 四十分钟", "约有四十分钟", "三十来四十分钟"):
-            self.assertEqual(list(operations._quantities(text, "分钟")), [], text)
-        self.assertEqual(list(operations._quantities("四十分钟", "分")), [])
-        self.assertEqual(list(operations._quantities("四十分钟", "十分钟")), [])
-
-    def test_chinese_quote_cannot_start_inside_number(self):
-        self.rows["a"] = commands.row(1, "排练一百四十分钟")
-        metric = dict(name="时长", unit="分钟", value=40)
-        op = dict(self.add, quote="四十分钟", content="排练", metrics=[metric])
+    def test_explicit_date_with_no_literal_in_quote(self):
+        op = dict(self.add, event_date="2024-01-02", date_basis="inferred")
         self.assertEqual(self.apply(op), ["applied"])
-        self.assertEqual(self.facts()[0].timeline["invalid_metrics"], 1)
+        self.assertEqual(self.facts()[0].event_date, "2024-01-02")
 
     def edit(self, action, text, **fields):
         self.rows["extra"] = commands.row(18, text)
         return commands.change(action, self.facts()[0], "extra", text, **fields)
 
-    def test_bounds_need_proof_and_replace_single_date(self):
-        self.apply(self.add)
-        bounds = dict(occurred_from="2024-01-01", occurred_to="2024-01-02")
-        for fields in (bounds, dict(occurred_to="2024-01-02"), dict(event_date="2024-01-01")):
-            self.assertEqual(self.apply(self.edit("update", "数量不变", **fields)), ["invalid"])
-        self.assertEqual(self.facts()[0].event_date, "2024-01-03")
-        text = "更正为2024-01-01至2024-01-02"
-        cmd = self.edit("update", text, **bounds)
-        self.assertEqual(self.apply(dict(cmd, event_date="2024-01-01"), cmd), ["invalid", "applied"])
-        fact, = self.facts()
-        self.assertEqual((fact.event_date, fact.occurred_from, fact.occurred_to),
-                         (None, "2024-01-01", "2024-01-02"))
-        self.assertEqual(fact.versions[-1]["event_date"], "2024-01-03")
-
-    def test_longest_marker_and_unknown(self):
-        for phrase, expected in (("大后天", "2026-12-25"), ("下下周一", "2027-01-04"),
-                                 ("下个礼拜二", "2026-12-29"), ("下下下周六", None)):
-            result = operations._dated({}, date(2026, 12, 22), None, quote=phrase)
-            self.assertEqual(result["event_date"], expected)
-
-    def test_note_prevents_disposal_but_allows_correction(self):
+    def test_retention_reason_is_context_not_an_archive_lock(self):
         self.apply(dict(self.add, retention_reason="First edition"))
-        for action in ("archive", "forget"):
-            self.assertEqual(self.apply(self.edit(action, "另有蓝色样张"), allow_forget=True), ["blocked"])
-        self.assertEqual(self.apply(self.edit("update", "更正，今天印了五张", content="印了五张")), ["applied"])
         fact, = self.facts()
         self.assertFalse(fact.curation_protected)
-        self.assertEqual(fact.content, "印了五张")
+        self.assertEqual(self.apply(self.edit("forget", "另有蓝色样张")), ["blocked"])
+        self.assertEqual(self.apply(self.edit("archive", "另有蓝色样张")), ["applied"])
+        archived, = self.facts()
+        self.assertTrue(archived.archived)
+        self.assertEqual(archived.retention_reason, "First edition")
 
     def test_truncated_negation_does_not_lock(self):
         self.apply(self.add)
@@ -106,38 +62,21 @@ class EvidenceTests(TestCase):
         self.assertEqual(self.apply(dict(keep, quote="永久保留")), ["unchanged"])
         self.assertFalse(self.facts()[0].curation_protected)
 
-    def test_lock_belongs_to_source_clause_even_with_short_quote(self):
-        for mid, text in enumerate(("请永久保留这份色卡", "这份色卡请永久保留",
-                                    "请永久保留纸样，另有这份色卡"), 20):
-            with self.subTest(text=text):
-                self.rows["x"] = commands.row(mid, text)
-                op = dict(op="add", evidence=["x"], quote="这份色卡", kind="stable",
-                          topic="颜料", content="色卡")
-                self.assertEqual(self.apply(op), ["applied"])
-                fact = next(f for f in self.facts() if f.evidence[0]["id"] == mid)
-                self.assertEqual(fact.curation_protected, mid != 22)
-                forget = commands.change("forget", fact, "b", "更正")
-                self.assertEqual(self.apply(forget, allow_forget=True),
-                                 ["blocked" if mid != 22 else "applied"])
+    def test_reflection_context_is_not_user_authority(self):
+        self.rows["r"] = commands.row(18, "A print", role="assistant",
+                                      source="reflection", reference="reflection:18")
+        op = dict(self.add, evidence=["r"], quote="A print", protect=True)
+        mixed = dict(op, evidence=["r", "a"], quotes={"a": self.add["quote"]})
+        self.assertEqual(self.apply(op, mixed), ["blocked", "applied"])
+        fact, = self.facts()
+        self.assertTrue(fact.curation_protected)
+        self.assertEqual(fact.evidence[0]["assertion"], "inner_thought")
+        self.assertEqual(self.apply(self.edit("archive", "结束")), ["blocked"])
 
-    def test_detached_keep_request_only_binds_its_adjacent_subject(self):
-        for mid, (text, locked) in enumerate((
-                ("这份色卡，请永久保留。", True),
-                ("另有纸样，这份色卡, 请永久保留！", True),
-                ("这份色卡，请永久保留纸样", False),
-                ("这份色卡，纸样，请永久保留", False),
-                ("这份色卡，请不要永久保留", False),
-                ("这份色卡。请永久保留纸样", False)), 50):
-            with self.subTest(text=text):
-                self.rows["x"] = commands.row(mid, text)
-                op = dict(op="add", evidence=["x"], quote="这份色卡", kind="stable",
-                          topic="颜料", content="色卡")
-                self.assertEqual(self.apply(op), ["applied"])
-                fact = next(f for f in self.facts() if f.evidence[0]["id"] == mid)
-                self.assertEqual(fact.curation_protected, locked)
-                forget = commands.change("forget", fact, "b", "更正")
-                self.assertEqual(self.apply(forget, allow_forget=True),
-                                 ["blocked" if locked else "applied"])
+    def test_lock_requires_a_user_source(self):
+        self.rows["a"]["role"] = "assistant"
+        self.assertEqual(self.apply(dict(self.add, subject="self", protect=True)), ["blocked"])
+        self.assertFalse(self.facts())
 
     def test_masked_keep_suffix_does_not_lock(self):
         text = "这份色卡，请永久保留"
@@ -150,44 +89,30 @@ class EvidenceTests(TestCase):
         for mid, text in enumerate(("2020年1月1日取票", "稍后取票"), 70):
             self.rows["x"] = commands.row(mid, text)
             self.assertEqual(self.apply(dict(self.add, evidence=["x"], quote=text, content=text,
-                                             event_status="planned")), ["applied"])
+                                             event_status="planned", event_date="2020-01-01" if mid == 70 else None)), ["applied"])
             fact = next(f for f in self.facts() if f.evidence[0]["id"] == mid)
             self.assertEqual(fact.event_date, "2020-01-01" if mid == 70 else None)
             rev = commands.revision(fact)
             self.assertEqual(self.apply(dict(op="archive", id=fact.id, expected_revision=rev,
                                              _review={fact.id: rev})), ["applied"])
 
-    def test_future_commitment_rejects_both_archive_routes(self):
-        text = "我承诺2099年1月1日交付展板"
-        self.rows["a"] = commands.row(1, text)
-        self.assertEqual(self.apply(dict(self.add, quote=text, content=text,
-                                         event_status="planned", event_date="2099-01-01")), ["applied"])
+    def test_protected_future_commitment_rejects_archive(self):
+        op = dict(self.add, event_status="planned", event_date="2099-01-01", protect=True)
+        self.assertEqual(self.apply(op), ["applied"])
         fact, = self.facts()
         self.assertEqual(self.apply(commands.change("archive", fact, "b", "更正")), ["blocked"])
         rev = commands.revision(fact)
         self.assertEqual(self.apply(dict(op="archive", id=fact.id, expected_revision=rev,
                                          _review={fact.id: rev})), ["blocked"])
-        self.assertFalse(self.facts()[0].archived)
-
-    def test_date_cannot_be_shortened_by_quote(self):
-        for mid, (text, expected) in enumerate((("大后天印刷", "2024-01-06"),
-                                                 ("下下周一印刷", "2024-01-15")), 30):
-            with self.subTest(text=text):
-                self.rows["x"] = commands.row(mid, text)
-                op = dict(self.add, evidence=["x"], quote=text[1:], event_status="planned")
-                self.assertEqual(self.apply(op), ["applied"])
-                fact = next(f for f in self.facts() if f.evidence[0]["id"] == mid)
-                self.assertEqual(fact.event_date, expected)
-                self.assertEqual(fact.evidence[0]["start_char"], 0)
 
     def test_clipped_date_cannot_cross_mask(self):
         self.rows["x"] = commands.row(40, "大后天排练", masked_spans=[(0, 1)])
-        op = dict(self.add, evidence=["x"], quote="后天排练", event_status="planned")
+        op = dict(self.add, evidence=["x"], quote="大后天排练", event_status="planned")
         self.assertEqual(self.apply(op), ["blocked"])
 
     def test_explicit_keep_locks_existing_record(self):
         self.apply(self.add)
-        keep = self.edit("keep", "这条请永久保留")
+        keep = self.edit("keep", "这条请永久保留", protect=True)
         self.assertEqual(self.apply(keep, keep), ["applied", "unchanged"])
         self.assertTrue(self.facts()[0].curation_protected)
 
@@ -195,7 +120,7 @@ class EvidenceTests(TestCase):
         text = "请永久保留这份色卡"
         self.rows["a"] = commands.row(1, text)
         self.assertEqual(self.apply(dict(op="add", evidence=["a"], quote=text,
-                                         content="色卡", topic="颜料", kind="stable")), ["applied"])
+                                         content="色卡", topic="颜料", kind="stable", protect=True)), ["applied"])
         self.assertTrue(self.facts()[0].curation_protected)
         for action, fields in (("update", dict(retention_reason="", content="样本")),
                                ("archive", {}), ("forget", {})):
@@ -217,7 +142,7 @@ class ScheduleTests(IsolatedAsyncioTestCase):
         now = datetime(2031, 3, 4, 12) + timedelta(days=days)
         return await batch_review.run(self.app, self.session, self.m, now=now)
 
-    async def test_future_range_excluded_without_blocking_undated_logistics(self):
+    async def test_future_range_and_undated_logistics_follow_review(self):
         from src.memory.v3 import store
         with self.m.facts.transaction() as db:
             facts = store.load_facts(db)
@@ -233,10 +158,10 @@ class ScheduleTests(IsolatedAsyncioTestCase):
         with self.m.facts._connection(write=False) as db:
             rows = {f.id: f for f in store.load_facts(db)}
             receipt = batch_review.summary(batch_review.get(db, result["review_id"]))
-        self.assertFalse(rows[self.a.id].archived)
+        self.assertTrue(rows[self.a.id].archived)
         self.assertTrue(rows[self.b.id].archived)
-        self.assertEqual(receipt["changed_ids"], [self.b.id])
-        self.assertEqual(receipt["count"], 1)
+        self.assertCountEqual(receipt["changed_ids"], [self.a.id, self.b.id])
+        self.assertEqual(receipt["count"], 2)
 
     async def test_unsent_pause_resumes_next_day(self):
         self.send.side_effect = BudgetDenied("limit")

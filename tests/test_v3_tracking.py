@@ -15,6 +15,9 @@ from src.memory.v3.tracking import execute_tracking, tracking_receipt_valid
 from src.memory.v3.turns import TurnLedger
 
 
+GRANT = '确认委托 色块次数 | 次数'
+
+
 class TrackingTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -38,7 +41,7 @@ class TrackingTests(unittest.TestCase):
         self.manager._cfg = {"enabled": True}
         self.gate = Mock(return_value=True)
         self.app.state.agent_runtime = NS(tools_allowed=self.gate)
-        self.turn("请跟踪色块次数", "one")
+        self.turn(GRANT, "one")
 
     def turn(self, text, key):
         attempt = self.ledger.accept("single", [self.owner[1]], key, {"message": text})
@@ -55,8 +58,18 @@ class TrackingTests(unittest.TestCase):
         action.update(args)
         return execute_tracking(self.app, self.session, action=action, **self.ctx)
 
+    def test_record_rejects_invalid_storage_values(self):
+        self.key = self.call()["commitment_id"]
+        self.turn("读数三", "report")
+        for value in (True, [], {}, " ", float("inf"), float("nan")):
+            self.assertFalse(self.call("update", values={"次数": value})["ok"])
+        self.assertFalse(self.service.preview(*self.owner, self.key)["rows"])
+
     def test_creation_retains_only_title_and_fields(self):
-        self.turn("请跟踪色块次数。附注：格子编号Q91。", "extra")
+        self.turn(GRANT + "。附注：格子编号Q91。", "extra")
+        self.assertFalse(self.call()["ok"])
+        self.turn(GRANT, "confirmed")
+        self.assertFalse(self.call(fields=["次数", "附注"])["ok"])
         self.assertTrue(self.call()["ok"])
         task, = self.service.list_tasks(*self.owner)
         self.assertEqual(task["instruction"], "色块次数")
@@ -106,7 +119,7 @@ class TrackingTests(unittest.TestCase):
         self.assertFalse(self.call(fields=["other"])["ok"])
         self.assertEqual(len(self.service.active(*self.owner)), 1)
         self.turn("请记录。我测了3次", "two")
-        self.assertFalse(self.call("update", values={"次数": 8})["ok"])
+        self.assertFalse(self.call("update", values={"次数": 8}, fact_quote="我测了8次")["ok"])
         for _ in range(2):
             result = self.call("update", values={"次数": 3}, fact_quote="我测了3次")
             self.assertEqual(result["status"], "updated", result)
@@ -118,7 +131,7 @@ class TrackingTests(unittest.TestCase):
         self.assertFalse(tracking_receipt_valid(self.app, self.session, receipt, **self.ctx))
         self.assertFalse(self.call("read")["ok"])
         self.gate.return_value = True
-        self.turn("停止跟踪色块次数", "four")
+        self.turn("确认撤销 " + self.key, "four")
         for _ in range(2):
             self.assertEqual(self.call("stop")["status"], "stopped")
         self.assertFalse(self.call("read")["ok"])
@@ -130,16 +143,18 @@ class TrackingTests(unittest.TestCase):
                                  "“请跟踪色块次数”这句话什么意思","不需要跟踪色块次数","Do not log 色块次数")):
             self.turn(text,"deny"+str(i))
             self.assertFalse(self.call()["ok"],text)
-        self.turn("请帮我跟踪色块次数","create")
+        self.turn(GRANT,"create")
         self.key=self.call()["commitment_id"]
         for i,text in enumerate(("停止阅读记录","不要停止跟踪色块次数","我刚刚想起色块次数")):
             self.turn(text,"stop"+str(i))
             self.assertFalse(self.call("stop")["ok"],text)
         self.assertEqual(len(self.service.active(*self.owner)),1)
 
-    def test_update_cannot_skip_a_refusal_in_an_earlier_sentence(self):
+    def test_update_cannot_skip_source_refusal(self):
         self.key=self.call()["commitment_id"]
         self.turn("不要记录这次数据。我测了3次","refusal")
+        SourcePolicy(self.manager._storage_root, self.owner[1], profile_id=self.owner[0]).restrict(
+            "single", self.ctx["user_message_id"], "no_record")
         result=self.call("update",values={"次数":3},fact_quote="我测了3次")
         self.assertFalse(result["ok"])
         self.assertEqual(self.service.preview(*self.owner,self.key)["rows"],[])
@@ -209,7 +224,7 @@ class TrackingTests(unittest.TestCase):
         self.assertFalse(self.call()["ok"])
 
     def test_default_field_and_late_update_denial(self):
-        self.turn("Keep a log of tile batches.", "two")
+        self.turn('confirm-track tile batches | note', "two")
         action = dict(op="tracking_create", title="tile batches", explicit_user_request=True,
                       quote=self.ctx["user_text"])
         receipt = execute_tracking(self.app, self.session, action=action, **self.ctx)

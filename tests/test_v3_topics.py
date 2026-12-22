@@ -54,7 +54,8 @@ class TopicTests(unittest.TestCase):
         tid = topics.assign(db, self.a, "Kiln 1", [], scope="低温烧制")
         topics.assign(db, self.b, "Kiln 2", [])
         for query in ("低温", "glaze"):
-            self.assertEqual(tid, topics.candidates(db, query, facts=[self.a])[0]["id"])
+            self.assertEqual([tid] if query == "低温" else [], [t["id"] for t in topics.candidates(db, query, facts=[self.a])])
+            self.assertEqual(tid, topics.candidates(db, query, facts=[self.a], vector_ids=[tid])[0]["id"])
         self.assertFalse(topics.candidates(db, "glaze", facts=[]))
         self.assertFalse(topics.candidates(db, "unrelated"))
         self.assertEqual(2, len(topics.directory(db)))

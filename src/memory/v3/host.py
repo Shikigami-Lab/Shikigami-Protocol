@@ -159,13 +159,14 @@ def memory_read(manager, session, request, *, work=None):
     if name == "history_search":
         # Deliberately do not call explicit user-history search. Automatic work
         # must not recover deliberately forgotten or excluded utterances.
+        if not q.startswith("single:") or not q[7:].isascii() or not q[7:].isdigit() or len(q[7:]) > 18:
+            return {"items": [], "visible_ids": []}
         from src.agent.business_tools import _history_db
         with _history_db(session, purpose="extract", manager=manager) as db:
             rows = db.execute(
-                "SELECT role, timestamp, substr(content,max(instr(lower(content),lower(?))-150,1),400) "
-                "FROM tool_messages WHERE instr(lower(content),lower(?))>0 "
-                "AND (role='user' OR (role='assistant' AND generation_status='completed')) "
-                "ORDER BY id DESC LIMIT 6", (q, q)).fetchall()
+                "SELECT role, timestamp, content FROM tool_messages WHERE id=? "
+                "AND (role='user' OR (role='assistant' AND generation_status='completed'))",
+                (int(q[7:]),)).fetchall()
         return {"items": [dict(role=r, timestamp=t, content=s) for r, t, s in rows], "visible_ids":[]}
     from . import topics
     from .visibility import authorized, revision as fact_action_revision
@@ -181,8 +182,12 @@ def memory_read(manager, session, request, *, work=None):
         return timeline(manager, q, limit=8, history=False)
     from .recall import select
     facts = select(manager, q, limit=8)
+    from .queries import activity_labels
+    with manager.facts._connection(write=False) as db:
+        labels = activity_labels(db, facts)
     items = [dict(id=f.id, content=f.contextual_content()[:600], revision=fact_action_revision(f),
-                  date=f.event_date, subject=f.subject) for f in facts[:8]]
+                  date=f.event_date, subject=f.subject, activity=f.timeline.get("activity"),
+                  metrics=f.timeline.get("metrics", []), emotional_note=f.emotional_note) for f in facts[:8]]
     return {"items":items, "visible_ids":[x["id"] for x in items]}
 
 

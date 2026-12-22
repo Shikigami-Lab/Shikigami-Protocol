@@ -115,7 +115,7 @@ class HostDelivery(IsolatedAsyncioTestCase):
         from src.memory.recall_service import journal_context
         from src.memory.v3.read_guard import ReadGuard
         self.m._cfg.update(day_summary_enabled=True,v3_diary_enabled=True)
-        ctx = NS(session=self.s,user_msg="tile",extras={"app":self.app,
+        ctx = NS(session=self.s,user_msg="tile",_memory_source_days=["2026-01-03"],extras={"app":self.app,
                    "read_guard":ReadGuard(self.app,self.s,self.m)})
         rows = [dict(date="2026-01-03",summary="Finished a tile.",diary="The tile feels cozy.")]
         with patch("src.memory.v3.diary.prompt_rows",return_value=rows):
@@ -379,7 +379,8 @@ class HostDelivery(IsolatedAsyncioTestCase):
             page = mandate["entry_page"]
             pages.append(page)
             if page < 2:
-                self.assertTrue(mandate["recent_entries"][0]["truncated"])
+                self.assertNotIn("truncated", mandate["recent_entries"][0])
+                self.assertEqual(mandate["recent_entries"][0]["values"]["note"], "a"*600)
                 self.assertIn("size", mandate["recent_entries"][0]["values"])
                 decision = dict(operations=[],reads=[dict(name="entry_page",query=task["id"]+":"+str(page+1))])
             else:
@@ -443,7 +444,9 @@ class HostDelivery(IsolatedAsyncioTestCase):
         entry = dict(notification_id="n1",object_type="project",state="paused", title="Texture archive",
                      private_detail="do not echo",visibility="visible")
         guard = ReadGuard(self.app,self.s,self.m)
-        ctx = NS(session=self.s,user_msg="texture",extras={"app":self.app,"read_guard":guard})
+        ctx = NS(session=self.s,user_msg="texture",store=self.s.conversation_store,extras={"app":self.app,"read_guard":guard})
+        from src.memory.recall_service import _chat_view
+        _chat_view(ctx,self.m).topic_hits = ["t_example"]
         with patch("src.memory.v3.activity.related", return_value=[entry]), \
              patch("src.memory.v3.activity.check", return_value=True) as check:
             body = directory_context(ctx,self.m)

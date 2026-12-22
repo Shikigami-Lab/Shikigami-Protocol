@@ -1,13 +1,10 @@
 """Generation-local topic index. The caller owns the transaction and source authorization."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 from hashlib import sha256
 import json
-from math import log1p
-import re
+import time
 import unicodedata
 
-from ..bm25_retriever import _tokenize
-from ..recall import _rrf_merge
 
 
 def init(db):
@@ -26,6 +23,7 @@ def init(db):
                           event_id TEXT, event_date TEXT, revision TEXT, PRIMARY KEY(digest_id,fact_id))""",
     ):
         db.execute("CREATE TABLE IF NOT EXISTS " + ddl)
+    db.execute("CREATE INDEX IF NOT EXISTS by_topic_member ON topic_member(topic_id,fact_id)")
     db.execute("CREATE INDEX IF NOT EXISTS by_covered_fact ON topic_coverage(fact_id)")
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_changes'").fetchone():
         # Receipts are append-only. Losing one must not turn a command into
@@ -63,7 +61,68 @@ def _roots(db):
     return roots
 
 
-def assign(db, fact, name, related, *, aliases=(), scope=None):
+def _binding_roots(db, fact_id, by_id, requested=()):
+    """Never let an assignment supply its own proof of a topic's visibility.
+
+    Command groups can have unsaved changes. Other writers use the transaction's
+    stored members. Standalone indexes (e.g. preview scratch DBs) have no facts.
+    """
+    roots = _roots(db)
+    retired = set()
+    if not requested and all(tid == root for tid, root in roots.items()):
+        return roots, retired
+    if by_id is None and (
+            not db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_facts'").fetchone()
+            or not db.execute("SELECT 1 FROM v3_facts LIMIT 1").fetchone()):
+        # Initial bulk loads can build memberships before inserting the facts.
+        return roots, retired
+
+    now = time.time()
+
+    def state(tid):
+        from .store import load_fact
+        reasons = set()
+        for fid, in db.execute("SELECT fact_id FROM topic_member WHERE topic_id=?", (tid,)):
+            f = by_id.get(fid) if by_id is not None else load_fact(db, fid)
+            if (f and not f.merged_into and not f.timeline.get("hidden")
+                    and (f.expires_at is None or f.expires_at > now)
+                    and ((not f.archived and not f.archive_reason)
+                         or (f.archived and f.archive_reason == "consolidated"))):
+                return "visible"
+            reasons.add(f.archive_reason if f and f.archived else None)
+        if reasons == {"source_changed"}:
+            return "withdrawn"
+        if reasons <= {"archived", "source_changed"}:
+            return "inactive"
+        return "denied"
+
+    for tid in requested:
+        status = state(tid)
+        if status == "visible":
+            continue
+        # Only an exact, standalone label can be supplied anew. Never use
+        # an inactive name as a bridge to an alias, scope, digest or merge.
+        if status == "denied" or not db.execute("""
+                SELECT 1 FROM topic WHERE id=? AND name=? AND scope='' AND redirect IS NULL
+                AND NOT EXISTS (SELECT 1 FROM topic WHERE redirect=?)
+                AND NOT EXISTS (SELECT 1 FROM topic_digest WHERE topic_id=?)
+                AND (SELECT count(*) FROM topic_name WHERE topic_id=?)=1
+                """, (tid, requested[tid], tid, tid, tid)).fetchone():
+            from .operations import Blocked
+            raise Blocked("source_denied")
+        if status == "withdrawn":
+            retired.add(tid)
+    # Check only redirects touched by this assignment, including the old routes.
+    touched = set(requested)
+    touched.update(tid for tid, in db.execute("SELECT topic_id FROM topic_member WHERE fact_id=?", (fact_id,)))
+    for tid in touched:
+        root = roots[tid]
+        if root != tid and root not in requested and state(root) != "visible":
+            roots[tid] = tid
+    return roots, retired
+
+
+def assign(db, fact, name, related, *, aliases=(), scope=None, by_id=None, restore=False):
     """Exact reuse only. Position zero is primary. Validate all labels before writing."""
     if not fact.id or not isinstance(related, (list, tuple)) or not isinstance(aliases, (list, tuple)):
         raise ValueError("Invalid topic membership")
@@ -71,8 +130,14 @@ def assign(db, fact, name, related, *, aliases=(), scope=None):
     labels = [_clean(s) for s in aliases]
     if scope is not None:
         scope = _clean(scope) if scope else ""
-    roots = _roots(db)
-    known = {key: roots[tid] for key, tid in db.execute("SELECT key,topic_id FROM topic_name")}
+    raw = dict(db.execute("SELECT key,topic_id FROM topic_name"))
+    requested = {raw[key]: s for s in names + labels if (key := s.casefold()) in raw}
+    # Restoration replays a verified prior membership, never a later redirect.
+    if restore:
+        roots, retired = {tid: tid for tid in _roots(db)}, set()
+    else:
+        roots, retired = _binding_roots(db, fact.id, by_id, requested)
+    known = {key: roots[tid] for key, tid in raw.items()}
     primary = known.get(names[0].casefold())
     if any(known.get(s.casefold(), primary) != primary for s in labels):
         raise ValueError("Alias belongs to another topic")
@@ -83,6 +148,13 @@ def assign(db, fact, name, related, *, aliases=(), scope=None):
             tid = "t_" + _hash(key)[:32]
             db.execute("INSERT INTO topic(id,name,scope) VALUES(?,?,?)", (tid, label, ""))
             db.execute("INSERT INTO topic_name VALUES(?,?,?)", (key, label, tid))
+            known[key] = tid
+        elif known[key] in retired:
+            # Keep revoked memberships on the old ID. Only the name lookup
+            # moves, inside the same savepoint as the new evidence.
+            tid = "t_" + _hash([key, known[key]])[:32]
+            db.execute("INSERT INTO topic(id,name,scope) VALUES(?,?,?)", (tid, label, ""))
+            db.execute("UPDATE topic_name SET topic_id=? WHERE key=?", (tid, key))
             known[key] = tid
         tid = known[key]
         if not i:
@@ -110,54 +182,58 @@ def _members(db, fact_id, roots):
     return list(dict.fromkeys(roots[row[0]] for row in rows))
 
 
-def for_fact(db, fact_id):
+def owner_assigned(db, fact_id):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_topic_locks'").fetchone()
+                and db.execute("SELECT 1 FROM v3_topic_locks WHERE fact_id=?", (fact_id,)).fetchone())
+
+
+def for_fact(db, fact_id, *, by_id=None):
     names = dict(db.execute("SELECT id,name FROM topic"))
-    return [names[t] for t in _members(db, fact_id, _roots(db))]
+    roots, _ = _binding_roots(db, fact_id, by_id)
+    return [names[t] for t in _members(db, fact_id, roots)]
 
 
-def primary_names(db, facts):
-    """Resolve membership in this audience only. Do not mutate versioned payloads."""
+def original_names(db, fact_id):
+    return [name for name, in db.execute(
+        "SELECT t.name FROM topic_member m JOIN topic t ON t.id=m.topic_id "
+        "WHERE m.fact_id=? ORDER BY m.position", (fact_id,))]
+
+
+def visible_memberships(db, facts):
+    """Read ordered membership without revealing a redirect's invisible endpoint."""
     visible = {f.id for f in facts}
-    result = {f.id: f.timeline.get("topic", "") for f in facts}
+    result = {f.id: [] for f in facts}
     if not visible or not db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_member'").fetchone():
         return result
-    rows = [(fid, tid, pos) for fid, tid, pos in db.execute(
-        "SELECT fact_id,topic_id,position FROM topic_member") if fid in visible]
-    allowed = {tid for _, tid, _ in rows}
+    rows = [(fid, tid) for fid, tid in db.execute(
+        "SELECT fact_id,topic_id FROM topic_member ORDER BY fact_id,position") if fid in visible]
+    allowed = {tid for _, tid in rows}
     roots = _roots(db)
     names = dict(db.execute("SELECT id,name FROM topic"))
-    for fid, tid, pos in rows:
-        if pos == 0:
-            target = roots[tid]
-            result[fid] = names[target if target in allowed else tid]
+    for fid, tid in rows:
+        target = roots[tid]
+        name = names[target if target in allowed else tid]
+        if name not in result[fid]:
+            result[fid].append(name)
     return result
 
 
-# Activity qualifiers describe a view of a subject, not an alias for a
-# second subject. Apply only to proposed labels, never existing headings.
-_ACTIVITY_SUFFIX = re.compile(
-    r"^(.{2,}?)(?:(?:与|、)(?:日常|平时|每日|每周|近期|阶段性)(?:记录|养护|维护|进展|总结|回顾|安排|计划)"
-    r"|\s+and\s+(?:daily|weekly|routine) (?:logs?|updates?|progress|maintenance|reviews?))$", re.I)
+def primary_names(db, facts):
+    """Never mutate the versioned source facts with the derived view."""
+    names = visible_memberships(db, facts)
+    return {f.id: names[f.id][0] if names[f.id] else f.timeline.get("topic", "") for f in facts}
 
 
 def proposal(label, directory, *, distinct=False):
-    """Normalize an activity heading, independent of the order of unseen pages.
-
-    Related subjects, numerical qualifiers and explicit scopes remain distinct.
-    Similarity is only a hint for the model. No stored topics are merged here.
-    """
+    """Resolve spelling and explicit aliases only. Never infer scope from a suffix."""
     name = _clean(label)
-    key = name.casefold()
-    known = {_clean(n).casefold(): n for n in directory}
-    if key in known or distinct or any(c.isdigit() for c in key):
-        return known.get(key, name)
-    match = _ACTIVITY_SUFFIX.fullmatch(name)
-    if not match:
-        return name
-    parent = match[1].strip()
-    # Never collapse a pair of separately established headings.
-    suffix = key[len(parent):].lstrip("与、 ").removeprefix("and ")
-    return name if suffix in known else known.get(parent.casefold(), parent)
+    known = {}
+    for item in directory:
+        if isinstance(item, str):
+            item = {"name":item}
+        for alias in [item["name"], *item.get("aliases", ())]:
+            known[_clean(alias).casefold()] = item["name"]
+    return known.get(name.casefold(), name)
 
 
 def merge(db, from_id, to_id):
@@ -207,6 +283,39 @@ def link(db, from_id, to_id, relation, *, evidence=()):
 def edges(db, from_id):
     return [{**dict(row), "evidence": json.loads(row["evidence"])} for row in db.execute(
         "SELECT dst AS to_id,relation,evidence,version FROM topic_edge WHERE src=? AND active", (from_id,))]
+
+
+def _span_key(ref):
+    return f"{ref['source']}:{ref['id']}#{ref['start_char']}-{ref['end_char']}"
+
+
+def supported_edges(db, facts, rows, verify=None):
+    """Require visible endpoints and independently authorized evidence for each edge."""
+    pending = {}
+    for src, dst, relation, version, raw in rows:
+        if src not in facts or dst not in facts:
+            continue
+        citations = set(json.loads(raw))
+        if not citations:
+            continue
+        key = (src, dst, relation, version)
+        refs = {_span_key(r) for fid in (src, dst) for r in facts[fid].evidence if r.get("quote_hash")}
+        if citations <= refs:
+            yield key
+        elif verify:
+            pending[key] = citations - refs
+    if not pending:
+        return
+
+    # A later message can establish a relationship without changing either fact.
+    # Inspect its existing, reversible link receipt. Never promote the quotation
+    # into the endpoint facts or grant access based on a message ID alone.
+    from .undo import link_evidence
+    proof = link_evidence(db, pending)
+    if proof:
+        for key in verify(proof):
+            if key in proof:
+                yield key
 
 
 def unlink(db, from_id, to_id, relation):
@@ -353,33 +462,18 @@ def _catalog(db, facts, *, management=False):
     return entries, roots, membership
 
 
-def candidates(db, query, limit=5, *, facts=None, vector_ids=()):
-    """Positive-IDF BM25 for small catalogs. Only fuse already authorized vector hits."""
-    if limit <= 0 or not query.strip():
+def candidates(db, query="", limit=5, *, facts=None, vector_ids=()):
+    """Prefer explicit topic addresses, otherwise combine authorized BM25 and vector hits."""
+    if limit <= 0:
         return []
-    query = _clean(query).casefold()
-    facts = _snapshot(db, facts)
-    entries, roots, membership = _catalog(db, facts)
-    if not entries:
-        return []
-    if roots.get(query) in entries:
-        return [entries[roots[query]]]
-    active = {f.id: f.content for f in facts or [] if f.is_active()}
-    corpus = {}
-    for tid, row in entries.items():
-        labels = [row["name"], *row["aliases"]]
-        if any(label.casefold() == query for label in labels):
-            return [row]
-        examples = [active[fid] for fid in sorted(membership[tid] & active.keys())[:3]]
-        corpus[tid] = Counter(_tokenize(" ".join([*labels, row["scope"], *examples])))
-    n = len(corpus)
-    average = sum(doc.total() for doc in corpus.values()) / n
-    scores = Counter()
-    for term in set(_tokenize(query)):
-        count = sum(term in doc for doc in corpus.values())
-        idf = log1p((n - count + 0.5) / (count + 0.5))
-        for tid, doc in corpus.items():
-            if term in doc:
-                scores[tid] += idf * doc[term] / (doc[term] + 1.5 * (.25 + .75 * doc.total() / average))
-    ranked = _rrf_merge([t for t, _ in scores.most_common()], [t for t in vector_ids if t in entries])
-    return [entries[t] for t in ranked[:limit]]
+    entries, roots, _ = _catalog(db, _snapshot(db, facts))
+    if query.strip():
+        key = _clean(query).casefold()
+        if roots.get(key) in entries:
+            return [entries[roots[key]]]
+        for row in entries.values():
+            if any(text.casefold() == key for text in (row["name"], *row["aliases"])):
+                return [row]
+    from .lexical import topic_hits
+    ranked = topic_hits(entries.values(), query, vector_ids)
+    return [entries[key] for key in ranked[:limit]]
