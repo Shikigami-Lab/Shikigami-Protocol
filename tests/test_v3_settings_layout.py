@@ -68,6 +68,7 @@ for (const pid of ['sample','']) for (const locale of ['zh','en']) {
   assert.equal(count(locale==='zh'?'记忆召回':'Memory recall'),1);
   assert.equal(count(ctx.l.rebuild),pid ? 1 : 0);
   for(const k of ['max_facts_in_prompt','diary_recent_days','diary_older_limit',
+      'context_turns','link_seed_limit','linked_fact_limit','topic_member_limit',
       'reflection_fact_limit','topic_summary_limit','topic_directory_limit','v3_auto_rebuild'])
     assert.equal(count(ctx.l[k]),1,k);
   assert.ok(items.some(t=>t.includes(ctx.l.global) && t.includes(ctx.l.on)));

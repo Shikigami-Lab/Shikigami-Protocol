@@ -86,6 +86,10 @@ def _han(c):
 
 
 def bm25(documents, query):
+    return [key for key, _ in scored_hits(documents, query)]
+
+
+def scored_hits(documents, query):
     """Return positive hits only. Smoothed IDF also works for one-record profiles."""
     wanted = set(tokens(query))
     if not wanted:
@@ -111,7 +115,7 @@ def bm25(documents, query):
         norm = 1.5 * (.25 + .75 * size / mean)
         return sum(idf[t] * n * 2.5 / (n + norm) for t, n in freq.items())
 
-    return [key for key, _, _ in sorted(matches, key=score, reverse=True)]
+    return sorted(((hit[0], score(hit)) for hit in matches), key=lambda pair: pair[1], reverse=True)
 
 
 def fact_hits(facts, query):
@@ -119,10 +123,13 @@ def fact_hits(facts, query):
                  for f in facts), query)
 
 
-def topic_hits(entries, query, semantic):
+def topic_hits(entries, query, semantic, *, matched=None):
     entries = {item["id"]: item for item in entries}
     def documents():
         for key, item in entries.items():
             yield key, " ".join([item["name"], *item.get("aliases", ()), item.get("scope") or "",
                                  item.get("summary") or ""])
-    return _rrf_merge(bm25(documents(), query), list(dict.fromkeys(k for k in semantic if k in entries)))
+    ranked = bm25(documents(), query)
+    if matched is not None:
+        matched.update(ranked)
+    return _rrf_merge(ranked, list(dict.fromkeys(k for k in semantic if k in entries)))

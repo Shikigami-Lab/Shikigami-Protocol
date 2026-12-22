@@ -55,7 +55,8 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         return res.json()
 
     async def test_recall_counts_and_rebuild_inheritance(self):
-        defaults = dict(max_facts_in_prompt=8, diary_recent_days=7, diary_older_limit=3,
+        defaults = dict(max_facts_in_prompt=8, diary_recent_days=4, context_turns=2,
+                        link_seed_limit=3, linked_fact_limit=2, topic_member_limit=3, diary_older_limit=3,
                         reflection_fact_limit=4, topic_summary_limit=2, topic_directory_limit=40,
                         v3_auto_rebuild=False)
         view = await self.read(PROFILE)
@@ -78,10 +79,11 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(view["effective"][k], zero[k])
             self.assertEqual(view["sources"][k], "global")
         await self.save(GLOBAL, dict.fromkeys(defaults))
-        self.assertEqual((await self.read(PROFILE))["effective"]["diary_recent_days"], 7)
+        self.assertEqual((await self.read(PROFILE))["effective"]["diary_recent_days"], 4)
 
     async def test_count_bounds(self):
-        limits = dict(diary_recent_days=365, diary_older_limit=50, reflection_fact_limit=100,
+        limits = dict(context_turns=200, link_seed_limit=50, linked_fact_limit=50, topic_member_limit=50,
+                      diary_recent_days=365, diary_older_limit=50, reflection_fact_limit=100,
                       topic_summary_limit=50, topic_directory_limit=500)
         await self.save(PROFILE, limits)
         for k, limit in limits.items():

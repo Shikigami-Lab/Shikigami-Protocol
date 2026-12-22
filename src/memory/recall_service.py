@@ -188,7 +188,7 @@ def _journal(ctx, manager, trace):
     from .v3.decision import _local_time
     if not manager._cfg.get("day_summary_enabled"):
         return ""
-    recent = int(manager._cfg.get("diary_recent_days", 7))
+    recent = int(manager._cfg.get("diary_recent_days", 4))
     older = int(manager._cfg.get("diary_older_limit", 3))
     if not recent and not older:
         return ""
@@ -312,11 +312,12 @@ def _names(entries, trace, locale, app, session, *, limit=40):
 def _facts(ctx, manager, trace, limit):
     from .v3.recall import _ranked
     store = getattr(ctx, "store", None)
-    history = min(8, getattr(ctx, "n_history_turns", 0) or 0)
-    turns = store.get_recent(history) if store and history > 0 else ()
-    recent_turns = [t["content"][:300] for t in turns if t["role"] == "user"
-                    and t["content"] != ctx.user_msg]
-    recent = "\n".join(recent_turns[-2:])
+    count = min(manager._cfg.get("context_turns", 2), getattr(ctx, "n_history_turns", 0) or 0)
+    recent = ""
+    if store and count > 0 and ctx.user_msg.strip():
+        turns = store.get_recent(ctx.n_history_turns)
+        prior = [t["content"] for t in turns if t["role"] == "user" and t["content"] != ctx.user_msg]
+        recent = "\n".join(prior[-count:])
     facts, summaries, info = _ranked(
         manager, ctx.user_msg, limit=limit, context=recent, details=True, view=_chat_view(ctx, manager),
         allow_remote=ctx.extras.get("allow_remote_memory") is True and ctx.extras.get("agent_origin") == "user",

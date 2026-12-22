@@ -83,7 +83,7 @@ class ModelTokens(unittest.IsolatedAsyncioTestCase):
         self.assertIn("recallResult.trace.estimated_tokens", html)
         self.assertNotIn("recallResult.trace.budget", html)
         self.assertNotIn("recallResult.trace.pinned_overflow", html)
-        self.assertIn("memory-v3-settings.js?v=v3Reasons1", html)
+        self.assertIn("memory-v3-settings.js?v=recallCounts2", html)
 
     def test_inputs_accept_any_positive_integer(self):
         html = Path("static/index.html").read_text(encoding="utf-8")

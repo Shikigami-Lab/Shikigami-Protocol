@@ -58,18 +58,21 @@ def _personal(f):
                     for r in f.evidence))
 
 
-def _neighbors(db, facts, seeds, trace, verify=None):
-    rows = (edge for src in seeds[:3] for edge in db.execute(
+def _neighbors(db, facts, seeds, trace, verify=None, *, seed_limit=3, link_limit=2):
+    if not seed_limit or not link_limit:
+        return
+    matched = set(seeds)
+    rows = (edge for src in seeds[:seed_limit] for edge in db.execute(
         "SELECT src,dst,relation,version,evidence FROM topic_edge WHERE src=? AND active", (src,)))
     for key, other, relation, _ in topics.supported_edges(db, facts, rows, verify):
         seed, f = facts[key], facts[other]
-        if (f.archived or f.subject != seed.subject or seed.archived
+        if (other in matched or f.archived or f.subject != seed.subject or seed.archived
                 or relation not in ("related_to", "continues", "caused_by")
                 or f.status_on() in ("unconfirmed", "postponed", "cancelled")
                 or f.character_only != seed.character_only):
             continue
         trace["links"].setdefault(other, {"anchor": key, "via": relation})
-        if len(trace["links"]) == 2:
+        if len(trace["links"]) >= link_limit:
             return
 
 
@@ -161,20 +164,26 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
             exact.add(f.id)
     topic = view.roots.get(query)
     direct, semantic, topic_vectors = [], [], []
+    lexical_topics = set()
     if not exact and topic is None:
         direct = lexical.fact_hits(active, query)
         semantic, topic_vectors = _semantic(
             manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace)
         if view.settings.get("vector_enabled") and not preview and not view.current(manager, verify=True):
             return [], [], dict(trace, invalidated=True)
-        topic_vectors = lexical.topic_hits(view.entries.values(), query, topic_vectors)
-    if direct or semantic:
+        topic_vectors = lexical.topic_hits(view.entries.values(), query, topic_vectors, matched=lexical_topics)
+    settings = view.settings if chat else {}
+    seeds = _rrf_merge(direct, semantic)
+    current_topics = [topic] if topic else topic_vectors
+    prior = _context_scores(context, seeds, current_topics[:limit], view, facts) if chat and not exact else {}
+    if seeds and settings.get("linked_fact_limit", 2) and settings.get("link_seed_limit", 3):
         with manager.facts._connection(write=False) as db:
-            _neighbors(db, facts, _rrf_merge(direct, semantic), trace, getattr(view.original, "verify", None))
+            _neighbors(db, facts, seeds, trace, getattr(view.original, "verify", None),
+                       seed_limit=settings.get("link_seed_limit", 3), link_limit=settings.get("linked_fact_limit", 2))
     history = activation.history(manager) if chat or proactive else {}
-    result = _rank_channels(facts, exact, direct, semantic, [topic] if topic else topic_vectors, view,
+    result = _rank_channels(facts, exact, direct, semantic, current_topics, view,
                             not query and not context,
-                            limit, details, proactive, trace, history, view.settings, time.time())
+                            limit, details, proactive, trace, history, view.settings, time.time(), prior, lexical_topics)
     if not view.current(manager, verify=bool(trace["links"])):
         return [], [], dict(invalidated=True)
     view.topic_hits = topic_vectors
@@ -208,22 +217,55 @@ def _semantic(manager, view, active, query, chat, proactive, limit, preview, all
     return list(dict.fromkeys(k for k in vectors if k in permitted))[:vector_slots], topic_vectors
 
 
+def _context_scores(context, seeds, topics_hit, view, facts):
+    """Rank only current evidence and members of current topics. No history leaves this process."""
+    if not context or not view.settings.get("context_turns", 2) or not (seeds or topics_hit):
+        return {}
+    pool = set(seeds)
+    for tid in topics_hit:
+        pool.update(view.members[tid] & facts.keys())
+    if not pool:
+        return {}
+    labels = {}
+    for tid, members in view.members.items():
+        for key in pool & members:
+            labels.setdefault(key, []).append(view.entries[tid]["name"])
+    documents = ((k, " ".join([facts[k].content, *labels.get(k, ())])) for k in sorted(pool))
+    matches = lexical.scored_hits(documents, context)
+    if not matches:
+        return {}
+    best = matches[0][1]
+    return {key: score / best for key, score in matches}
+
+
 def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
-                   limit, details, proactive, trace, history, settings, now):
+                   limit, details, proactive, trace, history, settings, now, prior, lexical_topics):
     chat = details and not proactive
     scores = Counter()
     reasons = trace["reasons"]
     channels = {}
 
+    rrf_offset = 60
+
     def fuse(keys, reason, weight=1.0):
         for rank, key in enumerate(dict.fromkeys(keys), 1):
             if key in facts:
-                scores[key] += weight/(60 + rank)
+                scores[key] += weight / (rrf_offset + rank)
                 reasons.setdefault(key, reason)
                 channels.setdefault(key, {})[reason] = rank
 
     fuse(semantic, "vector")
     fuse(direct, "bm25")
+    body = set(scores)
+    # Previous messages may break ties, never introduce a new subject on their own.
+    for rank, (key, strength) in enumerate(prior.items(), 1):
+        if key in body:
+            scores[key] += .15 * strength / (rrf_offset + 1)
+            channels[key]["context"] = rank
+    member_limit = min(limit, settings.get("topic_member_limit", 3) if chat else 3)
+    def member_order(key):
+        return -prior.get(key, 0), -facts[key].updated_at, key
+
     summaries = []
     for rank, tid in enumerate(topic_hits[:limit], 1):
         entry = view.entries[tid]
@@ -231,10 +273,18 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
             summaries.extend((tid, entry["name"], part.strip())
                              for part in entry["summary"].splitlines() if part.strip())
         pool = view.members[tid] & facts.keys()
-        if not (direct or semantic):
-            representatives = sorted(pool, key=lambda k: (-facts[k].updated_at, k))
-            fuse(representatives[:min(limit, 3)], "member", 1 / rank)
-        fuse(sorted(pool & scores.keys()), "topic", .2 / rank)
+        if not body:
+            representatives = sorted(pool, key=member_order)
+            fuse(representatives[:member_limit], "member", 1 / rank)
+        elif chat and member_limit:
+            # A topic embedding alone can be broad. Require corroboration from
+            # the conversation before adding non-matching members as background.
+            extra = pool - scores.keys()
+            if tid not in lexical_topics:
+                extra &= prior.keys()
+            ordered = sorted(extra, key=member_order)
+            fuse(ordered[:member_limit], "member", .35 / rank)
+        fuse(sorted(pool & (body if body else scores.keys())), "topic", .2 / rank)
     for k in trace["links"]:
         if k not in scores:
             scores[k], reasons[k] = .009, "linked"

@@ -12,6 +12,60 @@ class Channels(unittest.IsolatedAsyncioTestCase):
     fact = fixture.Recall.fact
     prompt = fixture.Recall.prompt
 
+    def test_follow_up_reranks_shared_evidence_without_extra_embedding(self):
+        first = self.fact("Orchid shelf length 70 cm", "Botany")
+        second = self.fact("Maple shelf length 95 cm", "Woodwork")
+        self.chat.append("user", "Maple shelf")
+        search = fixture.vector_fixture(self, first, second)
+        _, trace = self.prompt("length in cm?", max_facts_override=1)
+        self.assertEqual([second.id], [x["id"] for x in trace["chosen"]])
+        search.assert_called_once()
+        self.m._cfg.update(vector_enabled=False, context_turns=0)
+        _, trace = self.prompt("length in cm?", max_facts_override=1)
+        self.assertEqual(first.id, trace["chosen"][0]["id"])
+
+    def test_prior_topic_can_resolve_shared_attribute_without_vector(self):
+        self.fact("色温 3500", "室内灯具")
+        target = self.fact("色温 5100", "摄影补光")
+        self.chat.append("user", "摄影补光")
+        _, trace = self.prompt("色温多少", max_facts_override=1)
+        self.assertEqual(target.id, trace["chosen"][0]["id"])
+        _, trace = self.prompt("室内灯具色温", max_facts_override=1)
+        self.assertNotIn(target.id, trace["reasons"])
+
+    def test_topic_can_add_background_alongside_body_hit(self):
+        direct = self.fact("复查釉色", "工艺")
+        self.fact("窑门密封完成", "陶艺")
+        self.fact("挑选坯料", "陶艺")
+        self.m._cfg["topic_member_limit"] = 1
+        text, trace = self.prompt("陶艺釉色")
+        self.assertEqual(direct.id, trace["chosen"][0]["id"])
+        self.assertEqual(2, len(trace["chosen"]))
+        self.assertEqual("member", trace["chosen"][1]["reason"])
+        self.m._cfg["topic_member_limit"] = 0
+        self.assertEqual([direct.id], [r["id"] for r in self.prompt("陶艺釉色")[1]["chosen"]])
+
+    def test_context_prioritizes_topic_detail_and_respects_reset(self):
+        target = self.fact("Station Delta", "Navigation")
+        self.fact("Station Echo", "Navigation", updated_at=4102444800)
+        self.chat.append("user", "filler " * 60 + "Delta")
+        self.m._cfg["topic_member_limit"] = 1
+        _, trace = self.prompt("Navigation", max_facts_override=1)
+        self.assertEqual(target.id, trace["chosen"][0]["id"])
+        self.chat.reset_context()
+        self.assertNotIn(target.id, self.prompt("Navigation", max_facts_override=1)[1]["reasons"])
+
+    def test_link_budget_counts_only_additional_matches(self):
+        anchor = self.fact("Mint pigment")
+        direct = self.fact("Mint sample")
+        other = self.fact("Stirring rod")
+        with self.m.facts.transaction() as db:
+            for peer in (direct, other):
+                topics.link(db, anchor.id, peer.id, "related_to", evidence=["single:1#0-12"])
+        self.m._cfg["linked_fact_limit"] = 1
+        _, trace = self.prompt("Mint")
+        self.assertEqual([other.id], list(trace["links"]))
+
     def test_independent_topic(self):
         f = self.fact("阀芯换成陶瓷件", "水路修复")
         self.fact("裁剪防尘罩", "器材保养")

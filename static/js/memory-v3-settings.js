@@ -16,8 +16,14 @@
     recall: ['记忆召回', 'Memory recall'],
     recallHint: ['近期随记从昨天往前按天完整引用，缺少的日期不往前补。检索命中事实后，按来源日期引用较早的随记，不按关键词搜索随记。填 0 关闭对应引用，留空恢复继承或默认值。', 'Recent diary entries are included in full, counting back from yesterday. Missing days do not extend the date range. Earlier diaries follow the source dates of retrieved facts. Diary entries are never searched by keyword. Enter 0 to omit a category or clear to inherit.'],
     diary_recent_days: ['完整引用最近几天的随记（0–365）', 'Recent days with full diary entries (0–365)'],
-    diary_older_limit: ['更早随记的精选句数（0–50）', 'Selected sentences from older entries (0–50)'],
+    diary_older_limit: ['按来源日期补充的更早随记天数（0–50）', 'Earlier diary days from recalled sources (0–50)'],
     reflection_fact_limit: ['自省事实条数（0–100）', 'Reflection facts (0–100)'],
+    context_turns: ['辅助排序的最近用户发言数（0–200）', 'Prior user messages for ranking (0–200)'],
+    link_seed_limit: ['从排名前几条事实查找关联（0–50）', 'Top matches to follow for links (0–50)'],
+    linked_fact_limit: ['最多补充的关联事实数（0–50）', 'Additional linked facts (0–50)'],
+    topic_member_limit: ['每个命中主题最多补充的事实数（0–50）', 'Additional facts per matching topic (0–50)'],
+    rankHint: ['近期加权只提高已匹配事实的排名。主题和关联补充的事实共用每次的事实总数。', 'Recency boosts existing matches only. Topic and linked facts share the per-reply fact limit.'],
+    topicHint: ['目录只列主题名称。归纳提供相关主题的摘要内容，两者另计。', 'The directory lists names only. Summaries provide details from matching topics. Both are counted separately.'],
     topic_summary_limit: ['主题摘要数（0–50）', 'Topic summaries (0–50)'],
     topic_directory_limit: ['主题目录条数（0–500）', 'Topic directory entries (0–500)'],
     vectors: ['向量索引', 'Vector index'],
@@ -27,7 +33,7 @@
     singleProfile: ['手动重建请进入单个人格的记忆设置确认。', 'To rebuild manually, review one profile at a time in its memory settings.'],
     max_facts_in_prompt: ['每次最多引用的事实条数', 'Maximum facts per reply'],
     recent_days: ['近期天数（1–30）', 'Recent days (1–30)'],
-    recent_fact_quota: ['近期事实条数（0–20）', 'Recent facts (0–20)'],
+    recent_fact_quota: ['近期匹配事实加权条数（0–20）', 'Recent matches to boost (0–20)'],
     semantic_fact_quota: ['按含义匹配的条数（0–20）', 'Matches by meaning (0–20)'],
     semantic_distance: ['语义距离上限（0–1）', 'Maximum semantic distance (0–1)'],
     history: ['历史与滚动摘要', 'History and rolling summary'],
@@ -200,7 +206,8 @@
         return {
           basics:['enabled',preset],
           recall:['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',
-            'topic_summary_limit','topic_directory_limit','recent_days','recent_fact_quota'],
+            'topic_summary_limit','topic_directory_limit','recent_days','recent_fact_quota',
+            'context_turns','topic_member_limit','link_seed_limit','linked_fact_limit'],
           vectors:['vector_enabled','v3_auto_rebuild'],
           automation:['v3_auto_enabled','v3_min_turns','v3_idle_minutes','v3_force_turns','v3_allow_forget'],
           scheduleReview:['curation_active_limit','curation_interval_days','curation_batch_size','curation_run_at_hour','curation_run_at_minute'],
@@ -371,6 +378,8 @@
                 <small v-if="group!=='scheduleReview' && dependency(k)" class="form-hint">{{ dependency(k) }}</small>
                 <small v-if="k==='reflection_history_enabled'" class="form-hint">{{ l.reflectionHint }}</small>
                 <small v-if="k==='group_chat_merge_into_history'" class="form-hint">{{ l.groupHint }}</small>
+                <small v-if="k==='topic_directory_limit'" class="form-hint" style="display:block">{{ l.topicHint }}</small>
+                <small v-if="k==='recent_fact_quota'" class="form-hint" style="display:block">{{ l.rankHint }}</small>
                 <small v-if="k==='vector_enabled'" class="form-hint" style="display:block">{{ l.vectorHint }}</small>
                 <small v-if="k==='v3_auto_rebuild'" class="form-hint" style="display:block">{{ l.rebuildHint }}</small>
               </span>

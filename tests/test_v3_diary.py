@@ -176,8 +176,9 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
             self.m.day_store.add_summary(f"2092-02-{n:02}", f"Prism {n}。Full text {n}。")
         with patch("time.time",return_value=at(9,8)):
             text = self.recall("Prism")
-            for n in range(2,9):
+            for n in range(5,9):
                 self.assertEqual(text.count(f"Prism {n}。Full text {n}。"),1)
+            self.assertNotIn("Prism 4。",text)
             self.assertNotIn("Prism 1。",text)
             linked = self.recall("Unrelated", "2092-02-01")
             self.assertIn("Prism 1。Full text 1。", linked)

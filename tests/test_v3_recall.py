@@ -277,6 +277,10 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Burnisher", text)
         self.assertNotIn("Silk spool", text)
         self.assertEqual(seed.id, trace["links"][peer.id]["anchor"])
+        for key in ("link_seed_limit", "linked_fact_limit"):
+            self.m._cfg[key] = 0
+            self.assertNotIn(peer.id, self.prompt("Mint")[1]["links"])
+            self.m._cfg.pop(key)
         self.m._cfg["vector_enabled"] = False
         self.assertNotIn("Mint", self.prompt("Sheet")[0])
         self.assertNotIn("Mint", self.prompt("Pap")[0])
