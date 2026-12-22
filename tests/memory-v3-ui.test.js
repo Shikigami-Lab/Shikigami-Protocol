@@ -29,13 +29,14 @@ function harness(answer) {
   return {calls,parent,view,win,def};
 }
 
-test('the primary memory surface opens the fact library and preserves filters across pages',async()=>{
+test('the primary memory surface opens the topic directory and preserves filters across pages',async()=>{
   const {view,def,calls}=harness(url=>reply(url.endsWith('overview')?{counts:{}}:page([],url.includes('offset=20')?20:0,40)));
   view.start='';
   def.mounted.call(view);
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(view.route.kind,'facts');
-  assert.deepEqual(Array.from(view.pages),['facts','topics','vectors','days','history','advanced']);
+  assert.equal(view.route.kind,'topics');
+  await view.go('facts');
+  assert.deepEqual(Array.from(view.pages),['topics','facts','vectors','days','history','advanced']);
   await view.load({...view.route,filters:{category:'music',sort:'weight',emotional:true}});
   await view.paginate(20);
   const url=calls.find(c=>c.url.includes('offset=20')).url;
@@ -324,7 +325,7 @@ test('real Vue renders five pages and hides denied quotes, withdrawn days and un
     const tick=()=>new Promise(r=>setImmediate(r));
     await tick();
     const nav=flat(root).filter(n=>n.props['data-v3-page']);
-    assert.deepEqual(nav.map(n=>n.props['data-v3-page']),['facts','topics','vectors','days','history','advanced']);
+    assert.deepEqual(nav.map(n=>n.props['data-v3-page']),['topics','facts','vectors','days','history','advanced']);
     const visible=()=>flat(root).map(n=>n.text).join(' ');
     assert.ok(!visible().includes('¥0'));
     assert.match(visible(),/731.*745/);

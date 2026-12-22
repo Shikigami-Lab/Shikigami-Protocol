@@ -6,13 +6,18 @@ const PreferencesMixin = (() => {
     ['personal','user','layoutPersonal','protagonist'],
     ['prompts','sliders-horizontal','layoutPrompts'],
     ['lorebook','book-open','profileSubTabLorebook'],
-    ['behavior','moon','layoutBehavior','reflection'],
+    ['portrait','users','navPortrait'],
+    ['behavior','moon','navReflection','reflection'],
+    ['proactive','message-circle','secAseEngine','proactive'],
+    ['screen','eye','screenshotBehaviorTitle','screen'],
+    ['emotion','sparkles','characterEngineDefaults','emotion'],
     ['memory','brain','memSubTabContent','memory'],
     ['tools','wrench','layoutTools','tools'],
     ['tts','audio-lines','profileSubTabTts','tts'],
     ['pet','monitor','Desktop pet'],
     ['llm','cpu',''], ['usage','chart-no-axes-column',''], ['system','settings',''], ['onboarding','lightbulb',''],
   ];
+  const behaviorPages = {reflection:'behavior', protagonist:'personal', proactive:'proactive', screen:'screen', emotion:'emotion', portrait:'portrait'};
   const appPages = new Set(['llm','usage','system','onboarding']);
   const fields = [];
   const source = typeof document === 'undefined' ? null : document.querySelector?.('[ref="settingsBodyScroll"]');
@@ -21,7 +26,7 @@ const PreferencesMixin = (() => {
       const condition = [el.getAttribute('v-if'), el.getAttribute('v-show')].join(' ');
       const match = name => condition.match(new RegExp(name + " === '([\\w-]+)'"))?.[1];
       const tab = match('activeTab') || context.tab;
-      const sub = match('profileSubTab') || match('behaviorSubTab') || context.sub;
+      const sub = el.dataset?.section || match('profileSubTab') || match('behaviorSubTab') || context.sub;
       const scope = match('memorySettingsScope') || context.scope;
       const memoryTab = match('memoryActiveSubTab') || context.memoryTab;
       const advanced = condition.match(/\b(aseAdvancedOpen|reflectionAdvancedOpen|userPortraitShowAdvanced|topicDiscoveryAdvancedOpen|ttsAdvancedOpen\.\w+|mem(?:Profile|Global)AdvOpen\.\w+)\b/)?.[1] || context.advanced;
@@ -67,7 +72,7 @@ const PreferencesMixin = (() => {
       prefPage() {
         let id = this.activeTab;
         if (id === 'profiles') id = this.profileSubTab;
-        if (id === 'behavior' && this.behaviorSubTab === 'protagonist') id = 'personal';
+        if (id === 'behavior') id = behaviorPages[this.behaviorSubTab] || 'behavior';
         if (id === 'memory-content') id = 'memory';
         return this.prefPages.find(p => p.id === id) || this.prefPages[0];
       },
@@ -92,8 +97,8 @@ const PreferencesMixin = (() => {
         if (!q) return results;
         const seen = new Set();
         for (const item of fields) {
-          const id = item.tab === 'profiles' ? (item.sub || 'basic') :
-            item.sub === 'protagonist' ? 'personal' : item.tab;
+          const id = item.tab === 'profiles' ? (behaviorPages[item.sub] || item.sub || 'basic') :
+            item.tab === 'behavior' ? (behaviorPages[item.sub] || 'behavior') : item.tab;
           const page = this.prefPages.find(p => p.id === id);
           if (!page) continue;
           const title = item.labelKey ? this.t(item.labelKey) :
@@ -161,6 +166,7 @@ const PreferencesMixin = (() => {
       openPrefMemory() {
         if (!this.prefId) return;
         this.selectMemoryProfile(this.prefId);
+        this.memoryStart = '';
         this.memoryActiveSubTab = 'facts';
         this.settingsTabBeforeMemory = 'memory';
         this.activeTab = 'memory-content';
@@ -239,11 +245,17 @@ const PreferencesMixin = (() => {
             this.selectMemoryProfile(this.selectedProfileId);
           this.memorySettingsScope = global ? 'global' : 'persona';
           this.activeTab = 'memory';
-        } else if (key === 'personal' || (global && item.global)) {
-          if (key === 'personal' || key === 'behavior') {
-            this.behaviorSubTab = item.global;
+        } else if (['personal','behavior','proactive','screen','emotion','portrait'].includes(key)) {
+          this.behaviorSubTab = item.global || 'portrait';
+          this.activeReflectionSegTab = key === 'proactive' ? 'ase' : 'reflection';
+          if (key === 'personal' || key === 'screen' || (global && item.global)) {
             this.activeTab = 'behavior';
-          } else this.activeTab = key;
+          } else {
+            this.activeTab = 'profiles';
+            this.profileSubTab = 'behavior';
+          }
+        } else if (global && item.global) {
+          this.activeTab = key;
         } else {
           this.activeTab = 'profiles';
           if (key === 'lorebook') this.openProfileLorebookTab();

@@ -1672,3 +1672,25 @@ test('a delayed screen description cannot cross chat or role changes', async () 
   await waiting;
   assert.equal(model.screenSnapshot,null);
 });
+
+test('wizard preview and saves preserve constraints, anchor and reflection but grant no permissions', async () => {
+  const writes = [];
+  const {model} = harness(async (url, options) => {
+    if (url === '/profiles/wizard') return response({ok:true, profile:{
+      display_name:'Aster', base_prompt:'A patient guide.', style_constraint:'Plain words',
+      core_anchor:'Patient', code_expression_constraint:'Show units', reflection_custom_prompt:'Reflect quietly',
+      tool_configs:{agent:{enabled:true}},
+    }});
+    writes.push([url, JSON.parse(options.body)]);
+    return response({ok:true});
+  });
+  model.profileWizardDesc = 'Guide';
+  await model.runProfileWizard();
+  assert.equal(model.profileWizardResult.core_anchor,'Patient');
+  model.profileWizardResult.code_expression_constraint = 'Explain units';
+  await model._saveWizardToProfile('sample');
+  assert.equal(writes[0][1].code_expression_constraint,'Explain units');
+  assert.equal(writes[0][1].tool_configs,undefined);
+  assert.equal(writes[1][1].custom_prompt,'Reflect quietly');
+  assert.equal(writes[2][1].core_anchor,'Patient');
+});

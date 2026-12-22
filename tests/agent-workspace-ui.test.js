@@ -384,17 +384,18 @@ test('drawer keyboard wraps four tabs and supports Home/End while ignoring other
   const { model } = harness(); model.agentWorkspaceOpen = true;
   model.refreshTodos = () => {};
   const focused = [], prevented = [];
-  const buttons = ['files', 'plans', 'reminders', 'tasks'].map(id => ({ focus() { focused.push(id); } }));
+  const buttons = ['files', 'plans', 'commitments', 'reminders', 'tasks'].map(id => ({ focus() { focused.push(id); } }));
   const press = key => model.navigateAgentWorkspaceTabs({ key, preventDefault() { prevented.push(key); }, currentTarget: { querySelectorAll: () => buttons } });
   press('ArrowRight'); assert.equal(model.agentWorkspaceTab, 'plans');
+  press('ArrowRight'); assert.equal(model.agentWorkspaceTab, 'commitments');
   press('ArrowRight'); assert.equal(model.agentWorkspaceTab, 'reminders');
   press('ArrowRight'); assert.equal(model.agentWorkspaceTab, 'tasks');
   press('ArrowRight'); assert.equal(model.agentWorkspaceTab, 'files');
   press('ArrowLeft'); assert.equal(model.agentWorkspaceTab, 'tasks');
   press('Home'); assert.equal(model.agentWorkspaceTab, 'files');
   press('End'); assert.equal(model.agentWorkspaceTab, 'tasks');
-  press('Escape'); assert.equal(prevented.length, 7);
-  assert.deepEqual(focused, ['plans', 'reminders', 'tasks', 'files', 'tasks', 'files', 'tasks']);
+  press('Escape'); assert.equal(prevented.length, 8);
+  assert.deepEqual(focused, ['plans', 'commitments', 'reminders', 'tasks', 'files', 'tasks', 'files', 'tasks']);
 });
 
 test('Files tab loads inventory after opening Plans first', async () => {

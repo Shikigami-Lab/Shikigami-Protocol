@@ -167,7 +167,10 @@ class AseSceneContextSegment(PromptSegment):
         has_scene_content = False
 
         # VLM 画面
-        if vlm_description:
+        if vlm_description and extras.get("ase_screen_historical"):
+            has_scene_content = True
+            parts.append(vlm_description)
+        elif vlm_description:
             has_scene_content = True
             parts.append(render("ase.vlm_notice", locale=locale,
                                 default=("You notice on their screen — $vlm_description"

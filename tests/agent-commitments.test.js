@@ -17,7 +17,7 @@ const version = (profile_id = 'a', engine = 'v3', key) =>
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 async function openPlans(model) {
-  await model.openAgentWorkspace('plans');
+  await model.openAgentWorkspace('commitments');
   await settle();
 }
 
@@ -48,7 +48,7 @@ function harness(...responses) {
   return { model, context, calls, downloads, confirmations };
 }
 
-test('plans alone probe the selected profile, without chat tools or any automatic approval', async () => {
+test('commitments alone probe the selected profile, without chat tools or any automatic approval', async () => {
   for (const response of [version('a', 'classic'), version('a', 'v2'), version('b'), version('a', 'v3', null)]) {
     const { model, calls } = harness(response);
     await openPlans(model);
@@ -58,7 +58,7 @@ test('plans alone probe the selected profile, without chat tools or any automati
   const { model, calls } = harness(reply({ files: [] }), version(), reply({ tasks: [task] }));
   await model.openAgentWorkspace('tasks');
   assert.deepEqual(calls.map(c => c.url), ['/api/agent/workspace/files?profile_id=a']);
-  await model.selectAgentWorkspaceTab('plans');
+  await model.selectAgentWorkspaceTab('commitments');
   await settle();
   assert.deepEqual(calls.slice(1).map(c => c.url), ['/memory/a/version', '/memory/a/v3/commitments']);
   assert.equal(calls[2].headers[header], 'generation-A');
@@ -70,10 +70,10 @@ test('reselecting the open tab preserves the draft, leaving discards it even in 
   await openPlans(model);
   const view = model.commitments;
   view.draft = { title: 'Batch' };
-  await model.selectAgentWorkspaceTab('plans');
+  await model.selectAgentWorkspaceTab('commitments');
   assert.equal(model.commitments, view);
   model.selectAgentWorkspaceTab('tasks');
-  model.selectAgentWorkspaceTab('plans');
+  model.selectAgentWorkspaceTab('commitments');
   await settle();
   assert.equal(model.commitments.draft, null);
   assert.ok(!model.commitments.key);
@@ -343,7 +343,7 @@ test('revoked imported logs download original bytes separately from the structur
 });
 
 test('plans use localized controls and escaped read-only values', () => {
-  const html = read('index.html').split('id="agent-plans-panel"')[1].split('id="agent-reminders-panel"')[0];
+  const html = read('index.html').split('id="agent-commitments-panel"')[1].split('id="agent-reminders-panel"')[0];
   assert.ok(html.includes('agent-commitments'));
   for (const name of ['startCommitmentImport', 'previewCommitmentImport', 'confirmCommitmentImport',
     'row_count', 'versions_count', 'sha256', 'commitmentImportImpact', 'commitmentOriginal']) assert.ok(html.includes(name), name);

@@ -1019,12 +1019,18 @@ ipcMain.handle('observe-window', async (event, handle) => {
     const sameApp = () => new URL(event.senderFrame.url).origin === new URL(SERVER_URL).origin;
     const available = () => ['active', 'idle'].includes(powerMonitor.getSystemIdleState(60));
     if (!sameApp() || !available()) return null;
-    const windows = await desktopCapturer.getSources({
-      types: ['window'], thumbnailSize: { width: 1280, height: 800 }, fetchWindowIcons: false,
-    });
-    const source = windows.find(w => w.id.split(':')[1] === handle && w.id.startsWith('window:'));
-    if (!source || source.thumbnail.isEmpty() || !available() || !sameApp()) return null;
-    return source.thumbnail.toPNG().toString('base64');
+    for (const width of [1280, 640]) {
+      if (!available() || !sameApp()) return null;
+      const windows = await desktopCapturer.getSources({
+        types: ['window'], thumbnailSize: { width, height: width * 5 / 8 }, fetchWindowIcons: false,
+      });
+      const source = windows.find(w => w.id.split(':')[1] === handle && w.id.startsWith('window:'));
+      if (!source || !available() || !sameApp()) return null;
+      if (source.thumbnail.isEmpty()) continue;
+      const png = source.thumbnail.toPNG();
+      if (png.length) return png.toString('base64');
+    }
+    return null;
   } catch { return null; }
 });
 

@@ -737,6 +737,7 @@ class CenterTests(IsolatedAsyncioTestCase):
                 only, = (await self.call("topics"))["items"]
                 self.assertEqual((dst, [src]), (only["name"], only["aliases"]))
                 timeline = await self.call("topics/" + target["id"] + "/timeline")
+                self.assertEqual(only["count"], timeline["total"])
                 self.assertCountEqual(["Matte", "Smooth"], [f["content"] for f in timeline["items"]])
                 change = (await self.call("topics/merges"))["items"][0]
                 undo = "changes/" + change["id"] + "/undo"

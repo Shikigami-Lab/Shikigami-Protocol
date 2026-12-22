@@ -62,6 +62,16 @@ class CouldBeLlmErrorTests(unittest.TestCase):
 
 
 class ProactiveTopicSceneTests(unittest.TestCase):
+    def test_earlier_window_is_not_framed_as_a_current_screen(self):
+        ctx = SimpleNamespace(session=SimpleNamespace(), extras={
+            "ase_vlm_description": "Earlier frame only", "ase_screen_historical": True})
+        for locale in ("zh", "en"):
+            with mock.patch("src.prompt.segments.ase.scene_context.get_locale", return_value=locale):
+                text = AseSceneContextSegment().build(ctx).messages[0]["content"]
+                self.assertIn("Earlier frame only", text)
+                self.assertNotIn("You notice on their screen", text)
+                self.assertNotIn("你注意到对方的屏幕上", text)
+
     def test_review_can_be_declined_even_after_reflection_selected_it(self):
         ctx = SimpleNamespace(session=SimpleNamespace(), extras={"ase_chosen_topic": {
             "source_id": "user_todo_review", "material": "Synthetic review",

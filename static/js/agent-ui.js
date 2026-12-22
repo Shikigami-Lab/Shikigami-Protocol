@@ -8,7 +8,7 @@
     return Object.prototype.hasOwnProperty.call(actions, nativeName) ? actions[nativeName] : '';
   };
   const capabilityKeys = ['workspace_enabled', 'code_enabled', 'web_enabled', 'history_enabled', 'memory_enabled', 'memory_write_enabled', 'todo_enabled', 'skills_enabled', 'projects_enabled'];
-  const workspaceTabs = ['files', 'plans', 'reminders', 'tasks'];
+  const workspaceTabs = ['files', 'plans', 'commitments', 'reminders', 'tasks'];
   const memoryHeader = 'X-Memory-Version';
   const commitmentActions = {
     proposed: ['approve', 'revoke'], active: ['pause', 'revoke', 'preview', 'export'],
@@ -163,7 +163,7 @@
         return this.agentWorkspaceOpen && this.agentWorkspaceTab === 'reminders' && !!this.currentSessionId && !this.currentGroupId;
       },
       commitmentsVisible() {
-        return this.agentWorkspaceOpen && this.agentWorkspaceTab === 'plans' && !!this.currentSessionId && !this.currentGroupId;
+        return this.agentWorkspaceOpen && this.agentWorkspaceTab === 'commitments' && !!this.currentSessionId && !this.currentGroupId;
       },
       currentAgentRuns() {
         // Presentation only: retain every run in agentRuns for stop ownership/status.
@@ -793,6 +793,7 @@
         this.agentWorkspaceOpen = true;
         this.refreshAgentRuns();
         this.$nextTick(() => this.$refs?.agentWorkspaceClose?.focus?.());
+        if (this.agentWorkspaceTab === 'commitments') return;
         if (this.agentWorkspaceTab === 'plans') return this.refreshTodos();
         if (this.agentWorkspaceTab === 'reminders') return this.refreshAgentReminders();
         return this.refreshAgentWorkspace();
@@ -820,12 +821,14 @@
         const view = this.commitments;
         try {
           const response = await fetch(url + '/version', { cache: 'no-store' });
-          if (!response.ok) return;
+          if (!response.ok) throw new Error();
           const { version } = await response.json();
-          if (!this.commitmentsCurrent(view) || version?.engine !== 'v3' ||
-              version.profile_id !== view.profile || !version.profile_instance) return;
+          if (!this.commitmentsCurrent(view)) return;
+          if (version?.profile_id !== view.profile) throw new Error();
+          if (version.engine !== 'v3') { view.unsupported = true; return; }
+          if (!version.profile_instance) throw new Error();
           view.key = response.headers.get(memoryHeader);
-          if (!view.key) return;
+          if (!view.key) throw new Error();
           const list = await commitmentRequest(view);
           const { tasks } = await list.json();
           if (!Array.isArray(tasks)) throw new Error();

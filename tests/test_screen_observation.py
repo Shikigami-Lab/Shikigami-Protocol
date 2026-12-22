@@ -144,6 +144,38 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.observe())
         self.assertIsNone(self.service.last)
 
+    async def test_distinguish_missing_frame_and_focus_change_during_recognition(self):
+        self.service.capture.return_value = None
+        self.assertIsNone(await self.observe())
+        self.assertEqual(self.service.status(self.session)["state"], "no_frame")
+        self.service.capture.return_value = frame(8)
+        async def focus_changed(*args, **kw):
+            self.window = eligible(32, "Sample", "other", "")
+            return "Previous document"
+        self.send.side_effect = focus_changed
+        result = await self.observe()
+        self.assertTrue(result["historical"])
+        self.assertEqual(result["app"], "Editor")
+        self.assertIn("earlier window", as_context(result))
+        self.assertEqual(self.service.status(self.session)["state"], "earlier")
+        self.assertEqual(self.service.status(self.session, True)["description"], "Previous document")
+        self.assertNotIn("description", await self.observe())
+
+    async def test_focus_change_before_send_and_exclusion_after_send(self):
+        async def switched(*_):
+            self.window = eligible(39, "Reader", "document", "")
+            return frame(3)
+        self.service.capture.side_effect = switched
+        self.assertIsNone(await self.observe())
+        self.send.assert_not_awaited()
+        self.service.capture.side_effect = None
+        async def protected(*args, **kwargs):
+            self.window = None
+            return "Not available"
+        self.send.side_effect = protected
+        self.assertIsNone(await self.observe())
+        self.assertIsNone(self.service.last)
+
     async def test_capture_id_rejects_unbound_wrong_late_and_duplicate(self):
         del self.service.capture
         async def respond(pid, data):
@@ -250,4 +282,4 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("description", result)
         self.service.capture.return_value = ""
         await self.observe()
-        self.assertEqual(self.service.status(self.session)["state"], "unavailable")
+        self.assertEqual(self.service.status(self.session)["state"], "no_frame")

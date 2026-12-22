@@ -296,3 +296,21 @@
   background: color-mix(in srgb, #e99332 12%, transparent);
 }
 #app .chat-header .screen-quick:hover { background-color:var(--accent-dim) }
+
+/* Keep the active editing scope distinct even on muted themes. */
+#app .scope-switch button[aria-pressed=true] {
+  background:var(--accent-dim);color:var(--text-primary);font-weight:650;
+  box-shadow:inset 0 0 0 1.5px var(--accent);
+}
+#app .scope-switch button[aria-pressed=false] .header-avatar { opacity:.58 }
+#app .scope-switch button[aria-pressed=true] > .app-icon:first-child {color:var(--accent);flex:none}
+#app .scope-caption {color:var(--text-secondary);font-size:13px;font-weight:450}
+#app .pref-heading h2 .scope-caption {display:block; margin-top:4px;overflow-wrap:anywhere;line-height:1.5}
+#app .pref-heading h2 {min-width:0}
+#app .agent-workspace-tabs {flex-wrap:nowrap;gap:12px;scroll-padding:8px}
+#app .agent-workspace-tabs [role=tab] {flex:none}
+#app #agent-commitments-panel .agent-commitments {margin-top:0;border-top:0}
+@media(max-width:600px){
+  #app .scope-switch button {gap:5px;min-width:0}
+  #app .scope-switch .pref-role span:not(.header-avatar) {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}

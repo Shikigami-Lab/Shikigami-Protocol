@@ -253,7 +253,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
     missing_disposition:['缺少处理决定','Missing decision'],stale_entry:['记录已更改','Entry changed'],
     expired:['已到期','Expired'],forgotten:['已遗忘','Forgotten'],allowed:['获准','Allowed'],eligible:['可召回','Eligible'],
   };
-  const pages = ['facts','topics','vectors','days','history','advanced'];
+  const pages = ['topics','facts','vectors','days','history','advanced'];
   const lists = ['old','audits','vectors','topics','merges','timeline','facts','versions','jobs','days','recovery','history'];
   const components = window.SK_COMPONENTS ??= {};
   if(window.MemoryEntries) components['memory-entries']=window.MemoryEntries;
@@ -304,6 +304,16 @@ const MemoryV3 = window.MemoryV3 = (() => {
           .some(text=>text.toLowerCase().includes(q))) : rows;
       },
       listsPage(){return lists.includes(this.route.kind);},
+      maintenanceHint() {
+        const sections = {
+          advanced: ['找不到记忆时，在这里检查检索索引、备份和恢复点。重建索引可能调用模型并产生费用。','If memories are missing, check the search index, backups and restore points. Rebuilding the index may incur model charges.'],
+          overview: ['想知道新消息有没有被整理？查看最近一次处理、积压数量和剩余额度。','Check when new messages were last processed, the backlog and remaining budget.'],
+          jobs: ['查某次整理写入或修改了什么。打开记录可查看详情和可撤销的变更。','Inspect what a run added or changed and see which changes can be undone.'],
+          old: ['查看哪些旧记忆需要重新评估。开始审阅前先检查范围和费用。','See which older memories need reassessment. Check the scope and cost before starting a review.'],
+          audits: ['回看之前的遗忘审阅，了解哪些记忆被保留或归档以及原因。','Review earlier decisions to keep or archive memories and the reasons behind them.'],
+        };
+        return this.lang(...(sections[this.route.page] || sections.advanced));
+      },
       maintenance(){return ['advanced','recovery','jobs','overview','old','audits','audit'].includes(this.route.page);}
     },
     props:['scope','locale','start'],emits:['identity','refresh'],
@@ -352,7 +362,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         return;
       }
       const page = {maintenance:'advanced',summaries:'days'}[this.start] || this.start;
-      this.go([...pages,'overview','jobs'].includes(page)?page:'facts');
+      this.go([...pages,'overview','jobs'].includes(page)?page:'topics');
     },
     beforeUnmount() {
       this.scope.signal.removeEventListener('abort',this.expire);
@@ -841,6 +851,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         :aria-pressed="route.page===tab" :disabled="saving" :data-v3-section="tab"
         @click="go(tab,tab,tab==='old'?'maintenance/old':tab==='audits'?'maintenance/history':tab)">
         {{ tab==='advanced'?lang('索引与备份','Index & backup'):label(tab) }}</button>
+      <p class="mv3-purpose" role="status">{{ maintenanceHint }}</p>
     </div>
   </template>
   <section class="mv3-review" v-if="migration" ref="migration" data-v3-review="migration" tabindex="-1" @keydown.esc.stop="cancel()">
@@ -1056,7 +1067,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
         </template>
 
         <div class="mv3-row" v-if="['topics','merges'].includes(route.kind)">
-          <button data-v3-action="topics" type="button" :aria-pressed="route.kind==='topics'" @click="go('topics')">{{ label('topics') }}</button>
+          <button data-v3-action="topics" type="button" :aria-pressed="route.kind==='topics'" @click="go('topics')">{{ lang('主题目录','Topic directory') }}</button>
+          <button type="button" @click="showFacts('all')">{{ lang('全部记忆','All memories') }}</button>
           <button data-v3-action="merge-history" type="button" :aria-pressed="route.kind==='merges'" @click="go('topics','merges','topics/merges')">{{ label('merges') }}</button>
         </div>
         <template v-if="route.kind==='merges'">
@@ -1076,17 +1088,25 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <button type="button" @click="mergeSource=null">{{ lang('取消','Cancel') }}</button>
           </div>
           <button data-v3-action="merge-undo" v-if="mergeUndo" type="button" @click="undo(mergeUndo)">{{ lang('撤销上次合并','Undo last merge') }}</button>
-          <article v-for="topic in result.items" :key="topic.id">
-            <h3>{{ topic.name }}</h3>
-            <small v-if="topic.aliases?.length">{{ lang('别名','Aliases') }} · {{ topic.aliases.join(' · ') }}</small>
-            <p>{{ topic.summary }}</p>
-            <p v-if="topic.related?.length">{{ lang('关联','Related') }} · {{ relatedText(topic.related) }}</p>
-            <div class="mv3-row">
-              <button data-v3-action="timeline" type="button" @click="drill('timeline','topics/'+enc(topic.id)+'/timeline',topic)">{{ label('timeline') }}</button>
-              <button data-v3-action="merge" v-if="!mergeSource" type="button" @click="mergeSource=topic">{{ label('merge') }}</button>
-              <button data-v3-action="merge-preview" v-else-if="mergeSource.id!==topic.id" type="button" @click="preview('merge','topics/'+enc(mergeSource.id)+'/merge',mergeSource.revision,{target_id:topic.id,target_revision:topic.revision})">{{ lang('预览并入此主题','Preview merge here') }}</button>
-            </div>
-          </article>
+          <p class="form-hint" v-if="!result.items.length">{{ query ? lang('没有匹配的主题','No matching topics') : lang('暂时还没有主题。可以先查看全部记忆。','No topics yet. Browse all memories instead.') }}</p>
+          <div class="mv3-topic-grid">
+            <article v-for="topic in result.items" :key="topic.id">
+              <button type="button" class="mv3-topic-open" data-v3-action="timeline"
+                      @click="drill('timeline','topics/'+enc(topic.id)+'/timeline',topic)">
+                <span class="mv3-topic-title"><app-icon name="folder" :size="17"></app-icon><strong>{{ topic.name }}</strong><app-icon name="chevron-right" :size="16"></app-icon></span>
+                <small v-if="topic.count!=null">{{ lang(topic.count+' 条记忆',topic.count+' memories') }}</small>
+                <span v-if="topic.summary" class="mv3-topic-summary">{{ topic.summary }}</span>
+              </button>
+              <details class="mv3-topic-detail" v-if="!mergeSource">
+                <summary>{{ lang('主题详情与合并','Details & merge') }}</summary>
+                <p v-if="topic.aliases?.length">{{ lang('别名','Aliases') }} · {{ topic.aliases.join(' · ') }}</p>
+                <p v-if="topic.summary">{{ topic.summary }}</p>
+                <p v-if="topic.related?.length">{{ lang('关联','Related') }} · {{ relatedText(topic.related) }}</p>
+                <button data-v3-action="merge" type="button" @click="mergeSource=topic">{{ label('merge') }}</button>
+              </details>
+              <button v-else-if="mergeSource.id!==topic.id" data-v3-action="merge-preview" type="button" @click="preview('merge','topics/'+enc(mergeSource.id)+'/merge',mergeSource.revision,{target_id:topic.id,target_revision:topic.revision})">{{ lang('预览并入此主题','Preview merge here') }}</button>
+            </article>
+          </div>
         </template>
         <memory-entries v-if="['facts','timeline','versions','vectors'].includes(route.kind)" :center="center" :locale="locale"></memory-entries>
         <memory-history v-if="route.kind==='history'" :center="center" :locale="locale" mode="history"></memory-history>

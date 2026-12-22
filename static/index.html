@@ -14,16 +14,16 @@
   <link rel="stylesheet" href="css/styles.css?v=command1" />
   <link rel="stylesheet" href="css/settings.css?v=voiceguide2" />
   <link rel="stylesheet" href="css/conversation.css?v=layout2" />
-  <link rel="stylesheet" href="css/preferences.css?v=globalScreen" />
+  <link rel="stylesheet" href="css/preferences.css?v=scopeNav" />
   <link rel="stylesheet" href="css/memory-settings.css?v=memoryRules1" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
-  <link rel="stylesheet" href="css/memory-v3.css?v=2" />
+  <link rel="stylesheet" href="css/memory-v3.css?v=scopeNav" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
 
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=v3Reasons1"></script>
+  <script src="js/i18n.js?v=scopeNav"></script>
 </head>
 <body>
 
@@ -734,6 +734,7 @@
         <p class="detail-quote">{{ aseStatus.reflection?.thought || t('aseReflectionNone') }}</p>
         <template v-if="!isGroupChat">
           <button class="detail-action" type="button" @click="openAgentWorkspace('files')"><app-icon name="folder"></app-icon>{{ t('agentWorkspace') }}<app-icon name="chevron-right" :size="15"></app-icon></button>
+          <button class="detail-action" type="button" @click="openAgentWorkspace('commitments')"><app-icon name="lock"></app-icon>{{ t('commitmentTitle') }}<app-icon name="chevron-right" :size="15"></app-icon></button>
           <button class="detail-action" type="button" @click="openAgentWorkspace('plans')"><app-icon name="list-todo"></app-icon>{{ t('agentWorkspacePlansTab') }}<app-icon name="chevron-right" :size="15"></app-icon></button>
           <button class="detail-action" type="button" @click="openMemoryPanel"><app-icon name="book-open"></app-icon>{{ t('memSubTabContent') }}<app-icon name="chevron-right" :size="15"></app-icon></button>
         </template>
@@ -970,6 +971,9 @@
       <button id="agent-plans-tab" type="button" role="tab" :aria-selected="agentWorkspaceTab === 'plans'"
               :tabindex="agentWorkspaceTab === 'plans' ? 0 : -1" aria-controls="agent-plans-panel"
               @click="selectAgentWorkspaceTab('plans')">{{ t('agentWorkspacePlansTab') }}</button>
+      <button id="agent-commitments-tab" type="button" role="tab" :aria-selected="agentWorkspaceTab === 'commitments'"
+              :tabindex="agentWorkspaceTab === 'commitments' ? 0 : -1" aria-controls="agent-commitments-panel"
+              @click="selectAgentWorkspaceTab('commitments')">{{ t('commitmentTab') }}</button>
       <button id="agent-reminders-tab" ref="agentWorkspaceRemindersTab" type="button" role="tab" :aria-selected="agentWorkspaceTab === 'reminders'"
               :tabindex="agentWorkspaceTab === 'reminders' ? 0 : -1" aria-controls="agent-reminders-panel"
               @click="selectAgentWorkspaceTab('reminders')">{{ t('agentWorkspaceRemindersTab') }}</button>
@@ -1071,7 +1075,12 @@
                      :artifact-path="todoArtifactPath" @update:owner="selectTodoOwner" @add="addTodo"
                      @toggle="toggleTodo" @delete="deleteTodo" @clear="clearDoneTodos"
                      @artifact="openTodoArtifact"></todo-list>
-        <section v-if="commitments?.key && commitmentsCurrent(commitments)" :key="commitments.key"
+        <growth-panel v-if="todoOwner === 'ai' && agentWorkspaceOpen && agentWorkspaceTab === 'plans' && currentSessionId && !currentGroupId"
+          :key="currentSessionId" :profile="currentSessionId" :locale="locale"
+          @changed="refreshTodos()" @artifact="openAgentArtifact"></growth-panel>
+      </div>
+      <div v-show="agentWorkspaceTab === 'commitments'" id="agent-commitments-panel" role="tabpanel" aria-labelledby="agent-commitments-tab" tabindex="0">
+        <section v-if="commitmentsCurrent(commitments)" :key="commitments.key || commitments.profile"
                  class="agent-commitments" aria-labelledby="commitment-title">
           <div class="schedule-heading">
             <h3 id="commitment-title"><app-icon name="lock" :size="15"></app-icon> {{ t('commitmentTitle') }}</h3>
@@ -1080,9 +1089,12 @@
               <app-icon name="refresh-cw" :size="16"></app-icon>
             </button>
           </div>
-          <p class="form-hint">{{ t('commitmentHint') }}</p>
+          <p v-if="commitments.unsupported" class="form-hint">{{ t('commitmentNeedsV3') }}</p>
+          <p v-else class="form-hint">{{ t('commitmentHint') }}</p>
           <p v-if="commitments.error" class="agent-error" role="alert">{{ t(commitments.error) }}</p>
           <p v-if="commitments.busy" role="status" class="form-hint">{{ t('loading') }}</p>
+          <template v-if="commitments.key">
+          <p v-if="!commitments.busy && !commitments.error && !commitments.tasks.length && !commitments.draft" class="form-hint">{{ t('commitmentStartHint') }}</p>
           <fieldset v-if="!commitments.draft" class="agent-actions" :disabled="commitments.busy || commitments.blocked">
             <button type="button" class="s-btn s-btn-small s-btn-secondary"
                     @click="commitments.draft = { title: '', topic: '', instruction: '', fields: '' }">
@@ -1185,10 +1197,8 @@
               </ol>
             </div>
           </details>
+          </template>
         </section>
-        <growth-panel v-if="todoOwner === 'ai' && agentWorkspaceOpen && agentWorkspaceTab === 'plans' && currentSessionId && !currentGroupId"
-          :key="currentSessionId" :profile="currentSessionId" :locale="locale"
-          @changed="refreshTodos()" @artifact="openAgentArtifact"></growth-panel>
       </div>
       <div v-show="agentWorkspaceTab === 'reminders'" id="agent-reminders-panel" role="tabpanel" aria-labelledby="agent-reminders-tab" tabindex="0">
         <form class="tp-add-row" @submit.prevent="createTimer">
@@ -1363,6 +1373,8 @@
         </button>
         <div v-if="isMemoryBrowser" class="pref-section">{{ t('memSubTabContent') }}</div>
         <template v-else v-for="item in prefPages" :key="item.id">
+          <div v-if="item.id === 'behavior'" class="pref-section">{{ t('layoutBehavior') }}</div>
+          <div v-if="item.id === 'memory'" class="pref-section">{{ t('navResources') }}</div>
           <div v-if="item.id === 'basic' || item.id === 'llm'" class="pref-section">{{ t(item.app ? 'layoutApplication' : 'layoutConversations') }}</div>
           <button type="button" class="canvas-nav-item" :class="{active:prefPage.id===item.id}"
                   :aria-current="prefPage.id===item.id ? 'page' : null" @click="prefNavigate(item, !prefPage.app && prefGlobal && !!item.global)">
@@ -1378,11 +1390,13 @@
                   aria-controls="canvas-navigation" :aria-expanded="prefMenu"
                   @click="prefMenu=true; prefInfo=false; $nextTick(() => $refs.prefDismiss.focus())"><app-icon name="menu"></app-icon></button>
           <strong class="pref-caption">{{ isMemoryBrowser ? t('memSubTabContent') : t('headerSettingsBtn') }}</strong>
-          <div class="scope-switch" v-if="!prefPage.app && prefPage.id !== 'personal'">
+          <span v-if="prefPage.id === 'screen'" class="scope-caption">{{ t('navAllCharacters') }}</span>
+          <div class="scope-switch" v-else-if="!prefPage.app && prefPage.id !== 'personal'">
             <button v-if="prefPage.global && !isMemoryBrowser" type="button" :aria-pressed="prefGlobal"
-                    @click="prefNavigate(prefPage, true)">{{ t('layoutGlobal') }}</button>
+                    @click="prefNavigate(prefPage, true)"><app-icon v-if="prefGlobal" name="check" :size="15"></app-icon>{{ t('layoutGlobal') }}</button>
             <button type="button" class="pref-role" :aria-pressed="!prefGlobal" :title="prefName" :aria-label="t('layoutPersona') + ' · ' + prefName"
                     @click="openPrefPopup('profiles')">
+              <app-icon v-if="!prefGlobal" name="check" :size="15"></app-icon>
               <span class="header-avatar" aria-hidden="true">
                 <img v-if="prefRole?.avatar" :src="prefRole.avatar" class="avatar-img" alt="">
                 <span v-else>{{ prefName.charAt(0) }}</span>
@@ -1401,7 +1415,7 @@
         <!-- Tab body -->
         <div class="settings-body" ref="settingsBodyScroll" @click="if (sidebarMobile && prefMenu) $refs.prefDismiss.click(); prefMenu=prefInfo=false">
           <div v-if="!isMemoryBrowser" class="pref-heading">
-            <h2>{{ prefPage.text }}</h2>
+            <h2>{{ prefPage.text }}<small v-if="!prefPage.app && !['personal','screen'].includes(prefPage.id)" class="scope-caption">{{ prefGlobal ? t('navGlobalScope') : t('navCharacterScope').replace('{name}', () => prefName) }}</small></h2>
             <settings-save-status v-if="prefPage.id === 'personal'" :state="settingsSaveState('myProfile')"></settings-save-status>
             <button v-if="prefSegments.length" class="detail-link" type="button" @click="openPrefPopup('segments')"><app-icon name="eye" :size="16"></app-icon>{{ t('layoutPreview') }}</button>
             <button v-if="prefToolRows.length" type="button" class="detail-link" :aria-pressed="prefOnlyOverrides" @click="prefOnlyOverrides=!prefOnlyOverrides">
@@ -2789,6 +2803,10 @@
                     style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
                 </div>
 
+                <label class="form-field">
+                  <span class="form-label">{{ t('wizardExpression') }}</span>
+                  <textarea class="form-input" rows="3" :placeholder="t('wizardExpressionHint')" v-model="profileForm.code_expression_constraint"></textarea>
+                </label>
                 <!-- 人格演化 -->
                 <collapsible-section :title="t('secPersonaEvolution')">
                   <memory-cognition kind="evolution" :pid="selectedProfileId" :locale="locale">
@@ -3094,6 +3112,7 @@
               <!-- ─── 行为配置 ─── -->
               <div v-if="profileSubTab === 'behavior'" class="profile-subtab-panel">
 
+                <template data-section="portrait" v-if="behaviorSubTab === 'portrait'">
                 <!-- 主角设定覆盖（手填） -->
                 <div class="s-card">
                   <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'Protagonist Override (manual)' : '主角设定覆盖（手填）' }}</div>
@@ -3250,17 +3269,22 @@
                 </div>
 
                 </memory-cognition>
+                </template>
+                <template v-if="['reflection','proactive'].includes(behaviorSubTab)">
                 <!-- 自省引擎 + ASE -->
                 <div id="persona-reflection-settings" tabindex="-1" class="s-card">
-                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('lblReflectionEngine') }} <settings-save-status :state="settingsSaveState('profileReflection', selectedProfileId)"></settings-save-status></div>
+                  <div class="s-card-title"><pref-fold></pref-fold>{{ t(behaviorSubTab === 'proactive' ? 'lblAseEngine' : 'lblReflectionEngine') }} <settings-save-status :state="settingsSaveState('profileReflection', selectedProfileId)"></settings-save-status></div>
                   <p class="form-hint" style="margin-bottom:12px;">{{ t('hintEngineInherit') }}</p>
                   <div class="engine-override-block" :inert="profileEnginesFormProfileId !== selectedProfileId">
+                    <template data-section="reflection" v-if="behaviorSubTab === 'reflection'">
                     <div class="engine-override-label">{{ t('lblReflectionEngine') }} <settings-save-status :state="settingsSaveState('profileEngine', selectedProfileId)"></settings-save-status></div>
                     <p class="form-hint engine-global-default-hint" style="margin:0;font-size:11px;line-height:1.45;color:var(--text-secondary);">
                       <span>{{ t('hintEngineGlobalDefaultLabel') }}</span><span>{{ engineGlobalDefaultLine('reflection') }}</span>
                     </p>
                     <tri-toggle v-model="profileEnginesForm.reflection_enabled"></tri-toggle>
                     <p class="form-hint">{{ t('reflectionGlobalGateHint') }}</p>
+                    </template>
+                    <template data-section="proactive" v-else>
                     <div class="engine-override-label" style="margin-top:4px;">{{ t('lblAseEngine') }}</div>
                     <p class="form-hint engine-global-default-hint" style="margin:0;font-size:11px;line-height:1.45;color:var(--text-secondary);">
                       <span>{{ t('hintEngineGlobalDefaultLabel') }}</span><span>{{ engineGlobalDefaultLine('ase') }}</span>
@@ -3272,9 +3296,11 @@
                       <span>{{ t('hintEngineGlobalDefaultLabel') }}</span><span>{{ engineGlobalDefaultLine('topic_discovery') }}</span>
                     </p>
                     <tri-toggle v-model="profileEnginesForm.topic_discovery_enabled"></tri-toggle>
+                    </template>
                   </div>
 
                   <template v-if="reflectionFormProfileId">
+                    <template v-if="behaviorSubTab === 'reflection'">
                     <div class="section-divider">{{ t('secReflectionBehavior') }}</div>
 
                     <toggle-row :label="t('lblChatInjectTopicHint')" v-model="reflectionProfileForm.chat_inject_topic_anchor"></toggle-row>
@@ -3296,26 +3322,15 @@
                                   style="font-size:12px;resize:vertical;"></textarea>
                     </collapsible-section>
 
+                    </template>
                     <!-- 自省 & ASE 片段 -->
-                    <collapsible-section :title="t('secRefaseSegments')">
+                    <collapsible-section :title="t(behaviorSubTab === 'proactive' ? 'navSpeechPrompts' : 'navThoughtPrompts')">
                       <p style="font-size:12px;color:var(--text-secondary);margin:4px 0 8px;line-height:1.55;">
                         {{ t('hintRefaseSegments') }}
                       </p>
 
-                      <!-- Sub-tab buttons -->
-                      <div style="display:flex;gap:8px;margin-bottom:12px;">
-                        <button
-                          :class="['s-btn', activeReflectionSegTab === 'reflection' ? 's-btn-primary' : 's-btn-secondary']"
-                          style="font-size:12px;padding:3px 12px;"
-                          @click="activeReflectionSegTab = 'reflection'">{{ t('secReflSubTabReflection') }}</button>
-                        <button
-                          :class="['s-btn', activeReflectionSegTab === 'ase' ? 's-btn-primary' : 's-btn-secondary']"
-                          style="font-size:12px;padding:3px 12px;"
-                          @click="activeReflectionSegTab = 'ase'">{{ t('secReflSubTabAse') }}</button>
-                      </div>
-
                       <!-- 自省 sub-tab -->
-                      <div v-show="activeReflectionSegTab === 'reflection'">
+                      <div v-if="behaviorSubTab === 'reflection'">
                         <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['reflection','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
                           <div class="seg-row-top">
                             <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="seg.disabled_reason || ''" />
@@ -3437,7 +3452,7 @@
                       </div><!-- end 自省 sub-tab -->
 
                       <!-- ASE sub-tab -->
-                      <div v-show="activeReflectionSegTab === 'ase'">
+                      <div v-if="behaviorSubTab === 'proactive'">
                         <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['ase','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
                           <div class="seg-row-top">
                             <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="seg.disabled_reason || ''" />
@@ -3569,6 +3584,8 @@
                   </div>
                 </div>
 
+                </template>
+                <template data-section="emotion" v-if="behaviorSubTab === 'emotion'">
                 <!-- 情绪引擎 -->
                 <div class="s-card">
                   <div class="s-card-title"><pref-fold></pref-fold>{{ t('lblEmotionEngine') }} <settings-save-status :state="settingsSaveState('profileEngine', selectedProfileId)"></settings-save-status></div>
@@ -3622,6 +3639,7 @@
                 </div>
 
 
+                </template>
               </div><!-- end 行为配置 -->
 
               <!-- ─── 语音配置 ─── -->
@@ -3985,7 +4003,7 @@
                     </div>
 
                     <!-- 自省 sub-tab -->
-                    <div v-show="activeReflectionSegTab === 'reflection'">
+                    <div v-if="behaviorSubTab === 'reflection'">
                       <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['reflection','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
                         <div class="seg-row-top">
                           <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="seg.disabled_reason || ''" />
@@ -4107,7 +4125,7 @@
                     </div><!-- end 自省 sub-tab -->
 
                     <!-- ASE sub-tab -->
-                    <div v-show="activeReflectionSegTab === 'ase'">
+                    <div v-if="behaviorSubTab === 'proactive'">
                       <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['ase','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
                         <div class="seg-row-top">
                           <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="seg.disabled_reason || ''" />
@@ -4468,14 +4486,6 @@
 
       <!-- ══════════════════════════════════════ 行为 tab ══════════════════════════════════════ -->
       <div v-if="activeTab === 'behavior'" class="settings-tab-content">
-
-        <!-- 行为 子 tab 导航 -->
-        <div v-if="behaviorSubTab !== 'protagonist'" class="memory-panel-tabs">
-          <button type="button" :aria-pressed="behaviorSubTab === 'reflection'" :class="{ active: behaviorSubTab === 'reflection' }" @click="behaviorSubTab = 'reflection'">{{ locale === 'en' ? 'Reflection' : '自省' }}</button>
-          <button type="button" :aria-pressed="behaviorSubTab === 'proactive'" :class="{ active: behaviorSubTab === 'proactive' }" @click="behaviorSubTab = 'proactive'">{{ t('secAseEngine') }}</button>
-          <button type="button" :aria-pressed="behaviorSubTab === 'screen'" :class="{ active: behaviorSubTab === 'screen' }" @click="behaviorSubTab = 'screen'">{{ t('screenshotBehaviorTitle') }}</button>
-          <button type="button" :aria-pressed="behaviorSubTab === 'emotion'" :class="{ active: behaviorSubTab === 'emotion' }" @click="behaviorSubTab = 'emotion'">{{ t('characterEngineDefaults') }}</button>
-        </div>
 
         <!-- ── 主角 sub-tab ── -->
         <div v-if="behaviorSubTab === 'protagonist'">
@@ -5075,7 +5085,7 @@
         <p v-if="memoryPanelLoading" class="form-hint" role="status">{{ t('loading') }}</p>
         <p v-if="memoryScopeError" role="alert">{{ locale === 'en' ? 'Cannot verify the memory version. Refresh to continue.' : '无法核实记忆版本，请刷新后继续。' }}</p>
         <memory-v3-center v-if="memoryScope" ref="memoryCenter" :key="memoryViewGeneration"
-          :scope="memoryScope" :locale="locale" :start="memoryStart || memoryActiveSubTab"
+          :scope="memoryScope" :locale="locale" :start="memoryStart || (memoryActiveSubTab === 'facts' ? 'topics' : memoryActiveSubTab)"
           @identity="openMemoryIdentity" @refresh="loadMemoryData(memoryProfileId)"></memory-v3-center>
         <template v-if="memoryScope && memoryScope.version.engine !== 'v3'">
         <div v-if="memoryStatus" class="mem-status-row">
@@ -6530,6 +6540,15 @@
               <textarea class="form-input" v-model="profileWizardResult.style_constraint" style="font-size:13px;min-height:80px;"></textarea>
             </div>
             <div style="font-size:12px;color:var(--text-secondary);margin-top:8px;line-height:1.6;">
+              <label class="form-field">{{ t('wizardAnchor') }}
+                <textarea class="form-input" rows="3" v-model="profileWizardResult.core_anchor"></textarea>
+              </label>
+              <label class="form-field">{{ t('wizardExpression') }}
+                <textarea class="form-input" rows="3" :placeholder="t('wizardExpressionHint')" v-model="profileWizardResult.code_expression_constraint"></textarea>
+              </label>
+              <label v-if="!profileWizardDisableReflection" class="form-field">{{ t('wizardThought') }}
+                <textarea class="form-input" rows="4" v-model="profileWizardResult.reflection_custom_prompt"></textarea>
+              </label>
               <app-icon name="check" :size="14"></app-icon> {{ t('wizardGeneratedFields') }}：
               <span v-if="profileWizardResult.emotion_prompts && Object.keys(profileWizardResult.emotion_prompts).length">{{ t('wizardFieldEmotions') }} · </span>
               <span v-if="profileWizardResult.energy_prompts">{{ t('wizardFieldEnergy') }} · </span>
@@ -6598,19 +6617,19 @@
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
 <script src="js/memory-v3-settings.js?v=recallCounts2"></script>
-<script src="js/settings.js?v=globalScreen"></script>
+<script src="js/settings.js?v=scopeNav"></script>
 <script src="js/memory-entries.js?v=v3Reasons1"></script>
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=v3Reasons1"></script>
-<script src="js/memory-v3.js?v=v3Reasons1"></script>
-<script src="js/agent-ui.js?v=tools3"></script>
+<script src="js/memory-v3.js?v=scopeNav"></script>
+<script src="js/agent-ui.js?v=scopeNav"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>
 <script src="js/voice.js?v=voicechunks1"></script>
 <script src="js/pet-bridge.js?v=20261218status"></script>
 <script src="js/pet-settings.js?v=20261218appearance"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
-<script src="js/preferences.js?v=globalScreen"></script>
+<script src="js/preferences.js?v=scopeNav"></script>
 <script src="js/memory-cognition.js?v=v3Reasons1"></script>
 <script src="js/app.js?v=globalScreen"></script>
 </body>

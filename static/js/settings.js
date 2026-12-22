@@ -199,7 +199,7 @@ const SettingsMixin = {
       profileForm: {
         tts_engine: '',
         profile_id: '', display_name: '', base_prompt: '',
-        style_constraint: '', avatar: '',
+        style_constraint: '', code_expression_constraint: '', avatar: '',
         lorebook_ref: '',  // lorebooks/<id>.json，空=不绑定文件（可用内嵌世界书）
         user_persona: { name: '', introduction: '' },
       },
@@ -1307,7 +1307,10 @@ const SettingsMixin = {
 
     openSettingsSection(tab, target, subtab) {
       if (tab === 'behavior' && subtab) this.behaviorSubTab = subtab;
-      if (tab === 'profiles' && subtab) this.profileSubTab = subtab;
+      if (tab === 'profiles' && subtab) {
+        if (subtab === 'behavior') this.behaviorSubTab = 'reflection';
+        this.profileSubTab = subtab;
+      }
       if (tab === 'memory' && subtab === 'settings') this.memorySettingsScope = 'persona';
       this.settingsSectionTarget = target;
       if (this.activeTab !== tab) this.settingsScrollTargetTab = tab;
@@ -1600,6 +1603,7 @@ const SettingsMixin = {
     openMemoryPanel() {
       if (!this.currentSessionId || this.currentGroupId) return;
       this.selectMemoryProfile(this.currentSessionId);
+      this.memoryStart = '';
       this.memoryActiveSubTab = 'facts';
       if (!this.isMemoryBrowser) this.settingsTabBeforeMemory = this.activeTab;
       this.activeTab = 'memory-content';
@@ -2394,6 +2398,7 @@ const SettingsMixin = {
         display_name: p.display_name || '',
         base_prompt: p.base_prompt || '',
         style_constraint: p.style_constraint || '',
+        code_expression_constraint: p.code_expression_constraint || '',
         avatar: p.avatar || '',
         lorebook_ref: p.lorebook_ref || '',
         user_persona: {
@@ -2751,6 +2756,7 @@ const SettingsMixin = {
         display_name: this.profileForm.display_name,
         base_prompt: this.profileForm.base_prompt,
         style_constraint: this.profileForm.style_constraint,
+        code_expression_constraint: this.profileForm.code_expression_constraint,
         avatar: this.profileForm.avatar,
         tts_engine: this.profileForm.tts_engine,
         gpt_sovits_ref_audio_path: this.profileForm.gpt_sovits_ref_audio_path,
@@ -3178,7 +3184,7 @@ const SettingsMixin = {
           await this.loadProfiles();
           if (this.selectedProfileId === profileId) {
             this.selectedProfileId = '';
-            this.profileForm = { profile_id: '', display_name: '', base_prompt: '', style_constraint: '', avatar: '', lorebook_ref: '', user_persona: { name: '', introduction: '' } };
+            this.profileForm = { profile_id: '', display_name: '', base_prompt: '', style_constraint: '', code_expression_constraint: '', avatar: '', lorebook_ref: '', user_persona: { name: '', introduction: '' } };
           }
           if (data.cleanup_failed) {
             this.showToast(
@@ -3632,6 +3638,9 @@ const SettingsMixin = {
 
     applyPromptAutofillPatch(patch) {
       if (!patch || typeof patch !== 'object') return;
+      if (patch.code_expression_constraint?.trim()) {
+        this.profileForm.code_expression_constraint = patch.code_expression_constraint.trim();
+      }
       if (patch.style_constraint != null && String(patch.style_constraint).trim()) {
         this.profileForm.style_constraint = String(patch.style_constraint).trim();
       }
@@ -3684,6 +3693,7 @@ const SettingsMixin = {
         const snapshot = {
           base_prompt: this.profileForm.base_prompt || '',
           style_constraint: this.profileForm.style_constraint || '',
+          code_expression_constraint: this.profileForm.code_expression_constraint || '',
           emotion_prompts: { ...this.profilePromptForm.emotion_prompts },
           emotion_zh_descriptions: { ...this.profilePromptForm.emotion_zh_descriptions },
           energy_prompts: { ...this.profilePromptForm.energy_prompts },
@@ -3747,6 +3757,8 @@ const SettingsMixin = {
             display_name:              p.display_name || '',
             base_prompt:               p.base_prompt || '',
             style_constraint:          p.style_constraint || '',
+            core_anchor:               p.core_anchor || '',
+            code_expression_constraint: p.code_expression_constraint || '',
             emotion_prompts:           p.emotion_prompts || {},
             emotion_zh_descriptions:   p.emotion_zh_descriptions || {},
             energy_prompts:            p.energy_prompts || {},
@@ -3783,6 +3795,7 @@ const SettingsMixin = {
         display_name: displayName,
         base_prompt: r.base_prompt || '',
         style_constraint: r.style_constraint || '',
+        ...(r.code_expression_constraint?.trim() ? { code_expression_constraint:r.code_expression_constraint.trim() } : {}),
       };
       if (!this.profileWizardDisableEmotion) {
         if (Object.keys(emotionPromptsObj).length)
@@ -3809,19 +3822,21 @@ const SettingsMixin = {
       }
       // 2. Save reflection custom_prompt
       if (!this.profileWizardDisableReflection && r.reflection_custom_prompt) {
-        await fetch(getBaseUrl() + API_PATHS.profileReflectionConfig(profileId), {
+        const reflectionSave = await fetch(getBaseUrl() + API_PATHS.profileReflectionConfig(profileId), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ custom_prompt: r.reflection_custom_prompt }),
         });
+        if (!reflectionSave.ok) throw new Error(this.t('wizardThought') + ' · ' + this.t('errSave'));
       }
       // 2b. Save core_anchor if wizard generated it
       if (r.core_anchor && String(r.core_anchor).trim()) {
-        await fetch(getBaseUrl() + API_PATHS.profilePersonaEvolution(profileId), {
+        const anchorSave = await fetch(getBaseUrl() + API_PATHS.profilePersonaEvolution(profileId), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ core_anchor: String(r.core_anchor).trim() }),
         });
+        if (!anchorSave.ok) throw new Error(this.t('wizardAnchor') + ' · ' + this.t('errSave'));
       }
     },
 
@@ -5012,6 +5027,7 @@ const SettingsMixin = {
       if (!['portrait','evolution'].includes(kind) || !this.canLeaveMemory()) return;
       const profileId = this.memoryProfileId;
       if (this.selectedProfileId !== profileId) this.selectProfile(profileId);
+      if (kind === 'portrait') this.behaviorSubTab = 'portrait';
       this.profileSubTab = kind === 'portrait' ? 'behavior' : 'prompts';
       this.activeTab = 'profiles';
       return this.$nextTick(() => {

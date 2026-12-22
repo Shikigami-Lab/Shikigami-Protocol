@@ -194,8 +194,8 @@ def topics(request: Request, q: str = Query("", max_length=256), offset: int = Q
     m = request.state.manager
     allowed = visibility.authorized(m, history=True)
     with m.facts._connection(write=False) as db:
-        entries, _ = mg.catalog(db, allowed)
-    rows = [t for t in entries.values() if any(q.strip().casefold() in x.casefold()
+        entries, members = mg.catalog(db, allowed)
+    rows = [dict(t, count=len(members[t["id"]])) for t in entries.values() if any(q.strip().casefold() in x.casefold()
             for x in (t["name"], t["summary"], *t["aliases"]))]
     rows.sort(key=lambda t: (t["name"].casefold(), t["id"]))
     return _page(request, rows, offset, limit, snapshot, q)

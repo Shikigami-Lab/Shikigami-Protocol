@@ -79,24 +79,43 @@ class SharedMemoryPromptsTests(IsolatedAsyncioTestCase):
         calls = []
         async def stream_chat(messages):
             calls.append(messages)
-            yield json.dumps({"display_name": "Fixture", "style_constraint": "Fixture style", **retired})
+            yield json.dumps({"display_name": "Fixture", "style_constraint": "Fixture style",
+                              "code_expression_constraint": "Explain units", "core_anchor": "Patient", **retired})
 
         with patch("src.llm.registry.get_provider", return_value=SimpleNamespace(stream_chat=stream_chat)):
             async with AsyncClient(transport=ASGITransport(app=self.app), base_url="http://localhost") as client:
                 generated = await client.post("/profiles/wizard", json={"description": "A synthetic character."})
                 self.assertTrue(generated.json()["ok"])
                 self.assertTrue(retired.keys().isdisjoint(generated.json()["profile"]))
+                self.assertEqual(generated.json()["profile"]["core_anchor"], "Patient")
+                self.assertIn("code_expression_constraint", calls[0][0]["content"])
                 filled = await client.post("/profiles/prompt_autofill", json={
                     "snapshot": {"base_prompt": "A synthetic character for testing.", **retired},
                     "scopes": ["style"],
                 })
                 self.assertTrue(filled.json()["ok"])
                 self.assertTrue(retired.keys().isdisjoint(filled.json()["patch"]))
+                self.assertEqual(filled.json()["patch"]["code_expression_constraint"], "Explain units")
                 for messages in calls:
                     text = "\n".join(message["content"] for message in messages)
                     for key, value in retired.items():
                         self.assertNotIn(key, text)
                         self.assertNotIn(value, text)
+
+    async def test_wizard_update_preserves_avatar_and_unrelated_settings(self):
+        from src.utils.persona_context import persona_prompt_parts
+        path = self.root / "sample.json"
+        path.write_text(json.dumps({"avatar":"old.png", "chaos_config":{"enabled":True},
+                                    "tool_configs":{"agent":{"enabled":False}}}), encoding="utf8")
+        with patch.object(settings_ext, "_PROFILES_DIR", str(self.root)):
+            body = settings_ext.ProfileUpdateBody(display_name="Guide", base_prompt="Sample",
+                                                  style_constraint="Warm", code_expression_constraint="Show units")
+            await settings_ext.update_profile("sample", body)
+        saved = json.loads(path.read_text("utf8"))
+        self.assertEqual(persona_prompt_parts(saved), ["Sample", "Warm", "Show units"])
+        self.assertEqual(saved["avatar"], "old.png")
+        self.assertTrue(saved["chaos_config"]["enabled"])
+        self.assertFalse(saved["tool_configs"]["agent"]["enabled"])
 
     async def test_all_semantic_guidance_is_replaceable_without_losing_the_schema(self):
         from src.memory.fact_operations import FORMAT

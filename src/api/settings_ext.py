@@ -1127,6 +1127,7 @@ class ProfileUpdateBody(BaseModel):
     display_name: str
     base_prompt: str = ""
     style_constraint: str = ""
+    code_expression_constraint: Optional[str] = None
     chaos_enabled: bool = False
     avatar: str = ""
     # Per-profile GPT-SoVITS overrides (None = don't modify; "" = clear/use global default)
@@ -1177,6 +1178,7 @@ async def create_profile(request: Request, body: ProfileUpdateBody):
         "display_name": body.display_name,
         "base_prompt": body.base_prompt,
         "style_constraint": body.style_constraint,
+        "code_expression_constraint": body.code_expression_constraint or "",
         "chaos_config": {"enabled": body.chaos_enabled, "threshold_high": 0.82, "threshold_low": 0.9},
         "emotion_config": {},
         "memory_config": {"enabled": False},
@@ -1225,10 +1227,11 @@ async def update_profile(profile_id: str, body: ProfileUpdateBody):
     card["display_name"] = body.display_name
     card["base_prompt"] = body.base_prompt
     card["style_constraint"] = body.style_constraint
-    if "chaos_config" not in card:
-        card["chaos_config"] = {}
-    card["chaos_config"]["enabled"] = body.chaos_enabled
-    if body.avatar is not None:
+    if body.code_expression_constraint is not None:
+        card["code_expression_constraint"] = body.code_expression_constraint
+    if "chaos_enabled" in body.model_fields_set:
+        card.setdefault("chaos_config", {})["enabled"] = body.chaos_enabled
+    if "avatar" in body.model_fields_set and body.avatar is not None:
         card["avatar"] = body.avatar
     # Per-profile GPT-SoVITS overrides: None = don't touch; "" = clear; non-empty = set
     if body.tts_engine is not None:
@@ -1767,8 +1770,8 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
     locale = get_locale()
     emotion_keys = emotion_keys_csv_for_wizard()
 
-    _extra_zh = ""
-    _extra_en = ""
+    _extra_zh = "描述角色自己的兴趣、思考和主动性。关系和称呼遵循用户提供的背景；背景未说明时从初识开始，不虚构共同经历。"
+    _extra_en = "Give the character independent interests and initiative. Respect the stated relationship. Otherwise begin as strangers without invented shared experiences. "
     if locale == "zh":
         system_prompt = (
             f"你是一个 AI 伴侣应用的角色设计助手。\n"
@@ -1859,7 +1862,7 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
                 "  reflection_custom_prompt（字符串）：200-350 字。必须以约 150 字的人格摘要开头，"
                 "格式为 '【角色要点】你是{名字}: {1-2句关键特质}\\n\\n'，然后是以 AI 角色自身口吻写的第一人称内省指令——"
                 "例如 '此刻你独自思考，你在想什么...'——非第三人称旁白。"
-                "角色以自己的声音反思内心状态。重要：thought 字段输出必须 ≤30 个汉字——保持指令简洁。\n"
+                "描述角色如何思考、改变想法、区分想说的话和确实需要做的事。允许沉默。不要规定输出字段、格式或固定行动。\n"
             )
         else:
             system_prompt += (
@@ -1867,9 +1870,16 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
                 "in the format '【角色要点】你是{name}: {key traits in 1-2 sentences}\\n\\n', then first-person introspection "
                 "instructions written as the AI character itself — e.g. '此刻你独自思考，你在想什么...' — NOT third-person observer. "
                 "The character reflects on its own inner state in its own voice. "
-                "IMPORTANT: the 'thought' field output must be ≤30 Chinese chars (≤20 English words) — keep instructions concise so the model stays brief.\n"
+                "Distinguish wanting to speak from needing to act. Allow silence and changing one’s mind. Leave output schemas and action rules to the application.\n"
             )
 
+    system_prompt += (
+        "  code_expression_constraint（字符串）：用一两句说明角色遇到代码、数据或复杂工作时如何清楚解释结果，同时保留自己的口吻。\n"
+        "只写人格和表达方式。不要授予工具或屏幕权限、指定调用协议、预写已完成的行动、长期委托或用户记忆。\n"
+        if locale == "zh" else
+        "  code_expression_constraint (string): how to explain code, data and complex work clearly in character, in one or two sentences.\n"
+        "Write personality and voice only. Do not grant permissions, define tool protocols or invent completed actions, commitments or memories.\n"
+    )
     user_msg = f"请为以下描述生成人格：{body.description}" if locale == "zh" else f"Create a persona for: {body.description}"
     messages = [
         {"role": "system", "content": system_prompt},
@@ -1915,7 +1925,7 @@ _SCOPE_TO_TOP_KEYS = {
     "energy": ("energy_prompts",),
     "affinity": ("affinity_prompts",),
     "reflection": ("reflection_custom_prompt",),
-    "style": ("style_constraint",),
+    "style": ("style_constraint", "code_expression_constraint"),
     "anchor": ("core_anchor",),
 }
 
@@ -2052,6 +2062,13 @@ def _filter_autofill_patch(
                 out["style_constraint"] = s
                 filled.append("style_constraint")
 
+    if "code_expression_constraint" in allowed_keys:
+        expression = patch.get("code_expression_constraint")
+        if isinstance(expression, str) and expression.strip() and (
+                not fill_empty_only or not str(snapshot.get("code_expression_constraint") or "").strip()):
+            out["code_expression_constraint"] = expression.strip()
+            filled.append("code_expression_constraint")
+
     if "core_anchor" in allowed_keys and patch.get("core_anchor") is not None:
         s = str(patch.get("core_anchor") or "").strip()
         if s:
@@ -2140,7 +2157,8 @@ async def prompt_autofill_profile(body: PromptAutofillBody, request: Request):
         "Example for '0' (stranger): '保持礼貌的社交距离。回应简短客气，不主动透露私人信息。禁止身体接触（蹭、依偎）和亲密称呼。' "
         "Be prescriptive, not descriptive. These are hard behavioral constraints read directly by the AI.\n"
         "String keys:\n"
-        "  reflection_custom_prompt: 200-400 chars. Start with ~150 chars persona summary '【角色要点】你是{name}: ...' then first-person introspection instructions for the AI. Note: the 'thought' output must be ≤30 Chinese chars (≤20 English words) — keep instructions concise.\n"
+        "  reflection_custom_prompt: 200-400 chars. Start with ~150 chars persona summary '【角色要点】你是{name}: ...' then first-person introspection instructions for the AI. Distinguish thoughts, speech and actual actions. Leave tool permissions and output schemas to the application.\n"
+        "  code_expression_constraint: one or two sentences on explaining technical results in character.\n"
         "  style_constraint: 150-400 chars. Tone, length limit, forbidden patterns, address term — only if missing in snapshot.\n"
         "  core_anchor: 3-6 semicolon-separated trait statements (max ~20 chars each). These are the character's IMMUTABLE traits — never-changing regardless of experience. Use concrete behavioral statements, not single adjectives. Include flaws/contradictions. Do NOT include formatting rules or reply-length constraints.\n"
         "Rules: Output ONLY raw JSON — no markdown fences, no commentary. Use the same language as base_prompt when possible (Chinese if base_prompt is Chinese).\n"

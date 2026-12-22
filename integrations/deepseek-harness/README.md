@@ -1,6 +1,6 @@
 # DeepSeek Harness application integration
 
-The existing chat, Settings and timer UI connect to the pinned full Harness SDK for tool-assisted chat, native files/code, controlled web retrieval, search, original-history tools, plans and task continuation. Task details appear inline with their associated messages. Open **Workspace** from the sidebar to see files, plans and run history. Opt-in reflection tasks use the same Harness loop. **AI tools, autonomous tasks and all optional capabilities are disabled by default.**
+The existing chat, Settings and timer UI connect to the pinned full Harness SDK for tool-assisted chat, native files/code, controlled web retrieval, search, original-history tools, plans and task continuation. Task details appear inline with their associated messages. Open **Workspace** from the sidebar to see files, plans, long-term commitments, reminders and run history. Opt-in reflection tasks use the same Harness loop. **AI tools, autonomous tasks and all optional capabilities are disabled by default.**
 
 ## Optional public discoveries
 
@@ -163,7 +163,7 @@ Keep validation evidence in these categories:
 
 - **Automated regressions:** context/provenance, tri-state profile permissions, autonomous admission/budgets and owner isolation, todo ownership/file links, workspace metadata/migration, history invalidation, workspace boundaries, snapshots, search fallback/cancellation and safe error reporting.
 - **Offline native runtime:** synthetic model fixtures exercise native history/control behavior without real API keys. File/code tasks, Stop and restart/Continue also need application-level coverage.
-- **Browser workflows:** check inline task/message association, the Files/Plans/Run history drawer, file metadata/preview/upload/restore, todo ownership and artifact links, Stop/Continue, character switching, themes and narrow layouts.
+- **Browser workflows:** check inline task/message association, the Files/Plans/Commitments/Reminders/Run history drawer, file metadata/preview/upload/restore, todo ownership and artifact links, Stop/Continue, character switching, themes and narrow layouts.
 - **Provider integration:** verify search and fetch results separately from model transport. A successful HTTP response alone does not prove a successful tool result; provider-only checks do not establish the full model-facing workflow.
 
 For the synthetic, offline protocol fixture:

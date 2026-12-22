@@ -1875,27 +1875,34 @@ test('adaptive Electron IPC returns only the requested window and fails closed o
   const end = source.indexOf("ipcMain.handle('take-screenshot'", begin);
   const frame = {url:'http://127.0.0.1:7777/'};
   const sender = {mainFrame:frame};
-  let handler, locked = false, calls = 0;
+  let handler, locked = false, calls = 0, empty = false;
+  const widths = [];
   vm.runInNewContext(source.slice(begin,end), {
     SERVER_URL:frame.url, process:{platform:'win32'}, URL,
     mainWindow:{webContents:sender,isDestroyed:()=>false},
     ipcMain:{handle:(_,callback)=>{handler=callback;}},
     powerMonitor:{getSystemIdleState:()=>locked?'locked':'active'},
-    desktopCapturer:{getSources:async ({types})=>{
+    desktopCapturer:{getSources:async ({types,thumbnailSize})=>{
+      widths.push(thumbnailSize.width);
       calls++;
       if (types.join(',') !== 'window') throw new Error('unexpected screen capture');
       return ['window:5:0','window:42:0'].map(id=>({id,thumbnail:{
-        isEmpty:()=>false, toPNG:()=>Buffer.from(id),
+        isEmpty:()=>empty && (empty==='always' || thumbnailSize.width===1280), toPNG:()=>Buffer.from(id),
       }}));
     }},
   });
   const evt = {sender,senderFrame:frame};
   assert.equal(await handler(evt,'42'),Buffer.from('window:42:0').toString('base64'));
+  empty = true;
+  assert.equal(await handler(evt,'42'),Buffer.from('window:42:0').toString('base64'));
+  assert.deepEqual(widths.slice(-2), [1280,640]);
+  empty = 'always';
+  assert.equal(await handler(evt,'42'),null);
   assert.equal(await handler(evt,'8'),null);
   assert.equal(await handler({...evt,senderFrame:{}},'42'),null);
   locked=true;
   assert.equal(await handler(evt,'42'),null);
-  assert.equal(calls,2);
+  assert.equal(calls,6);
 });
 
 test('direct command output opens help without an assistant message, speech or pet bubble', async () => {

@@ -800,9 +800,11 @@ class AseEngine:
         # ── Optional VLM screenshot ───────────────────────────────────────────
         from src.core.screen_observation import as_context, observer, screen_mode
         vlm_description = ""
+        scene = None
         policy = screen_mode(app)
         if policy == "smart":
-            vlm_description = as_context(await observer(app).observe(session, valid=turn_valid))
+            scene = await observer(app).observe(session, valid=turn_valid)
+            vlm_description = as_context(scene)
         elif policy == "legacy":
             if ase_cfg.get("vlm_mode") == "always" or random.random() < 0.4:
                 vlm_description = await self._request_screenshot_and_describe(session)
@@ -897,6 +899,7 @@ class AseEngine:
             pipeline_mode="ase",
             extra_context={
                 "ase_vlm_description": vlm_description,
+                "ase_screen_historical": bool(scene and scene.get("historical")),
                 "ase_last_content": last_ase_content,
                 "ase_recent_proactive": recent_proactive,
                 "ase_greeting_hint": greeting_hint,
