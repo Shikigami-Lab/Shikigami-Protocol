@@ -451,6 +451,21 @@
         if (!Number.isFinite(value) || !Number.isFinite(new Date(value > 1e12 ? value : value * 1000).getTime())) return '';
         return this.formatMsgTime(value);
       },
+      agentRuntimeRows(status) {
+        const keys = [...capabilityKeys, 'weather_enabled', 'screen_enabled', 'timer_enabled'];
+        const row = (key, on, access, paused) => ({
+          label: this.t(key),
+          state: this.t(on ? 'agentRuntimeOn' : (paused || 'agentRuntime_disabled')),
+          tools: on ? keys.filter(k => access?.[k]).map(k => this.t('agentCapability_' + k)).join(' · ') : '',
+        });
+        const paused = status.legacy_autonomy_dormant ? 'agentAutonomyNeedsTools'
+          : (status.autonomy_requested ? 'agentRuntimeReflectionOff' : '');
+        return [
+          row('agentRuntimeChat', status.effective_enabled,
+            { ...status.effective_capabilities, timer_enabled: status.effective_timer_enabled }),
+          row('agentRuntimeAuto', status.effective_autonomy_enabled, status.autonomy_capabilities, paused),
+        ];
+      },
       agentToolLabel(name) {
         const action = timerAction(name);
         if (action) return this.t('agentTimerTool_' + action);
@@ -492,7 +507,15 @@
       },
       agentEventText(event) {
         if (event.type === 'tool_call') return textOf(event.arguments);
-        if (event.type === 'tool_result') return Array.isArray(event.content) ? event.content.filter(c => c.type === 'text').map(c => textOf(c.text)).join('\n') : textOf(event.content ?? event.result);
+        if (event.type === 'tool_result') {
+          const text = Array.isArray(event.content)
+            ? event.content.filter(c => c.type === 'text').map(c => textOf(c.text)).join('\n')
+            : textOf(event.content ?? event.result);
+          try {
+            if (JSON.parse(text)?.pending_publication === true) return this.t('agentPendingFile');
+          } catch { /* Plain tool output. */ }
+          return text;
+        }
         if (event.type === 'completed' && event.reason?.kind === 'completed' && !event.error && !event.detail && !event.message) return '';
         return textOf(event.error || event.detail || event.reason || event.message);
       },

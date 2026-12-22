@@ -23,6 +23,7 @@ class TodoListArgs(Arguments):
     owner: Literal['user', 'ai', 'all'] = 'all'
     include_done: bool = False
     limit: int = Field(default=10, ge=1, le=20)
+    offset: int = Field(default=0, ge=0)
 
 
 class TodoAddArgs(Arguments):
@@ -45,7 +46,14 @@ class TodoDeleteArgs(Arguments):
     todo_id: TodoId
 
 
-def execute_todo(runtime, run, name, arguments, request_id):
+def visible_todos(runtime, profile_id, items):
+    if not hasattr(runtime, "projects"):
+        return items
+    managed = {row["todo_id"] for row in runtime.projects.list(profile_id)}
+    return [item for item in items if item.id not in managed]
+
+
+def execute_todo(runtime, run, name, arguments, request_id, *, published=False):
     """Called under the runtime authority lock; JSON writes use store locks.
 
     Content stays in the existing todo file. Receipts contain only IDs and
@@ -58,16 +66,14 @@ def execute_todo(runtime, run, name, arguments, request_id):
     autonomous = run.envelope.get('origin') == 'reflection'
     store = TodoStore(run.session.storage_root)
     if name == 'todo_list':
-        items = store.get_all()
-        if hasattr(runtime, "projects"):
-            managed = {p["todo_id"] for p in runtime.projects.list(run.profile_id)}
-            items = [t for t in items if t.id not in managed]
+        items = visible_todos(runtime, run.profile_id, store.get_all())
         owner = 'ai' if autonomous and args.owner == 'all' else args.owner
         items = [item for item in items if (owner == 'all' or item.owner == owner)
                  and (args.include_done or not item.done)]
         items.sort(key=lambda item: (-item.priority, item.created_at))
-        return {'ok': True, 'todos': [item.to_dict() for item in items[:args.limit]],
-                'has_more': len(items) > args.limit}
+        end = args.offset + args.limit
+        return {'ok': True, 'todos': [item.to_dict() for item in items[args.offset:end]],
+                'has_more': len(items) > end, 'next_offset': end if end < len(items) else None}
 
     if name in ("todo_update", "todo_delete") and hasattr(runtime, "projects"):
         if any(p["todo_id"] == args.todo_id for p in runtime.projects.list(run.profile_id)):
@@ -92,9 +98,21 @@ def execute_todo(runtime, run, name, arguments, request_id):
                 and 'due_date' not in args.model_fields_set):
             raise ValueError('Provide at least one todo update')
 
+    path = args.source_path if name == "todo_add" else getattr(args, "evidence_path", None)
+    if path and not published:
+        from src.agent.file_effects import defer
+        if not run.access.get("workspace_enabled"):
+            raise ValueError("Enable workspace access to link a file")
+        if name == "todo_update":
+            existing = store.get_by_id(args.todo_id)
+            if not existing or (autonomous and existing.owner != "ai"):
+                raise ValueError("Todo not available")
+        if defer(run, path, (name, str(request_id)), (name, dict(arguments), request_id)):
+            return {"ok": True, "pending_publication": True}
+
     # The receipt boundary disallows content fields. Hash validated arguments
     # without persisting their text, while retaining native request identity.
-    canonical = json.dumps(args.model_dump(), sort_keys=True, ensure_ascii=False)
+    canonical = json.dumps(args.model_dump(exclude_unset=True), sort_keys=True, ensure_ascii=False)
     call_id = 'mcp:' + str(request_id)
     claim = runtime.store.claim_action(run.id, call_id, name,
         {'arguments_sha256': hashlib.sha256(canonical.encode()).hexdigest()})
@@ -136,13 +154,12 @@ def execute_todo(runtime, run, name, arguments, request_id):
 
 def reflection_plan_context(runtime, session):
     """Read a small live plan summary; independent of chat reminder cooldown."""
-    if not runtime.tools_allowed(session.profile_id) or not runtime.access_for(session.profile_id).get('todo_enabled'):
+    from src.agent.task_policy import allowed
+    if not allowed(runtime, session.profile_id, "reflection_context") or not runtime.access_for(session.profile_id).get('todo_enabled'):
         return ''
     from src.tools.todo.store import TodoStore
     pending = TodoStore(session.storage_root).get_pending(owner='ai')
-    if pending and hasattr(runtime, "projects"):
-        linked = {r["todo_id"] for r in runtime.projects.list(session.profile_id)}
-        pending = [item for item in pending if item.id not in linked]
+    pending = visible_todos(runtime, session.profile_id, pending)
     if not pending:
         return ''
     from datetime import datetime

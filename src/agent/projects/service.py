@@ -110,9 +110,6 @@ class Projects:
                     run.id, run.profile_id, instance=row["profile_instance"]))
                 or not self._current(run.profile_id, row)):
             raise ValueError("Project no longer eligible")
-        if hasattr(run, "before_files"):
-            run.before_files = {f["path"]:(f["size"], f["modified"])
-                                for f in self.rt.workspaces.list_files(run.profile_id)}
         self.rt.store.bind_project(run.profile_id, run.id, item)
         saved = self.db.save(run.profile_id, dict(row, inflight=run.id))
         return item, saved["version"], due

@@ -355,8 +355,10 @@ class ImportTests(unittest.TestCase):
         self.assertTrue(task["imported"] and task["has_file"])
         self.assertEqual(self.service.active(*OWNER), [task])
         self.assertFalse(self.target.exists())
-        self.assertNotIn(self.path, catalog.context(OWNER[0]))
         self.assertFalse(catalog._read(OWNER[0])[self.path]["pinned"])
+        self.assertNotIn(self.path, catalog.context(OWNER[0]))
+        # The first complete inventory reclaims the missing file's metadata.
+        self.assertNotIn(self.path, catalog._read(OWNER[0]))
         self.assertEqual(self.store.versions(OWNER[0], self.path), [])
         with self.assertRaises(FileNotFoundError):
             self.store.restore(OWNER[0], self.path, snapshot)

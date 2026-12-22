@@ -105,7 +105,7 @@ class AutonomyRunner:
         return build_messages(session, goal, session.conversation_store,
             n_history_turns=get_effective_max_history_turns(runtime.app, session.profile_id),
             preset=preset, app=runtime.app,
-            extra_context={"include_tool_capability": runtime.tools_allowed(session.profile_id),
+            extra_context={"include_tool_capability": runtime.autonomy_allowed(session.profile_id),
                            "agent_origin": "reflection",
                            "include_workspace_catalog": True})
 

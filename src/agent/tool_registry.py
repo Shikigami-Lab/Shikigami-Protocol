@@ -47,6 +47,9 @@ class BusinessToolSpec:
     # dict themselves never hit this; uncaught operational errors map here.
     error_code: str = "tool_unavailable"
     error_message: str = "This tool is unavailable right now"
+    # Optional privileged adapter. Normal dispatch still uses the unbound
+    # handler and cannot acquire host authority by supplying tool arguments.
+    run_handler: Optional[Callable[[Any, Any, str, BaseModel, Any], Awaitable[dict]]] = None
 
 
 _REGISTRY: dict[str, BusinessToolSpec] = {}

@@ -40,6 +40,11 @@ def _is_slash(ctx: BuildContext) -> bool:
     return (ctx.user_msg or "").startswith("/")
 
 
+def _allowed(runtime, ctx):
+    from src.agent.task_policy import allowed
+    return allowed(runtime, ctx.session.profile_id, ctx.extras.get("agent_origin") or "user")
+
+
 def _runtime(ctx: BuildContext):
     app = ctx.extras.get("app")
     return getattr(getattr(app, "state", None), "agent_runtime", None)
@@ -59,7 +64,7 @@ class ToolCapabilitySegment(PromptSegment):
         if not _opted_in(ctx) or _is_slash(ctx):
             return SegmentResult(messages=[], fired=False)
         runtime = _runtime(ctx)
-        if runtime is None or not runtime.tools_allowed(ctx.session.profile_id):
+        if runtime is None or not _allowed(runtime, ctx):
             return SegmentResult(messages=[], fired=False)
         if ctx.extras.get("conversation_only"):
             return SegmentResult(messages=[], fired=False)
@@ -112,7 +117,7 @@ class ToolGuardSegment(PromptSegment):
             return SegmentResult(messages=[], fired=False)
         runtime = _runtime(ctx)
         tools_this_turn = (runtime is not None
-                           and runtime.tools_allowed(ctx.session.profile_id)
+                           and _allowed(runtime, ctx)
                            and not ctx.extras.get("conversation_only"))
         if tools_this_turn:
             return SegmentResult(messages=[], fired=False)

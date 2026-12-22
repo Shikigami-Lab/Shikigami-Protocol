@@ -119,10 +119,24 @@ def update_wrapper(call):
     return memory_update
 
 
+async def execute_bound(runtime, run, name, value, request_id):
+    import asyncio
+    import logging
+
+    result, manager = await asyncio.to_thread(write, runtime, run, name, value, request_id)
+    if manager:
+        run.memory_matches.pop(result["id"], None)
+        try:
+            await manager.reembed_fact(result["id"])
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Memory saved; index refresh deferred (%s)", type(exc).__name__)
+    return result
+
+
 async def unbound(app, session, args):
     raise ValueError("A live run is required")
 
 
 for name, model, wrapper in (("memory_add", Add, add_wrapper), ("memory_update", Update, update_wrapper)):
     register_business_tool(BusinessToolSpec(name=name, capability="memory_write_enabled",
-        args_model=model, handler=unbound, wrapper_factory=wrapper, read_only=False, idempotent=False))
+        args_model=model, handler=unbound, run_handler=execute_bound, wrapper_factory=wrapper, read_only=False, idempotent=False))

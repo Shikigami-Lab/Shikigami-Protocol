@@ -191,7 +191,8 @@ def _public_run(runtime, row):
             import json
             event['arguments'] = json.dumps(value.get('arguments', {}), ensure_ascii=False)
         elif item['type'] == 'tool_result':
-            event.update(is_error=value.get('is_error', False), content=[{'type': 'text', 'text': item.get('summary', '')}])
+            from src.agent.projection import result_fields
+            event.update(result_fields(item))
         elif item['type'] == 'approval_requested':
             event.update(value)
         events.append(event)

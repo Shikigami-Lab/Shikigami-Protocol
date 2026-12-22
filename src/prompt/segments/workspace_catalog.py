@@ -39,7 +39,10 @@ class WorkspaceCatalogSegment(PromptSegment):
         if runtime is None:
             return SegmentResult(messages=[], fired=False)
         try:
-            text = runtime.workspace_context(ctx.session.profile_id)
+            if ctx.extras.get("agent_origin") == "reflection":
+                text = runtime.workspace_context(ctx.session.profile_id, origin="reflection")
+            else:
+                text = runtime.workspace_context(ctx.session.profile_id)
         except Exception as e:
             logger.warning("[WorkspaceCatalogSegment] catalog failed: %s", e)
             return SegmentResult(messages=[], fired=False)

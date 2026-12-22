@@ -122,6 +122,8 @@ window.SK_COMPONENTS = {
               <button v-if="canDetach" type="button" class="s-btn s-btn-small s-btn-secondary" @click="$emit('detach')">{{ t('agentBackground') }}</button>
             </div>
           </div>
+          <p v-if="run.state === 'cancelled'" class="form-hint">{{ t('agentRunInterrupted') }}</p>
+          <p v-else-if="run.state === 'completed' && run.events?.some(e => e.type === 'tool_result' && e.is_error)" class="form-hint">{{ t('agentRunReview') }}</p>
           <p v-if="run.parent_run_id" class="form-hint">{{ t('agentParentTask') }}</p>
           <div v-if="run.artifacts?.length" class="agent-artifacts">
             <span>{{ t('agentArtifacts') }}:</span>

@@ -1341,6 +1341,17 @@ test('known tool names are friendly in both locales and unknown names remain exa
       assert.equal(model.agentToolLabel('mcp__shikigami__' + name), labels[index]);
       assert.match(model.agentEventLabel(timerRun(name).events[0]), new RegExp(labels[index]));
     }
+    for (const name of ['skill_view', 'weather_query', 'glob', 'grep']) {
+      assert.notEqual(model.agentToolLabel(name), name);
+    }
+    assert.equal(model.agentEventText({ type: 'tool_result', content: [{ type: 'text',
+      text: JSON.stringify({ ok: true, pending_publication: true }) }] }), model.t('agentPendingFile'));
+    const [chat, auto] = model.agentRuntimeRows({ effective_enabled: false,
+      effective_autonomy_enabled: true, autonomy_capabilities: { workspace_enabled: true } });
+    assert.equal(chat.tools, '');
+    assert.equal(auto.tools, model.t('agentCapability_workspace_enabled'));
+    assert.equal(auto.state, model.t('agentRuntimeOn'));
+    assert.equal(model.agentRuntimeRows({ legacy_autonomy_dormant: true })[1].state, model.t('agentAutonomyNeedsTools'));
     assert.equal(model.agentToolLabel('other_tool'), 'other_tool');
   }
 });

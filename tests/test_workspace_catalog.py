@@ -33,6 +33,18 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(index.is_relative_to(self.files.directory('a')))
         self.assertEqual((self.files.directory('a')/'notes.md').read_text(), 'PRIVATE BODY: not a catalog')
 
+    def test_only_observed_removal_clears_pin(self):
+        self.catalog.describe("a", "notes.md", "Manual", "note", True)
+        path = self.files.directory("a") / "notes.md"
+        path.write_text("revision")
+        with patch.object(self.files, "inventory", return_value={"files": [], "truncated": True}):
+            self.catalog.inventory("a")
+        self.assertTrue(self.catalog.inventory("a")["files"][0]["pinned"])
+        path.unlink()
+        self.assertFalse(self.catalog.inventory("a")["files"])
+        path.write_text("different")
+        self.assertFalse(self.catalog.inventory("a")["files"][0]["pinned"])
+
     def test_context_is_bounded_and_does_not_contain_contents(self):
         self.catalog.describe('a', 'notes.md', '{{literal}} daily diary', 'note', True)
         for n in range(25):

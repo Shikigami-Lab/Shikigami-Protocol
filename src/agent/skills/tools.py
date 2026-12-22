@@ -24,9 +24,13 @@ def wrapper(call_tool):
     return skill_view
 
 
+async def execute_bound(runtime, run, name, value, request_id):
+    return runtime.skills.view(run, value)
+
+
 async def unbound(app, session, args):
     raise ValueError("Skill lookup requires a live run")
 
 
 register_business_tool(BusinessToolSpec(name="skill_view", capability="skills_enabled",
-    args_model=SkillView, handler=unbound, wrapper_factory=wrapper))
+    args_model=SkillView, handler=unbound, run_handler=execute_bound, wrapper_factory=wrapper))

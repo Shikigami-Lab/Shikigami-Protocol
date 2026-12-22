@@ -3,6 +3,8 @@ import json
 import os
 from datetime import datetime
 
+from src.agent.task_policy import allowed
+
 _MAX_ENTRIES = 5
 
 _ORIGIN_LABELS = {"reflection": "自主任务", "proactive": "主动检索"}
@@ -11,7 +13,7 @@ _STATE_LABELS = {"completed": "已完成", "cancelled": "已取消", "failed": "
 
 def recent(runtime, profile_id, *, reflection=False, allow_details=True, last_user_time=None):
     """Project evidence without reading workspace bodies, consuming results or granting authority."""
-    if runtime is None or not runtime.tools_allowed(profile_id):
+    if runtime is None or not allowed(runtime, profile_id, "reflection_context" if reflection else "user"):
         return ""
     access = runtime.access_for(profile_id)
     details = bool(allow_details and access.get("history_enabled") and access.get("workspace_enabled"))
@@ -81,7 +83,7 @@ def for_plan(runtime, profile_id, items):
     """Batch by profile. A plan edit and an artifact association are separate events."""
     plans = [item for item in items if item.owner == "ai"]
     rights = runtime.access_for(profile_id)
-    if not runtime.tools_allowed(profile_id) or not rights.get("todo_enabled"):
+    if not allowed(runtime, profile_id, "reflection_context") or not rights.get("todo_enabled"):
         return {}
     result = {t.id: {"priority": t.priority, "due_date": t.due_date} for t in plans}
     if not rights.get("workspace_enabled") or not plans:

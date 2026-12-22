@@ -22,7 +22,9 @@ class RuntimeWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def test_large_inventory_does_not_prevent_terminal_persistence(self):
-        folder = self.runtime.workspaces.directory('test')
+        from src.agent.worker_mount import WorkerMount
+        self.run.worker_mount = WorkerMount(self.runtime.workspaces, "test", self.run.id)
+        folder = self.run.worker_mount.path
         for n in range(101):
             (folder / f'{n}.txt').write_text('small')
         await self.runtime._publish(self.run, {'type': 'completed'})

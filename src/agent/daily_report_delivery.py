@@ -72,7 +72,8 @@ async def run_daily_report(runtime, profile_id, instructions, still_current):
         data = {"local_time": now.isoformat(), "scheduled_result": result}
         instructions = goal
     if not scheduled and access.get("todo_enabled"):
-        todos = TodoStore(session.storage_root).get_pending()
+        from src.agent.todo_tools import visible_todos
+        todos = visible_todos(runtime, profile_id, TodoStore(session.storage_root).get_pending())
         data["user_todos"] = [safe_text(item.content, 400) for item in todos if item.owner == "user"][:20]
         data["character_plans"] = [safe_text(item.content, 400) for item in todos if item.owner == "ai"][:20]
     if not scheduled and access.get("history_enabled"):

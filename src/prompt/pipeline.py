@@ -184,7 +184,7 @@ def build_messages(
         # segment regardless of the enabled flag (UI shows the same reason).
         if enabled and getattr(seg_cls, "requires", ()):
             dep_reason = unavailable_reason(seg_cls.requires, extras.get("app"),
-                                            session.profile_id, profile)
+                                            session.profile_id, profile, origin=extras.get("agent_origin", "user"))
             if dep_reason:
                 logger.debug(f"[Pipeline] '{seg_cls.segment_id}' skipped (dependency: {dep_reason})")
                 continue

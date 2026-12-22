@@ -112,6 +112,7 @@ class ActivityTests(unittest.TestCase):
         from src.prompt.segments.tool_capability import ToolCapabilitySegment
         from src.agent.capabilities import capabilities
         self.runtime.timer_allowed = lambda pid: False
+        self.runtime.autonomy_allowed = lambda pid: True
         for extra, enabled in (({}, True), ({"conversation_only": True}, False),
                                ({"agent_origin": "reflection"}, False),
                                ({"continue_run_id": True}, False)):

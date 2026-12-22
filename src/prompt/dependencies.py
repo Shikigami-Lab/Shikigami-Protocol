@@ -66,6 +66,7 @@ def unavailable_reason(
     app,
     profile_id: str,
     profile: Optional[Dict[str, Any]] = None,
+    *, origin="user",
 ) -> Optional[str]:
     """Return a short Chinese reason if any dependency is unmet, else None.
 
@@ -83,7 +84,7 @@ def unavailable_reason(
         return None
     try:
         for key in requires:
-            reason = _check_one(key, app, profile_id, profile)
+            reason = _check_one(key, app, profile_id, profile, origin)
             if reason:
                 return reason
     except Exception as e:  # never let dependency math break prompting
@@ -98,7 +99,8 @@ def _load_profile(profile_id: str) -> Dict[str, Any]:
     return load_profile_card(profile_id)
 
 
-def _check_one(key: str, app, profile_id: str, profile: Optional[Dict[str, Any]]) -> Optional[str]:
+def _check_one(key: str, app, profile_id: str, profile: Optional[Dict[str, Any]], origin="user") -> Optional[str]:
+    from src.agent.task_policy import allowed
     kind, _, name = key.partition(":")
 
     if kind == "engine":
@@ -115,13 +117,13 @@ def _check_one(key: str, app, profile_id: str, profile: Optional[Dict[str, Any]]
 
     if kind == "feature" and name == "agent_tools":
         runtime = _agent_runtime(app)
-        if runtime is None or not runtime.tools_allowed(profile_id):
+        if runtime is None or not allowed(runtime, profile_id, origin):
             return "AI 工具未启用（工具设置）"
         return None
 
     if kind == "capability" and name == "workspace":
         runtime = _agent_runtime(app)
-        if runtime is None or not runtime.tools_allowed(profile_id):
+        if runtime is None or not allowed(runtime, profile_id, origin):
             return "AI 工具未启用（工具设置）"
         if not runtime.access_for(profile_id).get("workspace_enabled"):
             return "工作区权限未开启（工具设置）"

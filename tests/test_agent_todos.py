@@ -130,6 +130,111 @@ class AgentTodoTests(unittest.IsolatedAsyncioTestCase):
         self.config.agent['todo_enabled'] = False
         self.assertEqual(reflection_plan_context(self.runtime, self.current), '')
 
+    async def test_cancel_resume_and_reflect_after_revocation(self):
+        from src.agent.todo_tools import reflection_plan_context
+        await self.stage_file()
+        parent = self.run.id
+        await self.runtime._publish(self.run, {"type": "cancelled"})
+        self.run = self.runtime.prepare(self.current, self.messages, self.preset, continue_run_id=parent)
+        await self.stage_file()
+        await self.runtime._publish(self.run, {"type": "completed"})
+        self.config.agent.update(enabled=False, autonomy_independent=True)
+        self.assertIn("kite.md", reflection_plan_context(self.runtime, self.current))
+        self.config.agent.update(workspace_enabled=False)
+        context = reflection_plan_context(self.runtime, self.current)
+        self.assertIn("Fold", context)
+        self.assertNotIn("kite.md", context)
+        self.assertEqual(len(TodoStore(self.current.storage_root).get_all()), 1)
+
+    async def test_redacted_live_error_and_replay(self):
+        from src.api.agent import _public_run
+        await self.runtime._publish(self.run, dict(type="tool_call", tool_name="observe_screen", call_id="s"))
+        await self.runtime._publish(self.run, dict(type="tool_result", call_id="s", is_error=True,
+                                                  content=[{"type": "text", "text": "private pixels"}]))
+        self.run.queue.get_nowait()
+        live = self.run.queue.get_nowait()["agent_event"]
+        saved = _public_run(self.runtime, self.runtime.store.get_run(self.run.id))["events"][-1]
+        for row in (live, saved):
+            self.assertTrue(row["is_error"])
+            self.assertNotIn("private pixels", str(row))
+        self.assertEqual(live["content"], saved["content"])
+
+    async def test_worker_conclusion_requires_completed_evidence(self):
+        from src.agent.projection import reply_evidence
+        self.run.task_reply = "x" * 5000
+        result = dict(events=[dict(type="tool_result", result={"is_error": True})], actions=[])
+        def evidence(state):
+            return reply_evidence(self.run, {"state": state}, result, screen_allowed=False)
+        self.assertNotIn("worker_conclusion", evidence("completed"))
+        result["events"][0]["result"]["is_error"] = False
+        self.assertNotIn("worker_conclusion", evidence("failed"))
+        self.assertEqual(len(evidence("completed")["worker_conclusion"]), 4000)
+
+    async def test_page_after_filters(self):
+        store = TodoStore(self.current.storage_root)
+        for i in range(23):
+            store.add(f"Piece {i}", owner="ai")
+        first = await self.tool("todo_list", {"owner": "ai", "limit": 20})
+        last = await self.tool("todo_list", {"owner": "ai", "offset": first["next_offset"]})
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual(len({r["id"] for r in first["todos"] + last["todos"]}), 23)
+
+    async def test_autonomy_only_plan_and_catalog(self):
+        from src.agent.todo_tools import reflection_plan_context
+        self.config.agent.update(enabled=False, autonomy_independent=True)
+        TodoStore(self.current.storage_root).add("Design a kite", owner="ai")
+        (self.runtime.workspaces.directory("a") / "kite.md").write_text("paper")
+        self.assertIn("Design a kite", reflection_plan_context(self.runtime, self.current))
+        self.assertEqual(self.runtime.workspace_context("a"), "")
+        self.assertIn("kite.md", self.runtime.workspace_context("a", origin="reflection"))
+
+    async def test_replay_filters_each_source_even_with_file_access(self):
+        store = self.runtime.store
+        await self.runtime._publish(self.run, {"type": "completed"})
+        store.begin_run("earlier", "a", "earlier")
+        for key in ("read", "history_search", "timer_create", "memory_search", "web_search", "task_context"):
+            store.append_event("earlier", dict(type="tool_call", tool_name=key, call_id=key))
+            store.append_event("earlier", dict(type="tool_result", call_id=key, summary=key))
+        store.finish_run("earlier", "completed")
+        self.profile["tool_configs"]["timer"] = {"enabled": False}
+        self.run = self.runtime.prepare(self.current, self.messages, self.preset, continue_run_id="earlier")
+        result = await self.tool("task_context", {"run_id": "earlier"})
+        self.assertEqual([row["call_id"] for row in result["events"]], ["read", "read"])
+        self.assertTrue(result["events_truncated"])
+        child = self.run
+        self.assertNotIn("history_search", str(child.envelope))
+        self.assertNotIn("timer_create", str(child.envelope))
+
+    async def stage_file(self):
+        from src.agent.worker_mount import WorkerMount
+        mount = self.run.worker_mount = WorkerMount(self.runtime.workspaces, "a", self.run.id)
+        (mount.path / "kite.md").write_text("model")
+        pending = await self.tool("todo_add", {"content": "Fold", "source_path": "kite.md", "owner": "ai"})
+        self.assertTrue(pending["pending_publication"])
+        await self.tool("workspace_describe", {"path": "kite.md", "description": "Flier"}, "2")
+        self.assertFalse(TodoStore(self.current.storage_root).get_all())
+        return mount
+
+    async def test_new_file_links_commit_only_after_publish(self):
+        await self.stage_file()
+        self.runtime._mark_stopped(self.run)
+        await self.runtime._publish(self.run, {"type": "completed"})
+        self.assertIn("Flier", self.runtime.workspace_context("a"))
+        self.assertEqual(TodoStore(self.current.storage_root).get_all()[0].source_path, "kite.md")
+
+    async def test_cancel_discards_new_file_links(self):
+        await self.stage_file()
+        await self.runtime._publish(self.run, {"type": "cancelled"})
+        self.assertFalse(TodoStore(self.current.storage_root).get_all())
+        self.assertNotIn("Flier", self.runtime.workspace_context("a"))
+
+    async def test_failed_publish_discards_new_file_links(self):
+        mount = await self.stage_file()
+        with patch.object(mount, "publish", side_effect=ValueError("conflict")):
+            await self.runtime._publish(self.run, {"type": "completed"})
+        self.assertFalse(TodoStore(self.current.storage_root).get_all())
+        self.assertNotIn("Flier", self.runtime.workspace_context("a"))
+
     async def test_permission_revocation_and_switch_keep_original_owner(self):
         self.current = self.sessions['b']
         created = await self.tool('todo_add', {'content': 'Belongs to a'})
@@ -158,6 +263,13 @@ class TodoMCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await client.call_tool('todo_add', {'content': 'Synthetic plan', 'owner': 'ai'})).isError)
             self.assertEqual(callback.await_args.args[0], 'todo_add')
             self.assertEqual(callback.await_args.args[1]['owner'], 'ai')
+            await client.call_tool("todo_update", {"todo_id": "abc", "content": "Reword"})
+            self.assertEqual(callback.await_args.args[0], "todo_update")
+            self.assertNotIn("due_date", callback.await_args.args[1])
+            await client.call_tool("todo_update", {"todo_id": "abc", "clear_due_date": True})
+            self.assertIsNone(callback.await_args.args[1]["due_date"])
+            await client.call_tool("todo_list", {"offset": 20})
+            self.assertEqual(callback.await_args.args[1]["offset"], 20)
             before = callback.await_count
             self.assertTrue((await client.call_tool('todo_add', {'content': 'x', 'priority': True})).isError)
             self.assertTrue((await client.call_tool('todo_add', {'content': 'x', 'profile_id': 'other'})).isError)

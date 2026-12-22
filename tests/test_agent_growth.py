@@ -99,10 +99,15 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
             store.control(self.session, row["id"], 2, "resume")
         self.assertEqual(len(store.context(self.session)), 1)
 
+    def mount(self, run):
+        from src.agent.worker_mount import WorkerMount
+        run.worker_mount = WorkerMount(self.rt.workspaces, self.pid, run.id)
+        return run.worker_mount.path
+
     async def propose(self):
         run = self.start()
         await self.rt._publish(run, dict(type="tool_call", tool_name="write", arguments="{}"))
-        (self.folder/"labels.txt").write_text("sample")
+        (self.mount(run)/"labels.txt").write_text("sample")
         await self.rt._publish(run, dict(type="completed"))
         messages = [{"role":"system","content":"offline"},{"role":"user","content":"reflect"}]
         allowed = growth.offer(self.rt, self.session, messages, self.rt.reflection_results(self.pid))
@@ -123,10 +128,11 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         self.start_runtime()
         run = self.start()
         self.assertNotIn(row["steps"], str(run.envelope))
+        folder = self.mount(run)
         args = dict(skill_id=row["id"], version=1, target="index.csv")
         lookup = await self.rt.execute_tool(run.id, "skill_view", args, "lookup")
         self.assertEqual(lookup["method"]["steps"], row["steps"])
-        (self.folder/"index.csv").write_text("blue,short")
+        (folder/"index.csv").write_text("blue,short")
         await self.rt._publish(run, dict(type="completed"))
         saved, = self.rt.skills.list(self.pid)
         self.assertEqual(saved["state"], "verified")
@@ -145,6 +151,7 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.rt.skills.directory(self.pid), [])
         row = await self.propose()
         run = self.start()
+        folder = self.mount(run)
         args = dict(skill_id=row["id"], version=1, target="index.csv")
         await self.rt.execute_tool(run.id, "skill_view", args, "lookup")
         await self.rt._publish(run, dict(type="failed"))
@@ -388,8 +395,10 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         run = self.start()
         run.project = self.rt.projects.reserve(run,(project["id"],1,0))
         self.assertNotIn("todo_update", self.rt._business_tools(run))
+        from src.agent.worker_mount import WorkerMount
+        run.worker_mount = WorkerMount(self.rt.workspaces, self.pid, run.id)
         file = self.folder/"chart.txt"
-        file.write_text("new")
+        (run.worker_mount.path / file.name).write_text("new")
         await self.rt._publish(run,dict(type="completed"))
         ctx = TopicSourceContext(self.pid,self.session.storage_root,session=self.session,app=self.app)
         first, = source.get_candidates(ctx)
@@ -409,7 +418,9 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         p = self.project(7)
         run = self.start()
         run.project = self.rt.projects.reserve(run, (p["id"], 1, 0))
-        (self.folder/"wheel.md").write_text("pigment cobalt restricted passage")
+        from src.agent.worker_mount import WorkerMount
+        run.worker_mount = WorkerMount(self.rt.workspaces, self.pid, run.id)
+        (run.worker_mount.path/"wheel.md").write_text("pigment cobalt restricted passage")
         await self.rt._publish(run, dict(type="completed"))
         row = self.rt.projects.db.get(self.pid, p["id"])
         return self.rt.projects.db.save(self.pid, dict(row, shared=run.id))
@@ -581,7 +592,9 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
             op="create", title="Museum", intent="Sketch pots", step="Draw a vase"))
         run = self.start()
         run.project = self.rt.projects.reserve(run,(project["id"],1,0))
-        (self.folder/"vase.txt").write_text("lines")
+        from src.agent.worker_mount import WorkerMount
+        run.worker_mount = WorkerMount(self.rt.workspaces, self.pid, run.id)
+        (run.worker_mount.path/"vase.txt").write_text("lines")
         await self.rt._publish(run,dict(type="completed"))
         row, = self.rt.projects.context(self.session)
         decision = dict(id=row["id"], version=row["version"], op="finish")

@@ -102,6 +102,8 @@
 !src/agent/container_identity.py
 !src/agent/daily_report_delivery.py
 !src/agent/daily_reports.py
+!src/agent/dispatch.py
+!src/agent/file_effects.py
 !src/agent/link_store.py
 !src/agent/mcp_server.py
 !src/agent/model_gateway.py
@@ -109,6 +111,7 @@
 !src/agent/public_topics.py
 !src/agent/runtime.py
 !src/agent/settings.py
+!src/agent/task_policy.py
 !src/agent/task_search.py
 !src/agent/todo_tools.py
 !src/agent/tool_registry.py

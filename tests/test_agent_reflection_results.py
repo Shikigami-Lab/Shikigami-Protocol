@@ -111,7 +111,7 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         (ws.directory(pid) / "clay.md").write_text("Ceramic workshop starts at sunset", encoding="utf8")
         catalog = WorkspaceCatalog(self.root / "profiles", ws)
         self.runtime.catalog = catalog
-        self.runtime.workspace_context = catalog.context
+        self.runtime.workspace_context = lambda profile, *, origin: catalog.context(profile)
         self.runtime.access_for = lambda _: {"workspace_enabled": True}
         self.runtime.tools_allowed = lambda _: True
         self.patch("src.agent.pinned_recall._semantic", return_value={})

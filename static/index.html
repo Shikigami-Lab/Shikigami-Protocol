@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=memoryRules1"></script>
+  <script src="js/i18n.js?v=tools3"></script>
 </head>
 <body>
 
@@ -4407,10 +4407,16 @@
           </div>
           <p v-if="agentRuntime" class="form-hint">
             {{ t('agentRuntimeScope').replace('{name}', () => profiles.find(p => p.profile_id === agentRuntime.profile_id)?.display_name || agentRuntime.profile_id || t('memoryScopeGlobal')) }}
-            <template v-if="agentRuntime.effective_enabled">
-              · {{ t('agentRuntimeCapabilities') }} {{ agentCapabilities.filter(key => agentRuntime.effective_capabilities?.[key]).map(key => t('agentCapability_' + key)).join(', ') || '—' }}
-            </template>
           </p>
+          <template v-if="agentRuntime && !currentGroupId">
+            <p v-for="row in agentRuntimeRows(agentRuntime)" :key="row.label" class="form-hint">
+              <strong>{{ row.label }}</strong> · {{ row.state }}
+              <span v-if="row.tools"> · {{ row.tools }}</span>
+            </p>
+            <p v-if="agentRuntime.effective_autonomy_enabled" class="form-hint">
+              {{ t('agentRuntimeBudget').replace('{runs}', agentRuntime.max_model_requests).replace('{hour}', agentRuntime.autonomy_max_requests_per_hour).replace('{interval}', agentRuntime.autonomy_interval_seconds) }}
+            </p>
+          </template>
           <p v-if="currentGroupId" class="form-hint">{{ t('agentGroupToolsUnavailable') }}</p>
           <p class="form-hint">{{ t('agentRuntimeCheckHint') }}</p>
           <p v-if="agentRuntime?.detail" class="form-hint">{{ agentRuntime.detail }}</p>
@@ -6602,7 +6608,7 @@
 <!-- CRITICAL: settings.js must load before app.js (defines SettingsMixin) -->
 <script src="js/api-paths.js?v=memoryRules1"></script>
 <script src="js/icons.js?v=layout1"></script>
-<script src="js/components.js?v=layout1"></script>
+<script src="js/components.js?v=tools3"></script>
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
 <script src="js/memory-v3-settings.js?v=tokenRules1"></script>
@@ -6611,7 +6617,7 @@
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=1"></script>
 <script src="js/memory-v3.js?v=factLibrary1"></script>
-<script src="js/agent-ui.js?v=20261218status"></script>
+<script src="js/agent-ui.js?v=tools3"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>
 <script src="js/voice.js?v=voicechunks1"></script>

@@ -20,9 +20,23 @@ def wrapper(call):
     return observe_screen
 
 
+async def execute_bound(runtime, run, name, value, request_id):
+    from src.core.screen_observation import observer
+
+    def permitted():
+        runtime._authorize(run)
+        return True
+
+    observation = await observer(runtime.app).observe(run.session, valid=permitted)
+    runtime._authorize(run)
+    if run.origin == "user":
+        run.screen_result = observation
+    return {"ok": True, "observation": observation, "available": bool(observation)}
+
+
 async def unbound(app, session, args):
     raise ValueError("A live authorized run is required")
 
 
 register_business_tool(BusinessToolSpec(name="observe_screen", capability="screen_enabled",
-    args_model=Observation, handler=unbound, wrapper_factory=wrapper, open_world=True, idempotent=False))
+    args_model=Observation, handler=unbound, run_handler=execute_bound, wrapper_factory=wrapper, open_world=True, idempotent=False))

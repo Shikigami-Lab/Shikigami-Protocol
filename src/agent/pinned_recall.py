@@ -210,9 +210,10 @@ def guard_chat(runtime, profile, memory_guard):
     return guard if guard.grants else memory_guard
 
 
-async def recall(runtime, profile, query):
+async def recall(runtime, profile, query, *, origin="user"):
+    from src.agent.task_policy import allowed as granted
     def allowed():
-        return runtime.tools_allowed(profile) and runtime.access_for(profile).get('workspace_enabled')
+        return granted(runtime, profile, origin) and runtime.access_for(profile).get('workspace_enabled')
     try:
         if not query or not query.strip() or not allowed():
             return ''

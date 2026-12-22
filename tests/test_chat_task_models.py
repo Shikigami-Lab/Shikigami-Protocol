@@ -542,6 +542,7 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([model for model, _ in self.calls],
                          ["chat-model", "tool-model", "tool-model", "tool-model", "chat-model"])
         self.assertIn("Verified file receipt", self.calls[-1][1])
+        self.assertIn("worker_conclusion", self.calls[-1][1])
         self.assertEqual("".join(frame.get("token", "") for frame in frames), "Here is the result.")
         self.assertNotIn("PRIVATE_TOOL_NARRATION", json.dumps(frames))
         history = self.history.get_recent()

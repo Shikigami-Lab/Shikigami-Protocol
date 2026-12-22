@@ -65,10 +65,17 @@ class WorkspaceCatalog:
             raise ValueError('File description index is invalid; original file was preserved') from None
 
     def inventory(self, profile_id):
-        inventory = self.workspaces.inventory(profile_id)
-        with _LOCK:
+        # Import/rollback may already hold the workspace lock while unpinning.
+        # Always acquire it before the catalog lock, including during pruning.
+        with self.workspaces._lock, _LOCK:
+            inventory = self.workspaces.inventory(profile_id)
             try:
-                raw = self._read(profile_id)
+                index = self._path(profile_id)
+                with _directory(index.parent, create=True) as fd:
+                    saved = self._read(profile_id)
+                    raw = self._present(saved, inventory)
+                    if len(raw) != len(saved):
+                        self._save(index, fd, raw)
                 entries = {}
                 for path, entry in raw.items():
                     key = os.path.normcase(path)
@@ -93,7 +100,7 @@ class WorkspaceCatalog:
                                   os.path.realpath(self.workspaces.directory(profile_id))).replace(os.sep, '/')
             _parts(path)
         index = self._path(profile_id)
-        with _LOCK, _directory(index.parent, create=True) as parent_fd:
+        with self.workspaces._lock, _LOCK, _directory(index.parent, create=True) as parent_fd:
             entries = self._read(profile_id)  # Fail closed, never overwrite a bad index.
             previous = max((v for k, v in entries.items() if os.path.normcase(k) == os.path.normcase(path)),
                            key=lambda v: v.get('updated_at', 0), default={})
@@ -102,33 +109,48 @@ class WorkspaceCatalog:
             for old_path in list(entries):
                 if old_path != path and os.path.normcase(old_path) == os.path.normcase(path):
                     del entries[old_path]
-            if path not in entries and len(entries) >= 1000:
-                raise ValueError('File description index is full')
             item = {**parsed.model_dump(exclude={'path'}), 'description': parsed.description.strip(), 'updated_at': time.time()}
             entries[path] = item
-            payload = json.dumps({'version': 1, 'entries': entries}, ensure_ascii=False, allow_nan=False).encode()
-            if len(payload) > MAX_INDEX_BYTES:
-                raise ValueError('File description index exceeds its size limit')
-            temporary = index.parent / ('.workspace-index-' + uuid.uuid4().hex + '.tmp')
-            options = {} if parent_fd is None else {'dir_fd': parent_fd}
-            fd = os.open(temporary if parent_fd is None else temporary.name,
-                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600, **options)
-            try:
-                with os.fdopen(fd, 'wb') as stream:
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                if parent_fd is None:
-                    os.replace(temporary, index)
-                else:
-                    os.replace(temporary.name, index.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-                    os.fsync(parent_fd)
-            finally:
-                try:
-                    os.unlink(temporary if parent_fd is None else temporary.name, **options)
-                except FileNotFoundError:
-                    pass
+            self._save(index, parent_fd, entries, reclaim_for=(profile_id, path))
         return {'path': path, **item}
+
+    def _save(self, index, parent_fd, entries, *, reclaim_for=None):
+        payload = json.dumps({'version': 1, 'entries': entries}, ensure_ascii=False, allow_nan=False).encode()
+        if len(entries) > 1000 or len(payload) > MAX_INDEX_BYTES:
+            if not reclaim_for:
+                raise ValueError('File description index exceeds its size limit')
+            # Scan once at capacity, not for each description in a batch.
+            profile, path = reclaim_for
+            live = self._present(entries, self.workspaces.inventory(profile))
+            if path not in live:
+                raise ValueError("File disappeared before description update")
+            return self._save(index, parent_fd, live)
+        temporary = index.parent / ('.workspace-index-' + uuid.uuid4().hex + '.tmp')
+        options = {} if parent_fd is None else {'dir_fd': parent_fd}
+        fd = os.open(temporary if parent_fd is None else temporary.name,
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600, **options)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if parent_fd is None:
+                os.replace(temporary, index)
+            else:
+                os.replace(temporary.name, index.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                os.fsync(parent_fd)
+        finally:
+            try:
+                os.unlink(temporary if parent_fd is None else temporary.name, **options)
+            except FileNotFoundError:
+                pass
+
+    @staticmethod
+    def _present(entries, inventory):
+        if inventory["truncated"]:
+            return entries
+        paths = {os.path.normcase(row["path"]) for row in inventory["files"]}
+        return {k: v for k, v in entries.items() if os.path.normcase(k) in paths}
 
     def model_inventory(self, profile_id):
         """Filter model inputs only. The owner's file manager retains its inventory."""

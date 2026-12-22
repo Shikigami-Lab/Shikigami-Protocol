@@ -37,6 +37,8 @@ class DailyReportDeliveryTests(unittest.IsolatedAsyncioTestCase):
         from src.agent.daily_report_delivery import run_daily_report
 
         TodoStore(self.session.storage_root).add("Bring the documents", owner="user")
+        step = TodoStore(self.session.storage_root).add("Draft prototype", owner="ai")
+        self.runtime.projects = SimpleNamespace(list=lambda _: [{"todo_id": step.id}])
         calls = []
         async def stream(messages, **kwargs):
             calls.append(messages)
@@ -49,6 +51,7 @@ class DailyReportDeliveryTests(unittest.IsolatedAsyncioTestCase):
                              "completed")
         self.assertEqual(len(calls), 1)
         self.assertIn("Bring the documents", str(calls[0]))
+        self.assertNotIn("Draft prototype", str(calls[0]))
         self.assertEqual(self.session.conversation_store.get_recent()[-1]["content"], "Your report.")
         self.assertEqual(chat.await_args.args[0], "reporter")
         self.assertEqual(notice.await_args.args[0]["type"], "proactive_message")

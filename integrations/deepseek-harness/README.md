@@ -1,6 +1,6 @@
 # DeepSeek Harness application integration
 
-The existing chat, Settings and timer UI connect to the pinned full Harness SDK for tool-assisted chat, native files/code, controlled web retrieval, search, original-history tools, plans and task continuation. Task details appear inline with their associated messages. The workspace button in the chat header opens a right-hand drawer with **Files**, **Plans** and **Tasks** tabs. Opt-in reflection tasks use the same Harness loop. **AI tools, autonomous tasks and all optional capabilities are disabled by default.**
+The existing chat, Settings and timer UI connect to the pinned full Harness SDK for tool-assisted chat, native files/code, controlled web retrieval, search, original-history tools, plans and task continuation. Task details appear inline with their associated messages. Open **Workspace** from the sidebar to see files, plans and run history. Opt-in reflection tasks use the same Harness loop. **AI tools, autonomous tasks and all optional capabilities are disabled by default.**
 
 ## Optional public discoveries
 
@@ -32,6 +32,10 @@ to inspect recorded methods and project steps. No separate background scheduler 
 
 - `src/agent/context.py`: adapts the existing `PromptPipeline` messages into trusted profile/source/revision context, preserving normalized roles, user-side time cues and plain assistant replies.
 - `src/agent/runtime.py`: binds each run to its initiating profile, starts its Docker worker, and handles model/MCP/web IPC, streamed UI events, workspace snapshots and cancellation.
+- `src/agent/task_policy.py` checks the source of each request and filters prior results against current permissions. Continue creates a new run.
+- `src/agent/dispatch.py` routes authorized requests. Tools that rely on a live worker supply a `run_handler` in the registry. The ordinary handler rejects unbound calls.
+- `src/agent/file_effects.py` defers links to new or changed files until publication. If a later link fails, inspect the published files and completed receipts before retrying.
+- `src/agent/projection.py` keeps tool evidence for the character separate from the visible activity log. Worker conclusions are unverified and stay out of chat bubbles.
 - `src/agent/settings.py`: validates and atomically saves settings using the existing configuration. Defaults: disabled, 6 model requests per run, 120-second timeout; accepted ranges are 1–32 requests and 10–600 seconds.
 - `src/agent/capabilities.py`: resolves application defaults and per-character tri-state overrides, and selects the native and business-tool allowlists.
 - `src/agent/model_gateway.py`: uses the configured model preset through native Google or OpenAI-compatible transport. Endpoint selection and API keys stay on the host.
@@ -75,7 +79,7 @@ Enable only the capabilities needed for a task, through application defaults in 
 - Use `memory_search` to discover topic and activity labels. Supply the exact topic as `query` and the activity as `activity` for a timeline. The optional date range includes `start_date` and excludes `end_date`. Follow `next_cursor` with unchanged filters. Counts cover recorded completed events across pages, including dated events retired to event history. An empty result does not prove absence. Restoring a consolidated member restores its unchanged group.
 - Feedback for successful chats is local to each profile. It stores up to 512 message IDs, fact fingerprints, timestamps and estimated-use flags. Disable feedback to stop recording and ranking by these signals. Diaries are subjective. Automatic V2 recall conservatively excludes days tied to withdrawn sources; explicit journal access remains separate.
 
-Application `enabled`, `autonomy_enabled` and capability booleans are defaults. Under a character's `tool_configs.agent`, `true` or `false` explicitly overrides the matching default; missing or `null` inherits it. A character can therefore opt in while the global default is off. Effective `enabled` must be on for tool use; autonomous tasks additionally require effective `autonomy_enabled`. Code still requires effective workspace access. `task_context` is available when any capability is enabled, and `workspace_describe` accompanies workspace access. Existing timer and todo permissions remain separate gates.
+Application `enabled`, `autonomy_enabled` and capability booleans are defaults. Under a character's `tool_configs.agent`, `true` or `false` explicitly overrides the matching default; missing or `null` inherits it. A character can therefore opt in while the global default is off. Chat requires effective `enabled`. Autonomous tasks independently require reflection and effective `autonomy_enabled`. Legacy dormant combinations require explicit opt-in. Code still requires effective workspace access. `task_context` is available when any capability is enabled, and `workspace_describe` accompanies workspace access. Existing timer and todo permissions remain separate gates.
 
 Character overrides do not change shared hard bounds: the per-run model request limit and timeout still apply. Autonomous admission also enforces the configured minimum interval (default 900 seconds, range 60–86400) per character and rolling hourly request cap shared across characters (default 12, range 1–128). Each admitted task reserves its request allowance, including tool continuation rounds; unused reservations remain counted for the rolling hour.
 
@@ -159,7 +163,7 @@ Keep validation evidence in these categories:
 
 - **Automated regressions:** context/provenance, tri-state profile permissions, autonomous admission/budgets and owner isolation, todo ownership/file links, workspace metadata/migration, history invalidation, workspace boundaries, snapshots, search fallback/cancellation and safe error reporting.
 - **Offline native runtime:** synthetic model fixtures exercise native history/control behavior without real API keys. File/code tasks, Stop and restart/Continue also need application-level coverage.
-- **Browser workflows:** check inline task/message association, the Files/Plans/Tasks drawer, file metadata/preview/upload/restore, todo ownership and artifact links, Stop/Continue, character switching, themes and narrow layouts.
+- **Browser workflows:** check inline task/message association, the Files/Plans/Run history drawer, file metadata/preview/upload/restore, todo ownership and artifact links, Stop/Continue, character switching, themes and narrow layouts.
 - **Provider integration:** verify search and fetch results separately from model transport. A successful HTTP response alone does not prove a successful tool result; provider-only checks do not establish the full model-facing workflow.
 
 For the synthetic, offline protocol fixture:
