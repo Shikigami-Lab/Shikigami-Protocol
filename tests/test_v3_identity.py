@@ -87,6 +87,27 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         return cognition.manual_edit(self.m, self.profile, "portrait", {"content": content},
                                      expected_revision=revision)
 
+    def test_review_citation_restores_width_only_with_exact_id(self):
+        from src.memory.v3.revisit import resolve_quotes
+        data = dict(evidence=["a", "b"], quote="left,right", quotes={"b":"left,wrong"})
+        resolve_quotes(data, {"a":{"content":"left，right"}, "b":{"content":"left，right"}})
+        self.assertEqual(data["quote"], "left，right")
+        self.assertEqual(data["quotes"]["b"], "left,wrong")
+
+    async def test_revisit_uses_only_authorized_words_and_keeps_the_cursor(self):
+        from src.memory.v3 import revisit
+        self.replies = [dict(self.portrait, evidence=["r1"])]
+        with self.m.facts.transaction() as db:
+            before = list(db.execute("SELECT * FROM v3_frontiers"))
+        result = await revisit.review(self.app, self.session, self.m, "portrait",
+                                      self.history()["revision"], ledger=self.ledger,
+                                      transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(self.history()["current"]["content"], self.portrait["content"])
+        self.assertNotIn("Again I list", str(self.sent[0]))
+        with self.m.facts.transaction() as db:
+            self.assertEqual(before, list(db.execute("SELECT * FROM v3_frontiers")))
+
     async def test_original_templates_single_contract_and_projection(self):
         self.profile["user_portrait"] = {"recent_context": {"content": "Expired", "updated_at": 1},
                                         "contextual_details": [{"summary": "Glossy tags", "keywords": ["tags"]}]}

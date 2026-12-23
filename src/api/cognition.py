@@ -84,3 +84,13 @@ def save(profile_id: str, kind: Kind, request: Request, response: Response, body
         if result["status"] != "applied":
             raise StaleEngine()
         return result
+
+
+@router.post("/{kind}/review")
+async def review(profile_id: str, kind: Kind, request: Request, response: Response, body: dict):
+    from src.memory.v3 import revisit
+    if set(body) != {"expected_revision"} or not isinstance(body["expected_revision"], str):
+        raise HTTPException(422, "Missing draft revision")
+    with _scope(profile_id, request, response) as (m, _):
+        session = request.app.state.session_manager.get_by_id(profile_id)
+        return await revisit.review(request.app, session, m, kind, body["expected_revision"])

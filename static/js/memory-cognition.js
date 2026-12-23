@@ -49,6 +49,32 @@ window.SK_COMPONENTS['memory-cognition'] = {
         if (seq===this.seq) this.conflict=true;
       }
     },
+    async review() {
+      if (this.dirty || !this.scope?.editable || this.saving || this.conflict) return;
+      if (!window.confirm(this.tr(
+          'Use the memory model to review a sample of available private chat from the last 90 days? This uses your API budget. Accepted changes are saved to revision history.',
+          '调用记忆模型，从近 90 天仍可用的单聊中抽样整理？会消耗 API 额度，修改会保存至历史版本。'))) return;
+      const {url,key,pid}=this.scope, seq=this.seq;
+      this.saving=true;
+      this.note=this.tr('Reviewing…','正在整理…');
+      try {
+        const res=await fetch(url+'/review',{method:'POST',headers:{'Content-Type':'application/json','X-Memory-Version':key},
+          body:JSON.stringify({expected_revision:this.revision})});
+        if (!res.ok || res.headers.get('X-Memory-Version')!==key) throw new Error();
+        const data=await res.json();
+        if (seq!==this.seq || pid!==this.pid) return;
+        await this.reload();
+        if (pid!==this.pid || this.seq!==seq+1 || this.conflict) return;
+        this.note=data.status==='empty'?this.tr('No available messages','没有可用记录'):
+          data.status==='paused_budget'?this.tr('Paused at budget limit','已达到额度限制'):
+          data.status!=='completed'?this.tr('Review incomplete','整理未完成'):
+          data.results?.[this.kind]==='applied'?this.tr('Updated','已更新'):this.tr('No change','未变化');
+      } catch {
+        if (seq===this.seq) this.conflict=true;
+      } finally {
+        if (seq===this.seq) this.saving=false;
+      }
+    },
     async commit(version=null) {
       if (!this.scope || this.saving || this.conflict || this.pid!==this.scope.pid) return;
       const {url,key,pid}=this.scope, seq=this.seq;
@@ -94,6 +120,10 @@ window.SK_COMPONENTS['memory-cognition'] = {
         <button type="button" class="btn btn-secondary" :disabled="!dirty || saving || conflict" @click="commit()">
           {{tr('Save changes','保存修改')}}
         </button>
+        <button v-if="portrait" type="button" class="btn btn-secondary" :disabled="dirty || saving || conflict" @click="review">
+          {{tr('Review from history','从历史重新整理')}}
+        </button>
+        <p class="form-hint" v-if="history.length">#{{history[0].version}} · {{new Date(history[0].updated_at*1000).toLocaleString()}}</p>
         <span role="status" class="form-hint">{{note}}</span>
         <details v-if="history.length" style="margin-top:16px">
           <summary>{{tr('Revision history','变更历史')}} · {{history.length}}</summary>

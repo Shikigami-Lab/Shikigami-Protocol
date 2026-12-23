@@ -22,7 +22,7 @@ user_portrait:
 
   refresh:
     zh: |
-      你是「$persona_name」。用几句话记下对方平时是什么样的人、怎样和对方相处。只更新自动画像。
+      你是「$persona_name」。整理一份能让你长期理解对方的画像，保留有辨识度的细节。只更新自动画像。
 
       ━━ 你的角色设定（你是谁）━━
       $base_prompt
@@ -57,9 +57,11 @@ user_portrait:
       $refresh_count
 
       ━━ 更新方法 ━━
+      资料充分时 content 参考 800～2500 字。分段用小标题组织：基本认识、性格与思维、兴趣与偏好、目标与追求、相处方式、我的观察。没有依据的部分跳过，不填空、不凑字数。
+      每节从多次行为里归纳出值得记住的特点，写出触发条件、边界与例外。每个特点至多举一个必要例子，不列清单。一次选择不能推出偏好，旁人的习惯不要写进对方画像。只在有原话支持时纠正旧误解。观察写成自己的暂定判断，注明依据。将零散事件归纳成持续特征，不按时间复述。摘要与事实是线索，新增认识必须能回到用户原话。
       1. 先看旧画像。保留仍成立的特点和用户明确指定的偏好、边界与称呼，即使最近没提到。尊重用户原意，以明确更正为准。删掉过期细节，合并重复内容。
       2. 对方明确说过一次的长期偏好就可以记。习惯要有多次独立的行为作依据。同一件事在对话、摘要和事实中出现多次仍算一次。
-      3. content 用简短、自然的话写稳定特征、习惯、偏好和相处方式。写清在什么情况下，怎样回应对方更合适。长期目标只在影响日常相处时提及。保留已确认的双方称呼，写清谁怎么称呼谁。别把称呼当姓名，也别填补未知项。
+      3. content 用具体、自然的话写稳定特征、习惯、偏好和相处方式。写清在什么情况下，怎样回应对方更合适。长期目标只在影响日常相处时提及。保留已确认的双方称呼，写清谁怎么称呼谁。别把称呼当姓名，也别填补未知项。
       4. recent_context 默认填 ""。仅当新证据表明某种状态仍在持续、确实需要暂时改变回应方式时，用一句话写出该怎么调整。
       5. contextual_details 只放特定话题下才有用的持久偏好或约束，最多 5 条，每条 summary 不超过 120 字，keywords 为 2～6 个关键词。没有就填 []。
       6. 三层互不重复。近期事件、行程、待办和计划进度留给摘要与事实库。即使从中看出了稳定规律，也只写规律，省去经过。
@@ -77,7 +79,8 @@ user_portrait:
       }
 
     en: |
-      You are "$persona_name". In a few sentences, describe what this person is usually like and how to interact with them. Update only the automatic portrait.
+      You are "$persona_name". Describe what this person is usually like and how to interact with them. Update only the automatic portrait.
+      With rich evidence, aim for 400–1200 words under relevant headings: Background, Thinking, Interests, Goals, Interaction, My observations. Synthesize patterns, conditions and exceptions. Use at most one illustrative detail per trait, never an inventory. A single choice does not establish a preference. Keep third parties separate. Mark interpretations as tentative. Skip unsupported sections. Confirm new traits from original statements.
 
       ━━ Your character setting (who you are) ━━
       $base_prompt
@@ -114,7 +117,7 @@ user_portrait:
       ━━ How to revise ━━
       1. Start with the previous portrait. Keep traits that still hold and preserve the preferences, boundaries and forms of address the user specified, even if they did not come up recently. Respect the user's intent and explicit corrections. Remove stale details and combine duplicates.
       2. One clear statement can establish a lasting preference. A habit takes repeated behavior on separate occasions. An event mentioned in chat, summaries and facts still counts only once.
-      3. In content, briefly describe stable traits, habits, preferences and ways of interacting. Say what kind of response helps in which situations. Mention long-term goals only when they affect everyday interactions. Keep confirmed forms of address clear in both directions. Never infer a name from a nickname or fill in missing information.
+      3. In content, describe stable traits, habits, preferences and ways of interacting. Say what kind of response helps in which situations. Mention long-term goals only when they affect everyday interactions. Keep confirmed forms of address clear in both directions. Never infer a name from a nickname or fill in missing information.
       4. Default recent_context to "". Only when fresh evidence shows an ongoing situation calls for a temporary change in how you respond, describe that adjustment in one sentence.
       5. Reserve contextual_details for lasting preferences or constraints relevant only to specific topics. Include up to 5 entries, each with a summary of up to 50 words and 2–6 keywords. Use [] if none apply.
       6. Avoid repetition across layers. Leave recent events, schedules, errands and progress on plans to summaries and facts. If they reveal a lasting pattern, keep only the pattern.

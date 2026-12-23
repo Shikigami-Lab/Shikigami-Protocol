@@ -357,6 +357,8 @@ def _messages(app, profile, card, work, purpose, rules, locale):
     if purpose == "anchor":
         data.update(base_prompt=base, style_constraint=style)
     else:
+        if work.get("background"):
+            data.update(work["background"])
         data["rows"] = {key: {k: row[k] for k in ("role", "content", "timestamp", "foreign_speaker")
                               if k in row} for key, row in work["rows"].items()}
         values.update(recent_conversation="input.rows", conversation_context="input.rows")
@@ -389,6 +391,12 @@ def _messages(app, profile, card, work, purpose, rules, locale):
             data[key] = expand_macros(data[key], macros)
     values.update({key: "input." + key for key in data})
     system = expand_macros(Template(rules).safe_substitute(values), macros)
+    if purpose == "portrait" and work.get("background") is not None:
+        system += ("\n这次是用户主动要求从历史重建完整画像。检查所有 input.rows 后基于原话写完整正文，"
+                   "完善过于简略的旧稿。称呼是可选附属字段，不能替代正文。证据用 rows 中的短编号。"
+                   "没有依据时只返回 {\"unchanged\":true}。" if locale == "zh" else
+                   '\nRebuild the full portrait from input.rows, expanding sparse drafts. Address forms are optional. '
+                   'Cite row IDs. Without evidence return only {"unchanged":true}.')
     return system, _json({"input": data})
 
 
@@ -399,7 +407,7 @@ def _text(data, name):
     return value.strip()
 
 
-def _candidate(reply, purpose, prior, profile, rows):
+def _candidate(reply, purpose, prior, profile, rows, *, review=False):
     from .decision import _unique
     data = json.loads(reply, object_pairs_hook=_unique)
     if not isinstance(data, dict):
@@ -417,6 +425,9 @@ def _candidate(reply, purpose, prior, profile, rows):
     reason = _text(data, "reason")
     if len(reason) > 500:
         raise ValueError("invalid_reason")
+    if review:
+        from .revisit import resolve_quotes
+        resolve_quotes(data, rows)
     _, refs = operations._evidence(data, rows)
     if purpose == "portrait":
         if any(r["speaker_role"] != "user" for r in refs):
@@ -577,7 +588,7 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                 requests += 1
                 raw = await specialist.generate(app, m, purpose=purpose, job_id=job, system=system,
                                                 prompt=prompt, valid=valid, ledger=ledger, transport=transport)
-                draft, reason = _candidate(raw, purpose, prior, profile, work["rows"])
+                draft, reason = _candidate(raw, purpose, prior, profile, work["rows"], review="background" in work)
                 if not valid():
                     return report("conflict", "source_changed")
                 verify = _verify(m)
