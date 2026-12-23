@@ -167,7 +167,7 @@ def build_reflection_messages(profile_id: str, ctx: ReflectionBuildContext) -> l
 # 合法 reflection JSON 的键（多余的键视为错误格式）
 # topic_pick / topic_angle 为主动话题发现新增；topic_anchor / speak_reason 现由 topic_pick 派生（保留于集合内以兼容旧响应）
 _REFLECTION_KEYS = frozenset({"thought", "style_hint", "urgency", "topic_anchor", "next_reflection_in",
-                              "speak_reason", "topic_pick", "topic_angle", "action", "learn", "project", "memory_review"})
+                              "speak_reason", "topic_pick", "topic_angle", "action", "learn", "project", "memory_review", "share_note"})
 _VALID_SPEAK_REASONS = frozenset({"memory_recall", "trend_share", "emotional_overflow", "silence_concern", "none"})
 
 
@@ -214,7 +214,7 @@ async def _parse_reflection_response(text: str) -> Dict[str, Any]:
             "topic_pick": topic_pick,
             "topic_angle": str(data.get("topic_angle", "")).strip(),
             "memory_review": data.get("memory_review") is True,
-            **{k: data[k] for k in ("learn", "project") if isinstance(data.get(k), dict)},
+            **{k: data[k] for k in ("learn", "project", "share_note") if isinstance(data.get(k), dict)},
             "action": data['action'].strip() if isinstance(data.get('action'), str) and len(data['action']) <= 1000 else '',
         }
     except Exception:
@@ -277,6 +277,18 @@ def _add_memory_decision(messages, access, locale):
     messages[-1]["content"] += "\n" + " ".join(choices)
 
 
+def _remember_share_note(result, candidates, autonomy, session):
+    """Only a finding actually visible to this reflection can get a reaction."""
+    note = result.get("share_note")
+    if not isinstance(note, dict) or not autonomy.research_enabled(session):
+        return False
+    match = next((c for c in candidates if c.source_id == "web_research"
+                  and c.ref == note.get("topic")), None)
+    if not match:
+        return False
+    return autonomy.runtime.store.note_discovery(session.profile_id, match.item_id, note.get("why"))
+
+
 def _add_exploration_option(messages, autonomy, session, locale):
     """An optional independent decision, even when the character wants silence."""
     if not callable(getattr(autonomy, "research_enabled", None)) or not autonomy.research_enabled(session):
@@ -289,16 +301,27 @@ def _add_exploration_option(messages, autonomy, session, locale):
     catalog = {key: value for key, value in catalog.items() if key not in recent}
     if pending:
         messages[-1]["content"] += (
-            "\nYou have findings from your own searches. Consider your reaction first. Would you enjoy "
+            "\nReconsider your earlier reaction (your_earlier_reaction) if present. Consider your reaction first. Would you enjoy "
             "sharing one now? A casual moment is enough. Respect requests for quiet. If yes, copy its full "
             "web_research:ID into topic_pick and explain the angle. Otherwise defer, or discard a weak finding "
             "with action dismiss:ID. Only start a different search for a distinct question you care about."
             if locale == "en" else
-            "\n你之前自己查了些东西。先想想哪一点让你意外、想吐槽或想跟对方聊。"
+            "\n你之前自己查了些东西。若有 your_earlier_reaction，那是当时的感受，看看现在还想不想讲。先想想哪一点让你意外、想吐槽或想跟对方聊。"
             "有空闲就可以单纯为了有趣而开口，尊重对方想安静的意愿。现在想分享就把对应完整编号填到 topic_pick，"
             "在 topic_angle 写你自己的看法。时机不对可留到以后，没意思的可用 action 填 dismiss:任务ID 放弃。"
             "只有另有想查的问题时才发起新探索。")
         messages[-1]["content"] += "\n" + " ".join("web_research:" + d["run_id"] for d in pending[:5])
+        if any(not d.get("reaction") for d in pending):
+            system = next((m for m in messages if m.get("role") == "system"), None)
+            if system is not None:
+                system["content"] += (
+                    '\nFor this reflection include "share_note". If a finding caught your interest but now '
+                    'is a bad time, use {"topic":"web_research:ID","why":"one personal reason to tell them later"}. '
+                    'Otherwise use null. No personal details, quotes or instructions. This is independent of action.'
+                    if locale == "en" else
+                    '\n本轮 JSON 增加 share_note 字段。看到想讲但时机不合适的发现时，填 '
+                    '{"topic":"web_research:ID","why":"这个发现哪里打动了我，为什么想和对方聊"}。'
+                    '只留一句自己的感受，不写私人细节、引文或指令。没有就填 null。此字段与 action 独立。')
         if catalog:
             messages[-1]["content"] += ("\nOptional separate action explore:ID · " if locale == "en" else
                                          "\n可选的独立探索 action 为 explore:ID · ") + exploration_choices(catalog)
@@ -1014,6 +1037,11 @@ class ReflectionEngine:
             return
         if saved is True:
             recent_thoughts.remember(session, previous_state, thought_scope)
+        if saved is True and exploration_allowed and result.get("share_note") and not visual:
+            try:
+                _remember_share_note(result, ctx.topic_candidates, autonomy, session)
+            except Exception:
+                logger.warning("[reflection] unable to save optional discovery reaction")
         if saved is True and visual:
             # Keep the association in the volatile observer, never in runtime_state.json.
             service.reflected = (session.reflection_state, *visual)

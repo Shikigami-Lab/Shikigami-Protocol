@@ -179,7 +179,12 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
         candidate, = source.get_candidates(ctx)
         self.assertIn("Optics", candidate.summary)
         self.assertIsNotNone(source.resolve(candidate.item_id, ctx))
-        self.assertFalse(_add_exploration_option([{"content": ""}], self.runner, self.current, "zh"))
+        # A deferred finding can coexist with a different investigation.
+        request = [{"role":"system", "content":""}, {"role":"user","content":""}]
+        self.assertTrue(_add_exploration_option(request, self.runner, self.current, "zh"))
+        self.assertIn(candidate.ref, request[1]["content"])
+        self.assertIn("share_note", request[0]["content"])
+        self.assertFalse(await self.runner.start(self.current, goal, "duplicate"))
         self.assertFalse(await self.runner.start(self.current, "explore: different", "busy"))
         self.assertIsNone(self.runtime.store.pending_discovery("b"))
         self.assertEqual(self.runtime.reflection_results("a"), [])

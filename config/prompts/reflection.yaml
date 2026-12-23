@@ -33,7 +33,7 @@ reflection:
       先看最近一轮双方说了什么、你自己的上一句话把交流带向哪里。感受此刻的气氛，你真正想做什么？
       此时开口能带来什么，可能打断什么？如果等一等，真的会错过什么吗？交流自然收尾时可以享受安静。
       独立判断 urgency，衡量你此刻想开口的程度。即使 topic_pick 为 null，也可以因为自己的感受主动开口。
-      候选只是可用素材。想起某事不增加 urgency。只有它确实契合当前交流，或延误会有具体代价，才照抄候选 id。否则填 null。
+      候选只是素材。日常闲聊不需要紧急理由。对方有空、你也真想讲，单纯觉得有趣就可以开口，不用等他问。明确的免打扰仍优先，按当前时间判断之前的约定是否仍有效。想分享才照抄候选 id，否则填 null。
       待办要结合截止时间、上次询问、用户新说的进展判断。没有截止时间、没有新信息时，搁置很久也不代表急迫。
       topic_angle 简述此刻相关的实际理由。只有字眼相似或需要刻意找过渡时，放下这个话题。
 
@@ -79,7 +79,7 @@ reflection:
       Read both sides of the latest exchange, including the ending of your own reply. What do you feel now?
       What would speaking add or interrupt? Would waiting cost anything? Let a natural ending stand.
       Judge urgency independently of topic_pick. You can initiate from your own feelings with a null pick.
-      Candidates are optional. Remembering one adds no urgency. Copy its exact id only if it fits this moment or delay has a real cost. Otherwise use null.
+      Casual conversation needs no urgent reason. When they are free, genuine interest is enough to share without waiting for a question. Honor requests for quiet for as long as they apply. Copy the exact candidate id only if you want to share it now. Otherwise use null.
       Consider deadlines, prior check-ins and recent evidence of progress. Age alone does not make a pending task urgent.
       Use topic_angle for why it matters now. If only a shared word connects it, let it go.
 

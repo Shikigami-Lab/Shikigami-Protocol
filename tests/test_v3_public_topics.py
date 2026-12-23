@@ -195,6 +195,51 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.runner.start(self.session, "dismiss:pending", "discard"))
         self.assertIsNone(store.pending_discovery(owner))
 
+    async def test_local_note_requires_visible_finding_and_does_not_follow_the_query(self):
+        from src.core.reflection import _parse_reflection_response, _remember_share_note
+        from src.core.topics.sources.web_research import PublicDiscovery
+        owner = self.session.profile_id
+        store = self.runtime.store
+        store.begin_run("document", owner, owner, origin="proactive", public_topic_id=self.topic)
+        store.finish_run("document", "completed")
+        store.remember_discovery(owner, dict(run_id="document", sources=[
+            dict(title="Public exhibit", url="https://example.org/", snippet="A prism.")]))
+        source = PublicDiscovery()
+        ctx = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(agent_runtime=self.runtime)),
+                              profile_id=owner, session=self.session, recently_used=set())
+        candidates = source.get_candidates(ctx)
+        payload = dict(thought="Later", share_note=dict(topic="web_research:document", why=PRIVATE))
+        result = await _parse_reflection_response(json.dumps(payload))
+        self.assertFalse(_remember_share_note(result, [], self.runner, self.session))
+        self.assertFalse(store.note_discovery("other", "document", PRIVATE))
+        with patch.object(self.runner, "research_enabled", return_value=False):
+            self.assertFalse(_remember_share_note(result, candidates, self.runner, self.session))
+        self.assertTrue(_remember_share_note(result, candidates, self.runner, self.session))
+        self.assertFalse(store.note_discovery(owner, "document", "replacement"))
+        self.assertIn(PRIVATE, source.get_candidates(ctx)[0].summary)
+        self.assertNotIn(PRIVATE, str(research_messages(SUBJECT)))
+        self.assertNotIn(PRIVATE, str(store.get_run("document", owner)))
+        from src.core.proactive_research import stream_grounded_reply
+        seen = []
+        async def generate(messages):
+            seen.extend(messages)
+            yield "A prism. https://example.org/"
+        evidence = source.resolve("document",ctx).meta["evidence"]
+        outcome = {}
+        reply = [part async for part in stream_grounded_reply(
+            SimpleNamespace(stream_chat=generate), [{"role":"user","content":"hello"}],
+            evidence, lambda:True, [], outcome)]
+        self.assertEqual(reply, ["A prism. https://example.org/"])
+        self.assertIn(PRIVATE, seen[0]["content"])
+        self.assertEqual(seen[0]["role"], "system")
+        self.assertNotIn(PRIVATE, str(outcome))
+        with patch("src.agent.link_store.time.time", return_value=10**11):
+            self.assertEqual(source.get_candidates(ctx), [])
+        store.close_context(owner)
+        self.assertNotIn(PRIVATE, str(store.pending_discovery(owner)))
+        store.forget_discovery(owner, "document")
+        self.assertFalse(store.note_discovery(owner, "document", PRIVATE))
+
     async def test_reflection_short_menu_and_selection(self):
         self.runner.public_topics = approved_subjects(f"Public subject {i}" for i in range(50))
         messages = [{"content": ""}]

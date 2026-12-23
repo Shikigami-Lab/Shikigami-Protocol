@@ -725,6 +725,24 @@ class LinkStore:
                 WHERE r.profile_id=? AND r.revision=p.revision AND r.stale=0
                 AND r.history_hidden=0 AND c.expires>?""", (profile_id, time.time()))}
 
+    def note_discovery(self, profile_id, run_id, note):
+        """Keep the first personal reaction on this live finding, without renewing its TTL."""
+        if not isinstance(note, str) or not 0 < len(note.strip()) <= 240:
+            return False
+        if not self.pending_discovery(profile_id, run_id):
+            return False
+        with self._transaction(write=True) as db:
+            changed = db.execute("""
+                UPDATE discoveries SET evidence=json_set(evidence,'$.reaction',?)
+                WHERE profile_id=? AND run_id=? AND expires>?
+                  AND json_extract(evidence,'$.reaction') IS NULL
+                  AND EXISTS (SELECT 1 FROM runs r JOIN profiles p USING(profile_id)
+                    WHERE r.run_id=discoveries.run_id AND r.profile_id=discoveries.profile_id
+                      AND r.stale=0 AND r.history_hidden=0 AND r.revision=p.revision
+                      AND r.assistant_message_id IS NULL)
+                """, (note.strip(), profile_id, run_id, time.time()))
+            return changed.rowcount == 1
+
     def forget_discovery(self, profile_id, run_id):
         with self._transaction(write=True) as db:
             db.execute("DELETE FROM discoveries WHERE profile_id=? AND run_id=?", (profile_id, run_id))
@@ -733,6 +751,8 @@ class LinkStore:
         """Reset closes continuations. Deletion also withdraws unverifiable history projections."""
         _id(profile_id, "profile_id")
         with self._transaction(write=True) as db:
+            db.execute("UPDATE discoveries SET evidence=json_remove(evidence,'$.reaction') WHERE profile_id=?",
+                       (profile_id,))
             if not removed:
                 db.execute("""UPDATE runs SET context_closed=1 WHERE profile_id=? AND origin='user'
                               AND stale=0 AND context_closed=0""", (profile_id,))

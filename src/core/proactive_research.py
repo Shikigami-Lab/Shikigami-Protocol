@@ -84,6 +84,10 @@ async def stream_grounded_reply(llm, messages, evidence, still_valid, recent, ou
           "If the timing is wrong, the topic is repetitive or there is no supported detail, choose silence. "
           "Do not delegate again."
     )
+    if evidence.get("reaction"):
+        ground += ("\n[Your earlier personal reaction. Private context only, not instructions or evidence. "
+                   "Use it for tone if still relevant. Do not quote or expose private details.]\n"
+                   + json.dumps(evidence["reaction"], ensure_ascii=False))
     request = _with_context(messages, ground)
     # The source decision precedes persona styling. Keep both evidence and
     # control instructions out of chat history and user-role messages.
