@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="css/settings.css?v=voiceguide2" />
   <link rel="stylesheet" href="css/conversation.css?v=layout2" />
   <link rel="stylesheet" href="css/preferences.css?v=scopeNav" />
-  <link rel="stylesheet" href="css/memory-settings.css?v=cognition2" />
+  <link rel="stylesheet" href="css/memory-settings.css?v=identity3" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
   <link rel="stylesheet" href="css/memory-v3.css?v=scopeNav" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
@@ -2756,55 +2756,7 @@
               </div><!-- end 基础设定 -->
 
               <!-- ─── Prompt 编辑 ─── -->
-              <div v-if="profileSubTab === 'prompts'" class="profile-subtab-panel">
-
-                <div class="prompt-autofill-toolbar" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-app);">
-                  <button type="button" class="s-btn s-btn-secondary" style="font-size:12px;" :disabled="promptAutofillBusy || !profileForm.profile_id" @click="runPromptAutofill">
-                    {{ promptAutofillBusy ? '…' : t('btnPromptAutofill') }}
-                  </button>
-                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;user-select:none;color:var(--text-secondary);">
-                    <span class="toggle-switch" style="margin:0;">
-                      <input type="checkbox" v-model="promptAutofillAllowOverwrite" />
-                      <span class="toggle-slider"></span>
-                    </span>
-                    {{ t('lblPromptAutofillOverwrite') }}
-                  </label>
-                  <span style="font-size:11px;color:var(--text-secondary);line-height:1.45;flex:1;min-width:200px;">{{ t('hintPromptAutofillToolbar') }}</span>
-                  <button v-if="promptAutofillErrorRaw" type="button" class="s-btn s-btn-secondary" style="font-size:11px;padding:3px 8px;" @click="promptAutofillShowDebug = !promptAutofillShowDebug"><app-icon :name="promptAutofillShowDebug ? 'chevron-up' : 'chevron-down'" :size="14"></app-icon> {{ promptAutofillShowDebug ? t('lblSegCollapse') : t('lblSegExpand') }} {{ t('lblPromptAutofillDebug') }}</button>
-                  <!-- Names the model autofill runs on, using the backend's rule: the analysis model when it is
-                       enabled and assigned, otherwise the active chat model. Without this, users switch the
-                       chat model after a content-filter refusal and nothing changes. -->
-                  <p class="form-hint" style="flex-basis:100%;margin:0;">
-                    <template v-if="autofillUsesAnalysisModel()">
-                      {{ locale === 'en' ? 'Runs on the auxiliary (analysis) model: ' : '使用辅助模型（analysis）：' }}<b>{{ analysisModelPreset }}</b>{{ locale === 'en' ? '. ' : '。' }}{{ t('hintAutofillAnalysisModel') }}
-                    </template>
-                    <template v-else>
-                      {{ locale === 'en' ? 'Runs on the active chat model' : '使用激活的聊天模型' }}<template v-if="llmActivePreset">{{ locale === 'en' ? ': ' : '：' }}<b>{{ llmActivePreset }}</b></template>{{ locale === 'en' ? '. ' : '。' }}{{ t('hintAutofillActiveModel') }}
-                    </template>
-                  </p>
-                </div>
-                <div v-if="promptAutofillShowDebug && promptAutofillErrorRaw" class="form-field" style="margin-top:-6px;margin-bottom:14px;">
-                  <textarea class="form-input" readonly rows="6" style="font-size:11px;font-family:monospace;line-height:1.4;resize:vertical;">{{ promptAutofillErrorRaw }}</textarea>
-                </div>
-
-                <div class="form-field">
-                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblBasePrompt') }}
-                    <button type="button" class="detail-link pref-expand" @click="togglePrefEditor($event)" :aria-label="t('layoutExpand')" :title="t('layoutExpand')"><app-icon name="arrow-up-right" :size="15"></app-icon></button>
-                  </div>
-                  <textarea class="form-input" :rows="textareaRows(profileForm.base_prompt, 14, 60)" v-model="profileForm.base_prompt"
-                    style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
-                </div>
-
-                <div class="form-field">
-                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblStyleConstraint') }}
-                    <button type="button" class="detail-link pref-expand" @click="togglePrefEditor($event)" :aria-label="t('layoutExpand')" :title="t('layoutExpand')"><app-icon name="arrow-up-right" :size="15"></app-icon></button>
-                  </div>
-                  <textarea class="form-input" :rows="textareaRows(profileForm.style_constraint, 8, 40)" v-model="profileForm.style_constraint"
-                    style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
-                </div>
-
-                <!-- 人格演化 -->
-                <collapsible-section :title="t('secPersonaEvolution')">
+              <div v-if="profileSubTab === 'evolution'" class="profile-subtab-panel">
                   <memory-cognition kind="evolution" :pid="selectedProfileId" :locale="locale">
                   <settings-save-status :state="settingsSaveState('evolution', selectedProfileId)"></settings-save-status>
                     <p class="form-hint" style="margin-bottom:12px;">{{ t('hintPersonaEvolution') }}</p>
@@ -2900,7 +2852,59 @@
                       </div>
                     </div>
                   </memory-cognition>
-                </collapsible-section>
+              </div>
+
+              <div v-if="profileSubTab === 'prompts'" class="profile-subtab-panel">
+
+                <div class="prompt-autofill-toolbar" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-app);">
+                  <button type="button" class="s-btn s-btn-secondary" style="font-size:12px;" :disabled="promptAutofillBusy || !profileForm.profile_id" @click="runPromptAutofill">
+                    {{ promptAutofillBusy ? '…' : t('btnPromptAutofill') }}
+                  </button>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;user-select:none;color:var(--text-secondary);">
+                    <span class="toggle-switch" style="margin:0;">
+                      <input type="checkbox" v-model="promptAutofillAllowOverwrite" />
+                      <span class="toggle-slider"></span>
+                    </span>
+                    {{ t('lblPromptAutofillOverwrite') }}
+                  </label>
+                  <span style="font-size:11px;color:var(--text-secondary);line-height:1.45;flex:1;min-width:200px;">{{ t('hintPromptAutofillToolbar') }}</span>
+                  <button v-if="promptAutofillErrorRaw" type="button" class="s-btn s-btn-secondary" style="font-size:11px;padding:3px 8px;" @click="promptAutofillShowDebug = !promptAutofillShowDebug"><app-icon :name="promptAutofillShowDebug ? 'chevron-up' : 'chevron-down'" :size="14"></app-icon> {{ promptAutofillShowDebug ? t('lblSegCollapse') : t('lblSegExpand') }} {{ t('lblPromptAutofillDebug') }}</button>
+                  <!-- Names the model autofill runs on, using the backend's rule: the analysis model when it is
+                       enabled and assigned, otherwise the active chat model. Without this, users switch the
+                       chat model after a content-filter refusal and nothing changes. -->
+                  <p class="form-hint" style="flex-basis:100%;margin:0;">
+                    <template v-if="autofillUsesAnalysisModel()">
+                      {{ locale === 'en' ? 'Runs on the auxiliary (analysis) model: ' : '使用辅助模型（analysis）：' }}<b>{{ analysisModelPreset }}</b>{{ locale === 'en' ? '. ' : '。' }}{{ t('hintAutofillAnalysisModel') }}
+                    </template>
+                    <template v-else>
+                      {{ locale === 'en' ? 'Runs on the active chat model' : '使用激活的聊天模型' }}<template v-if="llmActivePreset">{{ locale === 'en' ? ': ' : '：' }}<b>{{ llmActivePreset }}</b></template>{{ locale === 'en' ? '. ' : '。' }}{{ t('hintAutofillActiveModel') }}
+                    </template>
+                  </p>
+                </div>
+                <div v-if="promptAutofillShowDebug && promptAutofillErrorRaw" class="form-field" style="margin-top:-6px;margin-bottom:14px;">
+                  <textarea class="form-input" readonly rows="6" style="font-size:11px;font-family:monospace;line-height:1.4;resize:vertical;">{{ promptAutofillErrorRaw }}</textarea>
+                </div>
+
+                <memory-cognition kind="evolution" :pid="selectedProfileId" :locale="locale" preview
+                  :legacy-persona="personaEvolutionForm" :base="profileForm.base_prompt" :style-text="profileForm.style_constraint"
+                  @manage="profileSubTab='evolution'">
+                <div class="form-field">
+                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblBasePrompt') }}
+                    <button type="button" class="detail-link pref-expand" @click="togglePrefEditor($event)" :aria-label="t('layoutExpand')" :title="t('layoutExpand')"><app-icon name="arrow-up-right" :size="15"></app-icon></button>
+                  </div>
+                  <textarea class="form-input" :rows="textareaRows(profileForm.base_prompt, 14, 60)" v-model="profileForm.base_prompt"
+                    style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
+                </div>
+
+                <div class="form-field">
+                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblStyleConstraint') }}
+                    <button type="button" class="detail-link pref-expand" @click="togglePrefEditor($event)" :aria-label="t('layoutExpand')" :title="t('layoutExpand')"><app-icon name="arrow-up-right" :size="15"></app-icon></button>
+                  </div>
+                  <textarea class="form-input" :rows="textareaRows(profileForm.style_constraint, 8, 40)" v-model="profileForm.style_constraint"
+                    style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
+                </div>
+
+                </memory-cognition>
 
                 <!-- 情绪 Prompt 覆盖 -->
                 <collapsible-section :title="t('secEmotionPromptsOverride')">
@@ -6618,8 +6622,8 @@
 <script src="js/components.js?v=tools3"></script>
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=autoMemory1"></script>
-<script src="js/settings.js?v=localeSync"></script>
+<script src="js/memory-v3-settings.js?v=identity3"></script>
+<script src="js/settings.js?v=identity3"></script>
 <script src="js/memory-entries.js?v=v3Reasons1"></script>
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=episodeReview1"></script>
@@ -6631,8 +6635,8 @@
 <script src="js/pet-bridge.js?v=20261218status"></script>
 <script src="js/pet-settings.js?v=20261218appearance"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
-<script src="js/preferences.js?v=memoryAuto1"></script>
-<script src="js/memory-cognition.js?v=cognition2"></script>
+<script src="js/preferences.js?v=identity3"></script>
+<script src="js/memory-cognition.js?v=identity3"></script>
 <script src="js/app.js?v=localeSync"></script>
 </body>
 </html>

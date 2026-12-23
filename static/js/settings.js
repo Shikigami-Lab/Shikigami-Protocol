@@ -5059,7 +5059,7 @@ const SettingsMixin = {
       const profileId = this.memoryProfileId;
       if (this.selectedProfileId !== profileId) this.selectProfile(profileId);
       if (kind === 'portrait') this.behaviorSubTab = 'portrait';
-      this.profileSubTab = kind === 'portrait' ? 'behavior' : 'prompts';
+      this.profileSubTab = kind === 'portrait' ? 'behavior' : 'evolution';
       this.activeTab = 'profiles';
       return this.$nextTick(() => {
         if (this.activeTab !== 'profiles' || this.selectedProfileId !== profileId) return;
@@ -6419,6 +6419,7 @@ const SettingsMixin = {
         scope.key = res.headers?.get?.('X-Memory-Version');
         const ev = data.persona_evolved || {};
         this.personaEvolutionForm = {
+          profileId,
           base_prompt_original: data.base_prompt_original || '',
           style_constraint_original: data.style_constraint_original || '',
           core_anchor: ev.core_anchor || '',

@@ -225,7 +225,8 @@ def history(m, profile, kind):
                   editable=editable)
     if kind == "evolution":
         from .revisit import progress
-        result.update(progress=progress(m, profile), original=profile.get("base_prompt") or "")
+        result.update(progress=progress(m, profile), original=profile.get("base_prompt") or "",
+                      original_style=profile.get("style_constraint") or "")
     return result
 
 

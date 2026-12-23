@@ -119,3 +119,10 @@
   .cog-meta { flex:1 1 55%;gap:2px }
   .cog-actions button { flex:1 0 auto }
 }
+
+.cog-preview { margin-bottom:22px }
+.cog-preview .memory-panel-tabs { margin:0;flex-wrap:wrap }
+.cog-reading { padding:14px 16px;max-height:26rem;overflow:auto;background:var(--bg-app);
+  color:var(--text-primary);border:1px solid var(--line);border-radius:9px;line-height:1.85 }
+.cog-preview h4 { margin:18px 0 8px;font:inherit;font-weight:550 }
+.cog-preview .form-hint { margin:12px 0 8px }

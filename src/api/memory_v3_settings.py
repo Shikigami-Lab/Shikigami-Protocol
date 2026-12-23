@@ -124,6 +124,8 @@ def _view(state, card, version, locale):
                      ("v3_evolution_enabled", "persona_evolved")):
         if sources[key] == "default" and "enabled" in (card.get(old) or {}):
             sources[key] = "original"
+    if sources["v3_evolution_interval"] == "default" and "min_interval_turns" in (card.get("persona_evolved") or {}):
+        sources["v3_evolution_interval"] = "original"
     model, reason = _model(state, cfg)
     token = version.token() if version else None
     previews = {lang: prompt_preview(memory, local, lang, profile=bool(version)) for lang in ("zh", "en")}

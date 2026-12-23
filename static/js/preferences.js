@@ -7,6 +7,7 @@ const PreferencesMixin = (() => {
     ['prompts','sliders-horizontal','layoutPrompts'],
     ['lorebook','book-open','profileSubTabLorebook'],
     ['portrait','users','navPortrait'],
+    ['evolution','sparkles','secPersonaEvolution'],
     ['behavior','moon','navReflection','reflection'],
     ['proactive','message-circle','navSpeechTopics','proactive'],
     ['screen','eye','screenshotBehaviorTitle','screen'],

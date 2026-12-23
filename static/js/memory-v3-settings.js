@@ -69,6 +69,7 @@
     shared: ['同名设置与旧版共用。切换此处的标签不会改变正在使用的版本。', 'Recall, review, history and summary fields are shared with legacy settings. Changing tabs does not switch engines.'],
     schedule: ['全局每日时间', 'Global daily time'],
     automation: ['整理与遗忘', 'Organization and forgetting'], budget: ['请求与费用', 'Requests and cost'],
+    personaReview: ['演化设置', 'Evolution settings'],
     cognition: ['画像与每日摘要', 'Profile and daily summary'], prompts: ['记忆系统', 'Memory'],
     enabled: ['记忆总开关', 'Memory'], vector_enabled: ['按含义查找记忆', 'Search by meaning'],
     vectorHint: ['开启后，事实和主题同时按词项（BM25）和语义检索。关闭向量或向量不可用时，仍会使用 BM25。本地索引可在整理后自动重建。远程索引可在维护中手动重建。远程嵌入服务会收到查询文本，可能产生费用。', 'Facts and topics use BM25 and semantic search together. BM25 stays available when vectors are off or unavailable. Local indexes can rebuild automatically after organization. Review remote rebuilds in Maintenance. Remote embedding services receive query text and may incur charges.'],
@@ -81,6 +82,7 @@
     v3_daily_cost: ['人格每日费用上限（元）', 'Daily cost per profile (CNY)'],
     v3_total_cost: ['全局每日费用上限（元）', 'Daily cost across profiles (CNY)'],
     v3_allow_forget: ['允许自主遗忘', 'Allow autonomous forgetting'],
+    v3_evolution_interval: ['审视间隔（轮，0 关闭定期审视）', 'Turns between reviews (0 disables periodic reviews)'],
     v3_portrait_enabled: ['用户画像', 'User portrait'], v3_evolution_enabled: ['人格演化', 'Persona evolution'],
     day_summary_enabled: ['每日摘要（第一人称，每天一篇）', 'Daily summary (one first-person entry per day)'],
     daily_run_at_hour: ['每日执行小时（0–23）', 'Daily hour (0–23)'],
@@ -195,7 +197,7 @@
   }
 
   const component = {
-    props: {pid: String, legacyChoice: Function, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
+    props: {evolutionOnly:Boolean, pid: String, legacyChoice: Function, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
     emits: ['advanced','preview','rebuild','saved','invalidated'],
     data: () => ({saveTimer:null, writing:null, queued:false, snapshot:null, draft:{}, prompts:{}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
     computed: {
@@ -211,6 +213,7 @@
         return raw?.legacy_management?.[this.language] && raw?.management?.[this.language];
       },
       groups() {
+        if (this.evolutionOnly) return {personaReview:['v3_evolution_enabled','v3_evolution_interval']};
         return {
           basics:['enabled',preset],
           recall:['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',
@@ -223,7 +226,7 @@
             ...this.pid ? ['group_chat_merge_into_history','group_chat_self_recap_max_groups'] : []],
           budget:['v3_max_requests','v3_daily_calls','v3_daily_cost',
             ...this.pid ? [] : ['v3_total_calls','v3_total_cost']],
-          cognition:['v3_portrait_enabled','v3_evolution_enabled','day_summary_enabled',
+          cognition:['v3_portrait_enabled','v3_evolution_enabled','v3_evolution_interval','day_summary_enabled',
             ...this.pid ? [] : ['daily_run_at_hour','daily_run_at_minute']],
           technical:['semantic_fact_quota','semantic_distance','rolling_summary_interval_turns',
             'rolling_summary_keep_turns','rolling_summary_max_chars','day_summary_max_messages',
@@ -413,8 +416,8 @@
         <div v-if="!pid || snapshot" class="memory-settings-tools">
           <span class="form-hint"><strong v-if="pid">{{ snapshot.version.engine==='v3' ? l.currentVersion : snapshot.version.engine==='v2' ? l.previousVersion : l.legacySettings }}</strong> {{ l.auto }}</span>
           <button v-if="!pid" type="button" class="s-btn s-btn-secondary" :disabled="switching || status==='saving' || status==='loading'" @click="leaveWith(load)">{{ l.reload }}</button>
-          <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot" @click="leaveWith(() => $emit('advanced'))">{{ l.advanced }}</button>
-          <button type="button" class="s-btn s-btn-secondary" v-if="pid && snapshot && (snapshot.version.engine!=='v3' || snapshot.version.epoch!==0)" @click="leaveWith(() => $emit('preview'))">{{ snapshot.version.engine==='v3' ? l.preview : l.upgradePreview }}</button>
+          <button type="button" class="s-btn s-btn-secondary" v-if="groups.basics && pid && snapshot" @click="leaveWith(() => $emit('advanced'))">{{ l.advanced }}</button>
+          <button type="button" class="s-btn s-btn-secondary" v-if="groups.basics && pid && snapshot && (snapshot.version.engine!=='v3' || snapshot.version.epoch!==0)" @click="leaveWith(() => $emit('preview'))">{{ snapshot.version.engine==='v3' ? l.preview : l.upgradePreview }}</button>
         </div>
         <p role="status" v-if="status && (!snapshot || (pid && snapshot.version.engine !== 'v3'))">{{ l[status] }}</p>
         <p v-if="pid && snapshot && snapshot.version.engine!=='v3'" class="form-hint">{{ l.legacyHint }}</p>

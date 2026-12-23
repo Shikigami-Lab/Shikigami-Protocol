@@ -10,12 +10,19 @@ from ..engine import StaleEngine
 
 
 def progress(m, profile):
-    interval = int((profile.get("persona_evolved") or {}).get("min_interval_turns", 200) or 0)
+    original = (profile.get("persona_evolved") or {}).get("min_interval_turns", 200)
+    interval = int(m._cfg.get("v3_evolution_interval", original) or 0)
     with m.facts.transaction() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS v3_persona_review(
             id INTEGER PRIMARY KEY CHECK(id=1), through_seq INTEGER, reviewed REAL)""")
         row = db.execute("SELECT through_seq, reviewed FROM v3_persona_review").fetchone()
+        db.execute("""CREATE TABLE IF NOT EXISTS v3_persona_reviews(
+            id INTEGER PRIMARY KEY, reviewed REAL, through_seq INTEGER, outcome TEXT)""")
+        history = [dict(r) for r in db.execute(
+            "SELECT reviewed,through_seq,outcome FROM v3_persona_reviews ORDER BY id DESC LIMIT 100")]
     after, reviewed = tuple(row) if row else (0, None)
+    if reviewed and not history:
+        history.append(dict(reviewed=reviewed, through_seq=after, outcome="reviewed"))
     count, seq = 0, after
     path = Path(m._storage_root) / "chat_records.db"
     if path.is_file():
@@ -24,14 +31,20 @@ def progress(m, profile):
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_closed'").fetchone():
                 count, seq = db.execute("SELECT count(*),max(c.seq) " + TurnLedger._ELIGIBLE,
                     (m.engine_version.profile_instance, "single", after)).fetchone()
-    return dict(turns=count, interval=interval, reviewed=reviewed, through=seq or after)
+    return dict(turns=count, interval=interval, reviewed=reviewed, through=seq or after, history=history)
 
 
-def _mark(m, through):
+def _mark(m, through, outcome):
+    now = time.time()
     with m.facts.transaction() as db:
+        db.execute("""INSERT INTO v3_persona_reviews(reviewed,through_seq,outcome)
+                      SELECT reviewed,through_seq,'reviewed' FROM v3_persona_review
+                      WHERE NOT EXISTS (SELECT 1 FROM v3_persona_reviews)""")
+        db.execute("INSERT INTO v3_persona_reviews(reviewed,through_seq,outcome) VALUES(?,?,?)",
+                   (now, through, outcome))
         db.execute("""INSERT INTO v3_persona_review VALUES(1,?,?)
             ON CONFLICT(id) DO UPDATE SET through_seq=max(through_seq,excluded.through_seq),
-            reviewed=excluded.reviewed""", (through, time.time()))
+            reviewed=excluded.reviewed""", (through, now))
 
 
 def _background(m):
@@ -167,7 +180,7 @@ async def review(app, session, m, kind, revision, *, anchor_only=False, limit=No
                 _admit_send=valid, requests_left=host.options(m)["max_requests"] if limit is None else limit)
     result = await cognition.process(app, session, m, work, [kind], **options)
     if kind == "evolution" and result["status"] == "completed" and result["results"].get(kind) in ("applied","unchanged"):
-        _mark(m, state["progress"]["through"])
+        _mark(m, state["progress"]["through"], result["results"][kind])
     return result
 
 
@@ -181,7 +194,7 @@ async def periodic(app, session, m, result, **options):
     state = cognition.history(m, profile, "evolution")
     info = state["progress"]
     if result.get("cognition_results", {}).get("evolution") in ("applied", "unchanged"):
-        _mark(m, info["through"])
+        _mark(m, info["through"], result["cognition_results"]["evolution"])
         return
     if not state["editable"] or not info["turns"]:
         return

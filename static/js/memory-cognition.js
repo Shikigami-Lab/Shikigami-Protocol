@@ -1,15 +1,24 @@
 /* A draft belongs to the selected profile, engine and exact cognitive revision. */
 window.SK_COMPONENTS = window.SK_COMPONENTS || {};
 window.SK_COMPONENTS['memory-cognition'] = {
-  props: ['pid', 'locale', 'kind'],
+  props: {pid:String, locale:String, kind:String, preview:Boolean, base:String, styleText:String, legacyPersona:Object},
+  emits:['manage'],
   data() {
-    return {seq:0, legacy:false, scope:null, revision:'', form:{}, original:{}, history:[],
+    return {editingBase:false, seq:0, legacy:false, scope:null, revision:'', form:{}, original:{}, history:[],
       saving:false, note:'', conflict:false};
   },
   computed: {
     portrait() { return this.kind === 'portrait'; },
     progress() { return this.scope?.progress; },
-    last() { return this.history[0]; },
+    last() { return this.history.find(h=>h.triggered_by!=='anchor' && h.status!=='withdrawn'); },
+    reviewLog() { return this.progress?.history || []; },
+    effective() {
+      const active = this.legacy ? this.legacyPersona?.profileId===this.pid && this.legacyPersona?.enabled : this.scope?.editable;
+      const draft = this.legacy ? this.legacyPersona?.base_prompt_evolved : this.original.base_prompt;
+      const style = this.legacy ? this.legacyPersona?.style_constraint_evolved : this.original.style_constraint;
+      return {evolved:!!(active && draft), text:(active && draft) || this.base || this.scope?.base,
+        style:(active && style) || this.styleText || this.scope?.style};
+    },
     fields() { return this.portrait ? ['content'] : ['core_anchor','base_prompt','style_constraint']; },
     dirty() { return this.fields.some(k => this.form[k] !== this.original[k]); }
   },
@@ -39,7 +48,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
     },
     async reload() {
       const seq=++this.seq, pid=this.pid;
-      Object.assign(this,{legacy:false, scope:null, history:[],form:{},original:{},revision:'',
+      Object.assign(this,{legacy:false, scope:null, editingBase:false, history:[],form:{},original:{},revision:'',
         saving:false,note:'',conflict:false});
       if (!pid) return;
       const root = getBaseUrl() + '/memory/' + encodeURIComponent(pid);
@@ -55,7 +64,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
         if (!res.ok || res.headers.get('X-Memory-Version')!==key) throw new Error();
         const info=await res.json();
         if (seq!==this.seq || pid!==this.pid) return;
-        this.scope={url,key,pid,editable:info.editable===true,progress:info.progress,base:info.original};
+        this.scope={url,key,pid,editable:info.editable===true,progress:info.progress,base:info.original,style:info.original_style};
         this.revision=info.revision;
         this.history=info.entries;
         this.original=Object.fromEntries(this.fields.map(k=>[k,info.current[k] || '']));
@@ -124,7 +133,29 @@ window.SK_COMPONENTS['memory-cognition'] = {
     }
   },
   template:`
-    <slot v-if="legacy"></slot>
+    <div v-if="preview" class="cognition-editor cog-preview">
+      <div class="cog-row">
+        <div class="memory-panel-tabs">
+          <button type="button" :class="{active:!editingBase}" :aria-pressed="!editingBase" @click="editingBase=false">{{tr('Active persona','当前生效')}}</button>
+          <button type="button" :class="{active:editingBase}" :aria-pressed="editingBase" @click="editingBase=true">{{tr('Edit original','编辑基础人设')}}</button>
+        </div>
+        <button type="button" class="s-btn s-btn-secondary" @click="$emit('manage')">{{tr('Persona evolution','人格演化')}} →</button>
+      </div>
+      <div v-show="editingBase"><slot></slot></div>
+      <div v-if="!editingBase">
+        <p v-if="conflict" class="form-hint" role="alert"><button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button></p>
+        <p v-else-if="!scope && !legacy" class="form-hint">{{tr('Loading…','正在读取…')}}</p>
+        <template v-else>
+          <p class="form-hint">{{effective.evolved ? tr('Using the evolved persona','使用演化人设') : tr('Using the original persona','使用基础人设')}}</p>
+          <div class="cog-text cog-reading">{{effective.text || tr('No original persona yet','尚未填写基础人设')}}</div>
+          <template v-if="effective.style">
+            <h4>{{tr('Style','表达风格')}}</h4>
+            <div class="cog-text cog-reading">{{effective.style}}</div>
+          </template>
+        </template>
+      </div>
+    </div>
+    <slot v-else-if="legacy"></slot>
     <div v-else-if="pid" :data-cognition="kind" class="cognition-editor" :class="{'s-card':portrait}">
       <div v-if="portrait" class="s-card-title">{{tr('AI portrait of you','AI 对你的画像')}}</div>
       <p v-if="conflict" role="alert" class="form-hint">
@@ -153,9 +184,12 @@ window.SK_COMPONENTS['memory-cognition'] = {
           <p v-if="scope.editable" class="form-hint">{{progress.interval>0
             ? tr('Checked during automatic memory processing. The persona changes only when repeated behavior warrants it.', '自动整理记忆时检查轮次。达到间隔后会审视，只有持续变化才会改写人设。')
             : tr('Periodic review is off.', '按轮次审视已关闭。')}}</p>
-          <details class="cog-fold">
-            <summary>{{tr('Original persona','基础人设')}}</summary>
-            <p class="cog-text">{{scope.base || '—'}}</p>
+          <details v-if="reviewLog.length" class="cog-fold">
+            <summary>{{tr('Review history','审视历史')}} · {{reviewLog.length}}</summary>
+            <div v-for="(review,i) in reviewLog" :key="i" class="cog-row cog-progress">
+              <time>{{dateText(review.reviewed)}}</time>
+              <span>{{review.outcome==='applied' ? tr('Persona updated','人格已更新') : review.outcome==='unchanged' ? tr('No change','无变化') : tr('Review completed','已审视')}}</span>
+            </div>
           </details>
         </template>
         <fieldset :disabled="!scope.editable || saving">
@@ -167,7 +201,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
               :disabled="dirty || conflict" @click="review(true)">{{tr('Extract core traits','提取核心锚点')}}</button>
             <span role="status" class="form-hint">{{note}}</span>
           </div>
-          <label v-for="field in fields" :key="field" class="cog-field">
+          <div v-if="!portrait && !original.base_prompt" class="form-hint">{{tr('No revision yet. View the active text under Prompts.', '尚未演化。当前使用的全文可在「Prompt 编排」查看。')}}</div>
+          <label v-for="field in fields.filter(k=>portrait || k==='core_anchor' || original[k])" :key="field" class="cog-field">
             <span class="cog-row"><span>{{label(field)}}</span>
               <small v-if="form[field]">{{form[field].length}} {{tr('characters','字')}}</small>
             </span>
@@ -181,10 +216,12 @@ window.SK_COMPONENTS['memory-cognition'] = {
             <button type="button" class="s-btn s-btn-secondary" @click="form={...original}">{{tr('Cancel','取消')}}</button>
           </div>
         </fieldset>
+        <memory-v3-settings v-if="!portrait" :inert="dirty || saving" :pid="pid" :locale="locale" :expected-key="scope.key"
+          evolution-only @saved="dirty ? conflict=true : reload()"></memory-v3-settings>
         <details v-if="history.length" class="cog-fold">
           <summary>{{tr('Revision history','变更历史')}} · {{history.length}}</summary>
           <details v-for="h in history" :key="h.version" class="cog-fold">
-            <summary>#{{h.version}} · {{dateText(h.updated_at)}}</summary>
+            <summary>{{h.triggered_by==='anchor' ? tr('Core traits','核心锚点') : '#'+h.version}} · {{dateText(h.updated_at)}}</summary>
             <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn','来源已撤回')}}</p>
             <template v-else>
               <p v-if="!portrait && h.triggered_by==='anchor'">{{tr('Core traits extracted','已提取核心锚点')}}</p>

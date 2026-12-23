@@ -123,6 +123,9 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.history("evolution")["progress"]["turns"], 0)
         await revisit.periodic(self.app,self.session,self.m,result,**options)
         self.assertEqual(len(self.sent), 2)
+        audit = self.history("evolution")["progress"]["history"]
+        self.assertEqual([row["outcome"] for row in audit], ["unchanged"])
+        self.assertEqual(len(self.history("evolution")["entries"]), 1)
 
     async def test_filtered_draft_keeps_previous_revision(self):
         from src.memory.v3.transport import SendError

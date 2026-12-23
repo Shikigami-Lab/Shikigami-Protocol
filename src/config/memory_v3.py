@@ -18,7 +18,7 @@ DEFAULTS = {
     "enabled": False, "vector_enabled": False, "recall_budget": 384,
     "extraction_llm_preset": "", "day_summary_enabled": False,
     "daily_run_at_hour": 0, "daily_run_at_minute": 5,
-    "v3_auto_enabled": True, "v3_min_turns": 10, "v3_idle_minutes": 30,
+    "v3_evolution_interval": 200, "v3_auto_enabled": True, "v3_min_turns": 10, "v3_idle_minutes": 30,
     "v3_force_turns": 60, "v3_max_requests": 8, "v3_page_chars": 32000,
     "v3_mandate_page_size": 10, "v3_daily_calls": None, "v3_daily_cost": None,
     "v3_total_calls": None, "v3_total_cost": None, "v3_diary_enabled": False,
@@ -40,7 +40,7 @@ RECALL_BOUNDS = {
     "linked_fact_limit": (0, 50), "topic_member_limit": (0, 50),
     "topic_summary_limit": (0, 50), "topic_directory_limit": (0, 500),
 }
-BOUNDS = {**RECALL_BOUNDS, "daily_run_at_hour": (0, 23),
+BOUNDS = {**RECALL_BOUNDS, "v3_evolution_interval": (0, 100000), "daily_run_at_hour": (0, 23),
           "curation_active_limit": (1, 1_000_000), "curation_batch_size": (1, MAX_CURATION_BATCH_SIZE),
           "curation_interval_days": (1, 30), "curation_run_at_hour": (0, 23), "curation_run_at_minute": (0, 59),
           "recent_days": (1, 30), "recent_fact_quota": (0, 20), "semantic_fact_quota": (0, 20),
@@ -152,6 +152,7 @@ def resolve_settings(global_memory, card):
     local = card.get("memory_config") or {}
     cfg = dict(DEFAULTS)
     cfg["v3_portrait_enabled"] = (card.get("user_portrait_config") or {}).get("enabled", True)
+    cfg["v3_evolution_interval"] = (card.get("persona_evolved") or {}).get("min_interval_turns", 200)
     cfg["v3_evolution_enabled"] = (card.get("persona_evolved") or {}).get("enabled", True)
     for key in DEFAULTS:
         if key not in PROFILE_ONLY and global_memory.get(key) is not None:

@@ -66,6 +66,7 @@ test('identity jumps prioritize the matching cognition card and expand its secti
   await parent.openMemoryIdentity('portrait');
   assert.equal(focused,portrait);
   await parent.openMemoryIdentity('evolution');
+  assert.equal(parent.profileSubTab,'evolution');
   assert.equal(focused,heading);
   assert.equal(expanded,true);
   delete targets['[data-cognition="portrait"]'];
