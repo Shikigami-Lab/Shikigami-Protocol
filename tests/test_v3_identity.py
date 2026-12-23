@@ -87,6 +87,32 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         return cognition.manual_edit(self.m, self.profile, "portrait", {"content": content},
                                      expected_revision=revision)
 
+    def test_portrait_introduction_keeps_evidence_out_of_prose(self):
+        from src.memory.v3.cognition import _portrait_prose, _candidate
+        rows = {"r2":dict(content="The catalog calls it (r2).", role="user"),
+                "r3":dict(content="Use the blue ink.", role="user")}
+        self.assertEqual(_portrait_prose("Draws maps（r2、r3）. Model (r2) [R3] (blue).", rows),
+                         "Draws maps. Model (r2) [R3] (blue).")
+        data = dict(self.portrait, overview="A museum volunteer.", content="Likes squares [single:1].")
+        draft, _ = _candidate(json.dumps(data), "portrait", {"fields":{}, "refs":[]}, self.profile, self.work["rows"])
+        self.assertEqual(draft["fields"]["content"], "A museum volunteer.\n\nLikes squares.")
+        self.assertEqual(len(draft["refs"]), 1)
+
+    def test_review_binds_valid_rows_without_guessing_mistyped_quotes(self):
+        from src.memory.v3.cognition import _candidate
+        data = dict(content="Prefers square tags.", evidence=["single:1"], reason="Preference")
+        def candidate(**changes):
+            return _candidate(json.dumps(dict(data, **changes)), "portrait",
+                              {"fields":{}, "refs":[]}, self.profile, self.work["rows"], review=True)
+        draft, _ = candidate()
+        self.assertEqual(draft["refs"][0]["id"], 1)
+        with self.assertRaises(ValueError):
+            candidate(evidence=["single:2"])
+        with self.assertRaises(ValueError):
+            candidate(evidence=["missing"])
+        with self.assertRaises(ValueError):
+            candidate(quote="invented words")
+
     def test_review_citation_restores_width_only_with_exact_id(self):
         from src.memory.v3.revisit import resolve_quotes
         data = dict(evidence=["a", "b"], quote="left,right", quotes={"b":"left,wrong"})

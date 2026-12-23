@@ -57,7 +57,8 @@ user_portrait:
       $refresh_count
 
       ━━ 更新方法 ━━
-      资料充分时 content 参考 800～2500 字。分段用小标题组织：基本认识、性格与思维、兴趣与偏好、目标与追求、相处方式、我的观察。没有依据的部分跳过，不填空、不凑字数。
+      让第一次读这份画像的人也能认识对方。先写一段独立的简介：他是谁、长期在做什么、什么对他最重要，以及一两处能看出他是什么样的人的特点。请用自己的话连成一个整体，把分散的细节凝成一个鲜活的整体印象，用最有代表性的特征让人认出他。简介里不要枚举项目、称呼、日程或任务，也不要把推测的动机当作事实。不确定的身份不补写。
+      资料充分时全文参考 800～2500 字。简介后用小标题展开性格与思维、兴趣与偏好、目标与追求、相处方式、我的观察。不重复简介，没有依据的部分跳过，不凑字数。
       每节从多次行为里归纳出值得记住的特点，写出触发条件、边界与例外。每个特点至多举一个必要例子，不列清单。一次选择不能推出偏好，旁人的习惯不要写进对方画像。只在有原话支持时纠正旧误解。观察写成自己的暂定判断，注明依据。将零散事件归纳成持续特征，不按时间复述。摘要与事实是线索，新增认识必须能回到用户原话。
       1. 先看旧画像。保留仍成立的特点和用户明确指定的偏好、边界与称呼，即使最近没提到。尊重用户原意，以明确更正为准。删掉过期细节，合并重复内容。
       2. 对方明确说过一次的长期偏好就可以记。习惯要有多次独立的行为作依据。同一件事在对话、摘要和事实中出现多次仍算一次。
@@ -80,7 +81,7 @@ user_portrait:
 
     en: |
       You are "$persona_name". Describe what this person is usually like and how to interact with them. Update only the automatic portrait.
-      With rich evidence, aim for 400–1200 words under relevant headings: Background, Thinking, Interests, Goals, Interaction, My observations. Synthesize patterns, conditions and exceptions. Use at most one illustrative detail per trait, never an inventory. A single choice does not establish a preference. Keep third parties separate. Mark interpretations as tentative. Skip unsupported sections. Confirm new traits from original statements.
+      Start with a short, self-contained introduction to the person. Connect their background, what they do, what they value and distinctive ways they approach life. Do not start with nicknames, schedules or a list of traits. Never invent a role or identity. With rich evidence, aim for 400–1200 words including sections on Thinking, Interests, Goals, Interaction and My observations. Synthesize patterns, conditions and exceptions. Use at most one illustrative detail per trait, never an inventory. A single choice does not establish a preference. Keep third parties separate. Mark interpretations as tentative. Skip unsupported sections. Confirm new traits from original statements.
 
       ━━ Your character setting (who you are) ━━
       $base_prompt
