@@ -138,6 +138,12 @@ async def review(app, session, m, kind, revision, *, anchor_only=False, limit=No
                 thoughts = visibility._verify_stream(m, policy, "reflection", ids)
                 data["reflections"] = [r[4] for r in thoughts.values() if not r[3] and len(r[4]) <= 600]
         return data
+    # A turn in flight at cutoff may close while the model is working. Revalidate
+    # the exact visible spans sent, not a new sample of every now-closed turn.
+    from ..extraction_batches import message_hash
+    supplied = [{k: row[k] for k in ("source", "id", "speaker_role", "timestamp",
+                                      "start_char", "end_char", "content_hash", "turn_id") if k in row}
+                | {"quote_hash": message_hash(row["content"])} for row in rows.values()]
     background = context()
     job = "review-" + uuid.uuid4().hex
     own_anchor = False
@@ -156,7 +162,7 @@ async def review(app, session, m, kind, revision, *, anchor_only=False, limit=No
     def valid():
         return (host._profile(session) == profile and host._enabled(m, session)
                 and matching() and context() == background
-                and (anchor_only or sample(m, session, app, profile, kind, cutoff) == rows))
+                and (anchor_only or 0 in cognition._verify(m)({0:supplied})))
     work = dict(key=job, rows=rows, background=background, anchor_only=anchor_only, _anchor_saved=saved,
                 _admit_send=valid, requests_left=host.options(m)["max_requests"] if limit is None else limit)
     result = await cognition.process(app, session, m, work, [kind], **options)

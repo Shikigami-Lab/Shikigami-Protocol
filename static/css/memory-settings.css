@@ -91,3 +91,31 @@
 @container (max-width: 440px) {
   .memory-settings-editor .memory-settings-legacy .param-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+.cognition-editor {
+  container-type:inline-size;
+  min-width:0;
+  color:var(--text-primary);
+  font:14px/1.65 var(--font-ui);
+}
+.cognition-editor fieldset { padding:0;margin:0;border:0;min-width:0 }
+.cog-row,.cog-actions,.cog-meta { display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px }
+.cog-row { justify-content:space-between }
+.cog-actions { margin:14px 0;gap:8px }
+.cog-meta strong,.cog-field .cog-row { font-weight:550 }
+.cog-meta span,.cog-progress,.cog-field small { color:var(--text-secondary);font-size:13px;font-weight:400 }
+.cog-field { display:block;margin:16px 0 }
+.cog-field textarea.form-input { width:100%;box-sizing:border-box;display:block;margin-top:7px }
+.cog-progress { margin-top:10px;font-variant-numeric:tabular-nums }
+.cognition-editor progress { display:block;width:100%;border:0;height:5px;border-radius:8px;overflow:hidden;
+  margin:8px 0;background:var(--line);accent-color:var(--accent) }
+.cognition-editor progress::-webkit-progress-bar { background:var(--line) }
+.cognition-editor progress::-webkit-progress-value { background:var(--accent);border-radius:8px }
+.cog-fold { border-top:1px solid var(--line);margin-top:12px;padding-top:10px }
+.cog-fold summary { cursor:pointer;color:var(--highlight);font-weight:500 }
+.cog-fold summary:hover { color:var(--text-primary) }
+.cog-text { white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8 }
+@container (max-width:420px) {
+  .cog-meta { flex:1 1 55%;gap:2px }
+  .cog-actions button { flex:1 0 auto }
+}

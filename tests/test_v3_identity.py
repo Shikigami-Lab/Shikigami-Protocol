@@ -124,6 +124,45 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         await revisit.periodic(self.app,self.session,self.m,result,**options)
         self.assertEqual(len(self.sent), 2)
 
+    async def test_review_survives_completion_of_a_different_turn(self):
+        from src.memory.v3 import revisit
+        turns = TurnLedger(self.chat)
+        pending = turns.accept("single", [turns.instance], None, {"message":"What is on the shelf?"})
+        self.chat.append("user", "What is on the shelf?", turn=pending)
+        self.during_send = lambda: self.chat.append("assistant", "Two labels.", turn=pending,
+                                                     speaker="unit", final_status="completed")
+        self.replies = [dict(self.portrait, evidence=["r1"])]
+        result = await revisit.review(self.app, self.session, self.m, "portrait",
+                                      self.history()["revision"], ledger=self.ledger,
+                                      transport=httpx.MockTransport(self.capture))
+        self.assertNotIn("What is on the shelf?", str(self.sent[0]))
+        self.assertEqual(result["results"], {"portrait":"applied"}, result)
+
+    async def test_evolution_counts_a_concurrent_turn_in_the_next_interval(self):
+        from src.memory.v3 import revisit
+        self.profile["persona_evolved"] = {"core_anchor": "Describe exhibits."}
+        turns = TurnLedger(self.chat)
+        pending = turns.accept("single", [turns.instance], None, {"message":"Show the next tray."})
+        self.chat.append("user", "Show the next tray.", turn=pending)
+        self.during_send = lambda: self.chat.append("assistant", "Four tags.", turn=pending,
+                                                     speaker="unit", final_status="completed")
+        self.replies = [{"unchanged": True}]
+        result = await revisit.review(self.app, self.session, self.m, "evolution",
+                                      self.history("evolution")["revision"], ledger=self.ledger,
+                                      transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result["results"], {"evolution":"unchanged"})
+        self.assertEqual(self.history("evolution")["progress"]["turns"], 1)
+
+    async def test_review_rejects_withdrawal_of_a_supplied_message(self):
+        from src.memory.v3 import revisit
+        self.during_send = lambda: self.policy.restrict("single", 1, "no_record")
+        self.replies = [dict(self.portrait, evidence=["r1"])]
+        result = await revisit.review(self.app, self.session, self.m, "portrait",
+                                      self.history()["revision"], ledger=self.ledger,
+                                      transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result["status"], "conflict")
+        self.assertFalse(self.history()["entries"])
+
     async def test_revisit_uses_only_authorized_words_and_keeps_the_cursor(self):
         from src.memory.v3 import revisit
         self.replies = [dict(self.portrait, evidence=["r1"])]

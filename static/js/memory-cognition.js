@@ -8,6 +8,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
   },
   computed: {
     portrait() { return this.kind === 'portrait'; },
+    progress() { return this.scope?.progress; },
+    last() { return this.history[0]; },
     fields() { return this.portrait ? ['content'] : ['core_anchor','base_prompt','style_constraint']; },
     dirty() { return this.fields.some(k => this.form[k] !== this.original[k]); }
   },
@@ -20,12 +22,21 @@ window.SK_COMPONENTS['memory-cognition'] = {
       const other=new Set((before || '').split('\n'));
       return (after || '').split('\n').filter(line=>line && !other.has(line));
     },
+    dateText(value) {
+      if (!value) return this.tr('Not yet','暂无');
+      return new Date(value*1000).toLocaleString(this.locale==='en'?'en-GB':'zh-CN',
+        {year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+    },
     historyReason(reason) { return window.MemoryV3.reviewReason(reason,this.locale); },
     label(field) {
       return ({content:this.tr('About you','用户画像'), core_anchor:this.tr('Core traits','核心锚点'),
         base_prompt:this.tr('Evolved personality','演化后的人格'), style_constraint:this.tr('Style','表达风格')})[field];
     },
-    invalidate(e) { if (e.detail?.profileId === this.pid) this.reload(); },
+    invalidate(e) {
+      if (e.detail?.profileId !== this.pid || this.saving) return;
+      if (this.dirty) this.conflict=true;
+      else this.reload();
+    },
     async reload() {
       const seq=++this.seq, pid=this.pid;
       Object.assign(this,{legacy:false, scope:null, history:[],form:{},original:{},revision:'',
@@ -53,6 +64,11 @@ window.SK_COMPONENTS['memory-cognition'] = {
         if (seq===this.seq) this.conflict=true;
       }
     },
+    refresh() {
+      if (this.saving || (this.dirty && !window.confirm(this.tr(
+        'Discard unsaved edits and reload?', '放弃未保存的编辑并刷新？')))) return;
+      this.reload();
+    },
     async review(anchor=false) {
       if (this.dirty || !this.scope?.editable || this.saving || this.conflict) return;
       if (!window.confirm(anchor ? this.tr('Use the memory model to extract core traits from the original persona?', '调用记忆模型，从基础人设提取核心锚点？') : this.tr(
@@ -71,6 +87,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
         if (pid!==this.pid || this.seq!==seq+1 || this.conflict) return;
         this.note=data.status==='empty'?this.tr('No available messages','没有可用记录'):
           data.status==='paused_budget'?this.tr('Paused at budget limit','已达到额度限制'):
+          data.status==='conflict'?this.tr('Sources changed during review. The draft was not saved.', '整理期间来源或版本发生变化，本次草稿未保存。'):
+          data.reason==='invalid_cognition'?this.tr('The model returned an invalid draft. Existing text was kept.', '模型返回的内容未通过校验，已保留原文。'):
           data.status!=='completed'?this.tr('Review incomplete','整理未完成'):
           data.results?.[anchor?'anchor':this.kind]==='applied'?this.tr('Updated','已更新'):this.tr('No change','未变化');
       } catch {
@@ -106,58 +124,71 @@ window.SK_COMPONENTS['memory-cognition'] = {
   },
   template:`
     <slot v-if="legacy"></slot>
-    <div v-else-if="pid" :data-cognition="kind" :class="portrait?'s-card':'cognition-editor'">
+    <div v-else-if="pid" :data-cognition="kind" class="cognition-editor" :class="{'s-card':portrait}">
       <div v-if="portrait" class="s-card-title">{{tr('AI portrait of you','AI 对你的画像')}}</div>
-      <p class="form-hint">{{tr('Managed by Memory V3. Automatic updates are configured under Memory.',
-         '由记忆 V3 管理。自动更新开关在「记忆」设置中。')}}</p>
-      <p v-if="conflict" role="alert">{{tr('Unable to verify this draft. Reload before editing.','当前版本无法核验，请重新加载后再编辑。')}}
-        <button type="button" class="btn btn-secondary" @click="reload">{{tr('Reload','重新加载')}}</button>
+      <p v-if="conflict" role="alert" class="form-hint">
+        {{tr('This draft may be out of date. Reload before saving.', '当前版本可能已变化，请刷新后再保存。')}}
+        <button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button>
       </p>
+      <p v-else-if="!scope" class="form-hint">{{tr('Loading…','正在读取…')}}</p>
       <template v-if="scope">
-        <p v-if="!scope.editable" class="form-hint">{{tr('Read only. Check Memory and the corresponding update setting.', '只读。请检查记忆总开关和对应的更新开关。')}}</p>
-        <template v-if="!portrait && scope.progress">
-          <p class="form-hint">
-            {{tr('Evolution','人格演化')}} · {{scope.editable && original.base_prompt ? tr('Evolved draft','已演化') : tr('Using the original persona','沿用基础人设')}}
-            · {{tr('Last review','上次审视')}} {{scope.progress.reviewed ? new Date(scope.progress.reviewed*1000).toLocaleString() : tr('Not yet','尚未审视')}}
-          </p>
-          <p class="form-hint" v-if="scope.progress.interval>0">
-            {{tr('Next check at memory processing','记忆整理时检查进度')}} · {{scope.progress.turns}} / {{scope.progress.interval}} {{tr('turns','轮')}}
-          </p>
-          <details>
-            <summary>{{tr('Original and active persona','基础与生效人设')}}</summary>
-            <strong>{{tr('Original','基础')}}</strong>
-            <p style="white-space:pre-wrap">{{scope.base}}</p>
-            <strong>{{tr('Active','生效')}}</strong>
-            <p style="white-space:pre-wrap">{{(scope.editable && original.base_prompt) || scope.base}}</p>
+        <div class="cog-row">
+          <div class="cog-meta">
+            <strong v-if="portrait">{{original.content ? tr('Current portrait','当前画像') : tr('No portrait yet','尚未生成画像')}}</strong>
+            <strong v-else>{{scope.editable && original.base_prompt ? tr('Evolved persona active','使用演化人设') : tr('Original persona active','使用基础人设')}}</strong>
+            <span v-if="last">{{tr('Revision','版本')}} {{last.version}} · {{dateText(last.updated_at)}}</span>
+          </div>
+          <button type="button" class="s-btn s-btn-secondary" :disabled="saving" @click="refresh">{{tr('Refresh','刷新')}}</button>
+        </div>
+        <p v-if="!scope.editable" class="form-hint">{{tr('Read only. Check Memory and the update switch for this character.', '当前只读。请检查「记忆」及该角色的更新开关。')}}</p>
+        <p v-else-if="portrait" class="form-hint">{{tr('Updates when memory processing finds lasting changes. Review recent history now to rebuild a sparse portrait.', '整理记忆时，发现新的长期特征才会更新。内容太少时，可从近期历史重新整理。')}}</p>
+        <template v-if="!portrait && progress">
+          <div class="cog-row cog-progress">
+            <span>{{tr('Last review','上次审视')}} · {{dateText(progress.reviewed)}}</span>
+            <span v-if="progress.interval>0">{{progress.turns}} / {{progress.interval}} {{tr('turns','轮')}}</span>
+          </div>
+          <progress v-if="progress.interval>0" :value="progress.turns" :max="progress.interval"
+            :aria-label="tr('Review progress','审视进度')"></progress>
+          <p v-if="scope.editable" class="form-hint">{{progress.interval>0
+            ? tr('Checked during automatic memory processing. The persona changes only when repeated behavior warrants it.', '自动整理记忆时检查轮次。达到间隔后会审视，只有持续变化才会改写人设。')
+            : tr('Periodic review is off.', '按轮次审视已关闭。')}}</p>
+          <details class="cog-fold">
+            <summary>{{tr('Original persona','基础人设')}}</summary>
+            <p class="cog-text">{{scope.base || '—'}}</p>
           </details>
         </template>
-        <fieldset :disabled="!scope.editable" style="border:0;padding:0;min-width:0">
-        <label v-for="field in fields" :key="field" style="display:block;margin:12px 0">
-          <span class="form-hint">{{label(field)}}</span>
-          <textarea class="form-input" style="width:100%;resize:vertical" :rows="field==='core_anchor'?3:6"
-            :disabled="saving || conflict" v-model="form[field]"></textarea>
-        </label>
-        <button type="button" class="btn btn-secondary" :disabled="!dirty || saving || conflict" @click="commit()">
-          {{tr('Save changes','保存修改')}}
-        </button>
-        <button type="button" class="btn btn-secondary" :disabled="dirty || saving || conflict" @click="review()">
-          {{portrait?tr('Review from history','从历史重新整理'):tr('Review evolution','审视人格演化')}}
-        </button>
-        <button v-if="!portrait && !original.core_anchor" type="button" class="btn btn-secondary"
-          :disabled="dirty || saving || conflict" @click="review(true)">
-          {{tr('Extract core traits','提取核心锚点')}}
-        </button>
-        <p class="form-hint" v-if="history.length">#{{history[0].version}} · {{new Date(history[0].updated_at*1000).toLocaleString()}}</p>
-        <span role="status" class="form-hint">{{note}}</span>
-        <details v-if="history.length" style="margin-top:16px">
+        <fieldset :disabled="!scope.editable || saving">
+          <div class="cog-actions">
+            <button type="button" class="s-btn s-btn-primary" :disabled="dirty || conflict" @click="review()">
+              {{portrait?tr('Review from history','从历史重新整理'):tr('Review evolution','审视人格演化')}}
+            </button>
+            <button v-if="!portrait && !original.core_anchor" type="button" class="s-btn s-btn-secondary"
+              :disabled="dirty || conflict" @click="review(true)">{{tr('Extract core traits','提取核心锚点')}}</button>
+            <span role="status" class="form-hint">{{note}}</span>
+          </div>
+          <label v-for="field in fields" :key="field" class="cog-field">
+            <span class="cog-row"><span>{{label(field)}}</span>
+              <small v-if="form[field]">{{form[field].length}} {{tr('characters','字')}}</small>
+            </span>
+            <textarea class="form-input" :rows="field==='core_anchor'?3:field==='style_constraint'?4:form[field]?12:4"
+              :placeholder="field==='core_anchor'?tr('Extract from the original persona','可从基础人设单独提取'):
+                field==='content'?tr('No portrait yet','尚未生成画像'):tr('Using original text until revised','未改写时沿用基础人设')"
+              v-model="form[field]"></textarea>
+          </label>
+          <div v-if="dirty" class="cog-actions">
+            <button type="button" class="s-btn s-btn-primary" :disabled="conflict" @click="commit()">{{tr('Save changes','保存修改')}}</button>
+            <button type="button" class="s-btn s-btn-secondary" @click="form={...original}">{{tr('Cancel','取消')}}</button>
+          </div>
+        </fieldset>
+        <details v-if="history.length" class="cog-fold">
           <summary>{{tr('Revision history','变更历史')}} · {{history.length}}</summary>
-          <details v-for="h in history" :key="h.version" style="margin:12px 0">
-            <summary>#{{h.version}} · {{new Date(h.updated_at*1000).toLocaleString()}}</summary>
+          <details v-for="h in history" :key="h.version" class="cog-fold">
+            <summary>#{{h.version}} · {{dateText(h.updated_at)}}</summary>
             <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn','来源已撤回')}}</p>
             <template v-else>
               <p v-if="!portrait && h.triggered_by==='anchor'">{{tr('Core traits extracted','已提取核心锚点')}}</p>
               <p v-if="h.reason">{{historyReason(h.reason)}}</p>
-              <div v-for="field in fields" :key="field" style="white-space:pre-wrap;overflow-wrap:anywhere">
+              <div v-for="field in fields" :key="field" class="cog-text">
                 <strong>{{label(field)}}</strong>
                 <div v-if="h[field+'_before'] && h[field+'_after'] && h[field+'_before']!==h[field+'_after']">
                   <del v-for="(line,i) in changedLines(h[field+'_after'],h[field+'_before'])" :key="'old'+i" style="display:block">{{line}}</del>
@@ -166,12 +197,11 @@ window.SK_COMPONENTS['memory-cognition'] = {
                 <p>{{tr('Before','修改前')}} · {{h[field+'_before'] || '—'}}</p>
                 <p>{{tr('After','修改后')}} · {{h[field+'_after'] || '—'}}</p>
               </div>
-              <button type="button" class="btn btn-secondary" :disabled="saving || !h.can_rollback || conflict"
+              <button type="button" class="s-btn s-btn-secondary" :disabled="!scope.editable || saving || !h.can_rollback || conflict"
                 @click="commit(h.version)">{{tr('Restore previous draft','恢复到修改前')}}</button>
             </template>
           </details>
         </details>
-        </fieldset>
       </template>
     </div>`
 };
