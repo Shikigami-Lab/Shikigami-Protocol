@@ -6,6 +6,8 @@
 
 window.LOCALES = {
   zh: {
+    localeReadFailed: '未能读取服务器语言，界面与内置提示词的语言可能不同。',
+    localeSaveFailed: '语言设置未能确认保存，已恢复原语言。请检查连接后再试。',
     layoutPriorityGap: '目标位置没有空余优先级，请手动调整。',
     layoutCurrentMessages: '当前对话',
     layoutNoCapabilities: '暂无已启用的能力',
@@ -2389,6 +2391,8 @@ window.LOCALES = {
   },
 
   en: {
+    localeReadFailed: 'Could not load the server language. Built-in prompts may use a different language.',
+    localeSaveFailed: 'Could not confirm the language change. Restored the previous language. Check your connection and try again.',
     layoutPriorityGap: 'No free priority at that position. Adjust priorities manually.',
     layoutCurrentMessages: 'Current chat',
     layoutNoCapabilities: 'No capabilities enabled',

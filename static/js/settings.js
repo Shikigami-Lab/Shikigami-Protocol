@@ -3463,9 +3463,18 @@ const SettingsMixin = {
 
     /* ─────────────── Segment Config ─────────────── */
 
+    segmentText(seg, field) {
+      return (this.locale === 'en' && seg[field + '_en']) || seg[field] || '';
+    },
+
+    reflectionRulesPreview() {
+      const form = this.reflectionProfileForm;
+      return form.rules_by_locale?.[this.locale] || form.default_rules || '';
+    },
+
     chatSegmentDisabledReason(segment) {
       if (segment.segment_id !== 'reflection_state' || !this._reflectionFormLoaded ||
-          this.profileEnginesFormProfileId !== this.selectedProfileId) return segment.disabled_reason;
+          this.profileEnginesFormProfileId !== this.selectedProfileId) return this.segmentText(segment, 'disabled_reason') || null;
       if (!this.reflectionForm.reflection_enabled || this.profileEnginesForm.reflection_enabled === false) {
         return this.locale === 'en' ? 'Reflection is disabled (Behavior)' : '自省引擎已关闭（行为设置）';
       }
@@ -6322,6 +6331,8 @@ const SettingsMixin = {
         if (profileId !== this.selectedProfileId || sequence !== this.reflectionProfileLoadSequence) return;
         const segments = (data.segments || []).map(s => ({
           ...s,
+          // A default is a localized placeholder, not a saved override.
+          content: s.is_builtin && s.has_custom_content === false ? '' : s.content,
           // Dependency-locked segments render disabled; keep the local model
           // consistent with what the server will persist (enabled=false).
           enabled: s.disabled_reason ? false : s.enabled,
@@ -6330,6 +6341,7 @@ const SettingsMixin = {
         this.reflectionProfileForm = {
           custom_prompt: data.custom_prompt || '',
           default_rules: data.default_rules || '',
+          rules_by_locale: data.rules_by_locale || {},
           chat_inject_topic_anchor: data.chat_inject_topic_anchor !== false,
           long_absence_hours: typeof data.long_absence_hours === 'number' ? data.long_absence_hours : 48,
           segments,

@@ -28,10 +28,12 @@ from typing import Any
 
 import yaml
 
+from src.utils.paths import get_resource_path
+
 logger = logging.getLogger(__name__)
 
-_PROMPTS_DIR = Path("config/prompts")
-_PREFS_FILE  = Path("config/ui_prefs.json")
+_PROMPTS_DIR = Path(get_resource_path("config/prompts"))
+_PREFS_FILE  = Path(get_resource_path("config/ui_prefs.json"))
 _cache: dict | None = None
 
 

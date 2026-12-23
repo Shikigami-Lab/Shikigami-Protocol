@@ -35,6 +35,23 @@ _ENGINE_LABELS = {
 }
 
 
+def english_reason(reason):
+    if not reason:
+        return None
+    for key, label in _ENGINE_LABELS.items():
+        if reason == f"{label}已关闭（行为设置）":
+            engine = {"ase": "Proactive messaging", "emotion": "Emotion processing"}.get(key, key.title())
+            return f"{engine} is disabled in behavior settings."
+    return {
+        "记忆系统已关闭（记忆设置）": "Memory is disabled in memory settings.",
+        "AI 工具未启用（工具设置）": "AI tools are disabled in tool settings.",
+        "工作区权限未开启（工具设置）": "Workspace access is disabled in tool settings.",
+        "计时器工具未启用（工具/人格设置）": "Timers are disabled in tool or character settings.",
+        "待办工具已关闭（人格 → 工具配置）": "To-dos are disabled for this character.",
+        "天气工具未启用（人格 → 工具配置）": "Weather is disabled for this character.",
+    }.get(reason, "A required feature is disabled.")
+
+
 def _engine_enabled(app, profile_id: str, name: str) -> bool:
     from src.config.effective_config import get_effective_engine_config
 

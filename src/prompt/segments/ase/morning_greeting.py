@@ -26,6 +26,7 @@ class AseMorningGreetingSegment(PromptSegment):
     # with this marker in mode="ase" so the hint is not injected twice.
     ase_engine_injected = True
 
+    DEFAULT_CONTENT_EN = "If it feels natural, offer a brief greeting, such as good morning."
     DEFAULT_CONTENT = "若自然，可简单问好（如早上好）。"
 
     def build(self, ctx) -> SegmentResult:

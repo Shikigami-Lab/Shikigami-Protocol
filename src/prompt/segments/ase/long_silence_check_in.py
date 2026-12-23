@@ -27,6 +27,7 @@ class AseLongSilenceCheckInSegment(PromptSegment):
     # with this marker in mode="ase" so the hint is not injected twice.
     ase_engine_injected = True
 
+    DEFAULT_CONTENT_EN = "It has been a while. You may gently ask what they are up to. Avoid pressing or complaining."
     DEFAULT_CONTENT = "用户已有一段时间未发消息，可以温和地问一句在做什么、是否在忙；不要追问或抱怨。"
 
     def build(self, ctx) -> SegmentResult:

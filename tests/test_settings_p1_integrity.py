@@ -46,6 +46,48 @@ class SettingsIntegrityTests(unittest.TestCase):
         self.config = self.app.state.config = AppConfig()
         self.client = stack.enter_context(TestClient(self.app, base_url="http://127.0.0.1:7788"))
 
+    def test_saved_builtin_hint_follows_language_but_custom_copy_does_not(self):
+        from src.prompt.segments.ase.morning_greeting import AseMorningGreetingSegment as hint
+        from src.prompt.segment_text import default_hint, hint_override
+        for text in (None, hint.DEFAULT_CONTENT):
+            self.assertEqual(hint_override(hint, SimpleNamespace(content=text)), "")
+        self.assertEqual(default_hint(hint, "en"), hint.DEFAULT_CONTENT_EN)
+        self.assertEqual(hint_override(hint, SimpleNamespace(content="自定义问候")), "自定义问候")
+
+    def test_locale_preview_and_runtime_match_without_rewriting_character(self):
+        from src.config import prompt_loader
+        from src.core.reflection import _build_system_prompt
+        from src.core.ase import _build_ase_segment_list
+        from src.prompt.segment_config import SegmentConfig
+        from src.prompt.segment_text import english_metadata
+        from src.tools.timer import segment as timer
+        from src.tools.todo import segment as todo
+        from src.prompt.registry import get_registered
+        card = self.profiles / "fixture.json"
+        card.write_text(json.dumps({"display_name":"Alex", "reflection_config":{"custom_prompt":"自写规则"}}))
+        original = card.read_bytes()
+        with patch.object(prompt_loader, "_PREFS_FILE", preferences._PREFS_FILE), \
+             patch("src.prompt.segment_config.load_segment_config", return_value=SegmentConfig()):
+            for lang in ("zh","en","zh"):
+                self.assertEqual(self.client.post("/api/preferences",json={"locale":lang}).status_code, 200)
+                data = self.client.get("/profiles/fixture/reflection_config").json()
+                self.assertEqual(data["default_rules"], data["rules_by_locale"][lang])
+                self.assertEqual(data["default_rules"], _build_system_prompt("Alex"))
+                self.assertIn("You are", data["rules_by_locale"]["en"])
+                self.assertIn("你是", data["rules_by_locale"]["zh"])
+                self.assertEqual(data["custom_prompt"], "自写规则")
+                hints = _build_ase_segment_list("fixture")
+                self.assertTrue(hints)
+                if lang == "en":
+                    for hint in hints:
+                        self.assertNotRegex(hint["content"], "[一-龥]")
+            for segment in [*get_registered(), timer.ActiveTimersSegment, todo.TodosSegment]:
+                meta = english_metadata(segment)
+                self.assertTrue(meta["label_en"] and meta["description_en"], segment.segment_id)
+            self.assertEqual(self.client.post("/api/preferences",json={"locale":"bad"}).status_code, 422)
+            self.assertEqual(prompt_loader.get_locale(), "zh")
+        self.assertEqual(original,card.read_bytes())
+
     def test_embedding_test_and_save_reject_retargeting_saved_key(self):
         path = "/settings/embedding"
         saved = {"provider": "openai_compat", "base_url": "https://old.invalid/v1", "api_key": "fake-saved"}

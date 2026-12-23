@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=persona2"></script>
+  <script src="js/i18n.js?v=localeSync"></script>
 </head>
 <body>
 
@@ -2965,13 +2965,13 @@
                   <div v-for="seg in segmentList" :key="seg.segment_id" class="seg-row" :data-segment="seg.segment_id">
                     <div class="seg-row-top">
                       <input type="checkbox" :disabled="seg.is_core || !!chatSegmentDisabledReason(seg)" v-model="seg.enabled" :title="seg.is_core ? t('hintCoreSegment') : (chatSegmentDisabledReason(seg) || '')" />
-                      <span class="seg-label-text" :style="chatSegmentDisabledReason(seg) ? 'opacity:0.55;' : ''">{{ seg.label }}</span>
+                      <span class="seg-label-text" :style="chatSegmentDisabledReason(seg) ? 'opacity:0.55;' : ''">{{ segmentText(seg, 'label') }}</span>
                       <span v-if="seg.is_core" class="seg-core-badge">{{ t('lblCoreBadge') }}</span>
                       <span style="flex:1"></span>
                       <label style="font-size:11px;opacity:0.7;margin-right:4px;">{{ t('lblSegPriority') }}</label>
                       <input type="number" class="seg-num-input" v-model.number="seg.priority" min="0" max="200" :disabled="seg.is_core" />
                     </div>
-                    <div class="seg-row-desc">{{ seg.description }}</div>
+                    <div class="seg-row-desc">{{ segmentText(seg, 'description') }}</div>
                     <div v-if="chatSegmentDisabledReason(seg)" class="seg-row-desc" style="color:var(--accent,#c96);">{{ chatSegmentDisabledReason(seg) }}</div>
                     <div class="seg-row-trigger" v-if="!seg.is_core">
                       <label style="font-size:11px;opacity:0.7;">{{ t('lblTriggerMode') }}</label>
@@ -3313,9 +3313,9 @@
                     <!-- 自省自定义 Prompt -->
                     <collapsible-section :title="t('secReflectionCustomPrompt')">
                         <p style="font-size:12px;color:var(--text-secondary);margin:0 0 8px;">{{ t('hintReflectionCustomPrompt') }}</p>
-                        <details v-if="reflectionProfileForm.default_rules" class="form-hint">
+                        <details v-if="reflectionRulesPreview()" class="form-hint">
                           <summary>{{ locale === 'en' ? 'View built-in reflection rules' : '查看内置自省规则' }}</summary>
-                          <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ reflectionProfileForm.default_rules }}</div>
+                          <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ reflectionRulesPreview() }}</div>
                         </details>
                         <textarea class="form-input" rows="8" v-model="reflectionProfileForm.custom_prompt"
                                   :placeholder="t('phReflectionCustomPrompt')"
@@ -3333,17 +3333,17 @@
                       <div v-if="behaviorSubTab === 'reflection'">
                         <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['reflection','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
                           <div class="seg-row-top">
-                            <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="seg.disabled_reason || ''" />
+                            <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="segmentText(seg, 'disabled_reason')" />
                             <span v-if="seg.is_readonly" style="font-size:12px;opacity:0.5;margin-right:4px;"><app-icon name="lock" :size="14"></app-icon></span>
-                            <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ seg.label || seg.segment_id }}</span>
+                            <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ segmentText(seg, 'label') || seg.segment_id }}</span>
                             <span v-if="seg.is_builtin" class="seg-core-badge">{{ t('lblBuiltinBadge') }}</span>
                             <span style="flex:1"></span>
                             <label style="font-size:11px;opacity:0.7;margin-right:4px;">{{ t('lblSegPriority') }}</label>
                             <input type="number" class="seg-num-input" v-model.number="seg.priority" min="0" max="200" :disabled="seg.is_core" />
                             <button v-if="!seg.is_builtin" class="seg-del-btn" @click="deleteRefaseSeg((reflectionProfileForm.segments||[]).indexOf(seg))" :title="t('titleDeleteFact')"><app-icon name="x" :size="14"></app-icon></button>
                           </div>
-                          <div v-if="seg.description" class="seg-row-desc">{{ seg.description }}</div>
-                          <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ seg.disabled_reason }}</div>
+                          <div v-if="seg.description" class="seg-row-desc">{{ segmentText(seg, 'description') }}</div>
+                          <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ segmentText(seg, 'disabled_reason') }}</div>
                           <div class="seg-row-trigger" v-if="!seg.is_core">
                             <label style="font-size:11px;opacity:0.7;">{{ t('lblTriggerMode') }}</label>
                             <select class="seg-select" v-model="seg.trigger_mode">
@@ -3455,16 +3455,16 @@
                       <div v-if="behaviorSubTab === 'proactive'">
                         <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['ase','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
                           <div class="seg-row-top">
-                            <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="seg.disabled_reason || ''" />
-                            <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ seg.label || seg.segment_id }}</span>
+                            <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="segmentText(seg, 'disabled_reason')" />
+                            <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ segmentText(seg, 'label') || seg.segment_id }}</span>
                             <span v-if="seg.is_builtin" class="seg-core-badge">{{ t('lblBuiltinBadge') }}</span>
                             <span style="flex:1"></span>
                             <label style="font-size:11px;opacity:0.7;margin-right:4px;">{{ t('lblSegPriority') }}</label>
                             <input type="number" class="seg-num-input" v-model.number="seg.priority" min="0" max="200" :disabled="seg.is_core" />
                             <button v-if="!seg.is_builtin" class="seg-del-btn" @click="deleteRefaseSeg((reflectionProfileForm.segments||[]).indexOf(seg))" :title="t('titleDeleteFact')"><app-icon name="x" :size="14"></app-icon></button>
                           </div>
-                          <div v-if="seg.description" class="seg-row-desc">{{ seg.description }}</div>
-                          <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ seg.disabled_reason }}</div>
+                          <div v-if="seg.description" class="seg-row-desc">{{ segmentText(seg, 'description') }}</div>
+                          <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ segmentText(seg, 'disabled_reason') }}</div>
                           <div class="seg-row-trigger">
                             <label style="font-size:11px;opacity:0.7;">{{ t('lblTriggerMode') }}</label>
                             <select class="seg-select" v-model="seg.trigger_mode">
@@ -3517,7 +3517,7 @@
                           </div>
                           <!-- Editable content for ASE built-in segments (is_readonly = false) -->
                           <textarea v-if="seg.is_builtin && !seg.is_readonly" class="form-input" rows="2" v-model="seg.content"
-                                    :placeholder="seg.default_content || t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
+                                    :placeholder="segmentText(seg, 'default_content') || t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
                           <textarea v-if="!seg.is_builtin" class="form-input" rows="2" v-model="seg.content"
                                     :placeholder="t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
                         </div>
@@ -3978,9 +3978,9 @@
                   <!-- 自省自定义 Prompt -->
                   <collapsible-section :title="t('secReflectionCustomPrompt')">
                       <p style="font-size:12px;color:var(--text-secondary);margin:0 0 8px;">{{ t('hintReflectionCustomPrompt') }}</p>
-                      <details v-if="reflectionProfileForm.default_rules" class="form-hint">
+                      <details v-if="reflectionRulesPreview()" class="form-hint">
                           <summary>{{ locale === 'en' ? 'View built-in reflection rules' : '查看内置自省规则' }}</summary>
-                          <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ reflectionProfileForm.default_rules }}</div>
+                          <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ reflectionRulesPreview() }}</div>
                         </details>
                         <textarea class="form-input" rows="8" v-model="reflectionProfileForm.custom_prompt"
                                 :placeholder="t('phReflectionCustomPrompt')"
@@ -4009,17 +4009,17 @@
                     <div v-if="behaviorSubTab === 'reflection'">
                       <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['reflection','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
                         <div class="seg-row-top">
-                          <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="seg.disabled_reason || ''" />
+                          <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="segmentText(seg, 'disabled_reason')" />
                           <span v-if="seg.is_readonly" style="font-size:12px;opacity:0.5;margin-right:4px;"><app-icon name="lock" :size="14"></app-icon></span>
-                          <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ seg.label || seg.segment_id }}</span>
+                          <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ segmentText(seg, 'label') || seg.segment_id }}</span>
                           <span v-if="seg.is_builtin" class="seg-core-badge">{{ t('lblBuiltinBadge') }}</span>
                           <span style="flex:1"></span>
                           <label style="font-size:11px;opacity:0.7;margin-right:4px;">{{ t('lblSegPriority') }}</label>
                           <input type="number" class="seg-num-input" v-model.number="seg.priority" min="0" max="200" :disabled="seg.is_core" />
                           <button v-if="!seg.is_builtin" class="seg-del-btn" @click="deleteRefaseSeg((reflectionProfileForm.segments||[]).indexOf(seg))" :title="t('titleDeleteFact')"><app-icon name="x" :size="14"></app-icon></button>
                         </div>
-                        <div v-if="seg.description" class="seg-row-desc">{{ seg.description }}</div>
-                        <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ seg.disabled_reason }}</div>
+                        <div v-if="seg.description" class="seg-row-desc">{{ segmentText(seg, 'description') }}</div>
+                        <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ segmentText(seg, 'disabled_reason') }}</div>
                         <div class="seg-row-trigger" v-if="!seg.is_core">
                           <label style="font-size:11px;opacity:0.7;">{{ t('lblTriggerMode') }}</label>
                           <select class="seg-select" v-model="seg.trigger_mode">
@@ -4131,16 +4131,16 @@
                     <div v-if="behaviorSubTab === 'proactive'">
                       <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['ase','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
                         <div class="seg-row-top">
-                          <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="seg.disabled_reason || ''" />
-                          <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ seg.label || seg.segment_id }}</span>
+                          <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="segmentText(seg, 'disabled_reason')" />
+                          <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ segmentText(seg, 'label') || seg.segment_id }}</span>
                           <span v-if="seg.is_builtin" class="seg-core-badge">{{ t('lblBuiltinBadge') }}</span>
                           <span style="flex:1"></span>
                           <label style="font-size:11px;opacity:0.7;margin-right:4px;">{{ t('lblSegPriority') }}</label>
                           <input type="number" class="seg-num-input" v-model.number="seg.priority" min="0" max="200" :disabled="seg.is_core" />
                           <button v-if="!seg.is_builtin" class="seg-del-btn" @click="deleteRefaseSeg((reflectionProfileForm.segments||[]).indexOf(seg))" :title="t('titleDeleteFact')"><app-icon name="x" :size="14"></app-icon></button>
                         </div>
-                        <div v-if="seg.description" class="seg-row-desc">{{ seg.description }}</div>
-                        <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ seg.disabled_reason }}</div>
+                        <div v-if="seg.description" class="seg-row-desc">{{ segmentText(seg, 'description') }}</div>
+                        <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ segmentText(seg, 'disabled_reason') }}</div>
                         <div class="seg-row-trigger">
                           <label style="font-size:11px;opacity:0.7;">{{ t('lblTriggerMode') }}</label>
                           <select class="seg-select" v-model="seg.trigger_mode">
@@ -4193,7 +4193,7 @@
                         </div>
                         <!-- Editable content for ASE built-in segments (is_readonly = false) -->
                         <textarea v-if="seg.is_builtin && !seg.is_readonly" class="form-input" rows="2" v-model="seg.content"
-                                  :placeholder="seg.default_content || t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
+                                  :placeholder="segmentText(seg, 'default_content') || t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
                         <textarea v-if="!seg.is_builtin" class="form-input" rows="2" v-model="seg.content"
                                   :placeholder="t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
                       </div>
@@ -6403,7 +6403,7 @@
                     @keydown.alt.up.prevent="moveSegmentBy(entry, -1)" @keydown.alt.down.prevent="moveSegmentBy(entry, 1)"
                     :class="{ 'segment-inactive': !entry.enabled }" @click="focusSegment(entry.segment_id)">
               <app-icon :name="entry.locked ? 'lock' : 'grip-vertical'" :size="13"></app-icon>
-              <small>{{ entry.priority }}</small><span>{{ entry.label || entry.segment_id }}</span>
+              <small>{{ entry.priority }}</small><span>{{ segmentText(entry, 'label') || entry.segment_id }}</span>
               <app-icon :name="entry.enabled ? 'circle-check' : 'circle'" :size="13"></app-icon>
             </button>
           </template>
@@ -6432,9 +6432,9 @@
           <div class="segment-preview" v-if="prefPopup==='segments'">
             <p class="form-hint">{{ t('layoutOrderHint') }}</p>
             <section v-for="entry in prefSegments" :key="entry.segment_id" :class="{ 'segment-inactive': !entry.enabled }">
-              <button type="button" class="detail-link" @click="focusSegment(entry.segment_id)">{{ entry.priority }} · {{ entry.label || entry.segment_id }}<app-icon name="arrow-up-right" :size="14"></app-icon></button>
+              <button type="button" class="detail-link" @click="focusSegment(entry.segment_id)">{{ entry.priority }} · {{ segmentText(entry, 'label') || entry.segment_id }}<app-icon name="arrow-up-right" :size="14"></app-icon></button>
               <small>{{ entry.enabled ? t('optOn') : t('optOff') }}</small>
-              <p>{{ entry.content || entry.description }}</p>
+              <p>{{ entry.content || segmentText(entry, 'description') }}</p>
             </section>
           </div>
           <input v-else type="search" class="layout-search" ref="prefInput" v-model="prefQuery" :placeholder="t(prefPopup==='profiles'?'layoutChooseProfile':'layoutFindSettings')"
@@ -6619,7 +6619,7 @@
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
 <script src="js/memory-v3-settings.js?v=autoMemory1"></script>
-<script src="js/settings.js?v=memoryAuto1"></script>
+<script src="js/settings.js?v=localeSync"></script>
 <script src="js/memory-entries.js?v=v3Reasons1"></script>
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=episodeReview1"></script>
@@ -6633,6 +6633,6 @@
 <script src="js/conversation-layout.js?v=layout1"></script>
 <script src="js/preferences.js?v=memoryAuto1"></script>
 <script src="js/memory-cognition.js?v=cognition2"></script>
-<script src="js/app.js?v=globalScreen"></script>
+<script src="js/app.js?v=localeSync"></script>
 </body>
 </html>

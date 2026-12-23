@@ -298,6 +298,8 @@ const App = {
       groupSettingsRecordLoading: false,
 
       // Locale（首访实际默认值在 mounted 里按 navigator 推断，此处仅作占位）
+      localeRevision: 0,
+      savedLocale: null,
       locale: localStorage.getItem('locale') || 'zh',
 
       // UI state
@@ -430,15 +432,19 @@ const App = {
     this._sidebarMedia = window.matchMedia('(max-width: 768px)');
     this._sidebarMedia.addEventListener('change', this.onSidebarMediaChange);
     // Locale 优先级：服务端 ui_prefs > localStorage > 浏览器语言推断（仅当两者皆无有效值）
+    const startupLocaleRevision = this.localeRevision;
+    let preferencesLoaded = false;
     let prefs = {};
     try {
-      const prefsRes = await fetch(getBaseUrl() + '/api/preferences');
+      const prefsRes = await fetch(getBaseUrl() + '/api/preferences', {cache:'no-store'});
       if (prefsRes.ok) {
         prefs = await prefsRes.json();
+        preferencesLoaded = true;
         if (prefs.locale === 'zh' || prefs.locale === 'en') {
-          this.locale = prefs.locale;
-          localStorage.setItem('locale', prefs.locale);
-          document.documentElement.lang = prefs.locale;
+          if (this.localeRevision === startupLocaleRevision) {
+            this.savedLocale = prefs.locale;
+            this.applyLocale(prefs.locale);
+          }
         }
         if (Object.prototype.hasOwnProperty.call(prefs, 'theme') && typeof prefs.theme === 'string') {
           document.documentElement.setAttribute('data-theme', prefs.theme);
@@ -461,18 +467,12 @@ const App = {
       }
     }
 
-    if (prefs.locale !== 'zh' && prefs.locale !== 'en') {
+    if (this.localeRevision === startupLocaleRevision && !this.savedLocale) {
       const stored = localStorage.getItem('locale');
-      if (stored === 'zh' || stored === 'en') {
-        this.locale = stored;
-        document.documentElement.lang = stored;
-      } else {
-        const inferred = inferLocaleFromNavigator();
-        this.locale = inferred;
-        localStorage.setItem('locale', inferred);
-        document.documentElement.lang = inferred;
-        await this.persistLocale(inferred);
-      }
+      const initial = ['zh','en'].includes(stored) ? stored : inferLocaleFromNavigator();
+      this.applyLocale(initial);
+      if (preferencesLoaded) await this.persistLocale(initial);
+      else if (initial !== 'zh') this.showToastKey('localeReadFailed', 'error');
     }
 
     if (typeof this.loadEmotionStandardKeys === 'function')
@@ -699,10 +699,16 @@ const App = {
       this.statusSource = { ...source, text: this.statusText };
     },
     setLocale(lang) {
+      if (!['en','zh'].includes(lang)) return;
+      if (!this.savedLocale) this.savedLocale = this.locale;
+      this.localeRevision++;
+      this.applyLocale(lang);
+      return this.persistLocale(lang);
+    },
+    applyLocale(lang) {
       this.locale = lang;
-      localStorage.setItem('locale', lang);
       document.documentElement.lang = lang;
-      this.persistLocale(lang);
+      try { localStorage.setItem('locale', lang); } catch (_) {}
       const source = this.statusSource;
       if (source && this.statusText === source.text) {
         source.text = this.statusText = this.formatNotice(source);
@@ -712,12 +718,24 @@ const App = {
       }
     },
     persistLocale(lang) {
-      const write = this.queueSettingsWrite('ui-locale', () => fetch(getBaseUrl() + '/api/preferences', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ locale: lang }),
-      }).catch(() => {}));
-      return write;
+      const revision = this.localeRevision;
+      return this.queueSettingsWrite('ui-locale', async () => {
+        try {
+          const response = await fetch(getBaseUrl() + '/api/preferences', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({locale:lang}),
+          });
+          if (!response.ok || (await response.json()).locale !== lang) throw new Error();
+          this.savedLocale = lang;
+          return true;
+        } catch (_) {
+          if (revision === this.localeRevision) {
+            this.applyLocale(this.savedLocale || 'zh');
+            this.showToastKey('localeSaveFailed','error');
+          }
+          return false;
+        }
+      });
     },
 
     /* ─────────────────── Sessions ─────────────────── */

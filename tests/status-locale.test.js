@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-function fixture() {
+function fixture(send) {
   let app;
   const timers = [];
   const sandbox = {
@@ -24,7 +24,11 @@ function fixture() {
   }
   const model={ locale:'zh', currentSessionId:'p1', currentStatus:{}, toasts:[], editEnergy:50, editAffinityDelta:0 };
   for (const mixin of [...app.mixins,app]) Object.assign(model,mixin.methods);
-  model.persistLocale=()=>{};
+  if (send) {
+    sandbox.fetch = send;
+    Object.assign(model,{localeRevision:0, savedLocale:'zh', settingsWrites:new Map(),
+      settingsWriteTimers:new Map(), settingsReadRevisions:{}});
+  } else model.persistLocale=()=>{};
   model.fetchStatus=async()=>{};
   return { model, timers, toolbar:()=>app.computed.toolbarStatus.call(model) };
 }
@@ -71,4 +75,47 @@ test('an older toast cannot clear a later task or temporary warning after switch
   assert.equal(model.statusText,model.t('uiCaptureScreen'));
   timers.find(t=>t.ms===10000).fn();
   assert.equal(model.statusText,model.t('statusReady'));
+});
+
+test('preview and built-in segment text change without reloading a custom draft', async () => {
+  const {model}=fixture();
+  model.reflectionProfileForm={rules_by_locale:{zh:'内置',en:'Default'},custom_prompt:'自写'};
+  model.setLocale('en');
+  assert.equal(model.reflectionRulesPreview(),'Default');
+  assert.equal(model.segmentText({label:'内置',label_en:'Built in'},'label'),'Built in');
+  assert.equal(model.segmentText({label:'自写'},'label'),'自写');
+  model.setLocale('zh');
+  assert.equal(model.reflectionRulesPreview(),'内置');
+  assert.equal(model.reflectionProfileForm.custom_prompt,'自写');
+});
+
+test('language writes are ordered and only the latest failure rolls back', async () => {
+  const sent=[];
+  const {model}=fixture(async (_,opts)=>{
+    const {locale}=JSON.parse(opts.body);
+    sent.push(locale);
+    return {ok:sent.length!==2,json:async()=>({locale})};
+  });
+  const errors=[];
+  model.showToastKey=k=>errors.push(k);
+  const first=model.setLocale('en'), second=model.setLocale('zh');
+  assert.equal(await first,true);
+  assert.equal(await second,false);
+  assert.deepEqual(sent,['en','zh']);
+  assert.equal(model.locale,'en');
+  assert.deepEqual(errors,['localeSaveFailed']);
+  await model.setLocale('zh');
+  assert.equal(model.savedLocale,'zh');
+});
+
+test('language writes require server confirmation and stale errors cannot roll back a newer choice', async () => {
+  const {model}=fixture(async ()=>({ok:true,json:async()=>({locale:'zh'})}));
+  const errors=[];
+  model.showToastKey=k=>errors.push(k);
+  await Promise.all([model.setLocale('en'),model.setLocale('zh')]);
+  assert.equal(model.locale,'zh');
+  assert.deepEqual(errors,[]);
+  assert.equal(await model.setLocale('en'),false);
+  assert.equal(model.locale,'zh');
+  assert.deepEqual(errors,['localeSaveFailed']);
 });

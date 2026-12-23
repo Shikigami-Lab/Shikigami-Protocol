@@ -2209,6 +2209,8 @@ async def get_segment_config(profile_id: str, request: Request):
     seg_cfg = load_segment_config(profile_id)
     profile_card = load_profile_card(profile_id)
     result = []
+    from src.prompt.dependencies import english_reason
+    from src.prompt.segment_text import english_metadata
     for seg_cls in get_registered():
         meta = seg_cfg.get_meta(seg_cls.segment_id)
         content_val = ""
@@ -2224,6 +2226,8 @@ async def get_segment_config(profile_id: str, request: Request):
         result.append({
             "requires":        list(requires),
             "disabled_reason": disabled_reason,
+            "disabled_reason_en": english_reason(disabled_reason),
+            **english_metadata(seg_cls),
             "segment_id":     seg_cls.segment_id,
             "label":          seg_cls.label,
             "description":    seg_cls.description,
@@ -2774,19 +2778,23 @@ async def get_profile_reflection_config(profile_id: str, request: Request):
     custom_prompt = (ref.get("custom_prompt") or "").strip()
     from src.core.reflection import _build_system_prompt
     source = "reflection_config" if custom_prompt else "default"
+    from src.config.prompt_loader import get_locale
+    name = card.get("display_name") or "AI"
+    rules = {lang: _build_system_prompt(name, locale=lang) for lang in ("en", "zh")}
     chat_inject_topic_anchor = ref.get("chat_inject_topic_anchor", ref.get("chat_inject_topic_hint", True))
     long_absence_hours = ref.get("long_absence_hours", 48)
 
     seg_cfg = load_segment_config(profile_id)
+    from src.prompt.dependencies import english_reason
+    from src.prompt.segment_text import english_metadata, hint_override
     segments = []
     for seg_cls in get_registered():
         if not (targets_reflection(seg_cls.inject_into) or targets_ase(seg_cls.inject_into)):
             continue
         meta = seg_cfg.get_meta(seg_cls.segment_id)
         default_content = getattr(seg_cls, 'DEFAULT_CONTENT', '')
-        content_val = (meta.content or "").strip() if meta else ""
-        if not content_val:
-            content_val = default_content
+        override = hint_override(seg_cls, meta)
+        content_val = override or default_content
         requires = tuple(getattr(seg_cls, "requires", ()) or ())
         disabled_reason = (unavailable_reason(requires, request.app, profile_id, card)
                            if requires and not seg_cls.is_core else None)
@@ -2794,6 +2802,8 @@ async def get_profile_reflection_config(profile_id: str, request: Request):
             "segment_id":     seg_cls.segment_id,
             "requires":        list(requires),
             "disabled_reason": disabled_reason,
+            "disabled_reason_en": english_reason(disabled_reason),
+            **english_metadata(seg_cls),
             "label":          seg_cls.label,
             "description":    seg_cls.description,
             "is_core":        seg_cls.is_core,
@@ -2802,6 +2812,7 @@ async def get_profile_reflection_config(profile_id: str, request: Request):
             "is_builtin":     True,
             "content":        content_val,
             "default_content": default_content,
+            "has_custom_content": bool(override),
             "priority":       meta.priority      if meta and meta.priority      is not None else seg_cls.priority,
             "enabled":        effective_segment_enabled(meta, seg_cls),
             "default_enabled": getattr(seg_cls, "default_enabled", True),
@@ -2830,7 +2841,8 @@ async def get_profile_reflection_config(profile_id: str, request: Request):
     return {
         "custom_prompt": custom_prompt,
         "source": source,
-        "default_rules": _build_system_prompt(card.get("display_name") or "AI"),
+        "default_rules": rules.get(get_locale(), rules["zh"]),
+        "rules_by_locale": rules,
         "chat_inject_topic_anchor": chat_inject_topic_anchor,
         "long_absence_hours": long_absence_hours,
         "segments": segments,

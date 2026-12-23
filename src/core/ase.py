@@ -141,6 +141,8 @@ def _build_ase_segment_list(profile_id: str) -> List[Dict[str, Any]]:
     from src.prompt.base import targets_ase
     from src.prompt.segment_config import load_segment_config
 
+    from src.prompt.segment_text import default_hint, hint_override
+    locale = get_locale()
     seg_cfg = load_segment_config(profile_id)
     out = []
 
@@ -152,11 +154,7 @@ def _build_ase_segment_list(profile_id: str) -> List[Dict[str, Any]]:
         if meta is not None and meta.enabled is False:
             continue
         # Content: use meta.content override, else DEFAULT_CONTENT from class
-        content = ""
-        if meta and meta.content:
-            content = meta.content.strip()
-        if not content:
-            content = getattr(seg_cls, "DEFAULT_CONTENT", "").strip()
+        content = hint_override(seg_cls, meta) or default_hint(seg_cls, locale).strip()
         if not content:
             continue
         trigger_mode = (meta.trigger_mode if meta and meta.trigger_mode else None) or seg_cls.default_trigger_mode
