@@ -473,6 +473,22 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.fake.assert_awaited_once()
         self.assertFalse(diary.prompt_rows(self.m))
 
+    async def test_private_thoughts_and_prior_entry_are_scoped_and_revocable(self):
+        self.m._cfg["reflection_history_enabled"] = True
+        self.turn("Fold a crane", at(2))
+        self.m.reflections.append("I kept the first fold", at(2, 3))
+        self.m.reflections.append("Later", at(4))
+        self.fake.return_value = "A note about paper"
+        self.assertEqual(await self.tick(), "completed")
+        first = self.fake.await_args.kwargs["prompt"]
+        self.assertIn("I kept the first fold", first)
+        self.assertNotIn("Later", first)
+        self.turn("Choose ink", at(3))
+        self.assertEqual(await self.tick(at(4)), "completed")
+        self.assertIn("A note about paper", self.fake.await_args.kwargs["prompt"])
+        self.m._cfg["reflection_history_enabled"] = False
+        self.assertFalse(diary.prompt_rows(self.m))
+
     async def test_long_message_resume_without_resending_paid_page(self):
         self.m._cfg["v3_page_chars"] = 10
         self.turn("ABCDEFGHIJ0123456789", at(2))
@@ -487,7 +503,8 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ABCDEFGHIJ", calls[0]["prompt"])
         self.assertNotIn("ABCDEFGHIJ", calls[2]["prompt"])
         self.assertIn("0123456789", calls[2]["prompt"])
-        self.assertEqual(diary.prompt_rows(self.m)[0]["diary"], "I saw Letters.\nI saw Digits.")
+        self.assertIn("I saw Letters.", calls[2]["prompt"])
+        self.assertEqual(diary.prompt_rows(self.m)[0]["diary"], "I saw Digits.")
 
     async def test_malformed_output_does_not_spin(self):
         self.turn("Squares", at(2))
@@ -651,7 +668,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Use short sentences.", self.fake.await_args.kwargs["system"])
         self.m._cfg["v3_max_requests"] = 3
         self.assertEqual(await self.tick(), "completed")
-        self.assertEqual(diary.prompt_rows(self.m)[0]["diary"], "I saw New.\nI saw End.")
+        self.assertEqual(diary.prompt_rows(self.m)[0]["diary"], "I saw End.")
 
     async def test_unrelated_fact_added_during_generation(self):
         from src.memory.long_term_store import LongTermFact

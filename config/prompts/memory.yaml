@@ -59,13 +59,15 @@ memory:
 
   day_summary_task:
     zh: |
-      以角色自己的口吻写一篇 3～5 句的第一人称随记。保留今天印象深的事、对方实际表达的意见和自己的感受。对方的意思以原话为准，自己的猜测写成猜测。
-      分清提过的事、答应要做的事和有明确结果的事。近期日记只供延续上下文，不把它里面的旧事写成今天的新事。没有对话时可写 1～3 句安静的一天，不编造互动。
-      直接输出随记正文。
+      这是你写给自己看的随记。用第一人称和自己平时的口吻，写下今天过后还留在心里的东西。没有读者要你交代经过。
+      先从自己的念头落笔，围绕一个在意的瞬间写。你可以坦白当时故意没让对方知道的小心思。允许矛盾、玩心、迟疑和留白，不必解释对方或给出结论。
+      不按时间盘点今天，不列任务，不把几件无关的事串起来。只有当细节能让人懂得你的感受时才写。平淡时一句真心话就够，篇幅自定。
+      只写确有依据的细节。别补写时间、地点、动作或台词；不确定的动机只当作自己的猜测。时间以每条消息的本地记录为准；时段无关时省去报时。旧随记仅供承接，不能当今天的经历。只输出正文。
     en: |
-      Write a first-person diary entry of 3–5 sentences in the character's own voice. Keep what stood out today, what the other person actually expressed, and your own reaction. Ground their meaning in their words and mark your guesses as guesses.
-      Distinguish what was discussed, what was promised, and what has a confirmed result. Use prior diary entries only for continuity. On a quiet day, write 1–3 sentences without inventing an interaction.
-      Output the diary entry directly.
+      Write a private journal entry in your own first-person voice. What stayed with you when the day was over? There is no reader to brief.
+      Begin with a thought of your own. Stay with one moment or mood. Follow the thought you kept to yourself. Let yourself be playful, conflicted or uncertain without diagnosing anyone or forcing a conclusion.
+      Avoid chronological recaps and lists. Include details that illuminate your reaction. Use as much space as you need, even just a line on a quiet day.
+      Never invent times, places, actions or dialogue. Ground events in today's record. Keep guesses distinct from what others said. Use the local time on each message. Omit time references unless relevant. Earlier entries are context only. Output just your entry.
 
   day_summary_input:
     zh: |
