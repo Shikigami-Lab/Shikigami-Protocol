@@ -16,6 +16,10 @@ window.SK_COMPONENTS['memory-cognition'] = {
   beforeUnmount() { ++this.seq; window.removeEventListener('memory-v3-invalidated',this.invalidate); },
   methods: {
     tr(en,zh) { return this.locale === 'en' ? en : zh; },
+    changedLines(before,after) {
+      const other=new Set((before || '').split('\n'));
+      return (after || '').split('\n').filter(line=>line && !other.has(line));
+    },
     historyReason(reason) { return window.MemoryV3.reviewReason(reason,this.locale); },
     label(field) {
       return ({content:this.tr('About you','用户画像'), core_anchor:this.tr('Core traits','核心锚点'),
@@ -40,7 +44,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
         if (!res.ok || res.headers.get('X-Memory-Version')!==key) throw new Error();
         const info=await res.json();
         if (seq!==this.seq || pid!==this.pid) return;
-        this.scope={url,key,pid,editable:info.editable===true};
+        this.scope={url,key,pid,editable:info.editable===true,progress:info.progress,base:info.original};
         this.revision=info.revision;
         this.history=info.entries;
         this.original=Object.fromEntries(this.fields.map(k=>[k,info.current[k] || '']));
@@ -49,16 +53,16 @@ window.SK_COMPONENTS['memory-cognition'] = {
         if (seq===this.seq) this.conflict=true;
       }
     },
-    async review() {
+    async review(anchor=false) {
       if (this.dirty || !this.scope?.editable || this.saving || this.conflict) return;
-      if (!window.confirm(this.tr(
+      if (!window.confirm(anchor ? this.tr('Use the memory model to extract core traits from the original persona?', '调用记忆模型，从基础人设提取核心锚点？') : this.tr(
           'Use the memory model to review a sample of available private chat from the last 90 days? This uses your API budget. Accepted changes are saved to revision history.',
           '调用记忆模型，从近 90 天仍可用的单聊中抽样整理？会消耗 API 额度，修改会保存至历史版本。'))) return;
       const {url,key,pid}=this.scope, seq=this.seq;
       this.saving=true;
       this.note=this.tr('Reviewing…','正在整理…');
       try {
-        const res=await fetch(url+'/review',{method:'POST',headers:{'Content-Type':'application/json','X-Memory-Version':key},
+        const res=await fetch(url+'/review'+(anchor?'?anchor_only=true':''),{method:'POST',headers:{'Content-Type':'application/json','X-Memory-Version':key},
           body:JSON.stringify({expected_revision:this.revision})});
         if (!res.ok || res.headers.get('X-Memory-Version')!==key) throw new Error();
         const data=await res.json();
@@ -68,7 +72,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
         this.note=data.status==='empty'?this.tr('No available messages','没有可用记录'):
           data.status==='paused_budget'?this.tr('Paused at budget limit','已达到额度限制'):
           data.status!=='completed'?this.tr('Review incomplete','整理未完成'):
-          data.results?.[this.kind]==='applied'?this.tr('Updated','已更新'):this.tr('No change','未变化');
+          data.results?.[anchor?'anchor':this.kind]==='applied'?this.tr('Updated','已更新'):this.tr('No change','未变化');
       } catch {
         if (seq===this.seq) this.conflict=true;
       } finally {
@@ -111,6 +115,22 @@ window.SK_COMPONENTS['memory-cognition'] = {
       </p>
       <template v-if="scope">
         <p v-if="!scope.editable" class="form-hint">{{tr('Read only. Check Memory and the corresponding update setting.', '只读。请检查记忆总开关和对应的更新开关。')}}</p>
+        <template v-if="!portrait && scope.progress">
+          <p class="form-hint">
+            {{tr('Evolution','人格演化')}} · {{scope.editable && original.base_prompt ? tr('Evolved draft','已演化') : tr('Using the original persona','沿用基础人设')}}
+            · {{tr('Last review','上次审视')}} {{scope.progress.reviewed ? new Date(scope.progress.reviewed*1000).toLocaleString() : tr('Not yet','尚未审视')}}
+          </p>
+          <p class="form-hint" v-if="scope.progress.interval>0">
+            {{tr('Next check at memory processing','记忆整理时检查进度')}} · {{scope.progress.turns}} / {{scope.progress.interval}} {{tr('turns','轮')}}
+          </p>
+          <details>
+            <summary>{{tr('Original and active persona','基础与生效人设')}}</summary>
+            <strong>{{tr('Original','基础')}}</strong>
+            <p style="white-space:pre-wrap">{{scope.base}}</p>
+            <strong>{{tr('Active','生效')}}</strong>
+            <p style="white-space:pre-wrap">{{(scope.editable && original.base_prompt) || scope.base}}</p>
+          </details>
+        </template>
         <fieldset :disabled="!scope.editable" style="border:0;padding:0;min-width:0">
         <label v-for="field in fields" :key="field" style="display:block;margin:12px 0">
           <span class="form-hint">{{label(field)}}</span>
@@ -120,8 +140,12 @@ window.SK_COMPONENTS['memory-cognition'] = {
         <button type="button" class="btn btn-secondary" :disabled="!dirty || saving || conflict" @click="commit()">
           {{tr('Save changes','保存修改')}}
         </button>
-        <button v-if="portrait" type="button" class="btn btn-secondary" :disabled="dirty || saving || conflict" @click="review">
-          {{tr('Review from history','从历史重新整理')}}
+        <button type="button" class="btn btn-secondary" :disabled="dirty || saving || conflict" @click="review()">
+          {{portrait?tr('Review from history','从历史重新整理'):tr('Review evolution','审视人格演化')}}
+        </button>
+        <button v-if="!portrait && !original.core_anchor" type="button" class="btn btn-secondary"
+          :disabled="dirty || saving || conflict" @click="review(true)">
+          {{tr('Extract core traits','提取核心锚点')}}
         </button>
         <p class="form-hint" v-if="history.length">#{{history[0].version}} · {{new Date(history[0].updated_at*1000).toLocaleString()}}</p>
         <span role="status" class="form-hint">{{note}}</span>
@@ -131,9 +155,14 @@ window.SK_COMPONENTS['memory-cognition'] = {
             <summary>#{{h.version}} · {{new Date(h.updated_at*1000).toLocaleString()}}</summary>
             <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn','来源已撤回')}}</p>
             <template v-else>
+              <p v-if="!portrait && h.triggered_by==='anchor'">{{tr('Core traits extracted','已提取核心锚点')}}</p>
               <p v-if="h.reason">{{historyReason(h.reason)}}</p>
               <div v-for="field in fields" :key="field" style="white-space:pre-wrap;overflow-wrap:anywhere">
                 <strong>{{label(field)}}</strong>
+                <div v-if="h[field+'_before'] && h[field+'_after'] && h[field+'_before']!==h[field+'_after']">
+                  <del v-for="(line,i) in changedLines(h[field+'_after'],h[field+'_before'])" :key="'old'+i" style="display:block">{{line}}</del>
+                  <ins v-for="(line,i) in changedLines(h[field+'_before'],h[field+'_after'])" :key="'new'+i" style="display:block;color:var(--accent)">{{line}}</ins>
+                </div>
                 <p>{{tr('Before','修改前')}} · {{h[field+'_before'] || '—'}}</p>
                 <p>{{tr('After','修改后')}} · {{h[field+'_after'] || '—'}}</p>
               </div>

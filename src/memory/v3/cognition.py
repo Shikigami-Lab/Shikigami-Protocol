@@ -221,8 +221,12 @@ def history(m, profile, kind):
     if scope != _scope(m):
         raise StaleEngine("source_changed")
     editable = bool(scope[2] and m._cfg.get("enabled") and _enabled(m, profile, kind))
-    return dict(revision=revision, current=_block(profile, kind, draft, scope[0]), entries=entries,
-                editable=editable)
+    result = dict(revision=revision, current=_block(profile, kind, draft, scope[0]), entries=entries,
+                  editable=editable)
+    if kind == "evolution":
+        from .revisit import progress
+        result.update(progress=progress(m, profile), original=profile.get("base_prompt") or "")
+    return result
 
 
 def _append(db, kind, version, prior, draft, action, reason="", template="", job=""):
@@ -298,7 +302,7 @@ def _legacy_rules(purpose, locale):
     return body
 
 
-def _rules(m, profile, purpose, locale):
+def _rules(m, profile, purpose, locale, *, review=False):
     for cfg in (profile.get("memory_config") or {}, m._global_memory_cfg):
         text = v3_override(cfg, purpose, locale)
         if text:
@@ -312,6 +316,15 @@ def _rules(m, profile, purpose, locale):
     if purpose == "anchor":
         output = "只返回一个 JSON 对象" if locale == "zh" else "JSON"
         return text.strip() + "\n" + output + ' {"core_anchor":"..."}'
+    if purpose == "evolution" and review:
+        # A retrospective changes only the persona. The host owns immutable fields
+        # and can bind complete turns directly instead of relying on retyped quotes.
+        contract = ('仅输出 JSON。锚点和风格由程序原样保留，无需抄写。无变化时仅返回 {"unchanged":true}。'
+                    '有变化时确认保留锚点和风格，返回 anchor_preserved、style_preserved、完整新稿 base_prompt、理由 reason 和 evidence（至少两轮自己的回复编号）。'
+                    if locale == "zh" else
+                    'JSON only. The host retains the anchor and style unchanged. For no change return {"unchanged":true}. '
+                    'Otherwise return anchor_preserved, style_preserved, complete base_prompt, reason and evidence IDs from distinct assistant turns.')
+        return text + "\n" + contract + '\n{"anchor_preserved":true,"style_preserved":true,"base_prompt":"...", "reason":"...", "evidence":["r1","r2"]}'
     protocol = get_prompt("memory_cognition.evidence", locale=locale)
     if not protocol:
         raise ValueError("missing_protocol")
@@ -397,6 +410,11 @@ def _messages(app, profile, card, work, purpose, rules, locale):
                    "没有依据时只返回 {\"unchanged\":true}。" if locale == "zh" else
                    '\nRebuild the full portrait from input.rows, expanding sparse drafts. Address forms are optional. '
                    'Cite row IDs. Without evidence return only {"unchanged":true}.')
+    if purpose == "evolution":
+        system += ('\n没有实质改动请直接返回 {"unchanged":true}。更新只能引用 rows 中 role 为 assistant 的不同回合，不能引用用户、随记或自省作证。'
+                   if locale == "zh" else
+                   '\nIf the persona and style would stay the same, return only {"unchanged":true}. '
+                   'Cite distinct assistant turns from rows, never user messages, journals or thoughts.')
     return system, _json({"input": data})
 
 
@@ -422,9 +440,22 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
         return draft, ""
     if data.get("unchanged") is True and len(data) == 1:
         return None, ""
+    # Do not publish a revision or its unverified claims for a verbatim echo.
+    if (purpose == "evolution"
+            and data.get("base_prompt") == (fields.get("base_prompt") or profile.get("base_prompt"))
+            and data.get("style_constraint") == (fields.get("style_constraint") or profile.get("style_constraint", ""))
+            and data.get("core_anchor") == fields.get("core_anchor")):
+        return None, ""
     reason = _text(data, "reason")
     if len(reason) > 500:
         raise ValueError("invalid_reason")
+    if review and purpose == "evolution" and set(data) == {"base_prompt", "reason", "evidence", "anchor_preserved", "style_preserved"}:
+        ids = data["evidence"]
+        if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k in rows for k in ids):
+            raise ValueError("invalid_evidence")
+        data.update(core_anchor=fields.get("core_anchor"),
+                    style_constraint=fields.get("style_constraint") or profile.get("style_constraint", ""),
+                    quote=rows[ids[0]]["content"], quotes={k:rows[k]["content"] for k in ids[1:]})
     if review:
         from .revisit import resolve_quotes
         resolve_quotes(data, rows)
@@ -511,7 +542,7 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
 
     if not host._enabled(m, session) or host.current_manager(app, session) is not m:
         return report("disabled")
-    if not requested or not work or not work.get("rows"):
+    if not requested or not work or not (work.get("rows") or work.get("anchor_only")):
         return report("completed")
     job = work["key"]
     limit = work.get("requests_left", host.options(m)["max_requests"])
@@ -537,11 +568,12 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                 turns = {(row["source"], row["turn_id"]) for row in rows
                          if row.get("role") == "assistant" and not row.get("foreign_speaker")
                          and row.get("turn_id") and row.get("generation_status", "completed") == "completed"}
-                possible = bool((profile.get("base_prompt") or "").strip()) and len(turns) >= 2
+                possible = bool((profile.get("base_prompt") or "").strip()) and (work.get("anchor_only") or len(turns) >= 2)
             if not possible:
                 results[kind] = "unchanged"
                 continue
-            for purpose in (("anchor", "evolution") if kind == "evolution" else ("portrait",)):
+            purposes = ("anchor", "evolution") if kind == "evolution" else ("portrait",)
+            for purpose in (("anchor",) if work.get("anchor_only") else purposes):
                 verify = _verify(m)
                 with m.facts.transaction() as db:
                     init(db)
@@ -556,7 +588,7 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                     continue
                 if requests >= limit:
                     return report("paused_budget", "request_limit")
-                rules = _rules(m, profile, purpose, locale)
+                rules = _rules(m, profile, purpose, locale, review="background" in work)
                 card = effective(m, profile)
                 system, prompt = _messages(app, profile, card, work, purpose, rules, locale)
                 # A portrait request includes the effective persona. Its switch
@@ -569,7 +601,7 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                             or m.engine_registry.inspect() != version or _scope(m) != scope
                             or host._profile(session) != profile or not _enabled(m, profile, kind)
                             or (purpose == "portrait" and _enabled(m, profile, "evolution") != evolution_enabled)
-                            or _rules(m, profile, purpose, locale) != rules):
+                            or _rules(m, profile, purpose, locale, review="background" in work) != rules):
                         return False
                     if admit is not None:
                         if admit() is not True:
@@ -602,6 +634,8 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                     if purpose != "anchor":
                         db.execute("INSERT INTO v3_cognition_receipts VALUES(?,?,?)", (job, kind, status))
                     results[purpose] = status
+                    if purpose == "anchor" and work.get("_anchor_saved"):
+                        work["_anchor_saved"](job)
         return report("completed")
     except BudgetDenied:
         return report("paused_budget", "budget")

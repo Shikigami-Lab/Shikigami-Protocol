@@ -1,9 +1,37 @@
 """Explicit review of surviving evidence. Never advance the extraction cursor."""
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 import time
 import uuid
 
 from . import diary, host, visibility
 from ..engine import StaleEngine
+
+
+def progress(m, profile):
+    interval = int((profile.get("persona_evolved") or {}).get("min_interval_turns", 200) or 0)
+    with m.facts.transaction() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS v3_persona_review(
+            id INTEGER PRIMARY KEY CHECK(id=1), through_seq INTEGER, reviewed REAL)""")
+        row = db.execute("SELECT through_seq, reviewed FROM v3_persona_review").fetchone()
+    after, reviewed = tuple(row) if row else (0, None)
+    count, seq = 0, after
+    path = Path(m._storage_root) / "chat_records.db"
+    if path.is_file():
+        from .turns import TurnLedger
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='v3_closed'").fetchone():
+                count, seq = db.execute("SELECT count(*),max(c.seq) " + TurnLedger._ELIGIBLE,
+                    (m.engine_version.profile_instance, "single", after)).fetchone()
+    return dict(turns=count, interval=interval, reviewed=reviewed, through=seq or after)
+
+
+def _mark(m, through):
+    with m.facts.transaction() as db:
+        db.execute("""INSERT INTO v3_persona_review VALUES(1,?,?)
+            ON CONFLICT(id) DO UPDATE SET through_seq=max(through_seq,excluded.through_seq),
+            reviewed=excluded.reviewed""", (through, time.time()))
 
 
 def _background(m):
@@ -84,7 +112,7 @@ def resolve_quotes(data, rows):
             field[key] = source[start:start + len(needle)]
 
 
-async def review(app, session, m, kind, revision, **options):
+async def review(app, session, m, kind, revision, *, anchor_only=False, limit=None, **options):
     from . import cognition
     profile = host._profile(session)
     def current():
@@ -93,15 +121,68 @@ async def review(app, session, m, kind, revision, **options):
     if state["revision"] != revision or not state["editable"] or not host._enabled(m, session):
         raise StaleEngine()
     cutoff = time.time()
-    rows = sample(m, session, app, profile, kind, cutoff)
-    if not rows:
+    rows = {} if anchor_only else sample(m, session, app, profile, kind, cutoff)
+    if not rows and not anchor_only:
         return {"status": "empty"}
-    background = _background(m)
+    def context():
+        if anchor_only:
+            return {}
+        data = _background(m)
+        if kind == "evolution" and m._cfg.get("reflection_history_enabled") and getattr(m, "reflections", None):
+            path = m.reflections.path
+            if path.is_file():
+                from ..source_policy import SourcePolicy
+                policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
+                with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
+                    ids = [r[0] for r in db.execute("SELECT id FROM thoughts WHERE timestamp<? ORDER BY id DESC LIMIT 12", (cutoff,))]
+                thoughts = visibility._verify_stream(m, policy, "reflection", ids)
+                data["reflections"] = [r[4] for r in thoughts.values() if not r[3] and len(r[4]) <= 600]
+        return data
+    background = context()
+    job = "review-" + uuid.uuid4().hex
+    own_anchor = False
+
+    def saved(_):
+        nonlocal own_anchor
+        own_anchor = True
+
+    def matching():
+        if not own_anchor:
+            return current()["revision"] == revision
+        with m.facts.transaction() as db:
+            latest = db.execute("SELECT job_id FROM v3_cognition WHERE kind=? ORDER BY version DESC LIMIT 1", (kind,)).fetchone()
+            return latest and latest[0] == job
+
     def valid():
         return (host._profile(session) == profile and host._enabled(m, session)
-                and current()["revision"] == revision
-                and _background(m) == background
-                and sample(m, session, app, profile, kind, cutoff) == rows)
-    work = dict(key="review-" + uuid.uuid4().hex, rows=rows, background=background,
-                _admit_send=valid, requests_left=host.options(m)["max_requests"])
-    return await cognition.process(app, session, m, work, [kind], **options)
+                and matching() and context() == background
+                and (anchor_only or sample(m, session, app, profile, kind, cutoff) == rows))
+    work = dict(key=job, rows=rows, background=background, anchor_only=anchor_only, _anchor_saved=saved,
+                _admit_send=valid, requests_left=host.options(m)["max_requests"] if limit is None else limit)
+    result = await cognition.process(app, session, m, work, [kind], **options)
+    if kind == "evolution" and result["status"] == "completed" and result["results"].get(kind) in ("applied","unchanged"):
+        _mark(m, state["progress"]["through"])
+    return result
+
+
+async def periodic(app, session, m, result, **options):
+    """One optional review after a settled automatic page, within the remaining task budget."""
+    from . import cognition
+    remaining = host.options(m)["max_requests"] - result["requests"]
+    profile = host._profile(session)
+    if remaining <= 0 or not profile.get("base_prompt") or not cognition._enabled(m, profile, "evolution"):
+        return
+    state = cognition.history(m, profile, "evolution")
+    info = state["progress"]
+    if result.get("cognition_results", {}).get("evolution") in ("applied", "unchanged"):
+        _mark(m, info["through"])
+        return
+    if not state["editable"] or not info["turns"]:
+        return
+    due = info["interval"] > 0 and info["turns"] >= info["interval"]
+    if not due and state["current"].get("core_anchor"):
+        return
+    extra = await review(app, session, m, "evolution", state["revision"], anchor_only=not due,
+                         limit=remaining, **options)
+    result["persona_review"] = extra["status"]
+    result["requests"] += extra.get("requests", 0)

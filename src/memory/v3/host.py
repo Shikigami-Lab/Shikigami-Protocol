@@ -281,6 +281,14 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
                 result["uncovered"] = scheduler.uncovered(db, work["window"])
             if result["uncovered"] and result["status"] == "completed":
                 result["status"] = "partial"
+            if (maintenance and reason in ("auto", "daily") and config["auto_enabled"]
+                    and result["status"] == "completed" and m._cfg.get("v3_evolution_enabled")):
+                from . import revisit
+                try:
+                    await revisit.periodic(app, session, m, result, ledger=ledger, transport=transport)
+                except (StaleEngine, BudgetDenied, ValueError, OSError):
+                    # The page is committed. Never repeat it for an optional review.
+                    result["persona_review"] = "unavailable"
             changed = result.get("changed_this_run", [])
             if m._cfg.get("vector_enabled") and changed:
                 sync = await m.reconcile_v3_index(allow_remote=True, changed_ids=changed,

@@ -94,6 +94,36 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["quote"], "left，right")
         self.assertEqual(data["quotes"]["b"], "left,wrong")
 
+    async def test_revisit_anchors_complete_turns_and_keeps_style(self):
+        from src.memory.v3 import revisit
+        self.replies = [{"core_anchor": "Describe exhibits."},
+                        dict(base_prompt=self.evolution["base_prompt"], reason="Order",
+                             evidence=["r2","r4"], anchor_preserved=True, style_preserved=True)]
+        result = await revisit.review(self.app, self.session, self.m, "evolution",
+                                      self.history("evolution")["revision"], ledger=self.ledger,
+                                      transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result["results"].get("evolution"), "applied")
+        active = self.effective()["persona_evolved"]
+        self.assertEqual(active["style_constraint"], self.profile["style_constraint"])
+        self.assertEqual(active["base_prompt"], self.evolution["base_prompt"])
+
+    async def test_anchor_and_scheduled_check_do_not_force_changes(self):
+        from src.memory.v3 import revisit
+        self.profile["persona_evolved"] = {"min_interval_turns": 3}
+        self.replies = [{"core_anchor": "Describe exhibits."}, {"unchanged":True}]
+        options = dict(ledger=self.ledger, transport=httpx.MockTransport(self.capture))
+        result = {"requests":0}
+        await revisit.periodic(self.app,self.session,self.m,result,**options)
+        state = self.history("evolution")
+        self.assertEqual(state["current"]["core_anchor"], "Describe exhibits.")
+        self.assertFalse(state["current"].get("base_prompt"))
+        self.assertEqual(state["progress"]["turns"], 2)
+        self.profile["persona_evolved"]["min_interval_turns"] = 2
+        await revisit.periodic(self.app,self.session,self.m,result,**options)
+        self.assertEqual(self.history("evolution")["progress"]["turns"], 0)
+        await revisit.periodic(self.app,self.session,self.m,result,**options)
+        self.assertEqual(len(self.sent), 2)
+
     async def test_revisit_uses_only_authorized_words_and_keeps_the_cursor(self):
         from src.memory.v3 import revisit
         self.replies = [dict(self.portrait, evidence=["r1"])]
