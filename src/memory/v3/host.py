@@ -281,7 +281,7 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
                 result["uncovered"] = scheduler.uncovered(db, work["window"])
             if result["uncovered"] and result["status"] == "completed":
                 result["status"] = "partial"
-            if (maintenance and reason in ("auto", "daily") and config["auto_enabled"]
+            if (reason in ("auto", "daily") and config["auto_enabled"]
                     and result["status"] == "completed" and m._cfg.get("v3_evolution_enabled")):
                 from . import revisit
                 try:

@@ -174,6 +174,27 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
         for public in (FOCUSED, "Prism spectrum", url, "Public page excerpt"):
             self.assertIn(public, str(sent[1]["contents"]))
 
+    async def test_pending_research_survives_a_distinct_search_until_dismissed(self):
+        owner = self.session.profile_id
+        store = self.runtime.store
+        store.begin_run("pending", owner, owner, origin="proactive", public_topic_id=self.topic)
+        store.finish_run("pending", "completed")
+        self.assertTrue(store.remember_discovery(owner, {"run_id":"pending","sources":[]}))
+        new = next(k for k in self.runner.public_topics if k != self.topic)
+        for language in ("zh", "en"):
+            request = [{"content":""}]
+            self.assertTrue(_add_exploration_option(request,self.runner,self.session,language))
+            self.assertIn("web_research:pending",request[0]["content"])
+            self.assertIn(new,request[0]["content"])
+            self.assertNotIn(self.topic,request[0]["content"])
+        with patch.object(self.runtime, "_drive", side_effect=self.finish):
+            self.assertFalse(await self.runner.start(self.session, "explore:" + self.topic, "duplicate"))
+            self.assertTrue(await self.runner.start(self.session, "explore:" + new, "distinct"))
+            await asyncio.gather(*self.runner.tasks)
+        self.assertIsNone(store.pending_discovery("other"))
+        self.assertTrue(await self.runner.start(self.session, "dismiss:pending", "discard"))
+        self.assertIsNone(store.pending_discovery(owner))
+
     async def test_reflection_short_menu_and_selection(self):
         self.runner.public_topics = approved_subjects(f"Public subject {i}" for i in range(50))
         messages = [{"content": ""}]

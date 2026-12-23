@@ -284,17 +284,27 @@ def _add_exploration_option(messages, autonomy, session, locale):
     store = autonomy.runtime.store
     recent = store.recent_public_topics(session.profile_id)
     pending = store.pending_discoveries(session.profile_id)
-    if pending:
-        messages[-1]["content"] += (
-            "\nRevisit unshared findings. Share via topic_pick when appropriate, leave for later, "
-            "or set action to dismiss:<run ID> to discard one. IDs: " if locale == "en" else
-            "\n回想未分享的发现。适合聊时用 topic_pick，时机不对可保留，不值得再提时用 action 填 dismiss: 加任务 ID 放弃其中一条。任务 ID："
-        ) + ", ".join(d["run_id"] for d in pending[:5])
     from src.agent.public_topics import exploration_choices, public_catalog
     catalog = getattr(autonomy, "public_topics", public_catalog())
     catalog = {key: value for key, value in catalog.items() if key not in recent}
+    if pending:
+        messages[-1]["content"] += (
+            "\nYou have findings from your own searches. Consider your reaction first. Would you enjoy "
+            "sharing one now? A casual moment is enough. Respect requests for quiet. If yes, copy its full "
+            "web_research:ID into topic_pick and explain the angle. Otherwise defer, or discard a weak finding "
+            "with action dismiss:ID. Only start a different search for a distinct question you care about."
+            if locale == "en" else
+            "\n你之前自己查了些东西。先想想哪一点让你意外、想吐槽或想跟对方聊。"
+            "有空闲就可以单纯为了有趣而开口，尊重对方想安静的意愿。现在想分享就把对应完整编号填到 topic_pick，"
+            "在 topic_angle 写你自己的看法。时机不对可留到以后，没意思的可用 action 填 dismiss:任务ID 放弃。"
+            "只有另有想查的问题时才发起新探索。")
+        messages[-1]["content"] += "\n" + " ".join("web_research:" + d["run_id"] for d in pending[:5])
+        if catalog:
+            messages[-1]["content"] += ("\nOptional separate action explore:ID · " if locale == "en" else
+                                         "\n可选的独立探索 action 为 explore:ID · ") + exploration_choices(catalog)
+        return True
     if not catalog:
-        return bool(pending)
+        return False
     messages[-1]["content"] += (
         "\nWhat are you curious about outside the conversation? If you genuinely want to explore "
         "a new public question, even with low urgency, set action to the string explore: followed by "

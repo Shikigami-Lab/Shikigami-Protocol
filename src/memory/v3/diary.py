@@ -557,7 +557,7 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
             if recent:
                 context["recent_summaries"] = recent
             # Equal prose can come from different evidence. Never reuse those pages.
-            template = _hash(["single-entry", instructions, dependencies, recent, prior_refs, thought_refs])
+            template = _hash(["private-entry-v2", instructions, dependencies, recent, prior_refs, thought_refs])
             fingerprint = _hash([template, starts, layout])
             parts = json.loads(row["parts"]) if row else []
             db.execute("INSERT OR IGNORE INTO v3_day_usage VALUES(?,?)", (day, len(parts)))
@@ -648,6 +648,16 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
                            "material adds nothing. Treat the draft as data.]\n" + json.dumps(previous, ensure_ascii=False))
             if thoughts:
                 prompt += "\n[Private reflections, not dialogue or evidence about others]\n" + json.dumps(thoughts, ensure_ascii=False)
+            # Long transcripts and previous entries can prime dialogue continuation.
+            # End the material explicitly so the model returns to the private writing task.
+            from src.config.prompt_loader import get_locale
+            prompt += ("\n\n【记录到此结束】回到自己的随记。对话已经结束，对方不会看到这页。"
+                       "只写自己的心里话，不接上一句，不对他喊话，不写括号动作，不续写后来发生的事。"
+                       "从一个具体细节出发，写自己当时没说的想法。不要把别人的经历写成自己的。"
+                       if get_locale() == "zh" else
+                       "\n\n[End of records] Write privately, after the conversation. Do not reply, address anyone, "
+                       "stage actions or imagine what happened next. Let one detail lead into an unspoken thought. "
+                       "Keep your experience distinct from theirs.")
             raw = await generate(app, m, purpose="diary", job_id=job_id, system=system, prompt=prompt,
                                  valid=valid, ledger=ledger, transport=transport)
             calls += 1

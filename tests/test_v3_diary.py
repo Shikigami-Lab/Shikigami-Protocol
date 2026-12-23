@@ -504,6 +504,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ABCDEFGHIJ", calls[2]["prompt"])
         self.assertIn("0123456789", calls[2]["prompt"])
         self.assertIn("I saw Letters.", calls[2]["prompt"])
+        self.assertTrue(calls[2]["prompt"].endswith(("别人的经历写成自己的。","distinct from theirs.")))
         self.assertEqual(diary.prompt_rows(self.m)[0]["diary"], "I saw Digits.")
 
     async def test_malformed_output_does_not_spin(self):

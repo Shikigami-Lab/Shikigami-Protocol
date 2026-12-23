@@ -350,6 +350,15 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card["persona_evolved"]["min_interval_turns"], 90)
         self.assertEqual(card["user_persona"], self.profile["user_persona"])
 
+    async def test_chat_wakeup_can_extract_anchor_without_maintenance(self):
+        self.m._cfg.update(v3_evolution_enabled=True, v3_auto_enabled=True)
+        self.replies = [dict(operations=[]), {"core_anchor": "Describe exhibits."}]
+        result = await host.process(self.app, self.session, work=self.work, reason="auto",
+                                    maintenance=False, ledger=self.ledger, transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result.get("persona_review"), "completed", result)
+        self.assertEqual(result["requests"], 2)
+        self.assertEqual(self.history("evolution")["current"]["core_anchor"], "Describe exhibits.")
+
     async def test_host_one_call_per_run_then_ack_and_no_repeat(self):
         self.m._cfg["v3_max_requests"] = 1
         self.replies = [dict(operations=[], cognition=["portrait", "evolution"]),
