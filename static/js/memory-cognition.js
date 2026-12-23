@@ -89,7 +89,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
           data.status==='paused_budget'?this.tr('Paused at budget limit','已达到额度限制'):
           data.status==='conflict'?this.tr('Sources changed during review. The draft was not saved.', '整理期间来源或版本发生变化，本次草稿未保存。'):
           data.reason==='invalid_cognition'?this.tr('The model returned an invalid draft. Existing text was kept.', '模型返回的内容未通过校验，已保留原文。'):
-          data.status!=='completed'?this.tr('Review incomplete','整理未完成'):
+          data.status!=='completed'?(data.reason && window.MemoryV3
+            ? this.historyReason(data.reason) : this.tr('Review incomplete','整理未完成')):
           data.results?.[anchor?'anchor':this.kind]==='applied'?this.tr('Updated','已更新'):this.tr('No change','未变化');
       } catch {
         if (seq===this.seq) this.conflict=true;

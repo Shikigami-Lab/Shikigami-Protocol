@@ -14,6 +14,42 @@ from .budget import BudgetDenied, BudgetLedger, Call, Usage
 class SendError(RuntimeError):
     """A dispatch was attempted. Reconcile by attempt_id, never replay automatically."""
 
+    def public_reason(self):
+        code = str(self)
+        if code in {"invalid_usage", "model_mismatch", "invalid_response", "settlement_failed",
+                    "content_filter", "empty_response", "response_truncated", "provider_interrupted",
+                    "timeout"}:
+            return code
+        return "network_error"
+
+
+def _response_shape(data):
+    """OpenAI-compatible completions only. No free-form provider strings leave here."""
+    choices = data.get("choices") if isinstance(data, dict) else None
+    first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    finish = first.get("finish_reason")
+    if finish is None:
+        finish = "missing"
+    elif not isinstance(finish, str) or finish not in {
+        "stop", "length", "content_filter", "tool_calls", "function_call",
+        "insufficient_system_resource", "aborted",
+    }:
+        finish = "other"
+    message = first.get("message")
+    present = isinstance(message, dict) and "content" in message
+    body = message["content"] if present else None
+    kind = {str:"string", list:"array", dict:"object", bool:"boolean", int:"number",
+            float:"number", type(None):"null"}[type(body)] if present else "missing"
+    chars = len(body) if isinstance(body, str) else None
+    error = {"content_filter":"content_filter", "length":"response_truncated",
+             "insufficient_system_resource":"provider_interrupted", "aborted":"provider_interrupted"}.get(finish)
+    if not error:
+        if kind in ("null", "string") and (body is None or not body.strip()):
+            error = "empty_response"
+        elif kind != "string":
+            error = "invalid_response"
+    return (finish, present, kind, chars), error
+
 
 @dataclass(frozen=True)
 class Result:
@@ -208,6 +244,7 @@ class BudgetTransport:
         failure = 'interrupted'
         actual = None
         recorded = False
+        shape = response_error = None
         if admit_send is not None:
             self._authorize(key, admit_send)
         try:
@@ -217,7 +254,12 @@ class BudgetTransport:
                     failure = f'http_{response.status_code}'
                     raise ValueError
                 response.read()
+                failure = "invalid_response"
                 data = response.json()
+                if not native and not batch:
+                    shape, response_error = _response_shape(data)
+                if not isinstance(data, dict):
+                    raise ValueError
             finally:
                 response.close()
 
@@ -228,14 +270,16 @@ class BudgetTransport:
                 failure = 'model_mismatch'
                 raise ValueError
             usage = _usage(data, native, bool(batch), call)
-            failure = 'invalid_response'
+            failure = response_error or "invalid_response"
             try:
+                if response_error:
+                    raise ValueError
                 text, vectors = _output(data, native, batch)
                 error = None
             except (KeyError, ValueError, TypeError, IndexError, AttributeError):
                 if usage is None:
                     raise
-                error = 'invalid_response'
+                error = failure
             if usage is None:
                 failure = 'missing_usage'
                 return Result(key, 'unknown', text, vectors)
@@ -256,5 +300,9 @@ class BudgetTransport:
                 # If the DB also fails, durable 'sending' still charges full risk until recovery.
                 with suppress(BudgetDenied):
                     self.ledger.unknown(key, failure, elapsed(), actual)
+            if shape is not None:
+                # Diagnostics must never undo a completed settlement or cause a retry.
+                with suppress(BudgetDenied):
+                    self.ledger.record_response_shape(key, *shape)
             meter.finish('error' if failure else 'ok')
         raise SendError(failure)

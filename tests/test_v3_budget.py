@@ -283,6 +283,8 @@ class BudgetTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             info = _snapshot(db, 'budget', SimpleNamespace(profile_id='p'), self.path.with_suffix('.copy'))
         self.assertEqual(info['rows']['attempts'], 1)
+        with closing(sqlite3.connect(self.path.with_suffix('.copy'))) as scoped:
+            self.assertEqual(scoped.execute('SELECT attempt_id FROM response_shapes').fetchall(), [('a',)])
         self.assertEqual(len(self.ledger.rows()), 2)
 
     def test_unknown_model_evidence_survives_restart_and_cannot_be_overridden(self):
@@ -517,6 +519,37 @@ client.generate(item, provider='openai', url='https://unit.invalid/generate', ap
         with self.assertRaises(BudgetDenied):
             self.send(call('again'))
         self.assertEqual(self.sent, [])
+
+    def test_response_diagnostics_are_bounded_and_never_replay(self):
+        cases = [
+            ("stop", {"content":"private draft"}, "string", 13, None),
+            ("stop", {"content":None}, "null", None, "empty_response"),
+            ("stop", {"content":"  "}, "string", 2, "empty_response"),
+            ("content_filter", {"content":""}, "string", 0, "content_filter"),
+            ("length", {"content":"truncated"}, "string", 9, "response_truncated"),
+            ("stop", {"content":[{}]}, "array", None, "invalid_response"),
+            ("private marker", {}, "missing", None, "invalid_response"),
+            ("insufficient_system_resource", {}, "missing", None, "provider_interrupted"),
+        ]
+        self.open(Limits(global_calls=len(cases)))
+        for i, (finish, msg, kind, chars, expected) in enumerate(cases):
+            with self.subTest(kind=kind, finish=finish):
+                msg["reasoning_content"] = "hidden detail"
+                self.handler = lambda req: reply(choices=[dict(message=msg, finish_reason=finish)])
+                if expected:
+                    with self.assertRaises(SendError) as error:
+                        self.send(call(str(i)))
+                    self.assertEqual(error.exception.public_reason(), expected)
+                else:
+                    self.assertEqual(self.send(call(str(i))).text, msg["content"])
+                with self.ledger._db(write=False) as db:
+                    row = db.execute("SELECT * FROM response_shapes WHERE attempt_id=?", (str(i),)).fetchone()
+                self.assertEqual(tuple(row), (str(i), "other" if finish == "private marker" else finish,
+                                              int("content" in msg), kind, chars))
+                self.assertEqual(self.ledger.rows()[-1]["error"], expected)
+        self.assertEqual(len(self.sent), len(cases))
+        for secret in (b"hidden detail", b"private marker", b"private draft"):
+            self.assertNotIn(secret, self.path.read_bytes())
 
     def test_billed_empty_answer_means_failed_generation_with_known_cost(self):
         self.handler = lambda req: reply(choices=[])

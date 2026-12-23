@@ -136,6 +136,16 @@ class BudgetLedger:
         except (sqlite3.Error, OSError):
             raise BudgetDenied('ledger unavailable') from None
 
+    def record_response_shape(self, attempt_id, finish, present, kind, chars):
+        """Optional diagnostics, separate from billing and never a response dump."""
+        with self._db() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS response_shapes(
+                attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
+                finish_reason TEXT NOT NULL, content_present INTEGER NOT NULL,
+                content_type TEXT NOT NULL, content_chars INTEGER)""")
+            db.execute("INSERT INTO response_shapes VALUES(?,?,?,?,?)",
+                       (attempt_id, finish, int(present), kind, chars))
+
     def rows(self, *, profile_id=None, job_id=None):
         sql = 'SELECT * FROM attempts'
         filters, params = [], []

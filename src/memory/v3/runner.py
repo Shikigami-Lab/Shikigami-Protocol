@@ -639,9 +639,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
         code = str(error)
         if code == 'timeout':
             return report('interrupted', 'timeout')
-        if code in ('invalid_usage', 'model_mismatch', 'invalid_response', 'settlement_failed'):
-            return report('failed', code)
-        return report('failed', 'network_error')
+        return report('failed', error.public_reason())
     except asyncio.CancelledError:
         raise
     except Exception:

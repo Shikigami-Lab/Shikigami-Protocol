@@ -646,6 +646,6 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
     except SendError as exc:
         if str(exc) == "timeout":
             return report("interrupted", "timeout")
-        return report("failed", "network_error")
+        return report("failed", exc.public_reason())
     except (sqlite3.Error, OSError):
         return report("failed", "cognition_unavailable")

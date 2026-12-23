@@ -124,6 +124,14 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         await revisit.periodic(self.app,self.session,self.m,result,**options)
         self.assertEqual(len(self.sent), 2)
 
+    async def test_filtered_draft_keeps_previous_revision(self):
+        from src.memory.v3.transport import SendError
+        with patch("src.memory.v3.specialist.generate", side_effect=SendError("content_filter")) as send:
+            result = await self.process("portrait")
+        self.assertEqual(result["reason"], "content_filter")
+        send.assert_awaited_once()
+        self.assertEqual(self.history()["entries"], [])
+
     async def test_review_survives_completion_of_a_different_turn(self):
         from src.memory.v3 import revisit
         turns = TurnLedger(self.chat)

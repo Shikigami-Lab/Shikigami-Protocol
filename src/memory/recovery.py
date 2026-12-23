@@ -160,7 +160,7 @@ def _scope(db, role, version):
     optional = {'versions': {'managed_files', 'managed_staging', 'commitments', 'commitment_backups',
                              'commitment_transfers', 'retired_workspace_instances'},
                 'links': {'discovery_clock'}, 'growth': {'skill_receipt', 'project_output'},
-                'budget': {'ledger_identity', 'vector_attempts'}}.get(role, set())
+                'budget': {'ledger_identity', 'vector_attempts', 'response_shapes'}}.get(role, set())
     tables = _tables(db)
     _require(required <= tables <= required | optional, 'Unknown or missing shared tables')
     _require(not db.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') "
@@ -217,6 +217,10 @@ def _scope(db, role, version):
         if "project_output" in tables:
             db.execute('DELETE FROM project_output WHERE profile COLLATE BINARY IS NOT ?', (pid,))
     elif role == 'budget':
+        if 'response_shapes' in tables:
+            db.execute("DELETE FROM response_shapes WHERE NOT EXISTS "
+                       "(SELECT 1 FROM attempts a WHERE a.attempt_id=response_shapes.attempt_id "
+                       "AND a.profile_id COLLATE BINARY IS ?)", (pid,))
         db.execute('DELETE FROM attempts WHERE profile_id COLLATE BINARY IS NOT ?', (pid,))
         if 'vector_attempts' in tables:
             db.execute('DELETE FROM vector_attempts WHERE profile_id COLLATE BINARY IS NOT ?', (pid,))
