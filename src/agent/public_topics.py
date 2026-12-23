@@ -26,6 +26,10 @@ def is_public_query(text):
             and text.isprintable() and not _PRIVATE_TEXT.search(text))
 
 
+INTERESTS = ("民间故事与传说", "动物行为", "食物科学", "世界文学", "日常物理", "文化史",
+             "生态学", "天文观测", "艺术史", "音乐", "语言学", "数学", "材料科学", "建筑设计")
+
+
 @lru_cache(maxsize=1)
 def public_catalog():
     """Host-owned starting points. Never read the topic cache, profiles or memory.
@@ -36,11 +40,11 @@ def public_catalog():
     from src.core.topics.sources.random_api import _BUILTIN_POOLS
 
     return approved_subjects((
+        *INTERESTS,
         *_BUILTIN_POOLS["trivia"], "Telescope designs", "Public aquarium exhibits",
         "Astronomy", "Natural history", "Oceanography", "Ecology", "Materials science",
         "Architecture", "Art history", "Music", "Linguistics", "Mathematics",
-        "天文观测", "自然史", "海洋科学", "生态学", "材料科学", "建筑设计", "艺术史",
-        "音乐", "语言学", "数学",
+        "自然史", "海洋科学",
     ))
 
 
@@ -56,7 +60,9 @@ def approved_subjects(subjects):
 
 def exploration_choices(catalog):
     """Rotate a short menu without inserting the entire directory into private reflection."""
-    keys = random.sample(tuple(catalog), min(5, len(catalog)))
+    general = [key for key, value in catalog.items() if value in INTERESTS]
+    other = [key for key in catalog if key not in general]
+    keys = general + random.sample(other, min(5, len(other)))
     return "\n".join(f"{key} {catalog[key][:36]}" for key in keys)
 
 

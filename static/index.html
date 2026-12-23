@@ -3292,6 +3292,7 @@
                       <span>{{ t('hintEngineGlobalDefaultLabel') }}</span><span>{{ engineGlobalDefaultLine('topic_discovery') }}</span>
                     </p>
                     <tri-toggle v-model="profileEnginesForm.topic_discovery_enabled"></tri-toggle>
+                    <p class="form-hint">{{ t('hintTopicScope') }}</p>
                     </template>
                   </div>
 
@@ -3312,7 +3313,10 @@
                     <!-- 自省自定义 Prompt -->
                     <collapsible-section :title="t('secReflectionCustomPrompt')">
                         <p style="font-size:12px;color:var(--text-secondary);margin:0 0 8px;">{{ t('hintReflectionCustomPrompt') }}</p>
-                        <div v-if="reflectionProfileForm.source === 'base_prompt'" style="font-size:11px;color:var(--accent);margin-bottom:6px;">{{ t('hintReflectionBasePromptShown') }}</div>
+                        <details v-if="reflectionProfileForm.default_rules" class="form-hint">
+                          <summary>{{ locale === 'en' ? 'View built-in reflection rules' : '查看内置自省规则' }}</summary>
+                          <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ reflectionProfileForm.default_rules }}</div>
+                        </details>
                         <textarea class="form-input" rows="8" v-model="reflectionProfileForm.custom_prompt"
                                   :placeholder="t('phReflectionCustomPrompt')"
                                   style="font-size:12px;resize:vertical;"></textarea>
@@ -3974,8 +3978,11 @@
                   <!-- 自省自定义 Prompt -->
                   <collapsible-section :title="t('secReflectionCustomPrompt')">
                       <p style="font-size:12px;color:var(--text-secondary);margin:0 0 8px;">{{ t('hintReflectionCustomPrompt') }}</p>
-                      <div v-if="reflectionProfileForm.source === 'base_prompt'" style="font-size:11px;color:var(--accent);margin-bottom:6px;">{{ t('hintReflectionBasePromptShown') }}</div>
-                      <textarea class="form-input" rows="8" v-model="reflectionProfileForm.custom_prompt"
+                      <details v-if="reflectionProfileForm.default_rules" class="form-hint">
+                          <summary>{{ locale === 'en' ? 'View built-in reflection rules' : '查看内置自省规则' }}</summary>
+                          <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ reflectionProfileForm.default_rules }}</div>
+                        </details>
+                        <textarea class="form-input" rows="8" v-model="reflectionProfileForm.custom_prompt"
                                 :placeholder="t('phReflectionCustomPrompt')"
                                 style="font-size:12px;resize:vertical;"></textarea>
                   </collapsible-section>
@@ -4629,7 +4636,7 @@
           </div>
 
         <!-- 主动话题（collapsible）— ASE 沉默后主动开口时从多来源选定话题 -->
-        <collapsible-section :title="t('secTopicDiscovery')">
+        <collapsible-section :title="t('secTopicDiscovery')" :default-open="true">
             <toggle-row :label="t('lblTopicDiscoveryEnabled')" :title="t('titleTopicDiscovery')"
                         v-model="reflectionForm.topic_discovery.enabled"></toggle-row>
 

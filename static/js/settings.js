@@ -6329,7 +6329,7 @@ const SettingsMixin = {
         }));
         this.reflectionProfileForm = {
           custom_prompt: data.custom_prompt || '',
-          source: data.source || 'reflection_config',
+          default_rules: data.default_rules || '',
           chat_inject_topic_anchor: data.chat_inject_topic_anchor !== false,
           long_absence_hours: typeof data.long_absence_hours === 'number' ? data.long_absence_hours : 48,
           segments,

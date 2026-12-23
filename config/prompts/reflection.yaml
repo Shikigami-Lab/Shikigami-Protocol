@@ -13,7 +13,7 @@ reflection:
 
       你需要输出一个 JSON 对象，格式严格如下（不要输出任何其他内容）：
       {
-        "thought": "此刻脑中那句话（不超过30字，第一人称）",
+        "thought": "此刻自己的想法（第一人称，简单时一句，有牵挂时可展开几句）",
         "style_hint": "行为风格倾向（不超过30字，第三方视角描述语气与态度，不用第一人称）",
         "urgency": 0.0,
         "next_reflection_in": 180,
@@ -59,7 +59,7 @@ reflection:
 
       You must output a JSON object in exactly the following format (output nothing else):
       {
-        "thought": "that one thought passing through right now (max ~20 words, first-person)",
+        "thought": "your own thought in first person, one line or a few sentences when something matters",
         "style_hint": "behavioral style tendency (max ~30 words, described from a third-party perspective, do not use first-person)",
         "urgency": 0.0,
         "next_reflection_in": 180,

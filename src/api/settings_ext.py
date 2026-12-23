@@ -1852,17 +1852,12 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
     if not body.disable_reflection:
         if locale == "zh":
             system_prompt += (
-                "  reflection_custom_prompt（字符串）：200-350 字。必须以约 150 字的人格摘要开头，"
-                "格式为 '【角色要点】你是{名字}: {1-2句关键特质}\\n\\n'，然后是以 AI 角色自身口吻写的第一人称内省指令——"
-                "例如 '此刻你独自思考，你在想什么...'——非第三人称旁白。"
+                "  reflection_custom_prompt（字符串）：只写第一人称自省补充规则。人设和风格会另行注入，不要复述。"
                 "描述角色如何思考、改变想法、区分想说的话和确实需要做的事。允许沉默。不要规定输出字段、格式或固定行动。\n"
             )
         else:
             system_prompt += (
-                "  reflection_custom_prompt (string): 200-350 chars. MUST start with a ~150-char persona summary block "
-                "in the format '【角色要点】你是{name}: {key traits in 1-2 sentences}\\n\\n', then first-person introspection "
-                "instructions written as the AI character itself — e.g. '此刻你独自思考，你在想什么...' — NOT third-person observer. "
-                "The character reflects on its own inner state in its own voice. "
+                "  reflection_custom_prompt (string): First-person reflection guidance only. Do not restate persona or style. "
                 "Distinguish wanting to speak from needing to act. Allow silence and changing one’s mind. Leave output schemas and action rules to the application.\n"
             )
 
@@ -2141,7 +2136,7 @@ async def prompt_autofill_profile(body: PromptAutofillBody, request: Request):
         "Example for '0' (stranger): '保持礼貌的社交距离。回应简短客气，不主动透露私人信息。禁止身体接触（蹭、依偎）和亲密称呼。' "
         "Be prescriptive, not descriptive. These are hard behavioral constraints read directly by the AI.\n"
         "String keys:\n"
-        "  reflection_custom_prompt: 200-400 chars. Start with ~150 chars persona summary '【角色要点】你是{name}: ...' then first-person introspection instructions for the AI. Distinguish thoughts, speech and actual actions. Leave tool permissions and output schemas to the application.\n"
+        "  reflection_custom_prompt: First-person introspection guidance only. Do not repeat the separately injected persona. Distinguish thoughts, speech and actual actions. Leave tool permissions and output schemas to the application.\n"
         "  style_constraint: 150-400 chars. Tone, length limit, forbidden patterns, address term — only if missing in snapshot.\n"
         "  core_anchor: 3-6 semicolon-separated trait statements (max ~20 chars each). These are the character's IMMUTABLE traits — never-changing regardless of experience. Use concrete behavioral statements, not single adjectives. Include flaws/contradictions. Do NOT include formatting rules or reply-length constraints.\n"
         "Rules: Output ONLY raw JSON — no markdown fences, no commentary. Use the same language as base_prompt when possible (Chinese if base_prompt is Chinese).\n"
@@ -2777,11 +2772,8 @@ async def get_profile_reflection_config(profile_id: str, request: Request):
         card = json.load(f)
     ref = card.get("reflection_config") or {}
     custom_prompt = (ref.get("custom_prompt") or "").strip()
-    if not custom_prompt:
-        custom_prompt = (card.get("base_prompt") or "").strip()
-        source = "base_prompt"
-    else:
-        source = "reflection_config"
+    from src.core.reflection import _build_system_prompt
+    source = "reflection_config" if custom_prompt else "default"
     chat_inject_topic_anchor = ref.get("chat_inject_topic_anchor", ref.get("chat_inject_topic_hint", True))
     long_absence_hours = ref.get("long_absence_hours", 48)
 
@@ -2838,6 +2830,7 @@ async def get_profile_reflection_config(profile_id: str, request: Request):
     return {
         "custom_prompt": custom_prompt,
         "source": source,
+        "default_rules": _build_system_prompt(card.get("display_name") or "AI"),
         "chat_inject_topic_anchor": chat_inject_topic_anchor,
         "long_absence_hours": long_absence_hours,
         "segments": segments,

@@ -118,11 +118,18 @@ class AutonomyRunner:
     async def start(self, session, goal, cycle_id, *, from_tool_results=False, project=None):
         if from_tool_results:
             return False
+        if isinstance(goal, str) and goal.casefold().startswith("dismiss:"):
+            if not self.research_enabled(session):
+                return False
+            run_id = goal.partition(":")[2].strip()
+            if self.runtime.store.pending_discovery(session.profile_id, run_id):
+                self.runtime.store.forget_discovery(session.profile_id, run_id)
+                return True
+            return False
         # Explicit model protocol only; never infer intent from user keywords.
         if isinstance(goal, str) and goal.casefold().startswith("explore:"):
             query = goal[len("explore:"):].strip()
-            if (not self.research_enabled(session)
-                    or self.runtime.store.pending_discovery(session.profile_id)):
+            if not self.research_enabled(session):
                 return False
             run = await self._admit(session, query, cycle_id, "proactive", discovery=True)
             if run is None:
@@ -191,6 +198,8 @@ class AutonomyRunner:
             return None
         if proactive:
             topic_id = select_topic(goal, self.public_topics)
+            if topic_id in self.runtime.store.recent_public_topics(session.profile_id):
+                return None
             goal = self.public_topics.get(topic_id)
             if not goal:
                 return None

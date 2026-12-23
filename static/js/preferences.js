@@ -8,7 +8,7 @@ const PreferencesMixin = (() => {
     ['lorebook','book-open','profileSubTabLorebook'],
     ['portrait','users','navPortrait'],
     ['behavior','moon','navReflection','reflection'],
-    ['proactive','message-circle','secAseEngine','proactive'],
+    ['proactive','message-circle','navSpeechTopics','proactive'],
     ['screen','eye','screenshotBehaviorTitle','screen'],
     ['emotion','sparkles','characterEngineDefaults','emotion'],
     ['memory','brain','memSubTabContent','memory'],

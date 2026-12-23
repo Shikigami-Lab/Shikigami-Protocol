@@ -129,6 +129,18 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
                              sources=[dict(title="Example", url="https://example.invalid/")])
         self.assertTrue(self.store.remember_discovery(self.pid, self.evidence))
 
+    def test_discoveries_can_be_deferred_and_dismissed_independently(self):
+        self.discovery()
+        self.begin("second", origin="proactive", public_topic_id="another")
+        self.store.finish_run("second", "completed")
+        self.assertTrue(self.store.remember_discovery(self.pid, dict(self.evidence, run_id="second")))
+        self.assertEqual(len(self.store.pending_discoveries(self.pid)), 2)
+        self.assertEqual(self.store.pending_discovery(self.pid, "survey"), self.evidence)
+        self.store.forget_discovery(self.pid, "survey")
+        self.assertIsNone(self.store.pending_discovery(self.pid, "survey"))
+        self.assertEqual(self.store.pending_discovery(self.pid)["run_id"], "second")
+        self.assertIn("another", self.store.recent_public_topics(self.pid))
+
     def test_discovery_requires_actual_sharing_and_never_renews(self):
         from src.memory.v3 import activity
         now = time.time()

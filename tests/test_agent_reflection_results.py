@@ -263,7 +263,7 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discovery_needs_permission_and_persistence_but_not_speech_urgency(self):
         self.rows.clear()
-        self.runtime.store = SimpleNamespace(pending_discovery=lambda _: None)
+        self.runtime.store = SimpleNamespace(pending_discoveries=lambda _: [], recent_public_topics=lambda _: set())
         autonomy = SimpleNamespace(runtime=self.runtime, enabled=lambda _: True,
                                    research_enabled=lambda _: True, start=mock.AsyncMock())
         self.runtime.autonomy = autonomy

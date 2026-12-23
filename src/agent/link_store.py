@@ -178,7 +178,7 @@ class LinkStore:
                     "CREATE INDEX IF NOT EXISTS profile_runs ON runs(profile_id, ordinal)",
                     "CREATE INDEX IF NOT EXISTS session_runs ON runs(session_id)",
                     """CREATE TABLE IF NOT EXISTS discoveries (
-                        profile_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(run_id),
+                        profile_id TEXT NOT NULL, run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
                         expires REAL NOT NULL, evidence TEXT NOT NULL)""",
                     """CREATE TABLE IF NOT EXISTS discovery_clock (
                         run_id TEXT PRIMARY KEY REFERENCES runs(run_id), expires REAL NOT NULL)""",
@@ -210,6 +210,16 @@ class LinkStore:
                                           ("public_topic_id", "TEXT")):
                     if name not in columns:
                         db.execute(f"ALTER TABLE runs ADD COLUMN {name} {declaration}")
+                # Earlier installations allowed only one pending finding per profile.
+                if not any(col["name"] == "run_id" and col["pk"]
+                           for col in db.execute("PRAGMA table_info(discoveries)")):
+                    db.execute("ALTER TABLE discoveries RENAME TO discovery_single")
+                    db.execute("""CREATE TABLE discoveries (
+                        profile_id TEXT NOT NULL, run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+                        expires REAL NOT NULL, evidence TEXT NOT NULL)""")
+                    db.execute("INSERT INTO discoveries SELECT * FROM discovery_single")
+                    db.execute("DROP TABLE discovery_single")
+                db.execute("CREATE INDEX IF NOT EXISTS discoveries_owner ON discoveries(profile_id,expires)")
                 db.execute("INSERT OR IGNORE INTO discovery_clock SELECT run_id,expires FROM discoveries")
         except BaseException:
             self._db.close()
@@ -663,7 +673,7 @@ class LinkStore:
             return self._decode_run(db, self._run(db, run_id))
 
     def remember_discovery(self, profile_id, evidence):
-        """Keep one bounded, expiring set of public sources, never the search prompt."""
+        """Keep bounded, expiring sets of public sources, never the search prompt."""
         payload = _json(evidence, maximum=32768)
         with self._transaction(write=True) as db:
             run = self._run(db, evidence["run_id"], current=True)
@@ -694,16 +704,26 @@ class LinkStore:
                 (profile_id, instance, json.dumps(sorted(runs)), time.time()))
             return {r["run_id"]:dict(r) for r in rows}
 
-    def pending_discovery(self, profile_id):
+    def pending_discoveries(self, profile_id):
         with self._transaction() as db:
-            row = db.execute("""SELECT d.evidence,d.run_id FROM discoveries d JOIN runs r ON d.run_id=r.run_id
+            rows = db.execute("""SELECT d.evidence,d.run_id FROM discoveries d JOIN runs r ON d.run_id=r.run_id
                 JOIN profiles p ON p.profile_id=r.profile_id
                 WHERE d.profile_id=? AND r.profile_id=d.profile_id AND d.expires>?
-                  AND r.stale=0 AND r.history_hidden=0 AND r.revision=p.revision AND r.assistant_message_id IS NULL""",
-                (profile_id, time.time())).fetchone()
-        if row and not self.hidden_project_runs(profile_id, [row["run_id"]]):
-            return json.loads(row["evidence"])
-        return None
+                  AND r.stale=0 AND r.history_hidden=0 AND r.revision=p.revision AND r.assistant_message_id IS NULL
+                  ORDER BY d.expires DESC""", (profile_id, time.time())).fetchall()
+        hidden = self.hidden_project_runs(profile_id, [r["run_id"] for r in rows]) if rows else set()
+        return [json.loads(r["evidence"]) for r in rows if r["run_id"] not in hidden]
+
+    def pending_discovery(self, profile_id, run_id=None):
+        return next((d for d in self.pending_discoveries(profile_id)
+                     if run_id is None or d["run_id"] == run_id), None)
+
+    def recent_public_topics(self, profile_id):
+        with self._transaction() as db:
+            return {r[0] for r in db.execute("""SELECT public_topic_id FROM runs r
+                JOIN discovery_clock c USING(run_id) JOIN profiles p USING(profile_id)
+                WHERE r.profile_id=? AND r.revision=p.revision AND r.stale=0
+                AND r.history_hidden=0 AND c.expires>?""", (profile_id, time.time()))}
 
     def forget_discovery(self, profile_id, run_id):
         with self._transaction(write=True) as db:

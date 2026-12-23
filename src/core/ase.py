@@ -921,7 +921,7 @@ class AseEngine:
             if not (turn_valid() and autonomy and autonomy.research_enabled(session)):
                 return False
             if discovery:
-                live = runtime.store.pending_discovery(session.profile_id)
+                live = runtime.store.pending_discovery(session.profile_id, discovery["run_id"])
                 return bool(live and live["run_id"] == discovery["run_id"])
             return True
 

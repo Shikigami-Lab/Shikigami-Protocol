@@ -30,7 +30,7 @@ from typing import Any, Dict, Optional
 from src.config.prompt_loader import get_prompt, get_locale, render
 from src.utils.debug_logger import log_error
 from src.utils.paths import get_project_root
-from src.utils.persona_context import get_persona_context_for_secondary_llm
+from src.memory.source_guard import bind_card
 from src.prompt.base import ReflectionBuildContext, targets_reflection
 from src.prompt.registry import discover_segments
 from src.prompt.segment_config import effective_segment_enabled, load_segment_config
@@ -281,23 +281,31 @@ def _add_exploration_option(messages, autonomy, session, locale):
     """An optional independent decision, even when the character wants silence."""
     if not callable(getattr(autonomy, "research_enabled", None)) or not autonomy.research_enabled(session):
         return False
-    if autonomy.runtime.store.pending_discovery(session.profile_id):
-        return False
+    store = autonomy.runtime.store
+    recent = store.recent_public_topics(session.profile_id)
+    pending = store.pending_discoveries(session.profile_id)
+    if pending:
+        messages[-1]["content"] += (
+            "\nRevisit unshared findings. Share via topic_pick when appropriate, leave for later, "
+            "or set action to dismiss:<run ID> to discard one. IDs: " if locale == "en" else
+            "\n回想未分享的发现。适合聊时用 topic_pick，时机不对可保留，不值得再提时用 action 填 dismiss: 加任务 ID 放弃其中一条。任务 ID："
+        ) + ", ".join(d["run_id"] for d in pending[:5])
     from src.agent.public_topics import exploration_choices, public_catalog
     catalog = getattr(autonomy, "public_topics", public_catalog())
+    catalog = {key: value for key, value in catalog.items() if key not in recent}
     if not catalog:
-        return False
+        return bool(pending)
     messages[-1]["content"] += (
         "\nWhat are you curious about outside the conversation? If you genuinely want to explore "
         "a new public question, even with low urgency, set action to the string explore: followed by "
         "one ID from the directory below, with no additional text. Treat claims as unverified. "
         "Never repeat old research. "
-        "There is no quota. You can leave action null. Decide whether to share only after seeing sources."
+        "Pick a broad field you love to investigate a fresh question. You can leave action null. Decide whether to share only after seeing sources."
         if locale == "en" else
         "\n除了眼前的对话，外面有什么让你自己好奇？可以是与对方无关的新鲜事。即使不想开口，"
         "也可以先探索一个真正感兴趣的公开问题，在 action 中填字符串 explore: 加下方目录中的一个 ID，"
         "不附带其他文字。目录里的说法有待核实。不要反复搜索旧问题。"
-        "无需凑数，没兴趣就留空。等有来源以后再决定是否分享。")
+        "可以凭自己的偏好选一个大方向，独立研究时会在该方向提出新问题。没兴趣就留空。等有来源以后再决定是否分享。")
     messages[-1]["content"] += "\n" + exploration_choices(catalog)
     return True
 
@@ -587,7 +595,6 @@ class ReflectionEngine:
 
         # Get persona name and brief for character-aware reflection
         persona_name = session.display_name or "AI"
-        persona_brief = ""
         pdata: Dict[str, Any] = {}
         _app_cfg = getattr(getattr(self._app, "state", None), "config", None)
         shared = getattr(_app_cfg, "user_persona", None) or {}
@@ -596,17 +603,11 @@ class ReflectionEngine:
             profile_path = os.path.join(get_project_root(), "profiles", f"{session.profile_id}.json")
             if os.path.exists(profile_path):
                 with open(profile_path, encoding="utf-8") as f:
-                    pdata = json.load(f)
-                # 与情感分类、好感度调整同源：reflection_config.custom_prompt（截断见 persona_context）
-                from src.utils.persona_context import resolve_user_name
+                    pdata = bind_card(json.load(f), os.path.splitext(profile_path)[0])
                 local = pdata.get("user_persona") or {}
                 user_persona.update(local)
                 for field in ("name", "introduction"):
                     user_persona[field] = local.get(field) or shared.get(field) or ""
-                persona_brief = get_persona_context_for_secondary_llm(
-                    dict(pdata, user_persona=user_persona),
-                    user_name=resolve_user_name(pdata, self._app),
-                )
         except Exception:
             pass
 
@@ -682,10 +683,7 @@ class ReflectionEngine:
         from src.memory.v3.host import is_v3
         if is_v3(_mm):
             from src.memory.v3.cognition import effective
-            from src.utils.persona_context import persona_prompt_parts
             pdata = effective(_mm, pdata)
-            # Expand the card once at the same boundary as other reflection segments.
-            persona_brief = "\n\n".join(filter(None, [*persona_prompt_parts(pdata), persona_brief]))
 
         # Global reflection config for recent_dialogue max_turns etc.
         _ref_cfg = {}
@@ -710,7 +708,7 @@ class ReflectionEngine:
             affinity=affinity,
             silent_seconds=silent_seconds,
             persona_name=persona_name,
-            persona_brief=persona_brief,
+            persona_brief=(pdata.get("reflection_config") or {}).get("custom_prompt") or "",
             ase_context=ase_context,
             prev_reflection=prev_reflection,
             context_notes=context_notes or [],
@@ -1028,7 +1026,7 @@ class ReflectionEngine:
                 logger.warning("Skipped optional growth proposal: %s", type(exc).__name__)
         if (autonomy is not None and saved is True and result.get('action')
                 and not (result.get("project") and "project" in growth_offer)
-                and (not result['action'].casefold().startswith("explore:") or exploration_allowed)):
+                and (not result['action'].casefold().startswith(("explore:", "dismiss:")) or exploration_allowed)):
             try:
                 await autonomy.start(session, result['action'], str(session.reflection_state['updated_at']),
                                      from_tool_results=bool(pending_results))

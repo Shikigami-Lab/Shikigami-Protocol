@@ -1,9 +1,5 @@
-"""reflection_persona — Reflection engine persona summary.
-
-Injects reflection_config.custom_prompt (truncated) as the first block
-of the reflection system prompt.  Falls back to the first 150 chars of
-base_prompt if custom_prompt is empty.
-"""
+"""Use the effective chat persona plus optional reflection rules."""
+from src.utils.persona_context import persona_prompt_parts
 from src.prompt.base import PromptSegment, ReflectionBuildContext, SegmentResult
 from src.prompt.registry import register
 
@@ -16,7 +12,7 @@ class ReflectionPersonaSegment(PromptSegment):
     is_core = True
     priority = 0
     label = "自省人格"
-    description = "自省引擎使用的角色摘要 (reflection_config.custom_prompt)"
+    description = "当前生效人设、表达风格和自省补充规则"
 
     ANTI_ASSISTANT_ZH = (
         "【核心自我认知】\n"
@@ -31,8 +27,9 @@ class ReflectionPersonaSegment(PromptSegment):
         parts = []
         if (ctx.profile or {}).get("anti_assistant_mode"):
             parts.append(self.ANTI_ASSISTANT_ZH)
+        parts.extend(persona_prompt_parts(ctx.profile or {}))
         brief = (ctx.persona_brief or "").strip()
-        if brief:
+        if brief and brief not in parts:
             parts.append(brief)
         if not parts:
             return SegmentResult(messages=[])
