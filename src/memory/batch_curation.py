@@ -166,7 +166,7 @@ def _review_record(fact, *, independent=False):
     return record
 
 
-def review_batch_messages(batch, *, review_prompt, activity_targets=()):
+def review_batch_messages(batch, *, review_prompt, activity_targets=(), comparison_protocol=None):
     if not review_prompt.strip():
         raise ValueError("Memory review instructions are missing")
     records = [
@@ -175,7 +175,9 @@ def review_batch_messages(batch, *, review_prompt, activity_targets=()):
         for i, (subject, comparison) in enumerate(batch.pairs, 1)
     ]
     zh = get_locale() != "en"
-    if batch.independent:
+    if comparison_protocol:
+        protocol = comparison_protocol
+    elif batch.independent:
         protocol = _INDEPENDENT_PROTOCOL_ZH if zh else _INDEPENDENT_PROTOCOL
     else:
         protocol = _BATCH_PROTOCOL_ZH if zh else _BATCH_PROTOCOL

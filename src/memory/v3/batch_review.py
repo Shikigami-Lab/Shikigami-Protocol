@@ -1,4 +1,4 @@
-"""Generation-local old-entry review. Only approved archive IDs can reach operations."""
+"""Scheduled comparison and independent manual previews for the current generation."""
 from datetime import date
 import json
 from time import time
@@ -8,7 +8,7 @@ from .. import batch_curation as legacy
 from ..fact_operations import _protected
 from src.config.memory_v3 import task_instruction
 from src.config.prompt_loader import get_locale
-from . import host, operations, queries, runner, specialist, visibility
+from . import episodes, host, operations, queries, runner, specialist, visibility
 from .budget import BudgetDenied
 from .management import digest, expect
 from .operations import Blocked
@@ -122,7 +122,7 @@ def get(db, key):
     return row
 
 
-def commit(db, key, decisions, selected, facts):
+def commit(db, key, decisions, selected, facts, *, comparisons=()):
     permitted = {d["id"] for d in decisions if d["action"] == "archive"}
     if not set(selected) <= permitted:
         raise Blocked("outside_review")
@@ -134,15 +134,48 @@ def commit(db, key, decisions, selected, facts):
         raise Blocked("stale_revision")
     commands = [dict(op="archive", id=k, expected_revision=rev, _review=scope, group=key)
                 for k, rev in scope.items()]
+    revisions = {f.id: visibility.revision(f) for f in facts}
+    actions = {fid: "archive" for fid in selected}
+    for op in comparisons:
+        if op["op"] == "consolidate":
+            scope_ids = op["member_ids"]
+        else:
+            scope_ids = [op["id"], op.get("target_id") or op["support"]]
+        if not set(scope_ids) <= latest or not set(scope_ids) <= revisions.keys():
+            raise Blocked("outside_review")
+        checked = {fid: revisions[fid] for fid in scope_ids}
+        command = dict(op, group=key, _review=checked.copy())
+        if op["op"] == "consolidate":
+            command["member_revisions"] = checked
+            if prior := op.get("previous_digest"):
+                command["_review"][prior] = prior
+            for fid in scope_ids:
+                if fid not in op["keep_ids"]:
+                    actions[fid] = "consolidate"
+        elif "support" in command:
+            command["_support"] = command.pop("support")
+            command["expected_revision"] = checked[op["id"]]
+            actions[op["id"]] = op["op"]
+        else:
+            command.update(expected_revision=checked[op["id"]], target_revision=checked[op["target_id"]])
+            actions[op["id"]] = op["op"]
+        scope.update({k: v for k, v in checked.items() if k != op.get("support")})
+        commands.append(command)
     results = operations.apply(db, commands, {}, job_id=key)
     for r in results:
+        if r["status"] == "unchanged" and r["op"] in ("link", "reinforce", "update"):
+            actions.pop(r["id"], None)
+            scope.pop(r["id"], None)
+            continue
         if r["status"] != "applied":
             raise Blocked("stale_revision")
         r["operation_id"] = r["change_id"]
     after = {f.id: visibility.revision(f) for f in load_facts(db) if f.id in scope}
     for decision in decisions:
         applied = decision["id"] in after
-        decision["applied_action"] = "archive" if applied else "keep"
+        if decision["id"] in actions:
+            decision["model_action"] = decision["action"] = actions[decision["id"]]
+        decision["applied_action"] = actions.get(decision["id"], "keep")
         decision["outcome"] = ("not_selected" if decision["action"] == "archive" and not applied
                                else "blocked" if decision.get("model_action",decision["action"]) != decision["action"]
                                else "applied")
@@ -167,7 +200,7 @@ async def run(app, session, m, *, now=None, body=None):
     info, facts, pending, keys = snapshot(app, m)
     rev = info["revision"]
     size = info["batch_size"]
-    subjects = pending[:size]
+    subjects, neighbours = episodes.select(m, facts, pending, size) if automatic else (pending[:size], {})
     if not automatic:
         expect(rev, body["expected_revision"])
         if "fact_ids" in body:
@@ -198,7 +231,8 @@ async def run(app, session, m, *, now=None, body=None):
                               (key, time())).fetchone() is not None
 
     status, items, original = "interrupted", [], {}
-    spans = []
+    spans, comparisons = [], []
+    projection = None
     try:
         if subjects:
             batch = legacy.ReviewBatch(tuple((f, None) for f in subjects), info["active"],
@@ -210,17 +244,22 @@ async def run(app, session, m, *, now=None, body=None):
                 targets = {n: f for n, f in targets.items() if f.id not in labels}
             system, prompt = legacy.review_batch_messages(
                 batch, review_prompt=task_instruction(m._cfg, "review", get_locale()),
-                activity_targets=targets)
+                activity_targets=targets, comparison_protocol=episodes.protocol(get_locale()) if automatic else None)
+            if automatic:
+                prompt["content"], prior, projection = episodes.prepare(
+                    m, subjects, neighbours, prompt["content"], day)
             raw = await specialist.generate(app, m, purpose="review", job_id=key, valid=valid,
                                             system=system["content"], prompt=prompt["content"])
             response = json.loads(raw)
             if targets and isinstance(response, dict) and isinstance(response.get("items"), list):
                 spans = _activity_spans(response, targets)
+            if automatic:
+                comparisons = episodes.bind(response, subjects, prior)
             decisions, original = legacy.validate_batch_review(batch, response)
             items = [dict(id=d["fact_id"], content=d["content"], action=d["action"],
                           reason=d["reason"]) for d in decisions]
         with m.facts.transaction() as db:
-            if not valid():
+            if not valid() or (projection is not None and not projection.recheck()):
                 raise Blocked("stale_revision")
             # Store only validated action codes. Free-form model explanations
             # may contain withdrawn or unrelated material.
@@ -233,7 +272,8 @@ async def run(app, session, m, *, now=None, body=None):
             db.execute("UPDATE batch_reviews SET decisions=?,status=? WHERE id=?",
                        (json.dumps(safe), outcome, key))
             if automatic and subjects:
-                commit(db, key, safe, [d["id"] for d in safe if d["action"] == "archive"], subjects)
+                commit(db, key, safe, [d["id"] for d in safe if d["action"] == "archive"], subjects,
+                       comparisons=comparisons)
                 if spans:
                     db.executemany("INSERT OR REPLACE INTO v3_activity_span VALUES(?,?,?,?)", spans)
                 outcome = "applied"

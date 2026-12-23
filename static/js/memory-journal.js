@@ -173,11 +173,18 @@
             <button :disabled="!selected.length" @click="commit">{{t('归档所选','Archive selected')}} · {{selected.length}}</button>
           </template>
         </div>
+        <article v-for="entry in review.summaries" :key="entry.id">
+          <strong>{{ t('本次归纳','Summary') }} · {{entry.topic}}</strong>
+          <p>{{entry.content}}</p>
+        </article>
         <article v-for="row in review.items" :key="row.id">
           <label><input v-if="draft && row.action==='archive'" type="checkbox" v-model="selected" :value="row.id">
             {{row.content}}</label>
           <p><small v-if="row.applied_action">
-            {{row.applied_action==='archive'?t('已归档','Archived'):t('已保留','Kept')}}
+            {{row.applied_action==='archive'?t('已归档','Archived'):
+              row.applied_action==='consolidate'?t('已归纳，明细退出日常召回','Summarized and removed from routine recall'):
+              row.applied_action==='merge'?t('已合并记录','Records merged'):
+              row.applied_action==='keep'?t('已保留','Kept'):center.label(row.applied_action)}}
             <span v-if="row.outcome==='not_selected'"> · {{t('未选中归档','Not selected for archiving')}}</span>
             <span v-else-if="row.outcome==='blocked'"> · {{t('未满足变更条件','Change requirements not met')}}</span>
           </small><small v-else>{{row.action==='archive'?t('归档','Archive'):t('保留','Keep')}}<span v-if="row.reason"> · {{center.reviewReason(row.reason)}}</span></small></p>

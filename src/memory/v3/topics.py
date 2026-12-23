@@ -412,7 +412,14 @@ def invalidate(db, fact_id):
 
 
 def _event(fact):
-    return fact.timeline.get("id") or fact.timeline.get("event_id")
+    key = fact.timeline.get("id") or fact.timeline.get("event_id")
+    if key or fact.kind not in ("experience", "event") or not fact.event_date:
+        return key
+    # Older dated occurrences may have source messages but no event identifier.
+    # The same source set must not count as two separate occurrences.
+    refs = sorted({(r["source"], str(r["id"])) for r in fact.evidence
+                   if r.get("source") and r.get("id") and r.get("content_hash")})
+    return "source:" + _hash(refs) if refs else None
 
 
 def _revision(f):
@@ -425,17 +432,26 @@ def _digest_id(topic, rows, summary):
     return "d_" + _hash([topic, rows, summary])[:32]
 
 
-def consolidate(db, facts, member_ids, summary):
+def consolidate(db, facts, member_ids, summary, *, previous=None):
     if not isinstance(summary, str) or not summary.strip() or len(set(member_ids)) != len(member_ids):
         raise ValueError("Expected a summary and unique members")
     by_id = {f.id: f for f in facts}
     members = [by_id.get(key) for key in sorted(member_ids)]
-    if len(members) < 2 or any(
+    if len(members) < (1 if previous else 2) or any(
         not f or not f.is_active() or f.is_manual or f.pinned or f.curation_protected
         or not _event(f) or f.kind not in ("event", "experience")
         or f.status_on() not in ("", "completed") for f in members
     ):
         raise ValueError("Expected eligible occurrences")
+    if previous:
+        prior = db.execute("SELECT topic_id FROM topic_digest WHERE id=? AND NOT stale", (previous,)).fetchone()
+        old = coverage(db, previous)
+        if not prior or not old or not all(_matches(by_id.get(r["fact_id"]), r) for r in old):
+            raise ValueError("stale_revision")
+        known = {r["fact_id"] for r in old}
+        if not set(member_ids) - known:
+            raise ValueError("missing_new_member")
+        members = [by_id[k] for k in sorted(known.union(member_ids))]
     if len({_event(f) for f in members}) < 2 or len({f.subject for f in members}) != 1:
         raise ValueError("Expected distinct events for the same subject")
     roots = _roots(db)
@@ -443,6 +459,11 @@ def consolidate(db, facts, member_ids, summary):
     topic = next((t for t in groups[0] if all(t in group for group in groups)), None)
     if not topic:
         raise ValueError("No shared topic")
+    if previous:
+        topic = roots.get(prior[0], prior[0])
+        if not all(topic in group for group in groups):
+            raise ValueError("No shared topic")
+        db.execute("UPDATE topic_digest SET stale=1 WHERE id=?", (previous,))
     return _publish_digest(db, topic, members, summary)
 
 
@@ -503,7 +524,7 @@ def directory(db, *, facts=None):
     return list(entries.values())
 
 
-def _catalog(db, facts, *, management=False):
+def _catalog(db, facts, *, management=False, series=None):
     from .visibility import blocked_digests
 
     visible = {f.id: f for f in facts or [] if f.is_active() or f.archive_reason == "consolidated"}
@@ -537,6 +558,12 @@ def _catalog(db, facts, *, management=False):
             r["fact_id"] in membership[root] and (facts is None or _matches(visible.get(r["fact_id"]), r))
             for r in rows
         ):
+            if series is not None and len(rows) >= 2 and db.execute(
+                    "SELECT 1 FROM v3_changes c JOIN v3_review_undo u ON c.operation_id=u.change_id "
+                    "WHERE c.result_id=? AND c.action='consolidate' AND c.evidence='[]'", (did,)).fetchone():
+                # Only continuations derived entirely from authorized members.
+                series[did] = dict(topic=entries[root]["name"], content=body,
+                                   members=[r["fact_id"] for r in rows])
             entry = entries[root]
             entry["summary"] += ("\n\n" if entry["summary"] else "") + body
     return entries, roots, membership

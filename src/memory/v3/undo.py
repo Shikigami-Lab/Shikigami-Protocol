@@ -53,6 +53,10 @@ def _digest(db, did):
 
 def capture(db, op, targets):
     proof = {"members": {fid: _members(db, fid) for fid, _ in targets}}
+    if op["op"] == "consolidate":
+        proof["kept"] = op.get("keep_ids", [])
+        if op.get("previous_digest"):
+            proof["previous_digest"] = op["previous_digest"]
     if op["op"] == "link":
         key = [op["id"], op["target_id"], op.get("relation", "related_to")]
         proof.update(edge=key, prior=_edge(db, key))
@@ -204,6 +208,7 @@ class _Plan:
         self.members = {}
         self.edges = {}
         self.digests = set()
+        self.previous = set()
         self.touched = {}
         self.changes = []
 
@@ -240,6 +245,8 @@ class _Plan:
         restored = {}
         if op != "link":
             for fid, rev in before.items():
+                if fid in proof.get("kept", ()):
+                    continue
                 prior = _prior(self.facts[fid], rev)
                 refs.extend(prior.evidence)
                 restored[fid] = prior
@@ -262,7 +269,14 @@ class _Plan:
                 if not proof["digest"] or _digest(self.db, result) != proof["digest"]:
                     raise Blocked("stale_revision")
                 self.digests.add(result)
+                if parent := proof.get("previous_digest"):
+                    if not all(r["fact_id"] in self.visible and topics._matches(self.visible[r["fact_id"]], r)
+                               for r in topics.coverage(self.db, parent)):
+                        raise Blocked("source_denied")
+                    self.previous.add(parent)
             for fid in after:
+                if fid in proof.get("kept", ()):
+                    continue
                 self.members[fid] = proof["members"].get(fid, [])
                 if fid in restored:
                     self.facts[fid] = restored[fid]
@@ -315,6 +329,8 @@ class _Plan:
             db.execute("UPDATE topic_digest SET stale=1 WHERE id=?", (did,))
             db.execute("UPDATE topic SET version=version+1 WHERE id=(SELECT topic_id FROM topic_digest WHERE id=?)",
                        (did,))
+        for prior in self.previous:
+            db.execute("UPDATE topic_digest SET stale=0 WHERE id=?", (prior,))
         if self.members:
             store.save_facts(db, list(self.facts.values()))
         elif self.edges:

@@ -76,12 +76,23 @@ def history(request: Request, offset: int = Query(0, ge=0), limit: int = Query(2
 @router.get("/history/{key}")
 def detail(request: Request, key: str):
     m = request.state.manager
-    visible = {f.id: f for f in visibility.authorized(m, history=True)}
+    from src.memory.v3 import topics
+    projection = visibility.authorized(m, history=True)
+    visible = {f.id: f for f in projection}
     with m.facts._connection(write=False) as db:
         row = review.get(db, key)
+        series = {}
+        topics._catalog(db, projection, series=series)
+        summaries = [dict(id=did, topic=series[did]["topic"], content=series[did]["content"])
+                     for did, in db.execute(
+                         "SELECT c.result_id FROM v3_changes c JOIN v3_undo u ON c.operation_id=u.change_id "
+                         "WHERE u.job_id=? AND u.undone IS NULL AND c.action='consolidate'", (key,))
+                     if did in series]
+    if not projection.recheck():
+        raise Blocked("stale_revision")
     items = []
     for item in json.loads(row["decisions"]):
         f = visible.get(item["id"])
         if f and visibility.revision(f) == item["revision"]:
             items.append(dict(item, content=f.content, reason=""))
-    return dict(review.summary(row), items=items)
+    return dict(review.summary(row), items=items, summaries=summaries)

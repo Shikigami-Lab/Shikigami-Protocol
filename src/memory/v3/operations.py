@@ -34,7 +34,7 @@ _FIELDS = {
     "add": _CONTENT, "update": _CONTENT | _TARGET, "reinforce": _TARGET,
     "archive": _TARGET, "forget": _TARGET, "keep": _TARGET,
     "link": _PAIR | {"relation"}, "merge": _PAIR | {"content"},
-    "consolidate": {"member_ids", "member_revisions", "content"},
+    "consolidate": {"member_ids", "member_revisions", "content", "keep_ids", "previous_digest"},
 }
 
 
@@ -236,7 +236,7 @@ def _targets(op):
     action = op["op"]
     if action == "consolidate":
         ids, revisions = op.get("member_ids"), op.get("member_revisions")
-        if (not isinstance(ids, list) or len(ids) < 2 or not all(map(_text, ids))
+        if (not isinstance(ids, list) or len(ids) < (1 if op.get("previous_digest") else 2) or not all(map(_text, ids))
                 or len(set(ids)) != len(ids) or not isinstance(revisions, dict)
                 or set(ids) != set(revisions)):
             raise ValueError("invalid_members_or_revisions")
@@ -397,6 +397,16 @@ def _write(db, op, by_id, targets, evidence, anchor, *, lock):
           or action in ("reinforce", "keep")) and not _has_user(evidence):
         raise Blocked("missing_user_evidence")
 
+    if action == "update" and anchor is None and evidence:
+        # Reviewed stable assertions keep their identity and both sets of citations.
+        content = legacy._fields({"content": op["content"]}, fact, by_id, by_id)["content"]
+        if content == fact.content:
+            return fact.id, False
+        _snapshot(fact)
+        fact.content = content
+        legacy._merge_evidence(fact, evidence)
+        fact.change_type = "change"
+        return fact.id, True
     if action in ("add", "update"):
         rewrite = fact and _text(op.get("content")) and op["content"].strip() != fact.content
         base = fact
@@ -554,9 +564,15 @@ def _write(db, op, by_id, targets, evidence, anchor, *, lock):
     elif action == "consolidate":
         if not _text(op.get("content")):
             raise ValueError("missing_summary")
-        digest = topics.consolidate(db, by_id.values(), [f.id for f in members], op["content"])
+        keep = op.get("keep_ids", [])
+        if (not isinstance(keep, list) or not all(map(_text, keep))
+                or not set(keep) <= {f.id for f in members}):
+            raise ValueError("invalid_keep_ids")
+        digest = topics.consolidate(db, by_id.values(), [f.id for f in members], op["content"],
+                                    previous=op.get("previous_digest"))
         for f in members:
-            _archive(f, "consolidated")
+            if f.id not in keep:
+                _archive(f, "consolidated")
         return digest, True
     else:
         if action == "forget":
@@ -570,7 +586,14 @@ def _one(db, op, rows, allow_forget, facts, job_id, originals):
     from . import undo as reversals
     op = dict(op)
     review = op.pop("_review", None)
+    support = op.pop("_support", None)
     action = op.get("op")
+    if support is not None and (review is None or action not in ("update", "reinforce")):
+        raise ValueError("invalid_support")
+    if "previous_digest" in op:
+        prior = op["previous_digest"]
+        if not _text(prior) or not isinstance(review, dict) or review.get(prior) != prior:
+            raise Blocked("outside_review")
     if "group" in op and not _text(op["group"]):
         raise ValueError("invalid_group")
     if not _text(action) or action not in _FIELDS:
@@ -579,7 +602,7 @@ def _one(db, op, rows, allow_forget, facts, job_id, originals):
         raise ValueError("unexpected_fields")
     if action == "forget" and allow_forget is not True:
         raise Blocked("forget_disabled")
-    if review is not None and (action not in ("archive", "merge", "consolidate", "link")
+    if review is not None and ((not support and action not in ("archive", "merge", "consolidate", "link"))
                                or not isinstance(review, dict)
                                or op.keys() & {"evidence", "quotes", "quote", "quote_start"}):
         raise ValueError("invalid_review")
@@ -600,7 +623,20 @@ def _one(db, op, rows, allow_forget, facts, job_id, originals):
         if any(review.get(fid) != rev for fid, rev in targets):
             raise Blocked("outside_review")
         anchor, evidence, spans = None, [], []
-        key = sha256(json.dumps(["review", action, targets]).encode()).hexdigest()
+        identity = ["review", action, targets]
+        if support:
+            _check(facts.get(support), review.get(support), action)
+            source = facts[support]
+            dest = facts.get(op["id"])
+            if (not dest or dest.kind != "stable" or not dest.evidence or support == dest.id
+                    or source.subject != dest.subject or not source.is_active() or not dest.is_active()
+                    or not _has_user(source.evidence) or source.timeline.get("hidden") or dest.timeline.get("hidden")):
+                raise Blocked("invalid_support")
+            evidence = source.evidence
+            identity.append([support, review[support]])
+        if op.get("previous_digest"):
+            identity.append(op["previous_digest"])
+        key = sha256(json.dumps(identity).encode()).hexdigest()
     else:
         if "metrics" in op:
             op["metrics"] = _measurements(op["metrics"])

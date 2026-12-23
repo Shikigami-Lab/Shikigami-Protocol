@@ -111,16 +111,31 @@ def _check_reads(reads, filtered, directory):
 
 
 def write_candidates(m, active, query):
-    """One local embedding per page. Never send the source page to a remote index."""
+    """Batch independent turns locally, then interleave distinct retrieval neighbourhoods."""
+    from itertools import zip_longest
     from . import vectors
-    if not query.strip() or not active:
+    turns = list(dict.fromkeys(text.strip() for text in ([query] if isinstance(query, str) else query)
+                               if text.strip()))
+    if not turns or not active:
         return [], []
-    ids, related = [], []
+    hits = []
     if vectors._enabled(m) and vectors._route(m)[0] == "local":
-        ids, related = vectors.recall_hits(m, query, active, compare=True)
+        if len(turns) == 1:
+            hits = [vectors.recall_hits(m, turns[0], active, compare=True)]
+        else:
+            hits = vectors.recall_hits(m, turns[0], active, compare=True, turns=turns)
+    if not isinstance(hits, list) or len(hits) != len(turns):
+        hits = [([], [])] * len(turns)
     by_id = {f.id: f for f in active}
-    ranked = _rrf_merge(lexical.fact_hits(active, query), [k for k in ids if k in by_id])
-    return [by_id[key] for key in ranked[:max(6, len(query.splitlines()))]], related
+    groups, topics_seen = {}, {}
+    for text, (ids, related) in zip(turns, hits):
+        ranked = _rrf_merge(lexical.fact_hits(active, text), [k for k in ids if k in by_id])
+        topics_seen.update(dict.fromkeys(related))
+        if ranked:
+            group = groups.setdefault(ranked[0], [])
+            group[:] = _rrf_merge(group, ranked)
+    order = dict.fromkeys(k for row in zip_longest(*groups.values()) for k in row if k)
+    return [by_id[k] for k in list(order)[:max(6, len(turns))]], list(topics_seen)
 
 
 def _bind_candidates(commands, candidates):
@@ -197,7 +212,9 @@ def _materials(m, profile, work, context, now, zone, service=None):
         filtered = visibility.authorized(m)
         verify_entries = getattr(filtered, 'verify', lambda refs: set())
         active = [f for f in filtered if f.is_active()]
-        ranked, topic_hits = write_candidates(m, active, query)
+        utterances = [r["content"] for r in rows.values()
+                      if r["role"] == "user" or r.get("source") == "reflection"]
+        ranked, topic_hits = write_candidates(m, active, utterances or [query])
         with m.facts.transaction() as db:
             catalog = topics.directory(db, facts=filtered)
             if db is not None and active:
@@ -209,8 +226,15 @@ def _materials(m, profile, work, context, now, zone, service=None):
                 extra, review, work['_coverage'] = maintenance.select(
                     db, active, catalog, ranked, work.get('_review_rules', ''), now.date(),
                     review_all=work.get('review_all') is True, verify=verify_entries)
+                from . import episodes
+                ranked, extra, series = episodes.for_write(db, m, filtered, active, ranked, extra, verify_entries)
+                if extra:
+                    review["compare_ids"] = [f.id for f in extra]
                 work['_review'] = {f.id: fact_action_revision(f) for f in extra}
-                ranked = list({f.id: f for f in [*ranked, *extra]}.values())
+                if series:
+                    review["series"] = {k: dict(topic=row["topic"], content=row["content"])
+                                        for k, row in series.items()}
+                    work["_review"].update({k:k for k in series})
         _check_reads(context.get('reads'), filtered, catalog)
     else:  # Unversioned test adapters
         active = m.facts.get_recallable()
