@@ -1930,3 +1930,14 @@ test('direct command output opens help without an assistant message, speech or p
   assert.equal(bubbles.length, 0);
   assert.equal(model.isStreaming, false);
 });
+
+test('offline countdown remains visible without replaying an expiry notification', async () => {
+  const { model, app } = harness(async () => ({ ok: true, json: async () => ({ timers: [
+    { id: 'offline', kind: 'reminder', seconds: 60, status: 'missed', session_id: 'p1' },
+  ] }) }));
+  let notices = 0;
+  model.notifyDatedReminder = () => { notices++; };
+  await app.methods.refreshTimers.call(model);
+  assert.equal(model.timerList[0].status, 'missed');
+  assert.equal(notices, 0);
+});

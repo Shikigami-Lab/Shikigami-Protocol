@@ -1,14 +1,4 @@
-"""Timer expire handler — 计时器到期时在后端直接触发 system_trigger。
-
-流程：
-  TimerManager._run_timer 到期
-    → expire callback（后台线程）
-    → asyncio.run_coroutine_threadsafe(_on_expire, loop)
-    → build_messages + LLM + broadcast（完全在服务端，不依赖客户端在线）
-
-前端只需响应 timer_expired SSE 事件刷新面板和显示 toast，不再调用 system_trigger。
-"""
-import asyncio
+"""Notify connected clients and generate the owning role's reply on the server."""
 import logging
 
 from src.agent.chat_routing import speech_only
@@ -129,30 +119,9 @@ async def publish_reminder_expiry(app, reminder: dict):
     """Send the deterministic notice, then let the owning role deliver the reminder."""
     await broadcast.push_all({
         "type": "timer_expired",
-        "kind": "reminder",
+        "kind": reminder.get("kind", "timer"),
         "session_id": reminder["session_id"],
         "label": reminder["label"],
         "timer_id": reminder["id"],
     })
     await _on_expire(app, reminder)
-
-
-def make_expire_callback(app, loop: asyncio.AbstractEventLoop):
-    """返回一个可注册到 TimerManager 的同步回调。"""
-    def _callback(timer_info: dict):
-        # 同时推送 timer_expired SSE（前端刷新面板 + toast）
-        from src.core.broadcast import broadcast as _broadcast
-        from src.utils.debug_logger import log_debug
-        timer_id = timer_info.get("id", "")
-        label = timer_info.get("label", "计时器")
-        session_id = (timer_info.get("session_id") or "").strip()
-        payload = {"type": "timer_expired", "kind": "timer", "session_id": session_id,
-                   "label": label, "timer_id": timer_id}
-        log_debug("timer_expire_callback", timer_id=timer_id, label=label, session_id=session_id)
-        # Generation is server-side now, so every open client can safely show the notice.
-        asyncio.run_coroutine_threadsafe(_broadcast.push_all(payload), loop)
-
-        # 后端直接触发 LLM 回复
-        asyncio.run_coroutine_threadsafe(_on_expire(app, timer_info), loop)
-
-    return _callback

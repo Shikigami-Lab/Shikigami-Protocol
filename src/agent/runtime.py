@@ -95,7 +95,7 @@ class AgentRuntime:
     def __init__(self, app, *, root=None, timer_manager=None, profile_loader=None, model_client=None):
         from src.utils.paths import get_project_root
         from src.config.profile_loader import ProfileLoader
-        from src.tools.timer.manager import _timer_manager
+        from src.tools.timer.manager import TimerManager
         from src.tools.timer.reminders import ReminderStore
         from src.agent.daily_reports import DailyReportStore
         self.app = app
@@ -109,8 +109,8 @@ class AgentRuntime:
         from src.agent.workspace_catalog import WorkspaceCatalog
         self.catalog = WorkspaceCatalog(self.root/'profiles', self.workspaces)
         self.store.recover_interrupted()
-        self.timers = timer_manager or _timer_manager
         self.reminders = ReminderStore(self.data_root.parent / 'reminders.sqlite3')
+        self.timers = timer_manager or TimerManager(self.reminders)
         self.daily_reports = DailyReportStore(self.data_root.parent / 'daily_reports.sqlite3')
         self.profile_loader = profile_loader or ProfileLoader().load
         self.model_client = model_client

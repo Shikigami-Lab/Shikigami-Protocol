@@ -1236,7 +1236,7 @@
         <section v-if="datedReminders.length" class="timer-dates">
           <h3>{{ t('timerDated') }}</h3>
           <div v-for="timer in datedReminders" :key="timer.id" class="timer-line">
-            <div class="timer-name">{{ timer.label }}<small>{{ fmtReminderTime(timer.end_timestamp) }}</small></div>
+            <div class="timer-name">{{ timer.label }}<small><template v-if="timer.seconds">{{ t('timerHeading') }} · </template>{{ fmtReminderTime(timer.end_timestamp) }}</small></div>
             <span :class="{ 'timer-due': timer.status !== 'scheduled' }">{{ t('timerReminder_' + timer.status) }}</span>
             <button type="button" class="detail-icon"
                     :title="t(timer.status !== 'scheduled' ? 'timerReminderDismiss' : 'timerCancel')"
@@ -6345,6 +6345,6 @@
 <script src="js/conversation-layout.js?v=layout1"></script>
 <script src="js/preferences.js?v=reflection1"></script>
 <script src="js/memory-cognition.js?v=identity3"></script>
-<script src="js/app.js?v=workspaceClock1"></script>
+<script src="js/app.js?v=durableClock1"></script>
 </body>
 </html>

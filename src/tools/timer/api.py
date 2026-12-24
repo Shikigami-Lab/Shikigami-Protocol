@@ -11,15 +11,14 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from src.api.agent import same_origin
-from src.tools.timer.manager import list_timers, start_timer, stop_timer
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _reminders(request: Request):
-    runtime = getattr(request.app.state, "agent_runtime", None)
-    return runtime.reminders if runtime is not None else None
+def _manager(request: Request):
+    same_origin(request)
+    return request.app.state.agent_runtime.timers
 
 
 @router.get("/timers")
@@ -27,7 +26,9 @@ async def get_timers(request: Request, session_id: str = ""):
     """Return active countdowns and the requested session's dated reminders."""
     now = time.time()
     result = []
-    for t in list_timers():
+    for t in _manager(request).list_timers():
+        if t["session_id"] and t["session_id"] != session_id:
+            continue
         remaining = max(0.0, t["end_timestamp"] - now)
         result.append({
             "id":             t["id"],
@@ -39,9 +40,8 @@ async def get_timers(request: Request, session_id: str = ""):
             "running":        t.get("running", True),
             "session_id":     t.get("session_id", ""),
         })
-    if session_id and (reminders := _reminders(request)) is not None:
-        same_origin(request)
-        result.extend(reminders.list_for(session_id))
+    if session_id:
+        result.extend(request.app.state.agent_runtime.reminders.list_for(session_id))
     return {"timers": result}
 
 
@@ -52,19 +52,22 @@ class TimerCreateRequest(BaseModel):
 
 
 @router.post("/timers")
-async def create_timer(body: TimerCreateRequest):
+async def create_timer(body: TimerCreateRequest, request: Request):
     if body.seconds <= 0:
         raise HTTPException(status_code=400, detail="seconds must be > 0")
-    timer_id = start_timer(body.seconds, body.label, body.session_id or "")
+    try:
+        timer_id = _manager(request).start_timer(body.seconds, body.label, body.session_id or "")
+    except OverflowError as exc:
+        raise HTTPException(status_code=400, detail="Timer duration out of range") from exc
     return {"ok": True, "timer_id": timer_id}
 
 
 @router.delete("/timers/{timer_id}")
 async def cancel_timer_endpoint(timer_id: str, request: Request, session_id: str = ""):
-    info = stop_timer(timer_id)
-    if info is None and session_id and (reminders := _reminders(request)) is not None:
-        same_origin(request)
-        info = reminders.cancel(session_id, timer_id)
+    manager = _manager(request)
+    info = manager.stop_timer(timer_id, session_id)
+    if info is None:
+        info = manager.store.cancel(session_id, timer_id)
     if info is None:
         raise HTTPException(status_code=404, detail="Timer not found")
     return {"ok": True}

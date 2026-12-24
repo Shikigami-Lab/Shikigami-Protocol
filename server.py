@@ -276,14 +276,10 @@ async def lifespan(app: FastAPI):
     register_weather(app)
 
     # ── 计时器到期：后端直接触发 system_trigger ─────────────────────────────────
-    from src.tools.timer.manager import _timer_manager
-    from src.tools.timer.expire_handler import make_expire_callback, publish_reminder_expiry
-    from src.utils.debug_logger import log_debug
+    from src.tools.timer.manager import bind_manager
+    from src.tools.timer.expire_handler import publish_reminder_expiry
 
-    _loop = asyncio.get_event_loop()
-    _timer_manager.register_expire_callback(make_expire_callback(app, _loop))
-    log_debug("timer_expire_callbacks_registered", count=len(_timer_manager._expire_callbacks))
-
+    bind_manager(app.state.agent_runtime.timers)
     _write_startup_progress(70, "Starting reflection and proactive speaking...")
     # ── ReflectionEngine + AseEngine ────────────────────────────────────────
     from src.core.reflection import ReflectionEngine
@@ -362,6 +358,7 @@ async def lifespan(app: FastAPI):
         try:
             yield
         finally:
+            bind_manager(None)
             from src.tts.local_service import stop_owned
             await asyncio.to_thread(stop_owned, app)
 

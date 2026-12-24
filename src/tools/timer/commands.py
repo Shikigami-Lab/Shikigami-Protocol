@@ -59,14 +59,14 @@ def _fmt_duration(seconds: int) -> str:
 
 
 async def handle_timer(sub: str, args: str, session, app) -> CommandResult:
-    from src.tools.timer.manager import start_timer, stop_timer, list_timers, get_timer_status
+    manager = app.state.agent_runtime.timers
 
     # Reconstruct full args from sub + args (dispatch splits on first space)
     full_args = (sub + (" " + args if args else "")).strip()
     action, seconds, label = _parse_timer_cmd(full_args)
 
     if action == "list" or action is None and not full_args:
-        timers = list_timers()
+        timers = [t for t in manager.list_timers() if t["session_id"] == session.id]
         if not timers:
             return CommandResult(
                 context_for_llm="[计时器] 当前没有运行中的计时器。请自然地告知用户。"
@@ -84,7 +84,7 @@ async def handle_timer(sub: str, args: str, session, app) -> CommandResult:
         )
 
     if action == "stop":
-        timers = list_timers()
+        timers = [t for t in manager.list_timers() if t["session_id"] == session.id]
         if not timers:
             return CommandResult(
                 context_for_llm="[计时器] 当前没有运行中的计时器。请告知用户。"
@@ -99,7 +99,7 @@ async def handle_timer(sub: str, args: str, session, app) -> CommandResult:
                 return CommandResult(context_for_llm=f"[计时器] 没有找到名为「{label}」的倒计时。")
         else:
             target = timers[-1]
-        stop_timer(target["id"])
+        manager.stop_timer(target["id"])
         log_timer(session.id, "stop", timer_id=target["id"], label=target["label"])
         return CommandResult(
             context_for_llm=(
@@ -111,7 +111,7 @@ async def handle_timer(sub: str, args: str, session, app) -> CommandResult:
 
     if action == "start" and seconds is not None:
         display_label = label or "计时器"
-        timer_id = start_timer(seconds, display_label)
+        timer_id = manager.start_timer(seconds, display_label, session.id)
         log_timer(session.id, "start", timer_id=timer_id, label=display_label, seconds=seconds)
         now_str = datetime.now().strftime("%H:%M")
         duration_str = _fmt_duration(seconds)

@@ -12,6 +12,7 @@ from fastapi import FastAPI
 
 from src.core.broadcast import BroadcastManager
 from src.tools.timer.api import router
+from src.tools.timer.manager import TimerManager
 
 
 class ReminderTests(unittest.IsolatedAsyncioTestCase):
@@ -103,7 +104,7 @@ class ReminderTests(unittest.IsolatedAsyncioTestCase):
         self.now += 2_000_000
         reopened = self.store()
         app = FastAPI()
-        app.state.agent_runtime = SimpleNamespace(reminders=reopened)
+        app.state.agent_runtime = SimpleNamespace(reminders=reopened, timers=TimerManager(reopened))
         app.include_router(router)
         events = asyncio.Queue()
         async with reopened.running(events.put):
@@ -134,3 +135,65 @@ class ReminderTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             self.assertTrue(events.empty())
         self.assertEqual(self.store().list_for("a"), [])
+
+    async def test_countdown_restart_preserves_deadline_then_delivers_once(self):
+        store = self.store()
+        events = asyncio.Queue()
+        async with store.running(events.put):
+            timer_id = store.start_countdown("a", 60, "tea")
+            cancelled = store.start_countdown("a", 30, "cancel")
+            self.assertIsNone(store.stop_countdown(cancelled, "b"))
+            self.assertIsNotNone(store.stop_countdown(cancelled, "a"))
+        self.now += 40_000_000
+        reopened = self.store()
+        async with reopened.running(events.put):
+            timer, = reopened.active_countdowns()
+            self.assertEqual(timer["id"], timer_id)
+            self.assertEqual(timer["end_timestamp"] - self.now / 1e6, 20)
+            self.assertEqual(reopened.list_for("a"), [])
+            self.now += 20_000_000
+            reopened._notify_scheduler()
+            event = await asyncio.wait_for(events.get(), 1)
+            self.assertEqual((event["kind"], event["session_id"], event["id"]), ("timer", "a", timer_id))
+        final = self.store()
+        async with final.running(events.put):
+            self.assertEqual(final.active_countdowns(), [])
+            self.assertEqual(final.list_for("a"), [])
+            self.assertTrue(events.empty())
+
+    async def test_countdown_api_offline_expiry_is_silent_scoped_and_dismissible(self):
+        app = FastAPI()
+        app.include_router(router)
+        store = self.store()
+        app.state.agent_runtime = SimpleNamespace(reminders=store, timers=TimerManager(store))
+        events = asyncio.Queue()
+        with patch("src.tools.timer.manager.log_timer"), patch("src.tools.timer.manager.log_tool_timer"):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+                created = await http.post("/timers", json={"label": "tea", "seconds": 10, "session_id": "a"})
+                path = "/timers/" + created.json()["timer_id"]
+                self.assertEqual((await http.get("/timers?session_id=b")).json()["timers"], [])
+                self.assertEqual((await http.delete(path + "?session_id=b")).status_code, 404)
+                self.now += 11_000_000
+                reopened = self.store()
+                app.state.agent_runtime = SimpleNamespace(reminders=reopened, timers=TimerManager(reopened))
+                async with reopened.running(events.put):
+                    row, = (await http.get("/timers?session_id=a")).json()["timers"]
+                    self.assertEqual((row["status"], row["seconds"]), ("missed", 10))
+                    self.assertEqual((await http.delete(path + "?session_id=a")).status_code, 200)
+                    self.assertTrue(events.empty())
+                self.assertEqual(self.store().list_for("a"), [])
+
+    async def test_slow_reminder_does_not_delay_countdowns(self):
+        store = self.store()
+        seen = asyncio.Queue()
+
+        async def deliver(item):
+            await seen.put(item["label"])
+            await asyncio.Event().wait()
+
+        async with store.running(deliver):
+            store.start_countdown("a", 2, "first")
+            store.start_countdown("a", 3, "second")
+            self.now += 4_000_000
+            self.assertEqual(await asyncio.wait_for(seen.get(), 1), "first")
+            self.assertEqual(await asyncio.wait_for(seen.get(), 1), "second")

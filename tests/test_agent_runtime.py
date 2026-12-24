@@ -8,7 +8,6 @@ import unittest
 from unittest.mock import patch
 
 from src.agent.runtime import AgentRuntime
-from src.tools.timer.manager import TimerManager
 
 
 class AgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -22,9 +21,9 @@ class AgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.config = SimpleNamespace(agent={"enabled": True},
             get_active_llm_preset=lambda: {"base_url": "http://localhost:9999/v1", "model": "fixture"})
         self.app = SimpleNamespace(state=SimpleNamespace(config=self.config))
-        self.timers = TimerManager()
-        self.runtime = AgentRuntime(self.app, root=self.tmp.name, timer_manager=self.timers,
+        self.runtime = AgentRuntime(self.app, root=self.tmp.name,
                                     profile_loader=lambda _: {"tool_configs": {"timer": {"enabled": True}}})
+        self.timers = self.runtime.timers
         self.session = SimpleNamespace(profile_id="a", id="a")
         self.run = self.runtime.prepare(self.session, [{"role": "system", "content": "fixture"},
             {"role": "user", "content": "test"}], self.config.get_active_llm_preset())

@@ -48,7 +48,14 @@ def _timer(row):
     result = dict(row)
     result["end_timestamp"] = result.pop("due_us") / 1_000_000
     result["session_id"] = result.pop("profile_id")
+    seconds = result.pop("countdown_seconds", None)
     result["kind"] = "reminder"
+    if seconds is not None:
+        result["seconds"] = seconds
+        result["started_at"] = datetime.fromtimestamp(result["end_timestamp"] - seconds).strftime("%Y-%m-%d %H:%M:%S")
+        if result["status"] != "missed":
+            result["kind"] = "timer"
+            result["running"] = result["status"] == "scheduled"
     return result
 
 
@@ -64,6 +71,8 @@ class ReminderStore:
                 todo_id TEXT
             )""")
             columns = {row[1] for row in db.execute("PRAGMA table_info(reminders)")}
+            if "countdown_seconds" not in columns:
+                db.execute("ALTER TABLE reminders ADD COLUMN countdown_seconds INTEGER")
             if "todo_id" not in columns:
                 db.execute("ALTER TABLE reminders ADD COLUMN todo_id TEXT")
             db.execute("""CREATE INDEX IF NOT EXISTS reminders_pending
@@ -128,10 +137,39 @@ class ReminderStore:
             self._notify_scheduler()
         return removed
 
+    def start_countdown(self, session_id, seconds, label):
+        due_us = self._clock() + seconds * 1_000_000
+        due_at = (_EPOCH + timedelta(microseconds=due_us)).isoformat()
+        timer_id = str(uuid.uuid4())
+        with closing(self._connect()) as db, db:
+            db.execute("""INSERT INTO reminders
+                (id, profile_id, label, due_at, due_us, status, countdown_seconds)
+                VALUES (?, ?, ?, ?, ?, 'scheduled', ?)""",
+                (timer_id, session_id, label, due_at, due_us, seconds))
+        self._notify_scheduler()
+        return timer_id
+
+    def active_countdowns(self):
+        with closing(self._connect()) as db:
+            return [_timer(row) for row in db.execute("""SELECT * FROM reminders
+                WHERE countdown_seconds IS NOT NULL AND status='scheduled' ORDER BY rowid""")]
+
+    def stop_countdown(self, timer_id, session_id):
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT * FROM reminders WHERE id=?
+                AND countdown_seconds IS NOT NULL AND status='scheduled'""", (timer_id,)).fetchone()
+            if row is None or (session_id is not None and row["profile_id"] not in ("", session_id)):
+                return None
+            db.execute("DELETE FROM reminders WHERE id=?", (timer_id,))
+        self._notify_scheduler()
+        return _timer(row)
+
     def list_for(self, profile_id):
         with closing(self._connect()) as db:
             rows = db.execute(
-                "SELECT * FROM reminders WHERE profile_id=? ORDER BY due_us, id", (profile_id,)
+                """SELECT * FROM reminders WHERE profile_id=?
+                   AND (countdown_seconds IS NULL OR status='missed') ORDER BY due_us, id""", (profile_id,)
             )
             return [_timer(row) for row in rows]
 
@@ -161,7 +199,21 @@ class ReminderStore:
                        (self._clock(),))
         wake = asyncio.Event()
         self._wake = (asyncio.get_running_loop(), wake)
-        task = asyncio.create_task(self._run(wake, publish))
+        deliveries = set()
+
+        async def deliver(item):
+            try:
+                await publish(item)
+            except Exception:
+                logger.exception("Timer delivery failed")
+
+        def dispatch(item):
+            # A slow model reply must not delay the next countdown.
+            delivery = asyncio.create_task(deliver(item))
+            deliveries.add(delivery)
+            delivery.add_done_callback(deliveries.discard)
+
+        task = asyncio.create_task(self._run(wake, dispatch))
         try:
             yield
         finally:
@@ -169,8 +221,11 @@ class ReminderStore:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            for delivery in deliveries:
+                delivery.cancel()
+            await asyncio.gather(*deliveries, return_exceptions=True)
 
-    async def _run(self, wake, publish):
+    async def _run(self, wake, dispatch):
         while True:
             wake.clear()
             try:
@@ -186,10 +241,15 @@ class ReminderStore:
                             row = db.execute("""SELECT * FROM reminders WHERE status='scheduled' AND due_us<=?
                                 ORDER BY due_us, id LIMIT 1""", (self._clock(),)).fetchone()
                             if row is not None:
-                                db.execute("UPDATE reminders SET status='due' WHERE id=?", (row["id"],))
+                                # Live countdowns disappear on expiry. Only offline misses
+                                # stay visible until dismissed. Commit before dispatch.
+                                if row["countdown_seconds"] is not None:
+                                    db.execute("DELETE FROM reminders WHERE id=?", (row["id"],))
+                                else:
+                                    db.execute("UPDATE reminders SET status='due' WHERE id=?", (row["id"],))
                 if delay <= 0:
                     if row is not None:
-                        await publish({**_timer(row), "status": "due"})
+                        dispatch(_timer({**dict(row), "status": "due"}))
                     await asyncio.sleep(0)
                     continue
             except Exception:

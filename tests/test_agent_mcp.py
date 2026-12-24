@@ -199,7 +199,12 @@ assert adapter.mcp.settings.lifespan is None
     async def test_real_existing_manager_create_list_cancel_via_callback(self):
         from src.tools.timer.manager import TimerManager
 
-        manager = TimerManager()
+        import tempfile
+        from pathlib import Path
+        from src.tools.timer.reminders import ReminderStore
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        manager = TimerManager(ReminderStore(Path(tmp.name) / "reminders.sqlite3"))
         session = "synthetic-bound-session"
 
         async def bound_manager(name, args, request_id):

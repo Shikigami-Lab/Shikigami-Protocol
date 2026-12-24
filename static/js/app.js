@@ -3163,7 +3163,7 @@ const App = {
           return { ...t, end_timestamp: end, remaining: rem };
         });
         for (const timer of this.timerList) {
-          if (timer.kind === 'reminder' && timer.status !== 'scheduled') {
+          if (timer.kind === 'reminder' && timer.status !== 'scheduled' && !timer.seconds) {
             this.notifyDatedReminder(timer.id, timer.label);
           }
         }

@@ -20,7 +20,7 @@ class ActiveTimersSegment(PromptSegment):
     def build(self, ctx: BuildContext) -> SegmentResult:
         try:
             from src.tools.timer.manager import list_timers
-            timers = list_timers()
+            timers = [t for t in list_timers() if t["session_id"] == ctx.session.id]
         except Exception as e:
             logger.warning("[ActiveTimersSegment] list_timers failed: %s", e)
             return SegmentResult(messages=[])

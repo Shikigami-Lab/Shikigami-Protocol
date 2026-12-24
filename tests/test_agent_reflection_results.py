@@ -592,12 +592,12 @@ class TimerExpiryResultTests(unittest.IsolatedAsyncioTestCase):
     async def test_countdown_notice_broadcasts_without_moving_the_reply(self):
         import asyncio
         from src.core.broadcast import BroadcastManager
-        from src.tools.timer.expire_handler import make_expire_callback
+        from src.tools.timer.expire_handler import publish_reminder_expiry
         bus = BroadcastManager()
         owner, other = bus.subscribe("owner"), bus.subscribe("other")
-        with mock.patch("src.core.broadcast.broadcast", bus), \
+        with mock.patch("src.tools.timer.expire_handler.broadcast", bus), \
              mock.patch("src.tools.timer.expire_handler._on_expire", new_callable=mock.AsyncMock) as deliver:
-            make_expire_callback(self.app, asyncio.get_running_loop())(self.timer)
+            await publish_reminder_expiry(self.app, self.timer)
             first = await asyncio.wait_for(owner.get(), 1)
             second = await asyncio.wait_for(other.get(), 1)
             await asyncio.sleep(0)
