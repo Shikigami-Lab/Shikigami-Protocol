@@ -278,7 +278,7 @@ test('daily report keeps the draft and shows a save error after a failed write',
   assert.equal(model.dailyReport.saving, false);
 });
 
-test('countdown display ticks only while Reminders is selected and cleans up on close', async () => {
+test('countdown stays live outside Reminders and stops when no timers remain', async () => {
   const { model, sandbox, app } = harness(undefined, { watch: true });
   const intervals = new Map();
   let nextId = 0;
@@ -296,6 +296,8 @@ test('countdown display ticks only while Reminders is selected and cleans up on 
   await model.selectAgentWorkspaceTab('reminders');
   assert.equal(intervals.size, 1);
   await model.selectAgentWorkspaceTab('tasks');
+  assert.equal(intervals.size, 1);
+  model.timerList = [{ kind: 'reminder', status: 'scheduled' }];
   assert.equal(intervals.size, 0);
   await model.selectAgentWorkspaceTab('reminders');
   assert.equal(intervals.size, 1);
@@ -339,7 +341,8 @@ test('Reminders holds the countdown form, reminder dates and scoped actions in d
   assert.match(html, /id="agent-plans-tab"[\s\S]*id="agent-reminders-tab"[\s\S]*id="agent-tasks-tab"/);
   const panel = html.slice(html.indexOf('id="agent-reminders-panel"'), html.indexOf('id="agent-tasks-panel"'));
   assert.match(panel, /@submit.prevent="createTimer"/);
-  assert.match(panel, /v-for="timer in timerList"/);
+  assert.match(panel, /v-for="timer in countdowns"/);
+  assert.match(panel, /v-for="timer in datedReminders"/);
   assert.match(panel, /fmtReminderTime\(timer.end_timestamp\)/);
   assert.match(panel, /timerReminderDismiss[\s\S]*@click="cancelTimer\(timer.id\)"/);
   const dailyReport = panel.match(/<section\b[^>]*class="agent-daily-report"[\s\S]*?<\/section>/)[0];
@@ -1203,4 +1206,27 @@ test('named schedules use independent drafts and partial pause updates', async (
   await model.changeSchedule('toggle', item);
   assert.deepEqual(calls[1], {action:'update', task_id:'job', enabled:false});
   assert.equal(model.dailyReport.saved, null);
+});
+
+test('timer editor converts minutes and seconds, guards duplicates and keeps failed drafts', async () => {
+  const sent = [];
+  const { model } = harness(async (_, options) => {
+    sent.push(JSON.parse(options.body));
+    return { ok: false };
+  }, { watch: true });
+  model.newTimerMinutes = 0;
+  model.newTimerSeconds = 0;
+  await model.createTimer();
+  model.newTimerMinutes = 12;
+  model.newTimerSeconds = 5;
+  model.newTimerLabel = 'Tea';
+  await Promise.all([model.createTimer(), model.createTimer()]);
+  assert.deepEqual(sent, [{ seconds: 725, label: 'Tea', session_id: 'p1' }]);
+  assert.equal(model.timerError, 'timerWriteFailed');
+  assert.equal(model.newTimerLabel, 'Tea');
+  assert.equal(model.timerSaving, false);
+  model.timerList = [{ remaining: 22 }, { kind: 'reminder', remaining: 1 }, { remaining: 5 }];
+  assert.equal(model.countdowns[0].remaining, 5);
+  assert.equal(model.countdowns.length, 2);
+  model.timerList = [];
 });

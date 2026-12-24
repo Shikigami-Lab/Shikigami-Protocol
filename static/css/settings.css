@@ -2929,8 +2929,6 @@ textarea.form-input {
   min-width: 0;
 }
 .tp-input:focus { border-color: var(--accent); }
-.tp-timer-label { flex: 2; }
-.tp-timer-secs  { flex: 1; max-width: 60px; }
 .tp-add-btn {
   background: var(--accent);
   color: #fff;
@@ -2991,20 +2989,6 @@ textarea.form-input {
   opacity: 0.6;
 }
 .tp-del:hover { opacity: 1; color: #f66; }
-
-/* Timer-specific */
-.tp-timer-details { flex: 1; min-width: 0; }
-.tp-timer-details .tp-text { display: block; }
-.tp-timer-details small { color: var(--text-secondary); }
-.tp-timer-remain {
-  font-family: 'Courier New', monospace;
-  font-size: var(--fs-sm);
-  font-weight: 700;
-  color: var(--accent);
-  min-width: 52px;
-  flex-shrink: 0;
-}
-.tp-timer-remain.expired { color: #f66; }
 
 /* Command list */
 .tp-cmd-list {

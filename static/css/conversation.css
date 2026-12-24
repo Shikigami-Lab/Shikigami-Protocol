@@ -307,3 +307,73 @@
 .growth-panel .growth-steps {white-space:pre-wrap}
 .growth-panel .growth-actions {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
 .growth-panel .form-select {width:auto;max-width:100%}
+
+/* Workspace controls scale with the drawer, independently of the chat width. */
+#app .agent-workspace-drawer { container:workspace / inline-size; padding-inline:clamp(12px, 3vw, 18px) }
+#app .agent-workspace-body { padding:0 2px max(16px,env(safe-area-inset-bottom)) }
+#app .agent-workspace-tabs { padding:0; gap:2px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:thin }
+#app .agent-workspace-tabs button { flex:auto; justify-content:center; padding:10px 4px; border:0; background:transparent }
+#app .agent-workspace-tabs button:hover { background:var(--layout-hover) }
+.agent-workspace-drawer h3 { margin:0; font:600 16px/1.5 var(--font-ui) }
+.agent-workspace-drawer .schedule-heading { gap:8px; flex-wrap:wrap }
+.agent-workspace-drawer :is(.agent-actions,.agent-task-search,.tp-add-row) { gap:8px; flex-wrap:wrap }
+.agent-workspace-drawer :is(.tp-input,.form-input,.form-select,.layout-search,.timer-duration label) {
+  min-width:0; max-width:100%; min-height:36px; padding:7px 10px; border:1px solid var(--border);
+  border-radius:9px; color:var(--text-primary); background:var(--layout-card); font:400 14px/1.4 var(--font-ui);
+}
+.agent-workspace-drawer :is(input,textarea,select):focus,.timer-duration label:focus-within { border-color:var(--accent) }
+.agent-workspace-drawer :is(.s-btn,.tp-close,.tp-add-btn),.timer-presets button,.timer-live {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:34px; max-width:100%;
+  padding:6px 11px; border-radius:9px; font:500 13px/1.45 var(--font-ui); white-space:normal;
+  overflow-wrap:anywhere; cursor:pointer; border:1px solid var(--layout-edge); background:var(--layout-hover); color:var(--text-primary);
+}
+.agent-workspace-drawer :is(.s-btn,.tp-close):hover:not(:disabled),.timer-presets button:hover,.timer-live:hover {
+  background:var(--accent-dim); border-color:var(--layout-tone); color:var(--layout-tone);
+}
+.agent-workspace-drawer :is(.s-btn-primary,.tp-add-btn),.agent-workspace-drawer form > .agent-actions button[type=submit]:not(.s-btn-secondary) {
+  background:var(--accent); color:var(--on-accent); border-color:transparent;
+}
+.agent-workspace-drawer .s-btn-danger { color:var(--red) }
+.agent-workspace-drawer button:disabled { cursor:not-allowed; opacity:.45 }
+.agent-workspace-drawer .tp-add-btn { width:36px; height:36px; padding:0 }
+.agent-workspace-drawer .tp-todo-body .tp-text { white-space:normal; overflow-wrap:anywhere; line-height:1.55 }
+.agent-workspace-drawer .tp-del { opacity:1; color:var(--text-secondary); padding:6px }
+.agent-workspace-drawer .tp-item { border-bottom:1px solid var(--layout-edge); padding:10px 2px }
+.agent-workspace-drawer .mem-subtab-bar { display:flex; gap:4px; margin-bottom:12px }
+.agent-workspace-drawer .mem-subtab-btn { flex:1; min-height:34px; border-radius:9px; font-size:14px; border:0 }
+.agent-workspace-drawer .mem-subtab-btn.active { background:var(--layout-hover); color:var(--layout-tone); box-shadow:none }
+.agent-workspace-drawer .agent-task-search .form-input { flex:1 1 125px }
+
+.timer-live,.timer-presets button[aria-pressed=true] { color:var(--layout-tone); background:var(--accent-dim); border-color:transparent }
+.timer-live { font-variant-numeric:tabular-nums; white-space:nowrap; padding-inline:9px }
+.timer-section h3,.timer-line { display:flex; align-items:center; gap:8px }
+.timer-section h3 svg,.timer-line strong,.timer-due { color:var(--layout-tone) }
+.timer-line { margin-top:12px; font-size:14px }
+.timer-name { min-width:0; flex:1; overflow-wrap:anywhere; line-height:1.5 }
+.timer-name small { display:block; color:var(--text-secondary); font-size:13px }
+.timer-line strong { font-size:22px; font-weight:550; font-variant-numeric:tabular-nums }
+.timer-entry progress { display:block; width:100%; height:5px; border:0; border-radius:5px; overflow:hidden; accent-color:var(--accent) }
+.timer-entry progress::-webkit-progress-bar { background:var(--layout-edge) }
+.timer-entry progress::-webkit-progress-value { background:var(--accent); border-radius:5px }
+.timer-dates { margin-top:18px; border-top:1px solid var(--layout-edge); padding-top:14px }
+.timer-editor { display:grid; gap:9px; margin-top:14px }
+.timer-duration,.timer-presets { display:grid; gap:6px; grid-template-columns:repeat(4,minmax(0,1fr)) }
+.timer-duration { grid-template-columns:repeat(2,minmax(0,1fr)) auto }
+.timer-duration label { display:flex; align-items:center; gap:4px; color:var(--layout-quiet); white-space:nowrap }
+.timer-duration input { flex:1; width:0; min-width:0; background:none; border:0; padding:0; outline:none; font:600 16px var(--font-ui); color:var(--text-primary); font-variant-numeric:tabular-nums }
+.timer-presets button { padding:4px 2px; min-height:30px }
+@container workspace (max-width:400px) {
+  #app .agent-workspace-tabs { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); padding-bottom:6px }
+  #app .agent-workspace-tabs button { grid-column:span 2; border-radius:8px; padding:7px 2px; font-size:13px; white-space:normal }
+  #app .agent-workspace-tabs button:nth-child(n+4) { grid-column:span 3 }
+  #app .agent-workspace-tabs button[aria-selected=true] { background:var(--accent-dim); box-shadow:none }
+}
+@container workspace (max-width:305px) {
+  .timer-duration { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .timer-duration button { grid-column:1/-1 }
+}
+@media (max-width:540px) {
+  .chat-header .timer-live { gap:3px; padding-inline:5px; font-size:12px }
+  .timer-live small { display:none }
+  .chat-header:has(.timer-live) .header-right { gap:2px }
+}

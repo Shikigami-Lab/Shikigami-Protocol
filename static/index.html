@@ -12,8 +12,8 @@
   <script>(function(){var t=localStorage.getItem('theme');if(t===null){t='light';localStorage.setItem('theme',t);}if(t==='velvet_legacy'){t='velvet';localStorage.setItem('theme',t);}document.documentElement.setAttribute('data-theme',t);})();</script>
 
   <link rel="stylesheet" href="css/styles.css?v=command1" />
-  <link rel="stylesheet" href="css/settings.css?v=voiceguide2" />
-  <link rel="stylesheet" href="css/conversation.css?v=layout2" />
+  <link rel="stylesheet" href="css/settings.css?v=workspaceClock1" />
+  <link rel="stylesheet" href="css/conversation.css?v=workspaceClock1" />
   <link rel="stylesheet" href="css/preferences.css?v=scopeNav" />
   <link rel="stylesheet" href="css/memory-settings.css?v=identity3" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=chatMemory1"></script>
+  <script src="js/i18n.js?v=workspaceClock1"></script>
 </head>
 <body>
 
@@ -256,6 +256,11 @@
         <button v-if="isGroupChat" type="button" class="header-back-single-btn" @click="leaveGroupChat" :title="t('statusGroupLeft')"><app-icon name="arrow-left" :size="14"></app-icon> {{ t('headerBackToSingle') }}</button>
       </div>
       <div class="header-right">
+        <button v-if="currentSessionId && !currentGroupId && countdowns.length" type="button"
+                class="timer-live" :title="t('timerHeading') + ' · ' + countdowns[0].label" @click="openAgentTimers">
+          <app-icon name="timer" :size="16"></app-icon>{{ fmtRemaining(countdowns[0].remaining) }}
+          <small v-if="countdowns.length > 1">+{{ countdowns.length - 1 }}</small>
+        </button>
         <button v-if="currentSessionId && !currentGroupId" type="button" class="toolbar-btn screen-quick"
                 :aria-label="captureTip" :title="captureTip" :aria-pressed="captureOn"
                 :disabled="captureBusy" @click="toggleGlobalScreenMode">
@@ -970,7 +975,7 @@
               @click="selectAgentWorkspaceTab('files')">{{ t('agentWorkspaceFilesTab') }}</button>
       <button id="agent-plans-tab" type="button" role="tab" :aria-selected="agentWorkspaceTab === 'plans'"
               :tabindex="agentWorkspaceTab === 'plans' ? 0 : -1" aria-controls="agent-plans-panel"
-              @click="selectAgentWorkspaceTab('plans')">{{ t('agentWorkspacePlansTab') }}</button>
+              :title="t('agentWorkspacePlansTab')" @click="selectAgentWorkspaceTab('plans')">{{ t('workspacePlansShort') }}</button>
       <button id="agent-commitments-tab" type="button" role="tab" :aria-selected="agentWorkspaceTab === 'commitments'"
               :tabindex="agentWorkspaceTab === 'commitments' ? 0 : -1" aria-controls="agent-commitments-panel"
               @click="selectAgentWorkspaceTab('commitments')">{{ t('commitmentTab') }}</button>
@@ -1201,30 +1206,43 @@
         </section>
       </div>
       <div v-show="agentWorkspaceTab === 'reminders'" id="agent-reminders-panel" role="tabpanel" aria-labelledby="agent-reminders-tab" tabindex="0">
-        <form class="tp-add-row" @submit.prevent="createTimer">
-          <input class="tp-input tp-timer-label" v-model="newTimerLabel"
-                 :aria-label="t('timerLabelPlaceholder')" :placeholder="t('timerLabelPlaceholder')" />
-          <input class="tp-input tp-timer-secs" v-model.number="newTimerSeconds"
-                 type="number" min="1" :aria-label="t('timerSecsPlaceholder')" :placeholder="t('timerSecsPlaceholder')" />
-          <button type="submit" class="tp-add-btn" :title="t('timerAdd')" :aria-label="t('timerAdd')"><app-icon name="plus" :size="14"></app-icon></button>
-        </form>
-        <div v-if="timerList.length === 0" class="tp-empty">{{ t('timerEmpty') }}</div>
-        <div v-for="timer in timerList" :key="timer.id" class="tp-item">
-          <template v-if="timer.kind === 'reminder'">
-            <span class="tp-timer-remain" :class="{ expired: timer.status !== 'scheduled' }">{{ t('timerReminder_' + timer.status) }}</span>
-            <div class="tp-timer-details">
-              <span class="tp-text" :title="timer.label">{{ timer.label }}</span>
-              <small>{{ fmtReminderTime(timer.end_timestamp) }}</small>
+        <section class="timer-section" aria-labelledby="timer-heading">
+          <h3 id="timer-heading"><app-icon name="timer" :size="18"></app-icon>{{ t('timerHeading') }}</h3>
+          <div v-for="timer in countdowns" :key="timer.id" class="timer-entry">
+            <div class="timer-line">
+              <div class="timer-name">{{ timer.label }}</div>
+              <strong role="timer">{{ fmtRemaining(timer.remaining) }}</strong>
+              <button type="button" class="detail-icon" :title="t('timerCancel')" :aria-label="t('timerCancel') + ' · ' + timer.label"
+                      @click="cancelTimer(timer.id)"><app-icon name="x" :size="16"></app-icon></button>
             </div>
-          </template>
-          <template v-else>
-            <span class="tp-timer-remain" :class="{ expired: timer.remaining === 0 }">{{ fmtRemaining(timer.remaining) }}</span>
-            <span class="tp-text">{{ timer.label }}</span>
-          </template>
-          <button type="button" class="tp-del"
-                  :title="t(timer.kind === 'reminder' && timer.status !== 'scheduled' ? 'timerReminderDismiss' : 'timerCancel')"
-                  @click="cancelTimer(timer.id)"><app-icon name="x" :size="14"></app-icon></button>
-        </div>
+            <progress v-if="timer.seconds > 0" :max="timer.seconds" :value="timer.remaining" :aria-label="timer.label"></progress>
+          </div>
+          <form class="timer-editor" @submit.prevent="createTimer">
+            <input class="tp-input" v-model="newTimerLabel" :aria-label="t('timerLabelPlaceholder')" :placeholder="t('timerLabelPlaceholder')" />
+            <div class="timer-duration">
+              <label><input type="number" inputmode="numeric" min="0" v-model.number="newTimerMinutes" placeholder="0">{{ t('timerMinutes') }}</label>
+              <label><input type="number" inputmode="numeric" min="0" max="59" v-model.number="newTimerSeconds" placeholder="0">{{ t('timerSeconds') }}</label>
+              <button type="submit" class="s-btn s-btn-primary" :disabled="timerSaving || !(timerDuration > 0)">
+                <app-icon name="play" :size="14"></app-icon>{{ t('timerStart') }}
+              </button>
+            </div>
+            <div class="timer-presets">
+              <button type="button" v-for="n in [1, 5, 10, 25]" :key="n" :aria-pressed="timerDuration === n * 60"
+                      @click="newTimerMinutes = n; newTimerSeconds = 0">{{ n }} {{ t('timerMinutes') }}</button>
+            </div>
+          </form>
+          <p v-if="timerError" class="agent-error" role="alert">{{ t(timerError) }}</p>
+        </section>
+        <section v-if="datedReminders.length" class="timer-dates">
+          <h3>{{ t('timerDated') }}</h3>
+          <div v-for="timer in datedReminders" :key="timer.id" class="timer-line">
+            <div class="timer-name">{{ timer.label }}<small>{{ fmtReminderTime(timer.end_timestamp) }}</small></div>
+            <span :class="{ 'timer-due': timer.status !== 'scheduled' }">{{ t('timerReminder_' + timer.status) }}</span>
+            <button type="button" class="detail-icon"
+                    :title="t(timer.status !== 'scheduled' ? 'timerReminderDismiss' : 'timerCancel')"
+                    @click="cancelTimer(timer.id)"><app-icon name="x" :size="16"></app-icon></button>
+          </div>
+        </section>
         <section v-if="dailyReport" class="agent-daily-report" aria-labelledby="agent-daily-report-title">
           <div class="schedule-heading">
             <h3 id="agent-daily-report-title">{{ t('scheduleTitle') }}</h3>
@@ -6318,7 +6336,7 @@
 <script src="js/memory-history.js?v=chatMemory1"></script>
 <script src="js/memory-journal.js?v=episodeReview1"></script>
 <script src="js/memory-v3.js?v=memoryAuto1"></script>
-<script src="js/agent-ui.js?v=scopeNav"></script>
+<script src="js/agent-ui.js?v=workspaceClock1"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>
 <script src="js/voice.js?v=voicechunks1"></script>
@@ -6327,6 +6345,6 @@
 <script src="js/conversation-layout.js?v=layout1"></script>
 <script src="js/preferences.js?v=reflection1"></script>
 <script src="js/memory-cognition.js?v=identity3"></script>
-<script src="js/app.js?v=localeSync"></script>
+<script src="js/app.js?v=workspaceClock1"></script>
 </body>
 </html>

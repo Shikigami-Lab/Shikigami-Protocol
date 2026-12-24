@@ -397,7 +397,10 @@ const App = {
       timerList: [],
       timerFetchSequence: 0,
       newTimerLabel: '',
-      newTimerSeconds: 60,
+      newTimerMinutes: 1,
+      newTimerSeconds: 0,
+      timerSaving: false,
+      timerError: '',
       _timerRefreshId: null,
 
       // STT 语音输入（方案 B：服务端 faster-whisper）
@@ -1763,6 +1766,10 @@ const App = {
               if (context.detached) { this.receiveDetachedChatFrame(context, data); continue; }
               if (!this.agentChatIsVisible(context) || controller.signal.aborted || context.replyDone) continue;
 
+              // Slash commands run directly, without a Harness tool receipt.
+              if (data.done && localUserMessage.is_command && displayText.split(' ', 1)[0] === '/timer') {
+                this.refreshTimers();
+              }
               if (data.message_role === 'user' && data.message_id != null) {
                 localUserMessage.id = data.message_id;
                 localUserMessage.turn_id = data.turn_id;
@@ -3023,7 +3030,10 @@ const App = {
       this.todoOwner = 'user';
       this.newTodoText = '';
       this.newTimerLabel = '';
-      this.newTimerSeconds = 60;
+      this.newTimerMinutes = 1;
+      this.newTimerSeconds = 0;
+      this.timerSaving = false;
+      this.timerError = '';
     },
 
     selectTodoOwner(owner) {
@@ -3121,13 +3131,13 @@ const App = {
       let needSync = false;
       for (const t of list) {
         if (t.kind === 'reminder') {
-          if (t.status === 'scheduled' && t.end_timestamp <= now) needSync = true;
+          if (this.agentRemindersVisible && t.status === 'scheduled' && t.end_timestamp <= now) needSync = true;
           continue;
         }
         const end = t.end_timestamp != null ? Number(t.end_timestamp) : (now + (t.remaining || 0));
         if (t.end_timestamp == null) t.end_timestamp = end;
         const prev = t.remaining;
-        const rem = Math.max(0, Math.floor(end - now));
+        const rem = Math.max(0, Math.ceil(end - now));
         t.remaining = rem;
         if (prev > 0 && rem === 0) needSync = true;
       }
@@ -3149,7 +3159,7 @@ const App = {
           ? t.session_id === sessionId : !t.session_id || t.session_id === sessionId).map((t) => {
           if (t.kind === 'reminder') return t;
           const end = t.end_timestamp != null ? Number(t.end_timestamp) : (now + (t.remaining || 0));
-          const rem = Math.max(0, Math.floor(end - now));
+          const rem = Math.max(0, Math.ceil(end - now));
           return { ...t, end_timestamp: end, remaining: rem };
         });
         for (const timer of this.timerList) {
@@ -3198,32 +3208,40 @@ const App = {
 
     async createTimer() {
       const context = this.workspaceProfileContext();
-      const draftLabel = this.newTimerLabel, draftSeconds = this.newTimerSeconds;
-      const secs = parseInt(draftSeconds);
-      const label = (draftLabel || '').trim() || '计时器';
-      if (!secs || secs <= 0 || !this.workspaceProfileIsCurrent(context)) return;
+      const draftLabel = this.newTimerLabel, seconds = this.timerDuration;
+      if (this.timerSaving || !Number.isSafeInteger(seconds) || seconds <= 0 ||
+          !this.workspaceProfileIsCurrent(context)) return;
+      const label = draftLabel.trim() || this.t('toolLabel_timer');
+      this.timerSaving = true;
+      this.timerError = '';
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.timers(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ seconds: secs, label, session_id: context.profile }),
+          body: JSON.stringify({ seconds, label, session_id: context.profile }),
         });
-        if (!res.ok || !this.workspaceProfileIsCurrent(context)) return;
-        if (this.newTimerLabel === draftLabel && this.newTimerSeconds === draftSeconds) {
-          this.newTimerLabel = '';
-          this.newTimerSeconds = 60;
-        }
+        if (!res.ok) throw new Error();
+        if (!this.workspaceProfileIsCurrent(context)) return;
+        if (this.newTimerLabel === draftLabel) this.newTimerLabel = '';
         await this.refreshTimers();
-      } catch (_) {}
+      } catch (_) {
+        if (this.workspaceProfileIsCurrent(context)) this.timerError = 'timerWriteFailed';
+      } finally {
+        if (this.workspaceProfileIsCurrent(context)) this.timerSaving = false;
+      }
     },
 
     async cancelTimer(id) {
       const context = this.workspaceProfileContext();
       if (!this.workspaceProfileIsCurrent(context)) return;
+      this.timerError = '';
       try {
-        await fetch(getBaseUrl() + API_PATHS.timerById(id, context.profile), { method: 'DELETE' });
+        const res = await fetch(getBaseUrl() + API_PATHS.timerById(id, context.profile), { method: 'DELETE' });
+        if (!res.ok && res.status !== 404) throw new Error();
         if (this.workspaceProfileIsCurrent(context)) await this.refreshTimers();
-      } catch (_) {}
+      } catch (_) {
+        if (this.workspaceProfileIsCurrent(context)) this.timerError = 'timerWriteFailed';
+      }
     },
 
     fmtReminderTime(timestamp) {
@@ -3394,14 +3412,14 @@ const App = {
     },
     // Synchronous invalidation also covers A -> B -> A within one Vue tick.
     workspaceProfileKey: { flush: 'sync', handler() { this.resetWorkspaceProfile(); } },
-    agentRemindersVisible: {
+    timerClockNeeded: {
       flush: 'sync',
       handler(visible) {
         if (!visible) { this.stopTimerDisplay(); return; }
         let ticks = 0;
         this._timerRefreshId = setInterval(() => {
           this._tickTimerDisplay();
-          if (++ticks % 15 === 0 && this.dailyReport?.loaded && !this.dailyReport.saving && !this.dailyReport.error) {
+          if (++ticks % 15 === 0 && this.agentRemindersVisible && this.dailyReport?.loaded && !this.dailyReport.saving && !this.dailyReport.error) {
             this.refreshDailyReport();
           }
         }, 1000);
@@ -3441,6 +3459,13 @@ const App = {
   },
 
   computed: {
+    countdowns() {
+      return this.timerList.filter(item => item.kind !== 'reminder' && item.remaining > 0)
+        .sort((a, b) => a.remaining - b.remaining);
+    },
+    datedReminders() { return this.timerList.filter(item => item.kind === 'reminder'); },
+    timerClockNeeded() { return this.agentRemindersVisible || this.countdowns.length > 0; },
+    timerDuration() { return Number(this.newTimerMinutes) * 60 + Number(this.newTimerSeconds); },
     unreadProactiveCount() { return this.sessions.filter(session => this.hasUnreadProactive(session.id)).length; },
     workspaceProfileKey() { return JSON.stringify([this.currentSessionId, this.currentGroupId]); },
     visibleTodos() {

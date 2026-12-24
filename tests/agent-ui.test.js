@@ -1543,6 +1543,16 @@ test('dated reminders use the profile-scoped timer API and show a local date', a
   assert.equal(calls[1][1], 'DELETE');
 });
 
+test('countdown receipts update the chat clock even when the drawer is closed', () => {
+  const { model } = harness();
+  let refreshes = 0;
+  model.refreshTimers = () => { refreshes++; };
+  for (const action of ['timer_create', 'timer_cancel']) {
+    for (const event of timerRun(action).events) model.receiveAgentEvent({ ...event, run_id: action });
+  }
+  assert.equal(refreshes, 2);
+});
+
 test('only visible Reminders refreshes once for the schedule receipt', () => {
   const { model } = harness();
   model.agentWorkspaceOpen = true; model.agentWorkspaceTab = 'reminders';

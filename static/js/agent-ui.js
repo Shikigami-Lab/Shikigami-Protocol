@@ -399,11 +399,14 @@
         if (context && (event.session_id !== context.sessionId || event.profile_id !== context.sessionId)) return;
         const updatedRuns = reduceEvent(this.agentRuns, event);
         const key = keyOf(event);
-        if (updatedRuns !== this.agentRuns && this.agentRemindersVisible &&
+        if (updatedRuns !== this.agentRuns && !this.currentGroupId &&
             event.session_id === this.currentSessionId && event.profile_id === this.currentSessionId &&
             event.type === 'tool_result' && event.is_error === false) {
           const call = updatedRuns[key]?.events.find(item => item.type === 'tool_call' && item.call_id === event.call_id);
-          if (timerAction(call?.tool_name) === 'schedule') this.refreshTimers();
+          const action = timerAction(call?.tool_name);
+          if (action === 'create' || action === 'cancel' || (action === 'schedule' && this.agentRemindersVisible)) {
+            this.refreshTimers();
+          }
         }
         this.agentRuns = updatedRuns;
         if (context && event.run_id && !['reflection', 'proactive'].includes(this.agentRuns[keyOf(event)]?.origin)) {
