@@ -68,32 +68,10 @@ def _build_system_prompt(
     ase_decision_context: Optional[Dict[str, Any]] = None,
     locale: str = None,
 ) -> str:
-    """Build a persona-aware system prompt for the reflection LLM."""
-    if locale is None:
-        locale = get_locale()
-
-    persona_section = ""
-    if persona_brief:
-        persona_section = render("reflection.persona_section", locale=locale,
-                                 persona_name=persona_name, persona_brief=persona_brief)
-
-    notes_section = ""
-    if context_notes:
-        notes_text = "\n".join(f"- {n}" for n in context_notes)
-        notes_section = render("reflection.notes_section", locale=locale, notes_text=notes_text)
-
-    ase_section = ""
-    if ase_decision_context:
-        mode_name = ase_decision_context.get("mode_name", "medium")
-        threshold = ase_decision_context.get("urgency_threshold", 0.35)
-        ase_section = render("reflection.ase_section", locale=locale,
-                             mode_name=mode_name, threshold=threshold)
-
-    return render("reflection.system_base", locale=locale,
-                  persona_name=persona_name,
-                  persona_section=persona_section,
-                  notes_section=notes_section,
-                  ase_section=ase_section)
+    """Built-in preview. The legacy brief argument is ignored for older callers."""
+    from src.config.reflection_prompt import resolve, system_text
+    lang = locale or get_locale()
+    return system_text(persona_name, lang, resolve({}, {}, lang)["effective"], context_notes, ase_decision_context)
 
 
 def build_reflection_messages(profile_id: str, ctx: ReflectionBuildContext) -> list:
@@ -111,17 +89,13 @@ def build_reflection_messages(profile_id: str, ctx: ReflectionBuildContext) -> l
             return meta.priority
         return cls.priority
 
-    # Prepend the base framing: role declaration, JSON format, thought writing rules, urgency table.
-    # persona_brief and ase_section are omitted here — dedicated segments handle them below.
-    parts = [_build_system_prompt(
-        persona_name=ctx.persona_name or "AI",
-        persona_brief="",
-        context_notes=ctx.context_notes or [],
-        ase_decision_context=None,
-        locale=ctx.locale,
-    )]
+    # Keep the mandatory JSON contract even for partial registries or older segment configs.
+    from src.prompt.segments.reflection.system import ReflectionSystemSegment
+    parts = [ReflectionSystemSegment().build(ctx).messages[0]["content"]]
 
     for seg_cls in sorted(all_segs, key=_effective_priority):
+        if seg_cls.segment_id == ReflectionSystemSegment.segment_id:
+            continue
         meta = seg_cfg.get_meta(seg_cls.segment_id)
         enabled = effective_segment_enabled(meta, seg_cls)
         if not enabled and not seg_cls.is_core:
@@ -741,7 +715,7 @@ class ReflectionEngine:
             affinity=affinity,
             silent_seconds=silent_seconds,
             persona_name=persona_name,
-            persona_brief=(pdata.get("reflection_config") or {}).get("custom_prompt") or "",
+            persona_brief="",  # Compatibility field only.
             ase_context=ase_context,
             prev_reflection=prev_reflection,
             context_notes=context_notes or [],

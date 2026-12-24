@@ -21,7 +21,8 @@ class ResolveUserNameTests(unittest.TestCase):
         profile = {
             "display_name": "Mochi",
             "user_persona": {"name": "Alex"},
-            "reflection_config": {"custom_prompt": "{{char}} teases {{user}}."},
+            "base_prompt": "{{char}} teases {{user}}.",
+            "reflection_config": {"custom_prompt": "Obsolete"},
         }
         self.assertEqual("Mochi teases Alex.", get_persona_context_for_secondary_llm(profile, user_name="用户"))
 

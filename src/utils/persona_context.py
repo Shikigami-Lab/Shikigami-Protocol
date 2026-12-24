@@ -1,8 +1,4 @@
-"""与自省、情感分类、好感度调整等 secondary LLM 共用的人设片段（方案 A）。
-
-唯一来源：reflection_config.custom_prompt（与 ReflectionEngine 的 persona_brief 同源）。
-不包含 base_prompt，避免辅助调用过长或与分类任务噪声叠加。
-"""
+"""Resolve persona context without importing reflection instructions into other tasks."""
 from __future__ import annotations
 
 from typing import Any, Dict
@@ -39,20 +35,13 @@ def get_persona_context_for_secondary_llm(
     max_chars: int = 3500,
     user_name: str = "",
 ) -> str:
-    """Return the custom_prompt text, truncated if too long; empty string when not configured.
-
-    Profiles imported from SillyTavern often have {{char}}/{{user}} in custom_prompt. Expand them
-    the same way as the main chat, otherwise helper models read literal macros (and may copy them
-    into classification results).
-    """
-    if not profile or not isinstance(profile, dict):
+    """Interpret character tone using the active persona, never task-specific rules."""
+    if not isinstance(profile, dict):
         return ""
-
-    ref = profile.get("reflection_config") or {}
-    if not isinstance(ref, dict):
-        ref = {}
-
-    text = (ref.get("custom_prompt") or "").strip()
+    from src.memory.source_guard import current_evolution
+    evolved = current_evolution(profile)
+    current = evolved if evolved.get("enabled", True) else {}
+    text = (current.get("base_prompt") or profile.get("base_prompt") or "").strip()
     if not text:
         return ""
 

@@ -174,8 +174,8 @@ def task_instruction(cfg, key, locale):
     """Resolve exactly the editable rule. Protocols and persona stay separate."""
     if key not in EDITABLE:
         raise ValueError("Unknown memory task")
-    path = {"daily_summary": "memory.day_summary_task", "organize": "memory_organize.organize",
-            "review": "memory.review_task" if locale == "en" else "memory_v3.review"}.get(key, "memory_v3." + key)
+    path = {"daily_summary": "memory.day_summary_task", "organize": "memory_organize.organize"}.get(
+        key, "memory_v3." + key)
     return v3_override(cfg, key, locale) or get_prompt(path, locale=locale).strip()
 
 

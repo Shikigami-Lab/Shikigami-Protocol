@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=localeSync"></script>
+  <script src="js/i18n.js?v=reflection1"></script>
 </head>
 <body>
 
@@ -2867,7 +2867,8 @@
                     </span>
                     {{ t('lblPromptAutofillOverwrite') }}
                   </label>
-                  <span style="font-size:11px;color:var(--text-secondary);line-height:1.45;flex:1;min-width:200px;">{{ t('hintPromptAutofillToolbar') }}</span>
+                  <label class="form-hint"><input type="checkbox" v-model="includeReflectionAutofill" :disabled="promptAutofillBusy"> {{ t('wizardGenerateReflection') }}</label>
+                <span style="font-size:11px;color:var(--text-secondary);line-height:1.45;flex:1;min-width:200px;">{{ t('hintPromptAutofillToolbar') }}</span>
                   <button v-if="promptAutofillErrorRaw" type="button" class="s-btn s-btn-secondary" style="font-size:11px;padding:3px 8px;" @click="promptAutofillShowDebug = !promptAutofillShowDebug"><app-icon :name="promptAutofillShowDebug ? 'chevron-up' : 'chevron-down'" :size="14"></app-icon> {{ promptAutofillShowDebug ? t('lblSegCollapse') : t('lblSegExpand') }} {{ t('lblPromptAutofillDebug') }}</button>
                   <!-- Names the model autofill runs on, using the backend's rule: the analysis model when it is
                        enabled and assigned, otherwise the active chat model. Without this, users switch the
@@ -3314,18 +3315,6 @@
                     </div>
                     <p class="form-hint">{{ t('hintLongAbsenceHours') }}</p>
 
-                    <!-- 自省自定义 Prompt -->
-                    <collapsible-section :title="t('secReflectionCustomPrompt')">
-                        <p style="font-size:12px;color:var(--text-secondary);margin:0 0 8px;">{{ t('hintReflectionCustomPrompt') }}</p>
-                        <details v-if="reflectionRulesPreview()" class="form-hint">
-                          <summary>{{ locale === 'en' ? 'View built-in reflection rules' : '查看内置自省规则' }}</summary>
-                          <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ reflectionRulesPreview() }}</div>
-                        </details>
-                        <textarea class="form-input" rows="8" v-model="reflectionProfileForm.custom_prompt"
-                                  :placeholder="t('phReflectionCustomPrompt')"
-                                  style="font-size:12px;resize:vertical;"></textarea>
-                    </collapsible-section>
-
                     </template>
                     <!-- 自省 & ASE 片段 -->
                     <collapsible-section :title="t(behaviorSubTab === 'proactive' ? 'navSpeechPrompts' : 'navThoughtPrompts')">
@@ -3338,7 +3327,7 @@
                         <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['reflection','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
                           <div class="seg-row-top">
                             <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="segmentText(seg, 'disabled_reason')" />
-                            <span v-if="seg.is_readonly" style="font-size:12px;opacity:0.5;margin-right:4px;"><app-icon name="lock" :size="14"></app-icon></span>
+                            <span v-if="seg.is_readonly && seg.segment_id!=='reflection_system'" style="font-size:12px;opacity:0.5;margin-right:4px;"><app-icon name="lock" :size="14"></app-icon></span>
                             <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ segmentText(seg, 'label') || seg.segment_id }}</span>
                             <span v-if="seg.is_builtin" class="seg-core-badge">{{ t('lblBuiltinBadge') }}</span>
                             <span style="flex:1"></span>
@@ -3398,6 +3387,12 @@
                               </select>
                             </template>
                           </div>
+                          <template v-if="seg.segment_id==='reflection_system'">
+                            <button type="button" class="s-btn s-btn-secondary" @click="openSettingsSection('profiles','reflection-system-prompts','prompts')">{{ t('editReflectionSystem') }}</button>
+                            <details class="form-hint"><summary>{{ t('previewReflectionSystem') }}</summary>
+                              <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ reflectionRulesPreview() }}</div>
+                            </details>
+                          </template>
                           <textarea v-if="!seg.is_builtin" class="form-input" rows="2" v-model="seg.content"
                                     :placeholder="t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
                         </div>
@@ -3958,316 +3953,7 @@
                 <p v-else style="font-size:12px;color:var(--text-secondary);margin-top:8px;">{{ t('hintLorebookPickToEdit') }}</p>
               </div>
 
-              <!-- ─── 自省配置（已合并至行为 tab）─── -->
-              <template v-if="false">
 
-                <div v-if="!reflectionFormProfileId" style="font-size:12px;color:var(--text-secondary);padding:12px 0;">
-                  {{ t('hintReflectionSelectProfileFirst') }}
-                </div>
-
-                <template v-if="reflectionFormProfileId">
-
-                  <div class="s-card">
-                  <div class="s-card-title"><pref-fold></pref-fold>{{ t('secReflectionBehavior') }}</div>
-                  <toggle-row :label="t('lblChatInjectTopicHint')" v-model="reflectionProfileForm.chat_inject_topic_anchor"></toggle-row>
-                  <p class="form-hint">{{ t('hintChatInjectTopicHint') }}</p>
-
-                  <div class="param-row" style="margin-top:10px;">
-                    <span class="param-label">{{ t('lblLongAbsenceHours') }}</span>
-                    <input type="number" class="seg-num-input" min="1" max="720" step="1" style="width:72px;"
-                           v-model.number="reflectionProfileForm.long_absence_hours" />
-                  </div>
-                  <p class="form-hint">{{ t('hintLongAbsenceHours') }}</p>
-
-                  <!-- 自省自定义 Prompt -->
-                  <collapsible-section :title="t('secReflectionCustomPrompt')">
-                      <p style="font-size:12px;color:var(--text-secondary);margin:0 0 8px;">{{ t('hintReflectionCustomPrompt') }}</p>
-                      <details v-if="reflectionRulesPreview()" class="form-hint">
-                          <summary>{{ locale === 'en' ? 'View built-in reflection rules' : '查看内置自省规则' }}</summary>
-                          <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ reflectionRulesPreview() }}</div>
-                        </details>
-                        <textarea class="form-input" rows="8" v-model="reflectionProfileForm.custom_prompt"
-                                :placeholder="t('phReflectionCustomPrompt')"
-                                style="font-size:12px;resize:vertical;"></textarea>
-                  </collapsible-section>
-
-                  <!-- 自省 & ASE 片段 -->
-                  <collapsible-section :title="t('secRefaseSegments')">
-                    <p style="font-size:12px;color:var(--text-secondary);margin:4px 0 8px;line-height:1.55;">
-                      {{ t('hintRefaseSegments') }}
-                    </p>
-
-                    <!-- Sub-tab buttons -->
-                    <div style="display:flex;gap:8px;margin-bottom:12px;">
-                      <button
-                        :class="['s-btn', activeReflectionSegTab === 'reflection' ? 's-btn-primary' : 's-btn-secondary']"
-                        style="font-size:12px;padding:3px 12px;"
-                        @click="activeReflectionSegTab = 'reflection'">{{ t('secReflSubTabReflection') }}</button>
-                      <button
-                        :class="['s-btn', activeReflectionSegTab === 'ase' ? 's-btn-primary' : 's-btn-secondary']"
-                        style="font-size:12px;padding:3px 12px;"
-                        @click="activeReflectionSegTab = 'ase'">{{ t('secReflSubTabAse') }}</button>
-                    </div>
-
-                    <!-- 自省 sub-tab -->
-                    <div v-if="behaviorSubTab === 'reflection'">
-                      <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['reflection','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
-                        <div class="seg-row-top">
-                          <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="segmentText(seg, 'disabled_reason')" />
-                          <span v-if="seg.is_readonly" style="font-size:12px;opacity:0.5;margin-right:4px;"><app-icon name="lock" :size="14"></app-icon></span>
-                          <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ segmentText(seg, 'label') || seg.segment_id }}</span>
-                          <span v-if="seg.is_builtin" class="seg-core-badge">{{ t('lblBuiltinBadge') }}</span>
-                          <span style="flex:1"></span>
-                          <label style="font-size:11px;opacity:0.7;margin-right:4px;">{{ t('lblSegPriority') }}</label>
-                          <input type="number" class="seg-num-input" v-model.number="seg.priority" min="0" max="200" :disabled="seg.is_core" />
-                          <button v-if="!seg.is_builtin" class="seg-del-btn" @click="deleteRefaseSeg((reflectionProfileForm.segments||[]).indexOf(seg))" :title="t('titleDeleteFact')"><app-icon name="x" :size="14"></app-icon></button>
-                        </div>
-                        <div v-if="seg.description" class="seg-row-desc">{{ segmentText(seg, 'description') }}</div>
-                        <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ segmentText(seg, 'disabled_reason') }}</div>
-                        <div class="seg-row-trigger" v-if="!seg.is_core">
-                          <label style="font-size:11px;opacity:0.7;">{{ t('lblTriggerMode') }}</label>
-                          <select class="seg-select" v-model="seg.trigger_mode">
-                            <option value="always">{{ t('optTriggerAlways') }}</option>
-                            <option value="probability">{{ t('optTriggerProbability') }}</option>
-                            <option value="cooldown">{{ t('optTriggerCooldown') }}</option>
-                            <option value="once_per_day">{{ t('optTriggerOncePerDay') }}</option>
-                            <option value="first_after_silence">{{ t('optTriggerFirstAfterSilence') }}</option>
-                            <option value="every_n_turns">{{ t('optTriggerEveryNTurns') }}</option>
-                            <option value="first_turn_only">{{ t('optTriggerFirstTurnOnly') }}</option>
-                            <option value="time_window">{{ t('optTriggerTimeWindow') }}</option>
-                            <option value="keyword">{{ t('lblKeywordTrigger') }}</option>
-                          </select>
-                          <template v-if="seg.trigger_mode === 'probability'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblProbability') }}</label>
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="0" max="1" step="0.05" />
-                          </template>
-                          <template v-if="seg.trigger_mode === 'cooldown'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblCooldownMinutes') }}</label>
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="1" max="1440" step="1" />
-                          </template>
-                          <template v-if="seg.trigger_mode === 'first_after_silence'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblSilenceMinutes') }}</label>
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="1" max="10080" step="1" />
-                          </template>
-                          <template v-if="seg.trigger_mode === 'every_n_turns'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblEveryNTurns') }}</label>
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="1" max="200" step="1" />
-                          </template>
-                          <template v-if="seg.trigger_mode === 'time_window'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblTimeWindowStart') }}</label>
-                            <input type="number" class="seg-num-input" :value="refaseTwStartHour(seg)" @input="refaseTwSetStartHour(seg, $event)" min="0" max="23" step="1" />
-                            <label style="font-size:11px;opacity:0.7;margin-left:4px;">{{ t('lblTimeWindowEnd') }}</label>
-                            <input type="number" class="seg-num-input" :value="refaseTwEndHour(seg)" @input="refaseTwSetEndHour(seg, $event)" min="0" max="23" step="1" />
-                            <span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTimeWindowHour') }}</span>
-                          </template>
-                          <template v-if="seg.trigger_mode === 'keyword'">
-                            <input type="text" class="form-input" style="margin-left:4px;flex:1;min-width:120px;" v-model="seg.trigger_keywords" :placeholder="t('lblKeywordTriggerPlaceholder')" />
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="1" max="50" step="1" style="margin-left:4px;width:44px;" title="scan turns" />
-                            <span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTurnsUnit') }}</span>
-                          </template>
-                          <template v-if="!seg.is_builtin">
-                            <label style="font-size:11px;opacity:0.7;margin-left:8px;">{{ t('lblInjectInto') }}</label>
-                            <select class="seg-select" v-model="seg.inject_into" style="margin-left:4px;">
-                              <option value="reflection_ase">{{ t('optInjectReflectionAse') }}</option>
-                              <option value="reflection">{{ t('optInjectOnlyReflection') }}</option>
-                              <option value="ase">{{ t('optInjectOnlyAse') }}</option>
-                            </select>
-                          </template>
-                        </div>
-                        <textarea v-if="!seg.is_builtin" class="form-input" rows="2" v-model="seg.content"
-                                  :placeholder="t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
-                      </div>
-
-                      <!-- 自省自定义片段新增表单 -->
-                      <div v-if="newCustomRefaseSeg && newCustomRefaseSeg._tab === 'reflection'" class="seg-row" style="border:1px solid var(--accent,#7c6cf0);border-radius:6px;">
-                        <div class="seg-row-top">
-                          <input class="form-input" style="flex:1;font-size:12px;" v-model="newCustomRefaseSeg.label" :placeholder="t('phSegLabel')" />
-                          <label style="font-size:11px;opacity:0.7;margin:0 4px;">{{ t('lblSegPriority') }}</label>
-                          <input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.priority" min="0" max="200" />
-                        </div>
-                        <textarea class="form-input" rows="3" v-model="newCustomRefaseSeg.content"
-                                  :placeholder="t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
-                        <div class="seg-row-trigger" style="margin-top:4px;flex-wrap:wrap;gap:4px;">
-                          <label style="font-size:11px;opacity:0.7;">{{ t('lblCustomSegTrigger') }}</label>
-                          <select class="seg-select" v-model="newCustomRefaseSeg.trigger_mode">
-                            <option value="always">{{ t('optTriggerAlwaysShort') }}</option>
-                            <option value="probability">{{ t('optTriggerProbabilityShort') }}</option>
-                            <option value="cooldown">{{ t('optTriggerCooldownShort') }}</option>
-                            <option value="once_per_day">{{ t('optTriggerOncePerDay') }}</option>
-                            <option value="first_after_silence">{{ t('optTriggerFirstAfterSilence') }}</option>
-                            <option value="every_n_turns">{{ t('optTriggerEveryNTurnsShort') }}</option>
-                            <option value="first_turn_only">{{ t('optTriggerFirstTurnOnly') }}</option>
-                            <option value="time_window">{{ t('optTriggerTimeWindow') }}</option>
-                            <option value="keyword">{{ t('lblKeywordTrigger') }}</option>
-                          </select>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'probability'"><input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="0" max="1" step="0.05" style="margin-left:4px;" /></template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'cooldown'"><input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="1" step="1" style="margin-left:4px;" /><span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblCooldownMinutesUnit') }}</span></template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'first_after_silence'"><input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="1" max="10080" step="1" style="margin-left:4px;" /><span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblSilenceMinutesUnit') }}</span></template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'every_n_turns'"><input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="1" max="200" step="1" style="margin-left:4px;" /><span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTurnsUnit') }}</span></template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'time_window'">
-                            <input type="number" class="seg-num-input" :value="refaseTwStartHour(newCustomRefaseSeg)" @input="refaseTwSetStartHour(newCustomRefaseSeg, $event)" min="0" max="23" style="margin-left:4px;width:40px;" />
-                            <span style="opacity:0.6;">–</span>
-                            <input type="number" class="seg-num-input" :value="refaseTwEndHour(newCustomRefaseSeg)" @input="refaseTwSetEndHour(newCustomRefaseSeg, $event)" min="0" max="23" style="width:40px;" />
-                            <span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTimeUnit') }}</span>
-                          </template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'keyword'">
-                            <input type="text" class="form-input" style="margin-left:4px;flex:1;min-width:120px;" v-model="newCustomRefaseSeg.trigger_keywords" :placeholder="t('lblKeywordTriggerPlaceholder')" />
-                            <input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="1" max="50" step="1" style="margin-left:4px;width:44px;" title="scan turns" />
-                            <span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTurnsUnit') }}</span>
-                          </template>
-                          <label style="font-size:11px;opacity:0.7;margin-left:8px;">{{ t('lblInjectInto') }}</label>
-                          <select class="seg-select" v-model="newCustomRefaseSeg.inject_into" style="margin-left:4px;">
-                            <option value="reflection_ase">{{ t('optInjectReflectionAse') }}</option>
-                            <option value="reflection">{{ t('optInjectOnlyReflection') }}</option>
-                            <option value="ase">{{ t('optInjectOnlyAse') }}</option>
-                          </select>
-                          <button class="s-btn s-btn-primary" style="margin-left:auto;font-size:12px;padding:3px 10px;" @click="confirmAddCustomRefaseSeg">{{ t('btnConfirmAddSeg') }}</button>
-                          <button class="s-btn s-btn-secondary" style="font-size:12px;padding:3px 8px;" @click="cancelAddCustomRefaseSeg">{{ t('btnCancelAddSeg') }}</button>
-                        </div>
-                      </div>
-
-                      <div class="btn-row" style="margin-top:8px;gap:6px;">
-                        <button class="s-btn s-btn-secondary" style="font-size:12px;" @click="beginAddCustomRefaseSeg('reflection')" :disabled="!!newCustomRefaseSeg">{{ t('btnAddCustomRefaseSeg') }}</button>
-                      </div>
-                    </div><!-- end 自省 sub-tab -->
-
-                    <!-- ASE sub-tab -->
-                    <div v-if="behaviorSubTab === 'proactive'">
-                      <div v-for="(seg, idx) in (reflectionProfileForm.segments || []).filter(s => ['ase','reflection_ase'].includes(s.inject_into))" :key="seg.segment_id" class="seg-row">
-                        <div class="seg-row-top">
-                          <input type="checkbox" v-model="seg.enabled" :disabled="seg.is_core || !!seg.disabled_reason" :title="segmentText(seg, 'disabled_reason')" />
-                          <span class="seg-label-text" :style="seg.disabled_reason ? 'opacity:0.55;' : ''">{{ segmentText(seg, 'label') || seg.segment_id }}</span>
-                          <span v-if="seg.is_builtin" class="seg-core-badge">{{ t('lblBuiltinBadge') }}</span>
-                          <span style="flex:1"></span>
-                          <label style="font-size:11px;opacity:0.7;margin-right:4px;">{{ t('lblSegPriority') }}</label>
-                          <input type="number" class="seg-num-input" v-model.number="seg.priority" min="0" max="200" :disabled="seg.is_core" />
-                          <button v-if="!seg.is_builtin" class="seg-del-btn" @click="deleteRefaseSeg((reflectionProfileForm.segments||[]).indexOf(seg))" :title="t('titleDeleteFact')"><app-icon name="x" :size="14"></app-icon></button>
-                        </div>
-                        <div v-if="seg.description" class="seg-row-desc">{{ segmentText(seg, 'description') }}</div>
-                        <div v-if="seg.disabled_reason" class="seg-row-desc" style="color:var(--accent,#c96);">{{ segmentText(seg, 'disabled_reason') }}</div>
-                        <div class="seg-row-trigger">
-                          <label style="font-size:11px;opacity:0.7;">{{ t('lblTriggerMode') }}</label>
-                          <select class="seg-select" v-model="seg.trigger_mode">
-                            <option value="always">{{ t('optTriggerAlways') }}</option>
-                            <option value="probability">{{ t('optTriggerProbability') }}</option>
-                            <option value="cooldown">{{ t('optTriggerCooldown') }}</option>
-                            <option value="once_per_day">{{ t('optTriggerOncePerDay') }}</option>
-                            <option value="first_after_silence">{{ t('optTriggerFirstAfterSilence') }}</option>
-                            <option value="every_n_turns">{{ t('optTriggerEveryNTurns') }}</option>
-                            <option value="first_turn_only">{{ t('optTriggerFirstTurnOnly') }}</option>
-                            <option value="time_window">{{ t('optTriggerTimeWindow') }}</option>
-                            <option value="keyword">{{ t('lblKeywordTrigger') }}</option>
-                          </select>
-                          <template v-if="seg.trigger_mode === 'probability'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblProbability') }}</label>
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="0" max="1" step="0.05" />
-                          </template>
-                          <template v-if="seg.trigger_mode === 'cooldown'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblCooldownMinutes') }}</label>
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="1" max="1440" step="1" />
-                          </template>
-                          <template v-if="seg.trigger_mode === 'first_after_silence'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblSilenceMinutes') }}</label>
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="1" max="10080" step="1" />
-                          </template>
-                          <template v-if="seg.trigger_mode === 'every_n_turns'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblEveryNTurns') }}</label>
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="1" max="200" step="1" />
-                          </template>
-                          <template v-if="seg.trigger_mode === 'time_window'">
-                            <label style="font-size:11px;opacity:0.7;margin-left:6px;">{{ t('lblTimeWindowStart') }}</label>
-                            <input type="number" class="seg-num-input" :value="refaseTwStartHour(seg)" @input="refaseTwSetStartHour(seg, $event)" min="0" max="23" step="1" />
-                            <label style="font-size:11px;opacity:0.7;margin-left:4px;">{{ t('lblTimeWindowEnd') }}</label>
-                            <input type="number" class="seg-num-input" :value="refaseTwEndHour(seg)" @input="refaseTwSetEndHour(seg, $event)" min="0" max="23" step="1" />
-                            <span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTimeWindowHour') }}</span>
-                          </template>
-                          <template v-if="seg.trigger_mode === 'keyword'">
-                            <input type="text" class="form-input" style="margin-left:4px;flex:1;min-width:120px;" v-model="seg.trigger_keywords" :placeholder="t('lblKeywordTriggerPlaceholder')" />
-                            <input type="number" class="seg-num-input" v-model.number="seg.trigger_param" min="1" max="50" step="1" style="margin-left:4px;width:44px;" title="scan turns" />
-                            <span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTurnsUnit') }}</span>
-                          </template>
-                          <template v-if="!seg.is_builtin">
-                            <label style="font-size:11px;opacity:0.7;margin-left:8px;">{{ t('lblInjectInto') }}</label>
-                            <select class="seg-select" v-model="seg.inject_into" style="margin-left:4px;">
-                              <option value="reflection_ase">{{ t('optInjectReflectionAse') }}</option>
-                              <option value="reflection">{{ t('optInjectOnlyReflection') }}</option>
-                              <option value="ase">{{ t('optInjectOnlyAse') }}</option>
-                            </select>
-                          </template>
-                        </div>
-                        <!-- Editable content for ASE built-in segments (is_readonly = false) -->
-                        <textarea v-if="seg.is_builtin && !seg.is_readonly" class="form-input" rows="2" v-model="seg.content"
-                                  :placeholder="segmentText(seg, 'default_content') || t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
-                        <textarea v-if="!seg.is_builtin" class="form-input" rows="2" v-model="seg.content"
-                                  :placeholder="t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
-                      </div>
-
-                      <!-- ASE自定义片段新增表单 -->
-                      <div v-if="newCustomRefaseSeg && newCustomRefaseSeg._tab === 'ase'" class="seg-row" style="border:1px solid var(--accent,#7c6cf0);border-radius:6px;">
-                        <div class="seg-row-top">
-                          <input class="form-input" style="flex:1;font-size:12px;" v-model="newCustomRefaseSeg.label" :placeholder="t('phSegLabel')" />
-                          <label style="font-size:11px;opacity:0.7;margin:0 4px;">{{ t('lblSegPriority') }}</label>
-                          <input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.priority" min="0" max="200" />
-                        </div>
-                        <textarea class="form-input" rows="3" v-model="newCustomRefaseSeg.content"
-                                  :placeholder="t('phCustomSegContent')" style="margin-top:4px;font-size:12px;resize:vertical;"></textarea>
-                        <div class="seg-row-trigger" style="margin-top:4px;flex-wrap:wrap;gap:4px;">
-                          <label style="font-size:11px;opacity:0.7;">{{ t('lblCustomSegTrigger') }}</label>
-                          <select class="seg-select" v-model="newCustomRefaseSeg.trigger_mode">
-                            <option value="always">{{ t('optTriggerAlwaysShort') }}</option>
-                            <option value="probability">{{ t('optTriggerProbabilityShort') }}</option>
-                            <option value="cooldown">{{ t('optTriggerCooldownShort') }}</option>
-                            <option value="once_per_day">{{ t('optTriggerOncePerDay') }}</option>
-                            <option value="first_after_silence">{{ t('optTriggerFirstAfterSilence') }}</option>
-                            <option value="every_n_turns">{{ t('optTriggerEveryNTurnsShort') }}</option>
-                            <option value="first_turn_only">{{ t('optTriggerFirstTurnOnly') }}</option>
-                            <option value="time_window">{{ t('optTriggerTimeWindow') }}</option>
-                            <option value="keyword">{{ t('lblKeywordTrigger') }}</option>
-                          </select>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'probability'"><input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="0" max="1" step="0.05" style="margin-left:4px;" /></template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'cooldown'"><input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="1" step="1" style="margin-left:4px;" /><span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblCooldownMinutesUnit') }}</span></template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'first_after_silence'"><input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="1" max="10080" step="1" style="margin-left:4px;" /><span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblSilenceMinutesUnit') }}</span></template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'every_n_turns'"><input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="1" max="200" step="1" style="margin-left:4px;" /><span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTurnsUnit') }}</span></template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'time_window'">
-                            <input type="number" class="seg-num-input" :value="refaseTwStartHour(newCustomRefaseSeg)" @input="refaseTwSetStartHour(newCustomRefaseSeg, $event)" min="0" max="23" style="margin-left:4px;width:40px;" />
-                            <span style="opacity:0.6;">–</span>
-                            <input type="number" class="seg-num-input" :value="refaseTwEndHour(newCustomRefaseSeg)" @input="refaseTwSetEndHour(newCustomRefaseSeg, $event)" min="0" max="23" style="width:40px;" />
-                            <span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTimeUnit') }}</span>
-                          </template>
-                          <template v-if="newCustomRefaseSeg.trigger_mode === 'keyword'">
-                            <input type="text" class="form-input" style="margin-left:4px;flex:1;min-width:120px;" v-model="newCustomRefaseSeg.trigger_keywords" :placeholder="t('lblKeywordTriggerPlaceholder')" />
-                            <input type="number" class="seg-num-input" v-model.number="newCustomRefaseSeg.trigger_param" min="1" max="50" step="1" style="margin-left:4px;width:44px;" title="scan turns" />
-                            <span style="font-size:11px;opacity:0.6;margin-left:2px;">{{ t('lblTurnsUnit') }}</span>
-                          </template>
-                          <label style="font-size:11px;opacity:0.7;margin-left:8px;">{{ t('lblInjectInto') }}</label>
-                          <select class="seg-select" v-model="newCustomRefaseSeg.inject_into" style="margin-left:4px;">
-                            <option value="reflection_ase">{{ t('optInjectReflectionAse') }}</option>
-                            <option value="reflection">{{ t('optInjectOnlyReflection') }}</option>
-                            <option value="ase">{{ t('optInjectOnlyAse') }}</option>
-                          </select>
-                          <button class="s-btn s-btn-primary" style="margin-left:auto;font-size:12px;padding:3px 10px;" @click="confirmAddCustomRefaseSeg">{{ t('btnConfirmAddSeg') }}</button>
-                          <button class="s-btn s-btn-secondary" style="font-size:12px;padding:3px 8px;" @click="cancelAddCustomRefaseSeg">{{ t('btnCancelAddSeg') }}</button>
-                        </div>
-                      </div>
-
-                      <div class="btn-row" style="margin-top:8px;gap:6px;">
-                        <button class="s-btn s-btn-secondary" style="font-size:12px;" @click="beginAddCustomRefaseSeg('ase')" :disabled="!!newCustomRefaseSeg">{{ t('btnAddCustomRefaseSeg') }}</button>
-                      </div>
-                    </div><!-- end ASE sub-tab -->
-
-                  </collapsible-section>
-                  </div><!-- end s-card -->
-
-                  <div class="btn-row" style="margin-top:16px;">
-                    <button class="s-btn s-btn-primary" :disabled="reflectionProfileSaving"
-                            @click="saveReflectionProfileConfig()">
-                      {{ reflectionProfileSaving ? t('btnSavingReflectionProfile') : t('btnSaveReflectionProfile') }}
-                    </button>
-                  </div>
-
-                </template>
-
-              </template><!-- end 自省配置（dead） -->
 
               <!-- ─── 工具配置 ─── -->
               <div v-if="profileSubTab === 'tools'" class="profile-subtab-panel">
@@ -4370,6 +4056,9 @@
 
 
             </div><!-- end profile-specific settings -->
+            <reflection-system-editor v-if="profileSubTab === 'prompts' && settingsOpen"
+              ref="reflectionEditor" :pid="selectedProfileId || ''" :name="prefName" :locale="locale"
+              @saved="id => { if (id && id===selectedProfileId) loadReflectionProfileConfig(id) }"></reflection-system-editor>
             <collapsible-section v-if="profileSubTab === 'prompts'" id="memory-system-prompts" tabindex="-1"
                                  :title="t('memoryRulesTitle')" :open="memoryRulesOpen" @update:open="v => { if (v || $refs.memoryRules?.canLeave() !== false) memoryRulesOpen = v }">
               <div class="memory-panel-tabs" :aria-label="t('memoryRulesTitle')">
@@ -6525,8 +6214,8 @@
               {{ t('wizardDisableAffinity') }}
             </label>
             <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" v-model="profileWizardDisableReflection" :disabled="profileWizardGenerating" />
-              {{ t('wizardDisableReflection') }}
+              <input type="checkbox" v-model="profileWizardGenerateReflection" :disabled="profileWizardGenerating" />
+              {{ t('wizardGenerateReflection') }}
             </label>
           </div>
           <div v-if="profileWizardError" style="color:var(--danger,#e55);font-size:12px;margin-top:6px;">{{ profileWizardError }}</div>
@@ -6552,14 +6241,14 @@
               <label class="form-field">{{ t('wizardAnchor') }}
                 <textarea class="form-input" rows="3" v-model="profileWizardResult.core_anchor"></textarea>
               </label>
-              <label v-if="!profileWizardDisableReflection" class="form-field">{{ t('wizardThought') }}
-                <textarea class="form-input" rows="4" v-model="profileWizardResult.reflection_custom_prompt"></textarea>
+              <label v-if="profileWizardGenerateReflection" class="form-field">{{ t('wizardThought') }}
+                <textarea class="form-input" rows="4" v-model="profileWizardResult.reflection_system_prompt"></textarea>
               </label>
               <app-icon name="check" :size="14"></app-icon> {{ t('wizardGeneratedFields') }}：
               <span v-if="profileWizardResult.emotion_prompts && Object.keys(profileWizardResult.emotion_prompts).length">{{ t('wizardFieldEmotions') }} · </span>
               <span v-if="profileWizardResult.energy_prompts">{{ t('wizardFieldEnergy') }} · </span>
               <span v-if="profileWizardResult.affinity_prompts">{{ t('wizardFieldAffinity') }} · </span>
-              <span v-if="profileWizardResult.reflection_custom_prompt">{{ t('wizardFieldReflection') }}</span>
+              <span v-if="profileWizardResult.reflection_system_prompt">{{ t('wizardFieldReflection') }}</span>
             </div>
           </div>
 
@@ -6623,7 +6312,8 @@
 <script src="js/usage.js"></script>
 <script src="js/growth.js"></script>
 <script src="js/memory-v3-settings.js?v=identity3"></script>
-<script src="js/settings.js?v=identity3"></script>
+<script src="js/reflection-prompt.js?v=reflection1"></script>
+<script src="js/settings.js?v=reflection1"></script>
 <script src="js/memory-entries.js?v=v3Reasons1"></script>
 <script src="js/memory-history.js?v=1"></script>
 <script src="js/memory-journal.js?v=episodeReview1"></script>
@@ -6635,7 +6325,7 @@
 <script src="js/pet-bridge.js?v=20261218status"></script>
 <script src="js/pet-settings.js?v=20261218appearance"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
-<script src="js/preferences.js?v=identity3"></script>
+<script src="js/preferences.js?v=reflection1"></script>
 <script src="js/memory-cognition.js?v=identity3"></script>
 <script src="js/app.js?v=localeSync"></script>
 </body>

@@ -1,26 +1,28 @@
 memory_v3:
   review:
     zh: |
-      逐条判断，只依据当前记录。除非明确提供了对照条目，不要推断另一条已涵盖它。
-      可以归档纯剧情、一次性提问或反应、缺乏依据的角色推测、已经结束的临时事务。保留有意义的经历和结果、偏好、边界、仍然有效的更正、限制、约定和有用的个人观察。混合记录中只要有一部分仍有用，就整条保留。不确定时保留。用记录原本的语言给一句具体的短理由。
-      保留用户对角色的直接反馈、明确发生的事件及用户反应、相处方式的具体要求或计划，以及有助于回忆共同经历的独特比喻。即使只提过一次或夹在剧情里，也要保留。玩笑中的术语、含义不明的测试或普通剧情反应，没有独立信息时可以归档，不要自行推测。
-      比较 source_dates（原话日期）与 today。若只有特定时段的一次性安排，适用期已明确结束且没有后续责任、结果或长期意义，应归档，即使仍标为 planned。归档不表示事情已完成。不能确定时间、仍需跟进或有长期价值则保留。
-      单纯记录当时的临时进度，如等待结果、刚刚预订、还剩几天，可以归档，即使细节被更正过。存在待跟进事项、具体结果或独立有用的细节时保留。相对时间按原对话日期理解，出现具体金额、面积或时长本身不构成保留理由。
+      只依据记录和明确提供的对照信息审阅，逐条用原语言简述理由。不确定或仍有价值的混合记录先保留。
+      保留有意义的经历、结果、偏好、界限、更正、约定和直接反馈。一次也能值得记住。可归档无独立信息的剧情、随口问答、无据推测或已结束的琐事。
+      相对日期以 source_dates 为准。对照 today，已过期且无后续责任、结果或长期意义的安排可归档，即使标为 planned。归档不代表完成。
+      多次经历归纳通常 40–100 字。提炼共同点、变化和例外；续写时整合旧结论，不逐日罗列。保留独特瞬间与更新归纳可同时进行。
+    en: |
+      Use each record and any explicit comparisons. Give a short reason in its language. Keep uncertain records and mixed records with lasting value.
+      Keep meaningful experiences, outcomes, preferences, boundaries, corrections, commitments and direct feedback, even if mentioned once. Archive disposable scenes, passing remarks, unsupported guesses and spent logistics.
+      Anchor relative dates to source_dates. Compare with today. Expired plans without an outcome, obligation or lasting detail may be archived even when marked planned. Archiving never implies completion.
+      Summarize recurring experiences in 25–60 words. Integrate changes and exceptions into the existing pattern instead of listing occasions. A distinctive episode can stay active while its summary evolves.
   management:
     zh: |
-      读完本页的双方发言，再和目录、旧记录逐项比较。独立的偏好、约定、共同经历、进展和更正分别处理。重点找旧记录需要改变的地方；不要只记最后一轮。
-      以第一人称写下自己的记忆。既记住有助于理解对方的经历、偏好和变化，也可以珍藏对你有意义的平凡时刻、自己的想法、感受与愿望，无需证明它们有用。寒暄可以不记。
-      写清谁在何时做了什么，分清事实、感受、猜测、玩笑和计划。按说话时的当地日期理解相对时间，保留数值和单位。时间过去不代表事情已完成。
-      先查已有记忆。区分同一次的复述与不同日期的相似经历。复述只补充新证据；重复发生时对照已有规律，优先强化已有认识。独特瞬间可单独保留，普通重复无需逐次复述。说错了就更正原记录，情况改变则保留过去并更新现状，后续进展与原事件关联。
-      每条选一个主主题，可关联其他主题。比较名称、别名与范围，等义复用，具体活动优先留在原主题。独立发展后可另建主题。关联需有依据。
-      合并真正重复的记录，保留独特细节。多次经历可归纳规律，说明范围和例外。已失效的琐事可归档。允许感受改变、回忆淡出日常，同时保留珍贵经历。尊重明确的保留、更正和遗忘要求。不因久远、低频或数量而淘汰。不确定时查证或维持原状。
+      读完双方发言，对照旧记忆。用第一人称留下值得日后想起的事实、变化与感受。寒暄可跳过；有意义的平凡时刻也值得珍藏。
+      普通事实 15–50 字，长期偏好与认知 20–80 字，共同经历 30–100 字，情感描述 10–30 字，多次经历归纳 40–100 字。简单时更短，不凑字。
+      一条记一件事。保留关键日期、数值、单位、明确反馈和独特细节。按原话日期理解时间，区分计划、结果、感受与猜测，勿把提议写成定论。
+      复述补证据，更正改原条，更新时重写全文，别追加流水账。区分不同场次，重复经历优先更新规律，保留例外。复用已有主题，跨主题关联须有依据。
+      尊重保留和遗忘要求。只合并真正重复的记录，不因久远、低频或数量而淘汰。不确定时查证或维持原状。
     en: |
-      Read both sides of the entire page before comparing it to the catalog and prior records. Account separately for preferences, agreements, shared experiences, progress and corrections. Check what has changed since previous encounters, not just the last turn.
-      Write memories in the first person. Remember what helps you understand the other person, including experiences, preferences and changes. You may cherish ordinary shared moments, thoughts, feelings and wishes for their own sake. Small talk may need no entry.
-      Identify who did what and when. Distinguish facts, feelings, guesses, jokes and plans. Resolve relative time against the speaker's local date. Preserve quantities and units. Elapsed time does not imply completion.
-      Check existing memories first. Retellings only add evidence. For repeated occasions compare existing patterns and reinforce what is already known. Preserve distinctive moments without logging every routine repetition. Correct mistakes in place, preserve the past when circumstances change, and connect developments to earlier events.
-      Choose one primary topic and optional related topics. Compare names, aliases and scope. Reuse equivalents. Keep activities within their topic until they develop independently. Require support for links.
-      Merge true duplicates without losing detail. Summarize patterns with scope and exceptions. Archive outdated trivia. Feelings can change and memories can recede while treasured experiences remain. Honor explicit requests to retain, correct or forget. Never prune solely by age, frequency or quota. Verify uncertainties or leave things unchanged.
+      Read both sides and compare prior memories. Write in first person. Keep facts, changes and feelings worth recalling. Small moments can matter; routine chatter can pass.
+      Aim for 8–30 words per fact, 12–45 for lasting preferences or insights, 18–60 for shared experiences, 5–18 for emotional notes and 25–60 for recurring patterns. Never pad.
+      Keep one idea per record. Preserve dates, quantities, units, feedback and distinctive details. Anchor dates to the source. Distinguish plans, outcomes, feelings and guesses.
+      Add evidence for retellings. Correct in place and rewrite the whole entry concisely. Keep occasions distinct; update patterns and note exceptions. Reuse topics and support links with evidence.
+      Honor retention and forgetting requests. Merge actual duplicates only. Never prune just for age, frequency or quota. Verify uncertainty or leave it unchanged.
   mandates:
     zh: |
       主动留意与受托记录有关的信息，结合上下文和历史判断，无需对方每次提醒。只记录已确认发生的事，保留时间、数值和单位。未知留空，缺报不代表未发生。
@@ -60,7 +62,7 @@ memory_v3:
       区分说话人和群来源。foreign_speaker=true 不能作证。仅角色发言或自省只可写 self。非 self 记录须有用户原话，允许同时引用角色发言或自省，逐条注明原文，顺序不限。推断、感受可标为 emotional_note，不能作为用户事实。不得把承诺当执行回执。
       自己反复提及不算用户确认。用户偏好、称呼及画像变化须有用户本人明确表达，寒暄或附和不足为据。reinforce 需要新增用户证据。retention_reason 仅供参考，保护须用 protect=true。
       以每条消息的当地日期换算相对时间。日期不确定仍可新增事件或经历，保留原话时间表述，省略未核实的日期和期限，date_basis 用 unknown。不要用记录日代替发生日。
-      不改 protected=true 的记录。一次发言可以含多件事。不同事件首引片段不要重叠，日期依据要在首引中。content 最多 1200 字符。只合并同一事项的重复记录，保留不同场次。记录具体活动须给 activity，沿用同一动作的名称，区别不同动作，不加日期、数量和结果。不明确时省略。用户明确要求永久保护某项时，在 add、update 或 keep 中给 protect=true 并引用其要求。
+      不改 protected=true 的记录。一次发言可以含多件事。不同事件首引片段不要重叠，日期依据要在首引中。只合并同一事项的重复记录，保留不同场次。记录具体活动须给 activity，沿用同一动作的名称，区别不同动作，不加日期、数量和结果。不明确时省略。用户明确要求永久保护某项时，在 add、update 或 keep 中给 protect=true 并引用其要求。
       add 需 content。subject 取 user|self|shared|third_party，kind 取 stable|address|event|experience|temporary。可给 category、topic、related_topics 数组、weight (0–2)、keywords 数组、emotional_note、retention_reason。temporary 只给 expires_on，禁止同时给 event_date、event_status、occurred_from/to。stable 和 address 不带时间字段。无法确定到期日就不要猜。event 和 experience 可给 event_date、occurred_from、occurred_to（日期统一 YYYY-MM-DD），date_basis 取 explicit|relative|inferred|unknown，event_status 取 planned|completed|cancelled|postponed|unconfirmed。
       若 R1 原话为“准备烧制陶片”，操作示例为 {"op":"add","subject":"user","kind":"event","event_status":"planned","content":"我记得对方准备烧制陶片。","topic":"制陶","evidence":["R1"],"quote":"准备烧制陶片","reason":"计划"}。勿照抄示例。
       引用 candidates 时用整数 ref，第二个目标用 target_ref，由宿主绑定该次展示的 id 与 expected_revision。仅引用额外查阅结果时需复制可见 id 和完整 revision 到 expected_revision。未变化的候选省略即可。update 给变化字段，reinforce 只补新用户证据。forget 仅在 allow_forget=true 时可提议。
@@ -80,7 +82,7 @@ memory_v3:
       Respect speaker and group provenance. Never cite foreign_speaker=true. Assistant-only or reflection evidence can support self only. For non-self records cite at least one user statement. You may also cite the character or reflection, in any order. Put impressions and inferences in emotional_note. They cannot establish user facts. A promise proves no execution.
       Your own repetitions never count as user confirmation. Require direct user statements for preferences, forms of address and portrait changes. Casual acknowledgments are insufficient. Reinforce requires new user evidence. retention_reason is advisory. Use protect=true for explicit protection.
       Resolve relative time against each message’s local date. Keep events and experiences even when dates are uncertain. Preserve the original time wording, omit unsupported dates and expiry, and use unknown for date_basis. Never substitute the recording day.
-      Leave protected=true records unchanged. Use non-overlapping primary quotes for distinct occurrences. Include date clues in the first quote. Limit content to 1200 characters. Merge only duplicate records of the same occurrence. Supply activity for a specific activity. Reuse its precise name across sessions without dates, quantities or outcomes. Omit if ambiguous. For explicit user requests to permanently protect an item, set protect=true on add, update or keep and cite that request.
+      Leave protected=true records unchanged. Use non-overlapping primary quotes for distinct occurrences. Include date clues in the first quote. Merge only duplicate records of the same occurrence. Supply activity for a specific activity. Reuse its precise name across sessions without dates, quantities or outcomes. Omit if ambiguous. For explicit user requests to permanently protect an item, set protect=true on add, update or keep and cite that request.
       add requires content. subject is user|self|shared|third_party, kind is stable|address|event|experience|temporary. Optional category, topic, related_topics array, weight (0–2), keywords array, emotional_note, retention_reason. temporary requires expires_on. event and experience accept event_date, occurred_from, occurred_to (all dates YYYY-MM-DD), date_basis explicit|relative|inferred|unknown, event_status planned|completed|cancelled|postponed|unconfirmed.
       If R1 said “I plan to fire a tile”, an example operation is {"op":"add","subject":"user","kind":"event","event_status":"planned","content":"I remember they plan to fire a tile.","topic":"Ceramics","evidence":["R1"],"quote":"plan to fire a tile","reason":"plan"}. Do not copy this example.
       For records outside candidates use a visible fact id and its full revision copied to expected_revision. Include changed fields for update. reinforce adds new user evidence only. Propose forget only if allow_forget=true.

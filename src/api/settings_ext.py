@@ -1672,7 +1672,7 @@ async def delete_profile(profile_id: str, request: Request):
 
 # ── Profile Wizard (LLM-based profile generation) ────────────────────────────
 
-_EXCLUDED_WIZARD_FIELDS = ("memory_extraction_prompt", "memory_day_summary_prompt", "code_expression_constraint")
+_EXCLUDED_WIZARD_FIELDS = ("reflection_custom_prompt", "memory_extraction_prompt", "memory_day_summary_prompt", "code_expression_constraint")
 
 
 class ProfileWizardBody(BaseModel):
@@ -1680,7 +1680,7 @@ class ProfileWizardBody(BaseModel):
     preset_name: str = ""
     disable_emotion:    bool = False
     disable_affinity:   bool = False
-    disable_reflection: bool = False
+    disable_reflection: bool = True
 
 
 def _prepare_llm_json(response: str):
@@ -1774,7 +1774,7 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
             f"  display_name（字符串）：简短的角色名\n"
             f"  base_prompt（字符串）：800-2000 字。丰富的身份描述，涵盖：核心身份/背景，表面行为（3-5 个特征），深层性格（亲密后才展现），"
             f"{_extra_zh}核心人格特质，表达规则（禁止说/做什么），记忆与互动风格\n"
-            f"  style_constraint（字符串）：200-400 字。语气指南、字数限制（如'40-150字'）、禁止用语、对用户的称谓、句式风格规则\n"
+            f"  style_constraint（字符串）：200-400 字。仅说明日常聊天的语气、称谓、句式和表达偏好。不要在此规定自省或记忆任务的写法与篇幅。\n"
             f"  core_anchor（字符串）：3～6 条分号分隔的特质陈述（每条不超过 20 字）。"
             f"这些是角色**无论经历什么都不会改变**的本质特征，以简短口语化的行为倾向描述（如「遇强则强，绝不低头」），而非单个形容词。"
             f"缺点和矛盾性特质同样有资格。禁止包含格式规范或回复长度要求。\n"
@@ -1790,7 +1790,7 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
             f"surface demeanor (3-5 behavioral traits), deep nature (what emerges with intimacy), "
             f"{_extra_en}core personality traits, expression rules (what NOT to say/do), "
             f"memory & interaction style\n"
-            f"  style_constraint (string): 200-400 chars. Tone guide, length limit (e.g. '40-150字'), "
+            f"  style_constraint (string): 200-400 chars. For ordinary chat only. Do not prescribe reflection or memory formats or lengths. Include tone, "
             f"forbidden patterns, address term for user, sentence style rules\n"
             f"  core_anchor (string): 3-6 semicolon-separated trait statements (max ~20 chars each). "
             f"These are the character's IMMUTABLE traits that never change regardless of experience. "
@@ -1850,16 +1850,8 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
             )
 
     if not body.disable_reflection:
-        if locale == "zh":
-            system_prompt += (
-                "  reflection_custom_prompt（字符串）：只写第一人称自省补充规则。人设和风格会另行注入，不要复述。"
-                "描述角色如何思考、改变想法、区分想说的话和确实需要做的事。允许沉默。不要规定输出字段、格式或固定行动。\n"
-            )
-        else:
-            system_prompt += (
-                "  reflection_custom_prompt (string): First-person reflection guidance only. Do not restate persona or style. "
-                "Distinguish wanting to speak from needing to act. Allow silence and changing one’s mind. Leave output schemas and action rules to the application.\n"
-            )
+        from src.config.reflection_prompt import authoring
+        system_prompt += authoring(getattr(request.app.state.config, "reflection", {}), locale)
 
     system_prompt += (
         "只写人格和表达方式。不要授予工具或屏幕权限、指定调用协议、预写已完成的行动、长期委托或用户记忆。\n"
@@ -1896,6 +1888,9 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
         if isinstance(profile_data, dict):
             for key in _EXCLUDED_WIZARD_FIELDS:
                 profile_data.pop(key, None)
+            if body.disable_reflection or not isinstance(profile_data.get("reflection_system_prompt"), str):
+                profile_data.pop("reflection_system_prompt", None)
+            profile_data["reflection_language"] = locale
         return {"ok": True, "profile": profile_data, "preset_used": preset_name}
     except json.JSONDecodeError as e:
         return {"ok": False, "error": f"LLM output was not valid JSON: {e}", "raw": response[:500]}
@@ -1910,7 +1905,7 @@ _SCOPE_TO_TOP_KEYS = {
     "emotion_zh": ("emotion_zh_descriptions",),
     "energy": ("energy_prompts",),
     "affinity": ("affinity_prompts",),
-    "reflection": ("reflection_custom_prompt",),
+    "reflection": ("reflection_system_prompt",),
     "style": ("style_constraint",),
     "anchor": ("core_anchor",),
 }
@@ -1918,7 +1913,7 @@ _SCOPE_TO_TOP_KEYS = {
 
 def _autofill_allowed_top_keys(scopes: Optional[List[str]]) -> set:
     if not scopes:
-        return {k for keys in _SCOPE_TO_TOP_KEYS.values() for k in keys}
+        return {k for scope, keys in _SCOPE_TO_TOP_KEYS.items() if scope != "reflection" for k in keys}
     out = set()
     for s in scopes:
         for k in _SCOPE_TO_TOP_KEYS.get(str(s).strip().lower(), ()):
@@ -2034,12 +2029,13 @@ def _filter_autofill_patch(
             out["affinity_prompts"] = merged_af
             filled.append("affinity_prompts")
 
-    if "reflection_custom_prompt" in allowed_keys and patch.get("reflection_custom_prompt") is not None:
-        s = str(patch.get("reflection_custom_prompt") or "").strip()
+    if "reflection_system_prompt" in allowed_keys and patch.get("reflection_system_prompt") is not None:
+        value = patch["reflection_system_prompt"]
+        s = value.strip() if isinstance(value, str) else ""
         if s:
-            if not fill_empty_only or _is_empty_short_string(snapshot.get("reflection_custom_prompt"), 25):
-                out["reflection_custom_prompt"] = s
-                filled.append("reflection_custom_prompt")
+            if not fill_empty_only or not str(snapshot.get("reflection_system_prompt") or "").strip():
+                out["reflection_system_prompt"] = s
+                filled.append("reflection_system_prompt")
 
     if "style_constraint" in allowed_keys and patch.get("style_constraint") is not None:
         s = str(patch.get("style_constraint") or "").strip()
@@ -2136,13 +2132,15 @@ async def prompt_autofill_profile(body: PromptAutofillBody, request: Request):
         "Example for '0' (stranger): '保持礼貌的社交距离。回应简短客气，不主动透露私人信息。禁止身体接触（蹭、依偎）和亲密称呼。' "
         "Be prescriptive, not descriptive. These are hard behavioral constraints read directly by the AI.\n"
         "String keys:\n"
-        "  reflection_custom_prompt: First-person introspection guidance only. Do not repeat the separately injected persona. Distinguish thoughts, speech and actual actions. Leave tool permissions and output schemas to the application.\n"
-        "  style_constraint: 150-400 chars. Tone, length limit, forbidden patterns, address term — only if missing in snapshot.\n"
+        "  style_constraint: 150-400 chars. Chat tone, phrasing and address only. Do not impose memory or reflection lengths here.\n"
         "  core_anchor: 3-6 semicolon-separated trait statements (max ~20 chars each). These are the character's IMMUTABLE traits — never-changing regardless of experience. Use concrete behavioral statements, not single adjectives. Include flaws/contradictions. Do NOT include formatting rules or reply-length constraints.\n"
         "Rules: Output ONLY raw JSON — no markdown fences, no commentary. Use the same language as base_prompt when possible (Chinese if base_prompt is Chinese).\n"
         "If nothing needs filling, output exactly: {}\n"
     )
 
+    if "reflection_system_prompt" in allowed:
+        from src.config.reflection_prompt import authoring
+        system_prompt += authoring(getattr(config, "reflection", {}), locale)
     try:
         snap_json = json.dumps(snap, ensure_ascii=False, indent=2)
     except (TypeError, ValueError):
@@ -2180,6 +2178,7 @@ async def prompt_autofill_profile(body: PromptAutofillBody, request: Request):
 
         patch, filled_keys = _filter_autofill_patch(patch_raw, snap, body.fill_empty_only, allowed)
         return {
+            "reflection_language": locale,
             "ok": True,
             "patch": patch,
             "filled_keys": filled_keys,
@@ -2760,9 +2759,71 @@ async def save_profile_engine_config(profile_id: str, body: ProfileEngineConfigB
     return {"ok": True}
 
 
+class ReflectionPromptEdit(BaseModel):
+    profile_id: str = ""
+    language: Literal["zh", "en"]
+    text: str
+    revision: str
+
+
+def _reflection_prompts(request, pid, edit=None):
+    from hashlib import sha256
+    from src.config.reflection_prompt import resolve, system_text, overrides
+    config = request.app.state.config
+    card = {}
+    if pid:
+        _validate_profile_id(pid)
+        path = Path(_PROFILES_DIR) / (pid + ".json")
+        if not path.is_file():
+            raise HTTPException(404, "Profile not found")
+        card = json.loads(path.read_bytes())
+    shared = getattr(config, "reflection", {})
+    local = card.get("reflection_config") or {}
+    rows = {lang: resolve(shared, card, lang) for lang in ("zh", "en")}
+    revision = sha256(json.dumps([pid, rows], sort_keys=True).encode()).hexdigest()
+    if edit:
+        if edit.revision != revision:
+            raise HTTPException(409, "Reflection prompt changed")
+        values = overrides(local if pid else shared)
+        if edit.text.strip():
+            values[edit.language] = edit.text.strip()
+        else:
+            values.pop(edit.language, None)
+        if pid:
+            from src.api.memory_v3_settings import _write_card
+            card["reflection_config"] = dict(local, system_prompts=values)
+            _write_card(path, card)
+        else:
+            y, data = _load_yaml()
+            ref = data.setdefault("reflection", {})
+            if overrides(ref) != overrides(shared):
+                raise HTTPException(409, "Global prompt changed")
+            ref["system_prompts"] = values
+            _save_yaml(y, data)
+            config.reflection = dict(shared, system_prompts=values)
+        return _reflection_prompts(request, pid)
+    name = card.get("display_name") or "AI"
+    for lang, row in rows.items():
+        row["preview"] = system_text(name, lang, row["effective"])
+    shared_rows = {lang: resolve(shared, {}, lang) for lang in ("zh", "en")}
+    global_revision = sha256(json.dumps(["", shared_rows], sort_keys=True).encode()).hexdigest()
+    return dict(profile_id=pid, revision=revision, global_revision=global_revision, languages=rows,
+                previous=local.get("custom_prompt") or "")
+
+
+@router.get("/settings/reflection/prompts")
+async def reflection_prompts(request: Request, profile_id: str = ""):
+    return _reflection_prompts(request, profile_id)
+
+
+@router.patch("/settings/reflection/prompts")
+async def edit_reflection_prompt(request: Request, body: ReflectionPromptEdit):
+    return _reflection_prompts(request, body.profile_id, body)
+
+
 @router.get("/profiles/{profile_id}/reflection_config")
 async def get_profile_reflection_config(profile_id: str, request: Request):
-    """返回该人格的自省配置：custom_prompt + 所有 reflection/ASE 段落（来自统一 segments_config）。"""
+    """返回该人格的自省配置：系统提示词与所有 reflection/ASE 段落（来自统一 segments_config）。"""
     from src.prompt.pipeline import build_messages  # noqa: F401 — triggers segment discovery
     from src.prompt.registry import get_registered
     from src.prompt.base import targets_reflection, targets_ase
@@ -2775,12 +2836,12 @@ async def get_profile_reflection_config(profile_id: str, request: Request):
     with open(path, "r", encoding="utf-8") as f:
         card = json.load(f)
     ref = card.get("reflection_config") or {}
-    custom_prompt = (ref.get("custom_prompt") or "").strip()
-    from src.core.reflection import _build_system_prompt
-    source = "reflection_config" if custom_prompt else "default"
     from src.config.prompt_loader import get_locale
+    from src.config.reflection_prompt import resolve, system_text
+    shared = getattr(request.app.state.config, "reflection", {})
     name = card.get("display_name") or "AI"
-    rules = {lang: _build_system_prompt(name, locale=lang) for lang in ("en", "zh")}
+    texts = {lang: resolve(shared, card, lang) for lang in ("zh", "en")}
+    rules = {lang: system_text(name, lang, row["effective"]) for lang, row in texts.items()}
     chat_inject_topic_anchor = ref.get("chat_inject_topic_anchor", ref.get("chat_inject_topic_hint", True))
     long_absence_hours = ref.get("long_absence_hours", 48)
 
@@ -2839,9 +2900,9 @@ async def get_profile_reflection_config(profile_id: str, request: Request):
             })
     segments.sort(key=lambda s: (s["inject_into"], s["priority"]))
     return {
-        "custom_prompt": custom_prompt,
-        "source": source,
-        "default_rules": rules.get(get_locale(), rules["zh"]),
+        "system_prompts": {k:v["personal"] for k,v in texts.items() if v["personal"]},
+        "source": texts.get(get_locale(), texts["zh"])["source"],
+        "default_rules": system_text(name, get_locale(), texts.get(get_locale(), texts["zh"])["default"]),
         "rules_by_locale": rules,
         "chat_inject_topic_anchor": chat_inject_topic_anchor,
         "long_absence_hours": long_absence_hours,
@@ -2850,7 +2911,7 @@ async def get_profile_reflection_config(profile_id: str, request: Request):
 
 
 class ProfileReflectionConfigBody(BaseModel):
-    custom_prompt: Optional[str] = None
+    system_prompts: Optional[Dict[Literal["zh", "en"], str]] = None
     chat_inject_topic_anchor: Optional[bool] = None
     long_absence_hours: Optional[int] = None
     segments: Optional[List[Dict[str, Any]]] = None  # unified reflection+ASE segments
@@ -2905,8 +2966,9 @@ async def save_profile_reflection_config(profile_id: str, body: ProfileReflectio
     if "reflection_config" not in card:
         card["reflection_config"] = {}
     ref = card["reflection_config"]
-    if body.custom_prompt is not None:
-        ref["custom_prompt"] = (body.custom_prompt or "").strip()
+    if body.system_prompts is not None:
+        from src.config.reflection_prompt import overrides
+        ref["system_prompts"] = overrides({"system_prompts": {**overrides(ref), **body.system_prompts}})
     if body.chat_inject_topic_anchor is not None:
         ref["chat_inject_topic_anchor"] = bool(body.chat_inject_topic_anchor)
     if body.long_absence_hours is not None:

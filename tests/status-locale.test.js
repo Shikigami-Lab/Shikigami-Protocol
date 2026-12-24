@@ -79,14 +79,14 @@ test('an older toast cannot clear a later task or temporary warning after switch
 
 test('preview and built-in segment text change without reloading a custom draft', async () => {
   const {model}=fixture();
-  model.reflectionProfileForm={rules_by_locale:{zh:'内置',en:'Default'},custom_prompt:'自写'};
+  model.reflectionProfileForm={rules_by_locale:{zh:'内置',en:'Default'},system_prompts:{zh:'自写'}};
   model.setLocale('en');
   assert.equal(model.reflectionRulesPreview(),'Default');
   assert.equal(model.segmentText({label:'内置',label_en:'Built in'},'label'),'Built in');
   assert.equal(model.segmentText({label:'自写'},'label'),'自写');
   model.setLocale('zh');
   assert.equal(model.reflectionRulesPreview(),'内置');
-  assert.equal(model.reflectionProfileForm.custom_prompt,'自写');
+  assert.equal(model.reflectionProfileForm.system_prompts.zh,'自写');
 });
 
 test('language writes are ordered and only the latest failure rolls back', async () => {

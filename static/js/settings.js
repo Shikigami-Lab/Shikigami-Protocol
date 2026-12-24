@@ -283,6 +283,8 @@ const SettingsMixin = {
       memoryRulesGlobal: false,
       profileWizardOpen: false,
       profileWizardDesc: '',
+      profileWizardGenerateReflection: false,
+      includeReflectionAutofill: false,
       profileWizardGenerating: false,
       profileWizardResult: null,
       profileWizardError: '',
@@ -578,7 +580,7 @@ const SettingsMixin = {
       reflectionSaving: false,
       _reflectionFormLoaded: false,
       reflectionProfileForm: {
-        custom_prompt: '',
+        system_prompts: {},
         source: '',
         chat_inject_topic_anchor: true,
         long_absence_hours: 48,
@@ -1455,7 +1457,7 @@ const SettingsMixin = {
 
     closeSettings() {
       if (this.waitMemorySave?.(() => this.closeSettings())) return;
-      if (this.$refs?.memoryRules?.canLeave() === false) return;
+      if (this.$refs?.reflectionEditor?.canLeave() === false || this.$refs?.memoryRules?.canLeave() === false) return;
       this.memoryRulesOpen = this.memoryRulesGlobal = false;
       if (this.setupDownloadPollId) {
         clearInterval(this.setupDownloadPollId);
@@ -2378,7 +2380,8 @@ const SettingsMixin = {
       document.addEventListener('pointercancel', onUp);
     },
     selectProfile(profileId) {
-      if (profileId !== this.selectedProfileId && this.$refs?.memoryRules?.canLeave() === false) return;
+      if (profileId !== this.selectedProfileId && (this.$refs?.reflectionEditor?.canLeave() === false ||
+          this.$refs?.memoryRules?.canLeave() === false)) return;
       if (profileId !== this.selectedProfileId) {
         this.memoryRulesGlobal = false;
         // Invalidate immediately, including a switch away and back before Vue's watchers run.
@@ -3642,7 +3645,7 @@ const SettingsMixin = {
       this.profileWizardGenerating = false;
       this.profileWizardDisableEmotion    = false;
       this.profileWizardDisableAffinity   = false;
-      this.profileWizardDisableReflection = false;
+      this.profileWizardGenerateReflection = false;
     },
 
     applyPromptAutofillPatch(patch) {
@@ -3676,9 +3679,6 @@ const SettingsMixin = {
           if (s) this.profilePromptForm.affinity_prompts[k] = s;
         }
       }
-      if (patch.reflection_custom_prompt != null && String(patch.reflection_custom_prompt).trim()) {
-        this.reflectionProfileForm.custom_prompt = String(patch.reflection_custom_prompt).trim();
-      }
       if (patch.core_anchor != null && String(patch.core_anchor).trim()) {
         this.personaEvolutionForm.core_anchor = String(patch.core_anchor).trim();
       }
@@ -3696,6 +3696,13 @@ const SettingsMixin = {
       this.promptAutofillErrorRaw = '';
       this.promptAutofillShowDebug = false;
       try {
+        const editor = this.$refs?.reflectionEditor;
+        const requestedLocale = this.locale;
+        if (this.includeReflectionAutofill && (!editor?.data || editor.dirty || editor.status==='saving' ||
+            editor.data.profile_id!==profileId)) {
+          this.showToastKey('reflectionDraftBusy','error');
+          return;
+        }
         const snapshot = {
           base_prompt: this.profileForm.base_prompt || '',
           style_constraint: this.profileForm.style_constraint || '',
@@ -3703,14 +3710,15 @@ const SettingsMixin = {
           emotion_zh_descriptions: { ...this.profilePromptForm.emotion_zh_descriptions },
           energy_prompts: { ...this.profilePromptForm.energy_prompts },
           affinity_prompts: { ...this.profilePromptForm.affinity_prompts },
-          reflection_custom_prompt: this.reflectionProfileForm?.custom_prompt || '',
+          ...(this.includeReflectionAutofill ? { reflection_system_prompt:
+            editor.data.languages[requestedLocale]?.personal || '' } : {}),
         };
         const res = await fetch(getBaseUrl() + API_PATHS.profilePromptAutofill(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fill_empty_only: !this.promptAutofillAllowOverwrite,
-            scopes: ['emotion', 'emotion_zh', 'energy', 'affinity', 'reflection', 'style', 'anchor'],
+            scopes: ['emotion', 'emotion_zh', 'energy', 'affinity', 'style', 'anchor', ...(this.includeReflectionAutofill ? ['reflection'] : [])],
             snapshot,
           }),
         });
@@ -3721,7 +3729,14 @@ const SettingsMixin = {
           this.showToastKey('toastPromptAutofillFail', 'error');
           return;
         }
+        if (profileId !== this.selectedProfileId) return;
         if (data.ok && data.patch && Object.keys(data.patch).length) {
+          if (this.includeReflectionAutofill && data.patch.reflection_system_prompt) {
+            if (editor!==this.$refs?.reflectionEditor || !editor?.suggest(data.patch.reflection_system_prompt, data.reflection_language || this.locale)) {
+              this.showToastKey('reflectionDraftBusy','error');
+              return;
+            }
+          }
           this.applyPromptAutofillPatch(data.patch);
           const keys = (data.filled_keys && data.filled_keys.length) ? data.filled_keys.join(', ') : '';
           this.showToastKey('toastPromptAutofillOk', 'success', keys ? ` (${keys})` : '');
@@ -3752,7 +3767,7 @@ const SettingsMixin = {
             description:        this.profileWizardDesc,
             disable_emotion:    !!this.profileWizardDisableEmotion,
             disable_affinity:   !!this.profileWizardDisableAffinity,
-            disable_reflection: !!this.profileWizardDisableReflection,
+            disable_reflection: !this.profileWizardGenerateReflection,
           }),
         });
         const data = await res.json();
@@ -3767,7 +3782,8 @@ const SettingsMixin = {
             emotion_zh_descriptions:   p.emotion_zh_descriptions || {},
             energy_prompts:            p.energy_prompts || {},
             affinity_prompts:          p.affinity_prompts || {},
-            reflection_custom_prompt:  p.reflection_custom_prompt || '',
+            reflection_language: p.reflection_language || this.locale || 'zh',
+            reflection_system_prompt: this.profileWizardGenerateReflection ? p.reflection_system_prompt || '' : '',
           };
           this.profileWizardPresetUsed = data.preset_used || '';
         } else {
@@ -3823,12 +3839,12 @@ const SettingsMixin = {
         const err = await profileRes.json().catch(() => ({}));
         throw new Error(err.detail || `profile save failed: ${profileRes.status}`);
       }
-      // 2. Save reflection custom_prompt
-      if (!this.profileWizardDisableReflection && r.reflection_custom_prompt) {
+      // 2. A generated instruction replaces only the language reviewed in the wizard.
+      if (this.profileWizardGenerateReflection && r.reflection_system_prompt?.trim()) {
         const reflectionSave = await fetch(getBaseUrl() + API_PATHS.profileReflectionConfig(profileId), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ custom_prompt: r.reflection_custom_prompt }),
+          body: JSON.stringify({ system_prompts: { [r.reflection_language]: r.reflection_system_prompt.trim() } }),
         });
         if (!reflectionSave.ok) throw new Error(this.t('wizardThought') + ' · ' + this.t('errSave'));
       }
@@ -6339,7 +6355,7 @@ const SettingsMixin = {
           trigger_param: this.coerceRefaseTriggerParam(s),
         }));
         this.reflectionProfileForm = {
-          custom_prompt: data.custom_prompt || '',
+          system_prompts: data.system_prompts || {},
           default_rules: data.default_rules || '',
           rules_by_locale: data.rules_by_locale || {},
           chat_inject_topic_anchor: data.chat_inject_topic_anchor !== false,
@@ -6369,7 +6385,6 @@ const SettingsMixin = {
         inject_into: s.inject_into || 'reflection_ase',
       }));
       const body = JSON.stringify({
-        custom_prompt: this.reflectionProfileForm.custom_prompt || '',
         chat_inject_topic_anchor: this.reflectionProfileForm.chat_inject_topic_anchor,
         long_absence_hours: this.reflectionProfileForm.long_absence_hours,
         segments,

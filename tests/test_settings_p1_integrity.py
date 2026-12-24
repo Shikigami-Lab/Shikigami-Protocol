@@ -54,6 +54,59 @@ class SettingsIntegrityTests(unittest.TestCase):
         self.assertEqual(default_hint(hint, "en"), hint.DEFAULT_CONTENT_EN)
         self.assertEqual(hint_override(hint, SimpleNamespace(content="自定义问候")), "自定义问候")
 
+    def test_bilingual_prompt_defaults_and_unchanged_user_overrides(self):
+        from src.config.memory_v3 import task_instruction
+        for language, sizes in (("zh", ["15–50","20–80","30–100","10–30","40–100"]),
+                                ("en", ["8–30","12–45","18–60","5–18","25–60"])):
+            for task in ("management","review","organize"):
+                default = task_instruction({},task,language)
+                for n in sizes if task=="management" else sizes[-1:]:
+                    self.assertIn(n,default)
+                override = {"v3_prompts":{task:{language:"User text"}}}
+                self.assertEqual(task_instruction(override,task,language),"User text")
+
+    def test_one_localized_reflection_system_prompt(self):
+        from src.core.reflection import build_reflection_messages
+        from src.prompt.base import ReflectionBuildContext
+        from src.prompt.segment_config import SegmentConfig
+        from src.prompt.segments.reflection.persona import ReflectionPersonaSegment
+        from src.prompt.segments.reflection.system import ReflectionSystemSegment
+
+        path = self.profiles / "fixture.json"
+        path.write_text(json.dumps(dict(display_name="Alex",base_prompt="Quiet botanist",
+                                       reflection_config={"custom_prompt":"Obsolete"})))
+        endpoint = "/settings/reflection/prompts"
+        def read(pid="fixture"):
+            response = self.client.get(endpoint, params={"profile_id":pid})
+            self.assertEqual(response.status_code,200,response.text)
+            return response.json()
+        def save(pid, lang, text, rev, status=200):
+            res = self.client.patch(endpoint,json=dict(profile_id=pid,language=lang,text=text,revision=rev))
+            self.assertEqual(res.status_code,status,res.text)
+            return res.json()
+        view = read()
+        self.assertEqual(view["previous"], "Obsolete")
+        self.assertIn("15–30",view["languages"]["zh"]["default"])
+        self.assertIn("8–18",view["languages"]["en"]["default"])
+        save("", "zh", "Global", view["global_revision"])
+        save("fixture","zh","old",view["revision"],409)
+        view = save("fixture","en","Local {{char}}",read()["revision"])
+        self.assertEqual(view["languages"]["zh"]["effective"],"Global")
+        with (patch("src.core.reflection.load_segment_config",return_value=SegmentConfig()),
+              patch("src.prompt.registry.get_registered",return_value=[ReflectionPersonaSegment, ReflectionSystemSegment])):
+            for lang, yes, no in (("zh","Global","Local Alex"),("en","Local Alex","Global")):
+                ctx=ReflectionBuildContext("fixture",json.loads(path.read_bytes()),[],None,None,0,"Alex","Retired",
+                                           None,None,[],None,None,locale=lang,reflection_cfg=self.config.reflection)
+                prompt=build_reflection_messages("fixture",ctx)[0]["content"]
+                self.assertEqual(prompt.count(yes),1)
+                self.assertIn("Quiet botanist",prompt)
+                self.assertNotIn("Retired",prompt)
+                self.assertNotIn("Obsolete",prompt)
+                self.assertNotIn(no,prompt)
+                self.assertIn('"next_reflection_in"',prompt)
+        self.assertEqual(save("fixture","en","",view["revision"])["languages"]["en"]["source"],"default")
+        self.assertEqual(read()["previous"],"Obsolete")
+
     def test_locale_preview_and_runtime_match_without_rewriting_character(self):
         from src.config import prompt_loader
         from src.core.reflection import _build_system_prompt
@@ -75,7 +128,9 @@ class SettingsIntegrityTests(unittest.TestCase):
                 self.assertEqual(data["default_rules"], _build_system_prompt("Alex"))
                 self.assertIn("You are", data["rules_by_locale"]["en"])
                 self.assertIn("你是", data["rules_by_locale"]["zh"])
-                self.assertEqual(data["custom_prompt"], "自写规则")
+                self.assertNotIn("自写规则", data["rules_by_locale"][lang])
+                self.assertNotIn("custom_prompt", data)
+                self.assertIn("reflection_system", [s["segment_id"] for s in data["segments"]])
                 hints = _build_ase_segment_list("fixture")
                 self.assertTrue(hints)
                 if lang == "en":

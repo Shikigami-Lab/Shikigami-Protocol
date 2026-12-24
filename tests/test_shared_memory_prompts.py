@@ -74,6 +74,34 @@ class SharedMemoryPromptsTests(IsolatedAsyncioTestCase):
         self.assertIn("Speaker One: First utterance", context)
         self.assertIn("Speaker Two: Second utterance", context)
 
+    async def test_wizard_and_autofill_share_the_localized_system_instructions(self):
+        calls = []
+        async def stream_chat(messages):
+            calls.append(messages[0]["content"])
+            yield json.dumps(dict(display_name="Fixture", reflection_custom_prompt="obsolete",
+                                  reflection_system_prompt="Draft", memory_extraction_prompt="unused"))
+        async with AsyncClient(transport=ASGITransport(app=self.app), base_url="http://localhost") as client:
+            for lang, size in [("zh", "15–30"), ("en", "8–18")]:
+                with (patch("src.llm.registry.get_provider",return_value=SimpleNamespace(stream_chat=stream_chat)),
+                      patch("src.config.prompt_loader.get_locale",return_value=lang)):
+                    body = {"description":"A synthetic character."}
+                    ordinary = (await client.post("/profiles/wizard",json=body)).json()["profile"]
+                    self.assertNotIn("reflection_system_prompt",ordinary)
+                    self.assertNotIn("reflection_custom_prompt",ordinary)
+                    body["disable_reflection"] = False
+                    result = (await client.post("/profiles/wizard",json=body)).json()["profile"]
+                    self.assertEqual(result["reflection_language"],lang)
+                    self.assertEqual(result["reflection_system_prompt"], "Draft")
+                    self.assertIn(size, calls[-1])
+                    self.assertNotIn("reflection_custom_prompt", calls[-1])
+                    payload = dict(scopes=["reflection"],snapshot={"base_prompt":"Very patient synthetic guide."})
+                    result = (await client.post("/profiles/prompt_autofill",json=payload)).json()
+                    self.assertEqual(result["patch"], {"reflection_system_prompt":"Draft"})
+                    self.assertIn(size,calls[-1])
+                    payload["snapshot"]["reflection_system_prompt"]="Keep"
+                    result = (await client.post("/profiles/prompt_autofill",json=payload)).json()
+                    self.assertNotIn("reflection_system_prompt",result["patch"])
+
     async def test_wizard_does_not_send_or_accept_legacy_memory_prompt_fields(self):
         retired = {"memory_extraction_prompt": "OLD_EXTRACT", "memory_day_summary_prompt": "OLD_DIARY"}
         calls = []

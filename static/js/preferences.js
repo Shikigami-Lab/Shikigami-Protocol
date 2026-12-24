@@ -237,7 +237,8 @@ const PreferencesMixin = (() => {
       focusPreferenceAt(index) { this.focusPreference(this._prefAnchors?.[index]); },
       prefNavigate(item, global = false) {
         if (this.waitMemorySave?.(() => this.prefNavigate(item, global))) return;
-        if (item.id !== 'prompts' && this.$refs?.memoryRules?.canLeave() === false) return;
+        if (item.id !== 'prompts' && (this.$refs?.reflectionEditor?.canLeave() === false ||
+            this.$refs?.memoryRules?.canLeave() === false)) return;
         this.prefMenu = this.prefInfo = false;
         this.closePrefPopup();
         this.prefOnlyOverrides = false;

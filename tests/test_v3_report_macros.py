@@ -33,7 +33,7 @@ class ReportMacros(IsolatedAsyncioTestCase):
 
     async def test_macro_precedence(self):
         self.card.update(base_prompt="Card[{{user}}|{{persona}}]",
-                         reflection_config={"custom_prompt": "Brief[{{user}}|{{persona}}]"})
+                         reflection_config={"custom_prompt":"Retired", "system_prompts":dict.fromkeys(("en","zh"),"Brief[{{user}}|{{persona}}]")})
         cfg = self.app.state.config
         shared = dict(name="River", introduction="Clay")
         for fallback, global_values, local, expected in (

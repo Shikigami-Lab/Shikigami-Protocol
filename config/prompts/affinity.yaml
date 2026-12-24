@@ -3,20 +3,18 @@ affinity:
 # affinity.yaml — 好感度引擎 & 关系等级 prompt
 # =============================================================================
 
-# ── 与自省共用 custom_prompt（有内容时置于 adjustment 之前）────────────────────
-# 与 ReflectionEngine 的 persona_brief 同源：reflection_config.custom_prompt
 
   analysis_shared_context:
     zh: |
       【与自省引擎共用的人设说明】
-      以下内容与该人格 reflection_config.custom_prompt 一致（与自省 LLM 所用角色上下文同源）。你当前执行的是与自省并列的另一类「结构化自省」：只输出下文要求的好感度 JSON（delta、reason），禁止输出角色台词、闲聊或自省式长文。
+      以下是角色人设，仅用来理解语气和相处方式。你当前执行的是与自省并列的另一类「结构化自省」：只输出下文要求的好感度 JSON（delta、reason），禁止输出角色台词、闲聊或自省式长文。
       评分必须以对话与规则为最终依据；人设仅用于理解 RP、称呼与互动边界（例如何为戏谑、何为对角色的真实敌意），不得仅凭人设臆测分数。
 
       $persona_context
 
     en: |
       [Shared with the reflection engine]
-      The text below is identical to this persona's reflection_config.custom_prompt (same character context as the reflection LLM). You are performing another structured introspection task in parallel with reflection: output only the affinity JSON below (delta, reason) — no in-character lines, small talk, or long reflective monologue.
+      Use the character profile below only to interpret tone and interactions. You are performing another structured introspection task in parallel with reflection: output only the affinity JSON below (delta, reason) — no in-character lines, small talk, or long reflective monologue.
       Score from the conversation and the stated rules; use the persona to interpret RP, address habits, and boundaries (e.g. banter vs genuine hostility toward the character), not to invent deltas without dialogue evidence.
 
       $persona_context

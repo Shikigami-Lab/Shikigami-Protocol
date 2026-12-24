@@ -458,26 +458,26 @@ test('late Reflection profile reads and debounced writes stay with their own pro
   const writes = [];
   const { model, watch, runDebounce } = harness((url, options) => {
     if (options) {
-      writes.push([url, JSON.parse(options.body).custom_prompt]);
+      writes.push([url, JSON.parse(options.body).long_absence_hours]);
       return Promise.resolve(response({ ok: true }));
     }
     if (url.endsWith('/a')) return new Promise(resolve => { finishA = resolve; });
-    return Promise.resolve(response({ custom_prompt: url }));
+    return Promise.resolve(response({ long_absence_hours: url.endsWith('/c') ? 70 : 42 }));
   });
   model.selectedProfileId = 'a';
   const old = model.loadReflectionProfileConfig('a');
   model.selectedProfileId = 'b';
   await model.loadReflectionProfileConfig('b');
-  model.reflectionProfileForm.custom_prompt = 'edited B';
+  model.reflectionProfileForm.long_absence_hours = 51;
   watch.reflectionProfileForm.handler.call(model);
   model.selectedProfileId = 'c';
   await model.loadReflectionProfileConfig('c');
-  finishA(response({ custom_prompt: 'stale A' }));
+  finishA(response({ long_absence_hours: 48 }));
   await old;
   runDebounce();
   await tick();
-  assert.equal(model.reflectionProfileForm.custom_prompt, 'profileReflectionConfig/c');
-  assert.deepEqual(writes, [['profileReflectionConfig/b', 'edited B']]);
+  assert.equal(model.reflectionProfileForm.long_absence_hours, 70);
+  assert.deepEqual(writes, [['profileReflectionConfig/b', 51]]);
 });
 
 for (const [method, form, key, first, last] of [
@@ -1678,19 +1678,20 @@ test('wizard preview and saves preserve constraints, anchor and reflection but g
   const {model} = harness(async (url, options) => {
     if (url === '/profiles/wizard') return response({ok:true, profile:{
       display_name:'Aster', base_prompt:'A patient guide.', style_constraint:'Plain words',
-      core_anchor:'Patient', code_expression_constraint:'Show units', reflection_custom_prompt:'Reflect quietly',
+      core_anchor:'Patient', code_expression_constraint:'Show units', reflection_system_prompt:'Reflect quietly', reflection_language:'en',
       tool_configs:{agent:{enabled:true}},
     }});
     writes.push([url, JSON.parse(options.body)]);
     return response({ok:true});
   });
   model.profileWizardDesc = 'Guide';
+  model.profileWizardGenerateReflection = true;
   await model.runProfileWizard();
   assert.equal(model.profileWizardResult.core_anchor,'Patient');
   assert.equal(model.profileWizardResult.code_expression_constraint, undefined);
   await model._saveWizardToProfile('sample');
   assert.equal(writes[0][1].code_expression_constraint, undefined);
   assert.equal(writes[0][1].tool_configs,undefined);
-  assert.equal(writes[1][1].custom_prompt,'Reflect quietly');
+  assert.equal(writes[1][1].system_prompts.en,'Reflect quietly');
   assert.equal(writes[2][1].core_anchor,'Patient');
 });
