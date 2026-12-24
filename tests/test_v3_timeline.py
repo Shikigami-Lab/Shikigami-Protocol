@@ -85,6 +85,9 @@ class Timeline(unittest.TestCase):
         self.assertEqual(self.tool("history_context", message_id=mid, before=0, after=0)
                          ["messages"][0]["content"], text)
         self.chat.delete_by_id(mid)
+        self.assertEqual(len(self.query(history=True)["visible_ids"]), 2)
+        self.assertFalse(self.tool("history_context", message_id=mid)["ok"])
+        self.chat._read_scope()[0].restrict("single", mid, "deny_model")
         self.assertEqual(self.query(history=True)["visible_ids"], [other.id])
         self.assertFalse(self.tool("history_context", message_id=mid)["ok"])
 

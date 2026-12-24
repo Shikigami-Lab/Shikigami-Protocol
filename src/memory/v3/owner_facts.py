@@ -20,7 +20,7 @@ def history(m):
     allowed.excluded = {}
     v = m.engine_version
     policy = SourcePolicy(m._storage_root, v.profile_instance, profile_id=v.profile_id)
-    grants = visibility._inherited(m.facts, v, policy.version(), epoch(m._storage_root))
+    grants = visibility._inherited(m.facts, v, policy.memory_version(), epoch(m._storage_root))
     if not grants:
         return allowed
     visible = {f.id for f in allowed}
@@ -143,9 +143,10 @@ def advance_revision(store, db, fact, previous):
         raise Blocked("source_denied")
     changed = db.execute("""UPDATE v3_legacy_inheritance SET revision=?
         WHERE fact_id=? AND revision=? AND instance=? AND generation=? AND epoch=?
-        AND policy_version=0 AND source_epoch=?""",
+        AND policy_version=? AND source_epoch=?""",
         (visibility.revision(fact), fact.id, previous, v.profile_instance, v.generation,
-         store.registry.generation_epoch(v), stamp))
+         store.registry.generation_epoch(v), SourcePolicy(store.registry.root, v.profile_instance,
+                                                          profile_id=v.profile_id).memory_version(), stamp))
     if changed.rowcount != 1:
         raise Blocked("source_denied")
 
@@ -181,8 +182,9 @@ def preserve_grants(store, db, old):
     if epoch(root) != token:
         raise Blocked("stale_revision")
     db.execute("""UPDATE v3_legacy_inheritance SET source_epoch=?
-                  WHERE instance=? AND generation=? AND epoch=? AND policy_version=0 AND source_epoch=?""",
-               (token, v.profile_instance, v.generation, store.registry.generation_epoch(v), old))
+                  WHERE instance=? AND generation=? AND epoch=? AND policy_version=? AND source_epoch=?""",
+               (token, v.profile_instance, v.generation, store.registry.generation_epoch(v),
+                SourcePolicy(root, v.profile_instance, profile_id=v.profile_id).memory_version(), old))
     db.execute("CREATE TABLE IF NOT EXISTS legacy_projection(token TEXT PRIMARY KEY)")
     db.execute("DELETE FROM legacy_projection")
     db.execute("INSERT INTO legacy_projection VALUES(?)", (token,))

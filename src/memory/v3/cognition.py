@@ -71,7 +71,7 @@ def _scope(m):
     allow = policy.permits_projection() and marker is not None
     if allow:
         policy.track({}, (), marker)
-    return marker, allow and marker == "" and policy.version() == 0, allow
+    return marker, allow and marker == "" and policy.memory_version() == 0, allow
 
 
 def _origin(profile, kind):
@@ -130,7 +130,7 @@ def _head(db, m, profile, kind, scope, verify):
     return version, draft, revision
 
 
-def _verify(m):
+def _verify(m, *, stored=False):
     # The generation transaction fences the store. Resolve only the draft's
     # citations through the same verifier as visibility.authorized().
     version, store = m.engine_version, m.facts
@@ -145,7 +145,7 @@ def _verify(m):
                 and permissions[0] and permissions == tuple(m._cfg.get(k) for k in keys)
                 and policy.permits_projection())
 
-    return lambda evidence: visibility._verify(m, policy, evidence, current, stamp) if current() else set()
+    return lambda evidence: visibility._verify(m, policy, evidence, current, stamp, stored=stored) if current() else set()
 
 
 def effective(m, profile):
@@ -163,7 +163,7 @@ def effective_with_evolution_refs(m, profile):
     card = bind_card(deepcopy(profile), m._storage_root)
     card.memory_engine = "v3"
     scope = _scope(m)
-    verify = _verify(m)
+    verify = _verify(m, stored=True)
     with m.facts.transaction() as db:
         init(db)
         for kind, field in _KEYS.items():
@@ -212,7 +212,7 @@ def history(m, profile, kind):
         raise ValueError("invalid_scope")
     if not _owner(m, profile):
         raise StaleEngine("profile_changed")
-    scope, verify = _scope(m), _verify(m)
+    scope, verify = _scope(m), _verify(m, stored=True)
     with m.facts.transaction() as db:
         init(db)
         _, draft, revision = _head(db, m, profile, kind, scope, verify)

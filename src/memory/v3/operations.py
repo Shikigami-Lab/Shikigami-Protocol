@@ -302,6 +302,9 @@ def _revalidate(db, sources):
     from . import topics
     from .store import load_facts, restore_metadata, save_delta
 
+    policy = getattr(db, "policy", None)
+    retained = policy.retained({k[1] for k in sources if k[0] == "single"}) if policy else set()
+
     def invalid(refs):
         nonlocal changed
         for e in refs:
@@ -309,6 +312,8 @@ def _revalidate(db, sources):
             if key not in sources:
                 continue
             row = sources[key]
+            if policy and policy.retains(e, retained):
+                continue
             if row is None or intersects_mask(row.get("masked_spans"), e.get("start_char"), e.get("end_char")):
                 return True
             if e.get("content_hash") == row["content_hash"]:

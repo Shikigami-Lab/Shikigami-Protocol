@@ -282,7 +282,7 @@ def _payload(m, policy, old, plan, facts, state, counts, blockers, queue, archiv
     unchanged = archives["stamp"] == epoch(policy.root) and archives["rules"] == policy.version()
     denied = {(p.stream, p.mid) for p in plan.excluded}
     refs = {f.id: f.evidence for f in facts if f.evidence}
-    valid = visibility._verify(m, policy, refs, lambda: True, epoch(policy.root))
+    valid = visibility._verify(m, policy, refs, lambda: True, epoch(policy.root), stored=True)
     # A missing quote is not a grant. Reuse the live, generation-scoped grant
     # check and compare the raw revision behind the authorized projection.
     inherited = {}

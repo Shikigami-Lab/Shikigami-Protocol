@@ -26,6 +26,7 @@ class SourceChecks(unittest.TestCase):
                             evidence=[dict(source="single", id=mid)])
         rev, cursors, _ = self.store.extraction_snapshot()
         self.assertTrue(self.store.apply_extraction(rev, [fact], cursors))
+        self.conv._read_scope()[0].restrict("single", mid, "deny_model")
         self.conv.delete_by_id(mid)
         with self.assertRaises(CurationConflict):
             MemoryCuration("demo", self.store).restore(fact.id, "v")
@@ -33,6 +34,7 @@ class SourceChecks(unittest.TestCase):
     def test_evolution_rollback_after_withdrawal(self):
         from src.core import persona_evolution as evo
         mid = self.conv.append("user", "Oboe")
+        self.conv._read_scope()[0].restrict("single", mid, "deny_model")
         self.conv.delete_by_id(mid)
         with patch.object(evo, "get_changelog", return_value=[
             dict(version=2, base_prompt_before="Oboe", style_constraint_before="")]), patch.object(

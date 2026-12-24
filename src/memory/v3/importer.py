@@ -163,6 +163,7 @@ def _scan(app, session, m):
 
     policy = SourcePolicy(reg.root, v.profile_instance, profile_id=v.profile_id)
     marker, rules = epoch(reg.root), policy.version()
+    memory_rules = policy.memory_version()
     if marker is None or not policy.permits_projection():
         raise StaleEngine("Unavailable source policy")
     bounds = _frontiers(m, v.profile_instance)
@@ -222,7 +223,7 @@ def _scan(app, session, m):
                     and (f.expires_at is None or f.expires_at > now)
                     and all(isinstance(r, dict) and not r.get("source_changed") and not r.get("evidence")
                             for r in f.versions)):
-                inherited.append((f.id, visibility.revision(f), rules, marker))
+                inherited.append((f.id, visibility.revision(f), memory_rules, marker))
             elif any(not isinstance(r, dict) or r.get("source_changed") for r in f.versions):
                 f.archived, f.archive_reason = True, "source_changed"
             elif not f.archived and f.id not in removed:
@@ -246,7 +247,7 @@ def _scan(app, session, m):
                 and policy.version() == rules)
 
     _complete_quotes(reader, policy, evidence)
-    valid = visibility._verify(reader, policy, evidence, current, marker)
+    valid = visibility._verify(reader, policy, evidence, current, marker, stored=True)
     mismatches = set()
     plan = []
     for f, row in zip(facts, rows):
@@ -280,7 +281,7 @@ def _scan(app, session, m):
     for note in notes["summaries"]:
         if not isinstance(note.get("date"), str) or not isinstance(note.get("summary"), str):
             raise ValueError("Invalid diary entry")
-        if marker or rules or note["date"] in blocked:
+        if marker or memory_rules or note["date"] in blocked:
             note["source_changed"] = True
     if not current():
         raise StaleEngine("Migration sources changed")

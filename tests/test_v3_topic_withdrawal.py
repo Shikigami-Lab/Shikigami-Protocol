@@ -159,6 +159,8 @@ class StoredWithdrawal(TestCase):
             classification.assign(db, current, {first.id: ["Materials", "Inventory"]},
                                   authority="owner", manual=True)
         fixture.switch("b")
+        for mid in fixture.chat.message_ids_at(1, through_end=True):
+            fixture.policy.restrict("single", mid, "deny_model")
         fixture.chat.delete_from_index(1)
         fixture.switch("a")
         visible = fixture.read(active=True)

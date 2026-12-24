@@ -56,6 +56,7 @@ class LifecycleTests(IsolatedAsyncioTestCase):
             self.query(cursor=q["next_cursor"])
         self.store = MemoryManager("demo", self.root, dict(enabled=True)).facts
         self.assertEqual(sum(r["details"][0]["metrics"][0]["value"] for r in self.query()["events"]),9)
+        self.conv._read_scope()[0].restrict("single", 5, "deny_model")
         self.conv.delete_by_id(5)
         self.assertEqual(self.query()["completed"],1)
         self.assertEqual(self.query(end="2026-03-08")["completed"],0)
@@ -115,6 +116,7 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         await self.cur.run_daily("2026-04-01",decide,review_limit=1,review_batch_size=1)
         self.assertEqual(self.query()["completed"],1)
         self.assertEqual(self.store.get_by_id(f.id).archive_reason,"event_history")
+        self.conv._read_scope()[0].restrict("single", 1, "deny_model")
         self.conv.delete_by_id(1)
         self.assertFalse(self.query()["measurement_sums"])
 
@@ -127,6 +129,7 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         self.assertEqual(persona_prompt_parts(card),["edited"])
         f=self.put("Trial")
         g=self.put("Revised",f.timeline["id"],f,change_type="correction")
+        self.conv._read_scope()[0].restrict("single", 1, "deny_model")
         self.conv.delete_by_id(1)
         self.assertEqual(persona_prompt_parts(card),["base"])
         current = self.store.get_by_id(g.id)
@@ -154,6 +157,7 @@ class LifecycleTests(IsolatedAsyncioTestCase):
                              for i in range(1,len(batch.pairs)+1)]}
         await self.cur.run_daily("2026-05-01",model,review_limit=1,review_batch_size=30)
         self.assertEqual(len(self.store.get_active()),1)
+        self.conv._read_scope()[0].restrict("single", 2, "deny_model")
         self.conv.delete_by_id(2)
         self.assertEqual({f.content for f in self.store.get_active()},{"Copper","Satin"})
         self.assertNotIn("Matte",str(self.query()))

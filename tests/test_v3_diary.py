@@ -104,6 +104,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("cobalt-741" in self.fake.await_args.kwargs["system"], n == 3)
         self.m._cfg["v3_evolution_enabled"] = False
         self.assertIn("cobalt-741", self.chat_prompt())
+        self.policy.restrict("single", 2, "deny_model")
         self.assertTrue(self.chat.delete_by_id(2))
         context = self.chat_prompt()
         self.assertNotIn("cobalt-741", context)
@@ -145,6 +146,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         async def stream(messages):
             prompts.append(messages[0]["content"])
             if len(prompts) == 2:
+                self.policy.restrict("single", 2, "deny_model")
                 self.assertTrue(self.chat.delete_by_id(2))
             yield "Done."
         with patch.object(delivery, "get_provider", return_value=NS(stream_chat=stream)), \
@@ -249,6 +251,9 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
                                      date=day, revision=item["revision"], overwrite=True)
         self.assertEqual(result["status"], "completed")
         self.assertTrue(self.chat.delete_by_id(mid))
+        self.assertEqual(diary.get_day(self.m, day)["status"], "completed")
+        self.assertNotIn("Prior sketch", self.recall("Unrelated", day))
+        self.policy.restrict("single", mid, "deny_model")
         self.assertFalse(self.recall("Unrelated", day))
         self.assertEqual(diary.get_day(self.m, day)["status"], "withdrawn")
         self.assertFalse(diary.preview(self.app, self.session, self.m, day, day)["items"][0]["can_generate"])

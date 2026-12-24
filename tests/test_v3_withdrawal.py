@@ -102,6 +102,7 @@ class Withdrawal(unittest.TestCase):
         new.evidence[0]["quote"] = "lot-17"
         new.related_ids = [old.id]
         self.save(new)
+        self.policy.restrict("single", old.evidence[0]["id"], "deny_model")
         self.chat.delete_by_id(old.evidence[0]["id"])
         projected, = self.read()
         self.assertNotIn("lot-17", repr(projected.to_dict()))
@@ -111,6 +112,8 @@ class Withdrawal(unittest.TestCase):
         self.assertEqual(projected.record_version, audit.record_version)
         self.assertEqual(visibility.revision(projected), fact_action_revision(audit))
         self.chat.delete_at_index(0)
+        self.assertEqual([f.id for f in self.read()], [new.id])
+        self.policy.restrict("single", new.evidence[0]["id"], "deny_model")
         self.assertFalse(self.read())
 
     def test_edit_delete_cold_generation_and_replayed_row(self):
@@ -124,18 +127,19 @@ class Withdrawal(unittest.TestCase):
         rows[0].content = "amber"
         self.chat.save_all(rows)
         self.assertFalse(before.current())
-        self.assertEqual(self.store.get_by_id(first.id).archive_reason, "source_changed")
+        from src.memory.v3 import management
+        self.assertTrue(self.store.get_by_id(first.id).is_active())
         self.assertEqual(self.chat.get_recent()[0]["content"], "amber")
-        rows[0].content = "violet"
-        self.chat.save_all(rows)
-        self.assertEqual(self.read(), [other])
+        self.assertFalse(management.sources(self.manager, first.evidence))
+        self.assertEqual([f.content for f in self.read()], ["violet","cyan"])
         self.switch("a")
-        self.assertEqual(self.store.get_by_id(first.id).archive_reason, "source_changed")
-        self.assertEqual(self.read(), [other])
+        self.assertEqual([f.content for f in self.read()], ["violet","cyan"])
         self.chat.delete_from_index(1)
         self.chat.save_all(rows)
-        self.assertFalse(self.read())
+        self.assertEqual([f.content for f in self.read()], ["violet","cyan"])
         self.assertIsNone(self.policy.filter_content("single", rows[1].id, "cyan", purpose="explicit"))
+        self.policy.restrict("single", rows[0].id, "no_record")
+        self.assertEqual([f.id for f in self.read()], [other.id])
 
     def test_partial_mask_after_completed_write_keeps_exact_other_span(self):
         left = self.fact("redred")
@@ -213,6 +217,7 @@ class Withdrawal(unittest.TestCase):
             diaries.append(diary)
             with self.store.transaction() as db:
                 topics.link(db, a.id, b.id, "related_to", evidence=["single:3#0-8"])
+        self.policy.restrict("single", reason.evidence[0]["id"], "deny_model")
         self.chat.delete_by_id(reason.evidence[0]["id"])
         for diary in diaries:
             self.assertEqual([r["summary"] for r in diary.get_all()], ["unrelated"])
@@ -284,6 +289,9 @@ class Withdrawal(unittest.TestCase):
             result, = operations.apply(db, [op], {"r": row})
             self.assertEqual(result["status"], "applied")
         self.chat.delete_by_id(mid)
+        with self.store.transaction() as db:
+            self.assertEqual(topics.directory(db, facts=self.read())[0]["summary"], "stack")
+        self.policy.restrict("single", mid, "deny_model")
         facts = self.read()
         self.assertEqual(len(facts), 2)
         with self.store.transaction() as db:
@@ -310,3 +318,43 @@ class Withdrawal(unittest.TestCase):
         self.policy.restrict("single", mid, "deny_model")
         self.chat.delete_by_id(tail)
         self.assertIsNone(rolling.get())
+
+    def test_existing_memory_survives_chat_clear_and_restart_not_deny(self):
+        from src.memory.v3 import management
+        f = self.fact("Source detail")
+        f.content = "A durable observation"
+        self.save(f)
+        self.chat.clear()
+        self.assertEqual(self.chat.get_all(), [])
+        self.store = self.manager.facts = V3Store(self.registry, self.registry.inspect())
+        self.assertEqual([x.content for x in self.read(active=True)], [f.content])
+        self.assertEqual(management.sources(self.manager, f.evidence), [])
+        self.policy.restrict("single", f.evidence[0]["id"], "no_record")
+        self.assertFalse(self.read())
+
+    def test_changed_turn_reprocessing_keeps_existing_claim_but_not_old_text(self):
+        from src.memory.v3 import operations, management
+        f = self.fact("Original message")
+        f.content = "Persist this fact"
+        self.save(f)
+        messages = self.chat.get_all()
+        messages[0].content = "Replacement"
+        self.chat.save_all(messages)
+        ref = f.evidence[0]
+        mid = ref["id"]
+        row = dict(self.chat.get_memory_source_message(mid),source="single",reference=f"single:{mid}")
+        with self.store.transaction() as db:
+            operations.revalidate_source(db, ref, row)
+        self.assertEqual([x.content for x in self.read()], [f.content])
+        self.assertEqual(management.sources(self.manager, f.evidence), [])
+        self.assertFalse(self.policy.filter_content("single",mid,"Original message",purpose="explicit"))
+        self.assertEqual(self.chat.get_recent()[0]["content"], "Replacement")
+
+    def test_ordinary_delete_never_undoes_explicit_no_record(self):
+        f = self.fact("Temporary chat")
+        self.save(f)
+        mid = f.evidence[0]["id"]
+        self.policy.restrict("single",mid,"no_record")
+        self.chat.delete_by_id(mid)
+        self.assertFalse(self.read())
+        self.assertFalse(self.policy.retained([mid]))

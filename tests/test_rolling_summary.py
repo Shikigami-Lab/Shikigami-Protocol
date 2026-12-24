@@ -42,19 +42,19 @@ class SourceInvalidationTests(TestCase):
                              source="auto", evidence=[ref])]
         self.assertTrue(self.facts.apply_extraction(revision, rows, cursors))
 
-    def check_withdrawal(self):
+    def check_preserved(self):
         from src.memory.recall import RecallCandidates
         pool = RecallCandidates(self.facts)
-        self.assertEqual(set(pool.active), {"manual", "group", "pin", "protected"})
-        self.assertIsNone(pool.resolve("old"))
-        archived = self.facts.get_by_id("old")
-        self.assertEqual(archived.archive_reason, "source_changed")
-        self.assertTrue(archived.archived and archived.archive_revision)
-        self.assertFalse(self.diary.has_summary_for(self.date))
-        self.assertEqual([row["summary"] for row in self.diary.get_recent()], ["unrelated"])
-        self.assertTrue(self.diary.get_recent(include_stale=True)[-1]["source_changed"])
+        self.assertEqual(set(pool.active), {"manual", "group", "pin", "protected", "old"})
+        self.assertEqual(pool.resolve("old").content, "original")
+        self.assertTrue(self.diary.has_summary_for(self.date))
 
-    def test_edit_refreshes_already_loaded_stores_and_rebuild_clears_marker(self):
+    def test_explicit_denial_still_withdraws(self):
+        self.chat._read_scope()[0].restrict("single", self.mid, "deny_model")
+        self.assertTrue(self.facts.get_by_id("old").archived)
+        self.assertFalse(self.diary.has_summary_for(self.date))
+
+    def test_edit_leaves_stored_memory_intact(self):
         self.chat.reset_context()
         self.assertTrue(self.diary.has_summary_for(self.date))
         self.chat.save_all(self.chat.get_all())
@@ -62,25 +62,25 @@ class SourceInvalidationTests(TestCase):
         messages = self.chat.get_all()
         messages[0].content = "revised"
         self.chat.save_all(messages)
-        self.check_withdrawal()
+        self.check_preserved()
         self.diary.add_summary(self.date, "updated")
         self.assertEqual(self.diary.get_recent()[-1]["summary"], "updated")
 
     def test_delete_one(self):
         self.assertTrue(self.chat.delete_by_id(self.mid))
-        self.check_withdrawal()
+        self.check_preserved()
 
     def test_delete_from_index(self):
         self.assertTrue(self.chat.delete_from_index(0))
-        self.check_withdrawal()
+        self.check_preserved()
 
     def test_delete_at_index(self):
         self.assertTrue(self.chat.delete_at_index(0))
-        self.check_withdrawal()
+        self.check_preserved()
 
     def test_clear(self):
         self.chat.clear()
-        self.check_withdrawal()
+        self.check_preserved()
 
 
 class RollingSummaryStoreTests(TestCase):

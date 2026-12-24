@@ -19,7 +19,7 @@ class HistoryTests(IsolatedAsyncioTestCase):
     async def act(self, action, page, code=200, **kw):
         return await self.call("history", dict(action=action, expected_revision=page["revision"], **kw), code)
 
-    async def test_search_interval_paging_and_single_withdrawal(self):
+    async def test_search_interval_paging_and_independent_memory(self):
         f = self.seed("tiles", "tile 50%")
         self.chat.append("user", "tile 500")
         self.chat.append("assistant", "tile 50%")
@@ -33,7 +33,8 @@ class HistoryTests(IsolatedAsyncioTestCase):
         await self.call("history?limit=1&offset=1&snapshot=" + page["snapshot"])
         await self.act("delete", page, message_id=1)
         self.assertEqual(self.chat.count_messages(), 2)
-        self.assertNotIn(f.id, str(await self.call("facts")))
+        self.assertIn(f.id, str(await self.call("facts")))
+        self.assertFalse(self.chat.contains_message(1))
         await self.call("history?limit=1&offset=1&snapshot=" + page["snapshot"], code=409)
         await self.act("delete", page, 409, message_id=2)
 

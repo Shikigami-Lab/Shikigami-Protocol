@@ -151,7 +151,7 @@ class _Projection(list):
         self.verify = verify
 
 
-def _verify(manager, policy, evidence, current, stamp):
+def _verify(manager, policy, evidence, current, stamp, *, stored=False):
     """Batch the references of each independently releasable fact or command."""
     streams = defaultdict(set)
     for refs in evidence.values():
@@ -165,8 +165,14 @@ def _verify(manager, policy, evidence, current, stamp):
             matches[stream] = _verify_stream(manager, policy, stream, ids)
         except (OSError, ValueError, AttributeError, TypeError, sqlite3.Error):
             matches[stream] = {}
-    valid = {key for key, refs in evidence.items()
-             if all(_permitted(ref, matches, policy.profile) for ref in refs)}
+    detached = policy.retained(streams.get("single", ())) if stored else set()
+
+    def available(ref):
+        if _permitted(ref, matches, policy.profile):
+            return True
+        return _valid_ref(ref) and policy.retains(ref, detached)
+
+    valid = {key for key, refs in evidence.items() if all(available(r) for r in refs)}
     if not current() or policy.stream_versions(initial) != initial:
         return set()
     policy.track(initial, {r["source"] for key in valid for r in evidence[key]}, stamp)
@@ -196,7 +202,7 @@ def blocked_digests(db, facts, *, management=False):
             evidence[did].extend(refs)
     if evidence:
         if isinstance(facts, _Projection):
-            blocked.update(evidence.keys() - facts.verify(evidence))
+            blocked.update(evidence.keys() - facts.verify(evidence, stored=True))
         else:
             # Raw management reads have no authority to open group or reflection streams.
             blocked.update(did for did, refs in evidence.items()
@@ -247,7 +253,7 @@ def authorized(manager, *, active=False, history=False):
         facts = store.get_all()
     grants = {}
     if isinstance(store, V3Store) and any(not f.evidence and not f.is_manual for f in facts):
-        rules = policy.version()
+        rules = policy.memory_version()
         grants = _inherited(store, version, rules, stamp)
     allowed = {"consolidated", "archived"} if history and not active else {"consolidated"}
     now = time.time()
@@ -263,22 +269,22 @@ def authorized(manager, *, active=False, history=False):
     def current():
         return (manager.engine_version == version and manager.facts is store and manager._profile_id == profile
                 and manager._storage_root == root and epoch(root) == stamp and permissions() == settings
-                and policy.permits_projection() and (not grants or policy.version() == rules)
+                and policy.permits_projection() and (not grants or policy.memory_version() == rules)
                 and (not isinstance(store, V3Store) or store.snapshot_current(token)))
 
     checks = []
 
-    def verify(evidence):
-        valid = _verify(manager, policy, evidence, current, stamp)
-        checks.append({k: evidence[k] for k in valid if evidence[k]})
+    def verify(evidence, *, stored=False):
+        valid = _verify(manager, policy, evidence, current, stamp, stored=stored)
+        checks.append((stored, {k: evidence[k] for k in valid if evidence[k]}))
         return valid
 
     def recheck():
         # Message bodies and digest quotations may lack a reliable change token.
-        return current() and all(_verify(manager, policy, refs, current, stamp) == refs.keys()
-                                 for refs in checks if refs)
+        return current() and all(_verify(manager, policy, refs, current, stamp, stored=stored) == refs.keys()
+                                 for stored, refs in checks if refs)
 
-    visible = verify({f.id: f.evidence for f in candidates})
+    visible = verify({f.id: f.evidence for f in candidates}, stored=True)
     projected = _Projection((_project(f, visible) for f in candidates if f.id in visible), verify)
     for f in projected:
         if not f.evidence and not f.is_manual and f.id in grants:

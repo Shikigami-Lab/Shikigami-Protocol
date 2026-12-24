@@ -46,8 +46,8 @@ window.MemoryHistory = {
         'Facts and topics stay. Indexing can resume later. Remote rebuilding may cost money.');
       if (action==='reset') return this.tr('针对全部当前上下文，忽略搜索条件。保留聊天原文。启用压缩时可能调用付费模型。',
         'Applies to the entire current context regardless of filters. Keeps raw messages. Compression may use a paid model.');
-      return this.tr('各版本共用聊天原文。删除不可撤销，关联记忆的来源也将撤销。群聊不受影响。',
-        'All versions share raw messages. Deletion is permanent and revokes linked evidence. Group chats stay.');
+      return this.tr('永久删除单聊原文。已形成的记忆和随记仍可被引用。如需一并遗忘，请另行删除相应记忆。群聊不受影响。',
+        'Direct messages will be deleted permanently. Saved memories and diaries remain available until removed separately. Group chats stay.');
     },
     async change(action,id) {
       const c=this.center, cleanup=this.mode==='cleanup';

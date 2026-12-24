@@ -209,14 +209,15 @@ class ConversationStore:
         from .engine import projection_root
         RollingSummaryStore(projection_root(self.storage_root)).clear()
 
-    def _changed(self, ids, timestamps=(), *, edits=None):
+    def _changed(self, originals, *, edits=None):
         """Invalidate only summaries built from the changed rows, in this write transaction."""
-        if ids:
+        if originals:
+            ids = set(originals)
             from src.memory.rolling_store import RollingSummaryStore
             from datetime import datetime
-            dates = {datetime.fromtimestamp(ts).date().isoformat() for ts in timestamps}
+            dates = {datetime.fromtimestamp(r[2]).date().isoformat() for r in originals.values()}
             policy, stream, _ = self._read_scope()
-            previous, current = policy.changed(stream, ids, edits or {}, dates)
+            previous, current = policy.changed(stream, ids, edits or {}, dates, originals=originals)
             self._bump_source_revision()
             # Preserve unaffected blocks only across this exact ledger transition.
             # Never restamp them with a later, possibly unrelated restriction.
@@ -235,7 +236,7 @@ class ConversationStore:
                 if remaining and remaining.get("source_revision") == transition:
                     remaining["source_revision"] = local + (current << 64)
                     rolling.update(**remaining)
-            # SourcePolicy.changed already withdrew linked facts in the selected generation.
+
 
     def _bump_source_revision(self):
         self._conn.execute("UPDATE memory_source_state SET revision=revision+1")
@@ -291,9 +292,9 @@ class ConversationStore:
         """Wipe all messages and remove the context-reset marker."""
         self._invalidate_rolling()
         with self._conn:
-            removed = dict(self._conn.execute("DELETE FROM messages RETURNING id, timestamp"))
+            removed = self._deleted_rows("DELETE FROM messages")
             if removed:
-                self._changed(set(removed), removed.values())
+                self._changed(removed)
             else:
                 self._bump_source_revision()
         self._context_since_ts = 0.0
@@ -326,22 +327,25 @@ class ConversationStore:
             )
             after = snapshot()
             changed = {key for key in before if before[key] != after.get(key)}
-            self._changed(changed, (rows[key][2] for rows in (before, after) for key in changed if key in rows),
+            self._changed({key: before[key] for key in changed},
                           edits={key: after[key][1] for key in changed if key in after})
+
+    def _deleted_rows(self, statement, params=()):
+        columns = " RETURNING id,role,content,timestamp,sender,agent_run_id,generation_status"
+        return {row[0]: row[1:] for row in self._conn.execute(statement + columns, params)}
 
     def delete_from_index(self, idx: int, *, removed_ids=None) -> bool:
         """Delete the idx-th message in time order (0-based, same order as get_all) and everything after it."""
         if idx < 0:
             return False
         with self._conn:
-            cur = self._conn.execute("""
+            removed = self._deleted_rows("""
                 DELETE FROM messages WHERE id IN (
                     SELECT id FROM messages ORDER BY timestamp, id LIMIT -1 OFFSET ?
-                ) RETURNING id, timestamp
+                )
             """, (idx,))
-            removed = dict(cur)
             ids = set(removed)
-            self._changed(ids, removed.values())
+            self._changed(removed)
         if removed_ids is not None:
             removed_ids.update(ids)
         return bool(ids)
@@ -351,14 +355,13 @@ class ConversationStore:
         if idx < 0:
             return False
         with self._conn:
-            cur = self._conn.execute("""
+            removed = self._deleted_rows("""
                 DELETE FROM messages WHERE id IN (
                     SELECT id FROM messages ORDER BY timestamp, id LIMIT 1 OFFSET ?
-                ) RETURNING id, timestamp
+                )
             """, (idx,))
-            removed = dict(cur)
             ids = set(removed)
-            self._changed(ids, removed.values())
+            self._changed(removed)
         if removed_ids is not None:
             removed_ids.update(ids)
         return bool(ids)
@@ -699,10 +702,9 @@ class ConversationStore:
     def delete_by_id(self, msg_id: int) -> bool:
         """Delete a single message by its SQLite row id. Returns True if deleted."""
         with self._conn:
-            removed = self._conn.execute("DELETE FROM messages WHERE id = ? RETURNING timestamp", (msg_id,)).fetchone()
-            if removed:
-                self._changed({msg_id}, removed)
-        return removed is not None
+            removed = self._deleted_rows("DELETE FROM messages WHERE id = ?", (msg_id,))
+            self._changed(removed)
+        return bool(removed)
 
     def count_messages(self, q: str = "") -> int:
         """Count messages matching q (empty = all)."""

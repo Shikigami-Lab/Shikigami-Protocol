@@ -271,6 +271,11 @@ def projection_revisions(db):
     return tuple(row)
 
 
+class _FactConnection(sqlite3.Connection):
+    """Bind source checks to the open profile, including during scheduler revalidation."""
+    policy = None
+
+
 class V3Store(LongTermStore):
     def __init__(self, registry: EngineRegistry, version: EngineVersion):
         if version.engine != "v3":
@@ -317,7 +322,11 @@ class V3Store(LongTermStore):
             if create:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
             mode = "rwc" if create else "rw"
-            with closing(sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True)) as db, db:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True,
+                                         factory=_FactConnection)) as db, db:
+                from ..source_policy import SourcePolicy
+                db.policy = SourcePolicy(self.registry.root, self.version.profile_instance,
+                                         profile_id=self.version.profile_id)
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA foreign_keys=ON")
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")

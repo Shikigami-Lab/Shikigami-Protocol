@@ -63,11 +63,11 @@ def sync_settings(m, *, settings=None, now=None):
         return starts
 
 
-def _verified(m, records):
+def _verified(m, records, *, stored=False):
     if not records:
         return set()
     visible = visibility.authorized(m, active=True)
-    return visible.verify(records) if hasattr(visible, "verify") else set()
+    return visible.verify(records, stored=stored) if hasattr(visible, "verify") else set()
 
 
 def _blocked_days(m):
@@ -132,7 +132,10 @@ def _read(m, *, day=None, offset=0, limit=None, snapshot=""):
                 for key in keys if key in native]
     evidence = {r["date"]: json.loads(r["refs"]) for r in rows
                 if r["status"] != "withdrawn" and r["date"] not in blocked}
-    allowed = _verified(m, {k: v for k, v in evidence.items() if v})
+    allowed = _verified(m, {k: v for k, v in evidence.items() if v}, stored=True)
+    policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
+    detached = policy.retained({r["id"] for refs in evidence.values() for r in refs
+                                if r.get("source") == "single" and type(r.get("id")) is int})
     items = []
     for r in rows:
         key = r["date"]
@@ -144,7 +147,8 @@ def _read(m, *, day=None, offset=0, limit=None, snapshot=""):
             item["summary"] = "\n".join(p["summary"] for p in parts if p.get("summary"))
             item["diary"] = "\n".join(p["diary"] for p in parts if p.get("diary")) or None
             item["sources"] = [{k: ref[k] for k in ("source", "id", "timestamp", "speaker_role",
-                                                    "start_char", "end_char")} for ref in evidence[key] if not ref.get("prior_day")]
+                                                    "start_char", "end_char")} for ref in evidence[key]
+                               if not ref.get("prior_day") and not policy.retains(ref, detached)]
         items.append(item)
     # Legacy drafts without citations inherit only the clean migration boundary.
     # Never revive one behind a withdrawn or deleted native entry.
@@ -157,7 +161,7 @@ def _read(m, *, day=None, offset=0, limit=None, snapshot=""):
         valid = (key not in blocked and not row.get("source_changed")
                  and not row.get("memory_generation")
                  and isinstance(ids, list) and all(isinstance(i, str) and i in active for i in ids)
-                 and unchanged and not stamp[3])
+                 and unchanged and not policy.memory_version())
         items.append(dict(date=key, status="completed" if valid else "withdrawn",
                           legacy=True,
                           summary="", diary=row["summary"] if valid else None, sources=[]))

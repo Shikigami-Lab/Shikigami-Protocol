@@ -196,6 +196,48 @@ class SourcePolicy:
             return db.execute(f"SELECT coalesce(max(version),0) FROM rules WHERE {scope} "
                               "AND stream=?", (*args, stream)).fetchone()[0]
 
+    def memory_version(self):
+        """Ordinary transcript edits fence raw reads, not already stored memories."""
+        with self._read() as db:
+            if db is None:
+                return 0
+            scope, args = self._scope()
+            return db.execute(f"SELECT coalesce(max(version),0) FROM rules WHERE {scope} "
+                              "AND profile IS NOT NULL AND intent NOT IN ('chat_deleted','chat_edited')",
+                              args).fetchone()[0]
+
+    @staticmethod
+    def retains(ref, origins):
+        return (ref.get("source") == "single" and
+                (ref.get("id"), ref.get("content_hash"), ref.get("timestamp"),
+                 ref.get("speaker_role", ref.get("role"))) in origins)
+
+    def retained(self, ids):
+        """Proof of a completed single-chat source before its text changed. No text is retained."""
+        keys = sorted(ids)
+        matches = set()
+        if not keys:
+            return matches
+        scope, args = self._scope()
+        with self._read() as db:
+            if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                             "AND name='chat_origins'").fetchone():
+                return matches
+            for offset in range(0, len(keys), 400):
+                chunk = keys[offset:offset+400]
+                placeholders = ",".join("?" for _ in chunk)
+                # Never reinterpret a deny, partial mask or explicit withdrawal as a chat edit.
+                rows = db.execute(f"""SELECT r.mid,o.hash,o.at,o.role
+                    FROM rules r JOIN chat_origins o USING(version)
+                    WHERE {scope} AND stream='single' AND r.mid IN ({placeholders})
+                      AND intent IN ('chat_edited','chat_deleted')
+                      AND NOT EXISTS (SELECT 1 FROM rules s WHERE {scope} AND stream='single'
+                                      AND (s.mid=r.mid OR s.mid IS NULL)
+                                      AND s.intent NOT IN ('chat_edited','chat_deleted'))""",
+                                  (*args, *chunk, *args))
+                matches.update(rows)
+        return matches
+
     def stream_versions(self, streams):
         """One ledger snapshot for all streams, including those with no rules."""
         versions = dict.fromkeys(streams, 0)
@@ -338,17 +380,30 @@ class SourcePolicy:
             if isinstance(pid, str) and pid and pid not in (".", "..") and not any(c in pid for c in "/\\:\0"):
                 self._withdraw(self.path.parent / pid, stream, ids, dates=dates)
 
-    def changed(self, stream, ids, edits, dates):
+    def changed(self, stream, ids, edits, dates, *, originals=None):
         """Bind edited IDs to the replacement text and tombstone deleted IDs."""
         group = stream.startswith("group:")
         marker = self.root / ".memory-instance"
         instance = None if group or not marker.is_file() or marker.is_symlink() else marker.read_text("ascii")
         with self._write() as db:
             previous = self.version(stream)
+            history_only = stream == "single" and originals is not None
+            if history_only:
+                db.execute("CREATE TABLE IF NOT EXISTS chat_origins("
+                           "version INTEGER PRIMARY KEY, hash TEXT NOT NULL, at REAL, role TEXT)")
             for mid in ids:
                 digest = _digest(edits[mid]) if mid in edits else None
-                current = self._record(db, None if group else self.profile, instance, stream, mid,
-                                       "edited" if digest else "deleted", digest)
+                intent = "edited" if digest else "deleted"
+                if history_only:
+                    intent = "chat_" + intent
+                current = self._record(db, None if group else self.profile, instance, stream, mid, intent, digest)
+                if history_only:
+                    role, text, stamp, _, _, status = originals[mid]
+                    if status == "completed" and role in ("user", "assistant"):
+                        db.execute("INSERT INTO chat_origins VALUES(?,?,?,?)",
+                                   (current, _digest(text), stamp, role))
+        if history_only:
+            return previous, current
         if group:
             self._withdraw_group(stream, ids, dates=dates)
         else:
@@ -426,7 +481,7 @@ class SourcePolicy:
                     denied = True
                 elif mid is None:
                     return None
-                elif intent == "edited":
+                elif intent in ("edited", "chat_edited"):
                     edits[mid] = digest
                 elif purpose not in _EXCEPTIONS.get(intent, ()):
                     spans.setdefault(mid, []).append((digest, start, end))

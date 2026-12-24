@@ -159,7 +159,8 @@ class Pages(unittest.IsolatedAsyncioTestCase):
     async def test_revocation_during_page_assembly(self):
         self.m.day_store.add_summary("2089-12-31", "etching")
 
-        def revoke(manager, records):
+        def revoke(manager, records, *, stored=False):
+            self.assertTrue(stored)
             self.policy.restrict("single", 101, "no_record")
             return set()
 
