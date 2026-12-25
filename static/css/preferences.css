@@ -251,6 +251,12 @@
 .usage-summary {border-block:1px solid var(--line);padding:18px 0;color:var(--text-secondary);font-size:14px}
 .usage-summary span {flex:1 1 120px}
 .usage-summary strong {display:block;font-size:22px;color:var(--text-primary);font-variant-numeric:tabular-nums}
+.usage-prices { display:grid;gap:8px;margin:0 0 18px }
+.usage-price { display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:14px }
+.usage-price small { flex:1 1 180px;color:var(--text-secondary);font-size:13px }
+.usage-price form { flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:6px 0 }
+.usage-price label { display:grid;gap:4px;font-size:13px;color:var(--text-secondary) }
+.usage-price .seg-num-input { width:96px }
 .usage-scroll {overflow:auto;max-width:100%}
 .usage-scroll table {width:100%;border-collapse:collapse;text-align:right;white-space:nowrap;font-size:14px;font-variant-numeric:tabular-nums}
 .usage-scroll :is(td,th) {border-bottom:1px solid var(--line);padding:13px 10px}

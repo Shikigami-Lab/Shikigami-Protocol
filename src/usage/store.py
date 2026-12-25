@@ -5,6 +5,11 @@ from contextlib import closing
 from queue import Full, Queue
 
 
+# CNY per million tokens, peak tariff without discounts.
+# https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ (2026-12-21)
+DEFAULT_PRICES = {"deepseek-flash": dict(input=2, output=8, cached=0.04)}
+
+
 class UsageStore:
     def __init__(self, path):
         self.path = path
@@ -27,6 +32,8 @@ class UsageStore:
             model TEXT, state TEXT, duration_ms INTEGER, input INTEGER, output INTEGER,
             cached INTEGER, reasoning INTEGER, total INTEGER)""")
         db.execute("CREATE INDEX IF NOT EXISTS by_time ON attempts(started)")
+        db.execute("""CREATE TABLE IF NOT EXISTS prices (
+            model TEXT PRIMARY KEY, input REAL, output REAL, cached REAL)""")
         return db
 
     def _run(self):
@@ -46,6 +53,13 @@ class UsageStore:
         self.queue.put(None)
         self.writer.join()
 
+    def set_price(self, model, price):
+        with closing(self._connect()) as db, db:
+            if price is None:
+                db.execute("DELETE FROM prices WHERE model=?", (model,))
+            else:
+                db.execute("INSERT OR REPLACE INTO prices VALUES (?,?,?,?)", (model, *price))
+
     def summary(self, start, end):
         with closing(self._connect()) as db:
             db.row_factory = sqlite3.Row
@@ -56,4 +70,7 @@ class UsageStore:
                 SUM(reasoning) AS reasoning, SUM(total) AS total, SUM(duration_ms) AS ms
                 FROM attempts WHERE started>=? AND started<?
                 GROUP BY day,profile,feature,model ORDER BY day DESC,requests DESC""", (start, end))
-            return {"rows": [dict(r) for r in rows], "dropped": self.dropped}
+            prices = {model: dict(values, source="default") for model, values in DEFAULT_PRICES.items()}
+            for row in db.execute("SELECT * FROM prices"):
+                prices[row["model"]] = dict(input=row["input"], output=row["output"], cached=row["cached"], source="own")
+            return {"rows": [dict(r) for r in rows], "dropped": self.dropped, "prices": prices}

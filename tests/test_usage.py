@@ -55,6 +55,32 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row['profile'],row['model'],row['total'],row['reasoning'],row['incomplete']),
                          ('east','resolved',22,4,1))
 
+    async def test_prices_are_kept_and_validated(self):
+        import httpx
+        from fastapi import FastAPI
+        from src.api.usage import router
+        app = FastAPI()
+        app.state.usage = self.store
+        app.include_router(router)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async def put(**body):
+                return (await client.put("/api/settings/usage/prices", json=body)).status_code
+
+            async def prices():
+                return (await client.get("/api/settings/usage")).json()["prices"]
+            self.assertEqual((await prices())["deepseek-flash"]["source"], "default")
+            self.assertEqual(await put(model="m", input=1.5, output=6), 200)
+            self.assertEqual(await put(model="deepseek-flash", input=1, output=2, cached=0), 200)
+            self.assertEqual((await prices())["m"], dict(input=1.5, output=6, cached=None, source="own"))
+            self.assertEqual((await prices())["deepseek-flash"], dict(input=1, output=2, cached=0, source="own"))
+            for bad in (dict(model="m", input=1), dict(model="m", input=-1, output=1), dict(model="", input=1, output=1),
+                        dict(model="m", cached=1), dict(model="m", input=1, output=1, note="x")):
+                self.assertEqual(await put(**bad), 422)
+            self.assertEqual(await put(model="m"), 200)
+            self.assertEqual(await put(model="deepseek-flash"), 200)
+            self.assertNotIn("m", await prices())
+            self.assertEqual((await prices())["deepseek-flash"]["source"], "default")
+
     async def test_failure_never_breaks_reply(self):
         with patch.object(self.store, 'record', side_effect=OSError):
             with recorder.attempt('model') as attempt:
