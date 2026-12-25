@@ -67,17 +67,17 @@ class Editor(IsolatedAsyncioTestCase):
         self.http.headers["X-Memory-Version"] = self.token
         info = (await self.http.get(path)).json()
         self.assertFalse(info["enabled"] or info["active"])
-        edit = dict(expected_revision=info["revision"], changes={"core": "Guest", "now": "I visit."})
+        edit = dict(expected_revision=info["revision"], changes={"anchor": "Guest", "self": "I visit."})
         self.assertEqual((await self.http.post(path, json=edit)).status_code, 409)
         self.m._cfg["v3_self_evolution_enabled"] = True
         self.assertEqual((await self.http.post(path, json=edit)).status_code, 200)
         self.assertEqual((await self.http.post(path, json=edit)).status_code, 409)
         info = (await self.http.get(path)).json()
         self.assertTrue(info["active"])
-        self.assertEqual(info["current"]["now"], "I visit.")
-        for body in ({"changes": {"mood": "x"}}, {"changes": {"core": ""}}, {"reset": False}, {}):
+        self.assertEqual(info["current"]["self"], "I visit.")
+        for body in ({"changes": {"mood": "x"}}, {"changes": {"anchor": ""}}, {"reset": False}, {}):
             result = await self.http.post(path, json=dict(body, expected_revision=info["revision"]))
             self.assertEqual(result.status_code, 422, body)
         self.assertEqual((await self.http.post(path, json=dict(expected_revision=info["revision"], reset=True))).status_code, 200)
         self.assertFalse((await self.http.get(path)).json()["active"])
-        self.assertEqual((await self.http.post(path + "/split", json={"text": "x"})).status_code, 422)
+        self.assertEqual((await self.http.post(path + "/split", json={})).status_code, 404)

@@ -43,10 +43,10 @@ def current_evolution(card, root=None):
 
 
 def current_self(card, root=None):
-    """The character's own texts, only while the sources behind them are current."""
+    """The anchor and the character's own text, only while the sources behind them are current."""
     data = card.get("persona_self") or {}
     root = root or getattr(card, "memory_root", None)
-    if not data.get("core") or not data.get("now") or not root:
+    if not data.get("anchor") or not data.get("self") or not root:
         return {}
     version = epoch(root)
     return data if version is not None and data.get("memory_generation", "") == version else {}

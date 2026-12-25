@@ -12,8 +12,8 @@ from src.memory.v3 import cognition, decision, evolve, revisit, specialist
 from src.utils.persona_context import get_persona_context_for_secondary_llm, persona_prompt_parts
 from tests import test_v3_identity as fixture
 
-CORE, NOW = "[Identity]\nA museum guide.", "I list colors first because I like showing off."
-LATER, STORY = "I still notice colors first. I ask what they want to see before I speak.", "They kept asking for shapes."
+ANCHOR, NOW = "A museum guide who never lies.", "I list colors first because I like showing off. I use short sentences."
+LATER = "I still notice colors first. I ask what they want to see before I speak."
 
 
 class SelfEvolution(IsolatedAsyncioTestCase):
@@ -28,13 +28,13 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         for target in ("src.memory.v3.evolve.get_locale", "src.config.prompt_loader.get_locale"):
             self.enterContext(patch(target, return_value="en"))
         self.find = {"queries": ["color tags", "tray"]}
-        self.write = dict(changed=True, now=LATER, story=STORY, evidence=["r1", "r2"], reason="They wanted shapes.")
+        self.write = dict(changed=True, self=LATER, evidence=["r1", "r2"], reason="They wanted shapes.")
 
     def state(self):
         return evolve.state(self.app, self.m, self.profile)
 
-    def confirm(self, **changes):
-        return evolve.edit(self.m, self.profile, {"core": CORE, "now": NOW, **changes},
+    def confirm(self, /, **changes):
+        return evolve.edit(self.m, self.profile, {"anchor": ANCHOR, "self": NOW, **changes},
                            expected_revision=self.state()["revision"])
 
     async def look(self, *replies, about="Do I always list colors first?"):
@@ -52,11 +52,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertFalse(evolve.available(self.app, self.session))
         self.assertEqual(self.confirm()["status"], "applied")
         text = self.persona()
-        self.assertIn(CORE, text)
-        self.assertIn("[Who I am now]\n" + NOW, text)
-        self.assertNotIn("[How I got here]", text)
-        self.assertNotIn("Describe the exhibits.", text)
-        self.assertIn("Use short sentences.", text)
+        self.assertEqual(text, "[What never changes]\n" + ANCHOR + "\n\n" + NOW)
         self.assertIn(NOW, get_persona_context_for_secondary_llm(self.effective()))
         self.assertNotIn("persona_self", self.profile)
 
@@ -75,17 +71,16 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "changed", result)
         self.assertEqual([c["model"] for c in self.sent], ["memory", "chat"])
         system, user = [m["content"] for m in self.sent[1]["messages"]]
-        self.assertIn(CORE, system)
+        self.assertIn(ANCHOR, system)
         self.assertIn("Do I always list colors first?", system)
         rows = json.loads(user)["input"]["rows"]
         self.assertEqual({r["who"] for r in rows.values()}, {"me", "them"})
         text = self.persona()
         self.assertIn(LATER, text)
-        self.assertIn("[How I got here]\n" + STORY, text)
         self.assertNotIn(NOW, text)
         entry = self.state()["entries"][0]
         self.assertEqual((entry["triggered_by"], entry["reason"]), ("self", "They wanted shapes."))
-        self.assertEqual((entry["now_before"], entry["now_after"]), (NOW, LATER))
+        self.assertEqual((entry["self_before"], entry["self_after"]), (NOW, LATER))
         self.assertEqual(len(entry["sources"]), 2)
         self.assertNotIn("content", entry["sources"][0])
 
@@ -107,7 +102,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
     async def test_unsupported_or_malformed_drafts_change_nothing(self):
         self.confirm()
         for bad in (dict(self.write, evidence=["r99"]), dict(self.write, evidence=[]),
-                    dict(self.write, now=""), dict(self.write, now="x" * 9000), dict(self.write, story=None)):
+                    dict(self.write, self=""), dict(self.write, self="x" * 21000), dict(self.write, reason=None)):
             result = await self.look(self.find, bad)
             self.assertEqual(result, dict(status="failed", reason="invalid_reply"))
         self.assertIn(NOW, self.persona())
@@ -117,7 +112,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
 
         def edit():
             if len(self.sent) == 2:
-                self.confirm(now="I wait.")
+                self.confirm(self="I wait.")
         self.during_send = edit
         result = await self.look(self.find, self.write)
         self.assertEqual(result, dict(status="failed", reason="source_changed"))
@@ -129,13 +124,13 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         middle = "I ask first, and then I show off anyway."
         # Only this later version rests on the second reply.
         with patch.object(evolve, "_search", return_value={3: 0}):
-            await self.look(self.find, dict(self.write, now=middle, evidence=["r1"]))
+            await self.look(self.find, dict(self.write, self=middle, evidence=["r1"]))
         self.assertIn(middle, self.persona())
         self.policy.restrict("single", 4, "no_record")
         self.assertIn(LATER, self.persona())
         view = self.state()
         self.assertEqual([e["status"] for e in view["entries"]], ["withdrawn", "applied", "applied"])
-        self.assertNotIn("now_after", view["entries"][0])
+        self.assertNotIn("self_after", view["entries"][0])
         self.policy.restrict("single", 1, "no_record")
         self.policy.restrict("single", 2, "no_record")
         self.assertIn(NOW, self.persona())
@@ -148,7 +143,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertIn(LATER, self.persona())
         view = self.state()
         self.assertTrue(view["authored_changed"])
-        evolve.keep_core(self.m, self.profile, expected_revision=view["revision"])
+        evolve.keep(self.m, self.profile, expected_revision=view["revision"])
         self.assertFalse(self.state()["authored_changed"])
         self.assertIn(LATER, self.persona())
 
@@ -272,28 +267,16 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             _usage(data, False, False, NS(**{**vars(call), "model": "other"}))
 
-    async def test_division_is_only_a_proposal(self):
-        self.profile["base_prompt"] = ("[Identity]\nA museum guide. Knows every label.\n\n[Closeness]\nShe teases him.\n\n"
-                                       "[Rules]\nShe misses him. Never lies about dates.")
-        self.replies = [{"moves": [6, "8"], "now": "I tease him, and I miss him."},
-                        {"moves": [99], "now": "I tease him."}, {"moves": [], "now": "x"}, {"moves": [6], "now": "I"}]
-
-        async def split():
-            return await evolve.split(self.app, self.session, self.m, ledger=self.ledger,
-                                      transport=httpx.MockTransport(self.capture))
-        pieces = evolve._pieces(self.profile["base_prompt"])
-        self.assertEqual("".join(pieces), self.profile["base_prompt"])
-        numbers = {p.strip(): i for i, p in enumerate(pieces, 1)}
-        self.replies[0]["moves"] = [numbers["She teases him."], str(numbers["She misses him."])]
-        self.assertEqual(await split(), dict(
-            status="completed", now="I tease him, and I miss him.",
-            core="[Identity]\nA museum guide. Knows every label.\n\n[Rules]\n Never lies about dates."))
-        self.assertEqual(self.sent[0]["model"], "chat")
+    def test_starting_point_is_the_persona_in_use(self):
+        self.profile["persona_evolved"] = {"core_anchor": "Curious."}
+        self.assertEqual(self.state()["suggested"], dict(
+            anchor="Curious.", self="Describe the exhibits.\n\nUse short sentences."))
         self.assertFalse(self.state()["active"])
-        for _ in range(3):
-            self.assertEqual(await split(), dict(status="failed", reason="invalid_reply"))
         with self.assertRaises(ValueError):
-            evolve.edit(self.m, self.profile, {"core": CORE}, expected_revision=self.state()["revision"])
+            evolve.edit(self.m, self.profile, {"anchor": ANCHOR}, expected_revision=self.state()["revision"])
+        self.confirm()
+        self.profile["base_prompt"] = "Describe the garden."
+        self.assertEqual(self.state()["suggested"]["self"], "Describe the garden.\n\nUse short sentences.")
 
     def test_stale_source_epoch_never_serves_old_text(self):
         self.confirm()

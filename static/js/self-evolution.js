@@ -1,13 +1,13 @@
-/* The character's own texts: divide the persona once, then watch it change itself. */
+/* The user sets the anchor. The character writes everything else about itself. */
 window.SK_COMPONENTS = window.SK_COMPONENTS || {};
 window.SK_COMPONENTS['self-evolution'] = {
   props: {locale:String, scope:Object, own:Object, blocked:Boolean},
   emits: ['changed','conflict','dirty'],
-  data() { return {form:{}, proposal:false, busy:'', note:''}; },
+  data() { return {form:{}, proposal:false, busy:''}; },
   computed: {
-    fields() { return ['core','now','story']; },
+    fields() { return ['anchor','self']; },
     dirty() { return this.fields.some(k => (this.form[k] || '') !== (this.own.current[k] || '')); },
-    ready() { return !!(this.form.core?.trim() && this.form.now?.trim()); }
+    ready() { return !!(this.form.anchor?.trim() && this.form.self?.trim()); }
   },
   watch: {
     own:{immediate:true, handler(value) {
@@ -24,12 +24,14 @@ window.SK_COMPONENTS['self-evolution'] = {
         {year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) : '';
     },
     label(field) {
-      return ({core:this.tr('Core','底色'), now:this.tr('Who I am now','现在的我'), story:this.tr('How I got here','来路')})[field];
+      return field==='anchor' ? this.tr('Anchor','锚点') : this.tr('Everything else','锚点以外的人设');
     },
     hint(field) {
-      return ({core:this.tr('Identity, looks and nature. Only you can edit this.','身份、外貌、天性。只有你能改。'),
-        now:this.tr('How the character sees you, grows close and argues. The character rewrites this.','怎么看你、怎么亲近、怎么争执。由角色自己重写。'),
-        story:this.tr('Why it became this way. The character adds to this.','为什么变成这样。由角色自己续写。')})[field];
+      return field==='anchor'
+        ? this.tr('What never changes, whatever happens. Include who the character is and any limits you want kept. Only you can edit this.',
+                  '无论经历什么都不变的部分。请写上角色是谁，以及你要一直保留的界限。只有你能改。')
+        : this.tr('Temperament, tastes, ways of speaking and relating. The character may rewrite all of it.',
+                  '性情、喜好、说话方式、怎么待人。角色可以整篇重写。');
     },
     outcome(run) {
       if (run.status==='changed') return this.tr('Changed','变了');
@@ -44,7 +46,6 @@ window.SK_COMPONENTS['self-evolution'] = {
         source_changed:['Settings or sources changed meanwhile. Nothing was changed.','期间设置或来源有变化，没有改动。'],
         budget:['A request or cost limit was reached.','已达到请求或费用上限。'],
         no_history:['There is no chat to look back on yet.','还没有可回看的聊天。'],
-        empty_persona:['Write an original persona first.','请先填写基础人设。'],
         disabled:['Turned off.','已关闭。']
       })[reason];
       if (text) return this.tr(...text);
@@ -62,21 +63,10 @@ window.SK_COMPONENTS['self-evolution'] = {
       if (!res.ok || res.headers.get('X-Memory-Version')!==key) throw new Error();
       return res.json();
     },
-    async divide() {
-      if (this.busy || !window.confirm(this.tr(
-        'Use the chat model to divide the persona? This makes one request. Nothing is saved until you confirm the result.',
-        '调用聊天模型拆分人设？会发送一次请求。你确认之前不会保存。'))) return;
-      const own=this.own;
-      this.busy='split';
-      this.note='';
-      try {
-        const data=await this.send('/split',{});
-        if (own!==this.own) return;
-        if (data.status!=='completed') { this.note=this.problem(data.reason); return; }
-        this.form={core:data.core, now:data.now, story:this.form.story || ''};
-        this.proposal=true;
-      } catch { if (own===this.own) this.$emit('conflict'); }
-      finally { if (own===this.own) this.busy=''; }
+    prepare() {
+      const {anchor,self}=this.own.suggested;
+      this.form={anchor:this.own.current.anchor || anchor, self};
+      this.proposal=true;
     },
     async commit(body,question) {
       if (this.busy || (question && !window.confirm(question))) return;
@@ -91,7 +81,9 @@ window.SK_COMPONENTS['self-evolution'] = {
     save() {
       const changes=Object.fromEntries(this.fields.filter(k=>!this.own.active || this.proposal ||
         (this.form[k] || '')!==(this.own.current[k] || '')).map(k=>[k,this.form[k] || '']));
-      return this.commit({changes});
+      return this.commit({changes}, this.own.active && this.proposal ? this.tr(
+        'Replace what the character wrote with the original persona? The history stays.',
+        '用基础人设替换角色自己写的内容？历史会保留。') : '');
     },
     restore(version) {
       return this.commit({version},this.tr('Return to the text before this change? Unsaved edits will be lost.',
@@ -112,28 +104,25 @@ window.SK_COMPONENTS['self-evolution'] = {
         </div>
       </div>
       <p class="form-hint">{{own.active
-        ? tr('While you chat or during reflection, the character can look through your past conversations and rewrite who it is now. You cannot see it ask. The result appears here.',
-             '聊天或自省时，角色可以翻看你们过去的对话，决定要不要重写“现在的我”。它发起时不会显示在聊天里，结果会记在这里。')
-        : tr('Divide the persona into what never changes and what may change. The current persona stays in use until you confirm.',
-             '先把人设分成不变的底色和会变的部分。确认之前，照旧使用现在的人设。')}}</p>
+        ? tr('While you chat or during reflection, the character can look through your past conversations and rewrite itself. You cannot see it ask. The result appears here.',
+             '聊天或自省时，角色可以翻看你们过去的对话，决定要不要改变自己。除了锚点，都可以重写。它发起时不会显示在聊天里，结果会记在这里。')
+        : tr('Check the anchor, then confirm. Everything else starts as the current persona, and the character may change it from there.',
+             '请先核对锚点，再确认。其余内容从现在的人设开始，之后由角色自己改。')}}</p>
       <div v-if="own.active && own.authored_changed" class="cog-actions" role="alert">
-        <span class="form-hint">{{tr('The original persona was edited after it was divided.','拆分之后，基础人设又有改动。')}}</span>
-        <button type="button" class="s-btn s-btn-secondary" :disabled="!!busy || blocked" @click="commit({keep_core:true})">{{tr('Keep the current core','保留现在的底色')}}</button>
+        <span class="form-hint">{{tr('The original persona was edited after the character took over.','角色接手之后，基础人设又有改动。')}}</span>
+        <button type="button" class="s-btn s-btn-secondary" :disabled="!!busy || blocked" @click="commit({keep:true})">{{tr('Keep what the character wrote','保留角色现在的样子')}}</button>
       </div>
-      <div class="cog-actions">
-        <button v-if="!own.active || own.authored_changed" type="button" class="s-btn"
-          :class="proposal ? 's-btn-secondary' : 's-btn-primary'" :disabled="!!busy || blocked" @click="divide">
-          {{busy==='split' ? tr('Dividing…','正在拆分…') : own.active ? tr('Divide again','重新拆分') : tr('Divide the persona','拆分人设')}}</button>
-        <span role="status" class="form-hint">{{note}}</span>
+      <div v-if="!proposal && (!own.active || own.authored_changed)" class="cog-actions">
+        <button type="button" class="s-btn" :class="own.active ? 's-btn-secondary' : 's-btn-primary'"
+          :disabled="!!busy || blocked" @click="prepare">{{own.active ? tr('Start over from the new original','从新的基础人设重新开始') : tr('Check the anchor','核对锚点')}}</button>
       </div>
-      <p v-if="proposal" class="form-hint" role="status">{{tr('Check that nothing was lost, then edit as you like.','请看看有没有漏掉内容，可以直接改。')}}</p>
+      <p v-if="proposal && !form.anchor" class="form-hint" role="status">{{tr('Write a few lines, or cancel and use Extract core traits below.','请写几句，或先取消，用下面的「提取核心锚点」。')}}</p>
       <fieldset v-if="own.active || proposal || dirty" :disabled="!!busy || blocked">
         <label v-for="field in fields" :key="field" class="cog-field">
           <span class="cog-row"><span>{{label(field)}}</span>
             <small v-if="form[field]">{{form[field].length}} {{tr('characters','字')}}</small></span>
           <span class="form-hint">{{hint(field)}}</span>
-          <textarea class="form-input" :rows="field==='core' ? 10 : field==='now' ? 8 : 4" v-model="form[field]"
-            :placeholder="field==='story' ? tr('Empty until the first change','第一次改变之前可以留空') : ''"></textarea>
+          <textarea class="form-input" :rows="field==='anchor' ? 4 : 16" v-model="form[field]"></textarea>
         </label>
         <div v-if="dirty || proposal" class="cog-actions">
           <button type="button" class="s-btn s-btn-primary" :disabled="!ready" @click="save">

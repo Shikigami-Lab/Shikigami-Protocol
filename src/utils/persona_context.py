@@ -5,17 +5,13 @@ from typing import Any, Dict
 
 
 def self_persona(profile: Dict[str, Any]) -> str:
-    """Core, present self and how it came about, once the character manages its own change."""
+    """The anchor and the rest of the persona, once the character writes the latter itself."""
     from src.memory.source_guard import current_self
     own = current_self(profile)
     if not own:
         return ""
     from src.config.prompt_loader import get_prompt
-    now, _, story = get_prompt("self_evolution.headings").partition("|")
-    parts = [own["core"].strip(), now + "\n" + own["now"].strip()]
-    if (own.get("story") or "").strip():
-        parts.append(story + "\n" + own["story"].strip())
-    return "\n\n".join(parts)
+    return "\n\n".join((get_prompt("self_evolution.heading") + "\n" + own["anchor"].strip(), own["self"].strip()))
 
 
 def persona_prompt_parts(profile: Dict[str, Any]) -> list[str]:
@@ -23,8 +19,10 @@ def persona_prompt_parts(profile: Dict[str, Any]) -> list[str]:
     from src.memory.source_guard import current_evolution
     evolved = current_evolution(profile)
     current = evolved if evolved.get("enabled", True) else {}
-    base = self_persona(profile) or current.get("base_prompt") or profile.get("base_prompt") or ""
-    style = current.get("style_constraint") or profile.get("style_constraint") or ""
+    own = self_persona(profile)
+    base = own or current.get("base_prompt") or profile.get("base_prompt") or ""
+    # A self-written persona already says how the character speaks.
+    style = "" if own else current.get("style_constraint") or profile.get("style_constraint") or ""
     expression = profile.get("code_expression_constraint") or ""
     return [text.strip() for text in (base, style, expression) if text.strip()]
 

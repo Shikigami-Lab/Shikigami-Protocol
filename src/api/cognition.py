@@ -102,23 +102,14 @@ def save_self(profile_id: str, request: Request, response: Response, body: dict)
             result = evolve.edit(m, card, body["changes"], expected_revision=revision)
         elif set(body) == {"version"}:
             result = evolve.rollback(m, card, body["version"], expected_revision=revision)
-        elif body in ({"reset": True}, {"keep_core": True}):
-            action = evolve.reset if "reset" in body else evolve.keep_core
+        elif body in ({"reset": True}, {"keep": True}):
+            action = evolve.reset if "reset" in body else evolve.keep
             result = action(m, card, expected_revision=revision)
         else:
             raise ValueError()
         if result["status"] != "applied":
             raise StaleEngine()
         return result
-
-
-@router.post("/evolution/self/split")
-async def split_self(profile_id: str, request: Request, response: Response, body: dict):
-    if body:
-        raise HTTPException(422, "Unexpected fields")
-    with _scope(profile_id, request, response) as (m, _):
-        session = request.app.state.session_manager.get_by_id(profile_id)
-        return await evolve.split(request.app, session, m)
 
 
 @router.post("/{kind}/review")

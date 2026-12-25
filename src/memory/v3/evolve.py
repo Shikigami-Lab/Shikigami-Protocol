@@ -1,7 +1,8 @@
 """Character-initiated change. The character asks, reads its own past and decides.
 
-Three texts replace the authored persona once the user has confirmed the split:
-core (only the user edits it), now and story (the character rewrites them).
+Two texts replace the authored persona once the user has confirmed them:
+anchor (only the user edits it) and self, everything else about the character,
+which the character may rewrite in any way it likes.
 Drafts share the v3_cognition table under their own kind, so the interval-based
 evolution history stays intact and takes over again when this is switched off.
 """
@@ -15,7 +16,6 @@ from itertools import zip_longest
 import json
 import logging
 import math
-import re
 import sqlite3
 from string import Template
 import time
@@ -23,7 +23,7 @@ import time
 from src.config.prompt_loader import get_locale, get_prompt
 from src.memory.engine import StaleEngine
 from src.prompt.macros import build_macro_table, expand_macros
-from src.utils.persona_context import persona_prompt_parts, resolve_user_name
+from src.utils.persona_context import resolve_user_name, self_persona
 from ..extraction_batches import message_hash
 from ..source_policy import SourcePolicy
 from . import cognition, diary, host, specialist, visibility
@@ -33,13 +33,13 @@ from .transport import SendError
 log = logging.getLogger(__name__)
 
 KIND = "self"
-FIELDS = ("core", "now", "story")
+FIELDS = ("anchor", "self")
 MAX_ABOUT = 300
-_LIMITS = {"core": 20000, "now": 4000, "story": 3000}
+_LIMITS = {"anchor": 4000, "self": 24000}
 _ROWS = 24          # Rows the character reads.
 _FOUND = 100        # Rows the memory agent chooses from.
 _ROW_CHARS = 600
-_OUTPUT = 4096      # Chat presets often cap replies below one rewritten persona.
+_OUTPUT = 12000     # Chat presets often cap replies below one rewritten persona.
 _PATIENCE = 300     # Seconds. Reasoning models think before they write.
 _EMPTY = dict(fields={}, refs=[], authored="")
 
@@ -99,7 +99,7 @@ def _read(m, db, *, stored=True):
 
 def _active(m, profile, current):
     fields = current["draft"]["fields"] if current else {}
-    return bool(_enabled(m, profile) and fields.get("core") and fields.get("now"))
+    return bool(_enabled(m, profile) and fields.get("anchor") and fields.get("self"))
 
 
 def active(m, profile):
@@ -180,10 +180,19 @@ def state(app, m, profile):
                 entry[name + "_after"] = row["draft"]["fields"].get(name, "")
             entries.append(entry)
     fields = current["draft"]["fields"] if current else {}
+    changed = bool(fields and current["draft"]["authored"] != _authored(profile))
     return dict(revision=revision, enabled=_enabled(m, profile), active=_active(m, profile, current),
                 current={k: fields.get(k, "") for k in FIELDS}, entries=entries, runs=runs,
-                running=running, used=used, limit=_limit(m),
-                authored_changed=bool(fields and current["draft"]["authored"] != _authored(profile)))
+                running=running, used=used, limit=_limit(m), authored_changed=changed,
+                suggested=_suggested(m, profile, changed))
+
+
+def _suggested(m, profile, changed):
+    """The persona in use as a starting point, or the newly edited original."""
+    evolved = cognition.effective(m, profile).get("persona_evolved") or {}
+    current = evolved if evolved.get("enabled", True) and not changed else {}
+    whole = [(current.get(k) or profile.get(k) or "").strip() for k in ("base_prompt", "style_constraint")]
+    return dict(anchor=(evolved.get("core_anchor") or "").strip(), self="\n\n".join(filter(None, whole)))
 
 
 def _write(m, profile, expected, change):
@@ -201,7 +210,7 @@ def _write(m, profile, expected, change):
 
 
 def edit(m, profile, changes, *, expected_revision):
-    """The user confirms the division or edits any part of it."""
+    """The user confirms the starting texts or edits them later."""
     if (not isinstance(changes, dict) or not changes or not changes.keys() <= set(FIELDS)
             or any(not isinstance(v, str) or len(v) > _LIMITS[k] for k, v in changes.items())):
         raise ValueError("invalid_edit")
@@ -209,16 +218,15 @@ def edit(m, profile, changes, *, expected_revision):
     def change(rows, current):
         draft = deepcopy(current["draft"] if current else _EMPTY)
         draft["fields"].update({k: v.strip() for k, v in changes.items()})
-        if not draft["fields"].get("core") or not draft["fields"].get("now"):
+        if not all(draft["fields"].get(k) for k in FIELDS):
             raise ValueError("invalid_edit")
-        if "core" in changes or not draft["authored"]:
-            draft["authored"] = _authored(profile)
+        draft["authored"] = draft["authored"] or _authored(profile)
         return draft, "manual"
     return _write(m, profile, expected_revision, change)
 
 
-def keep_core(m, profile, *, expected_revision):
-    """Acknowledge an edited original without dividing it again."""
+def keep(m, profile, *, expected_revision):
+    """Acknowledge an edited original without starting over from it."""
     def change(rows, current):
         if not current or not current["draft"]["fields"]:
             return None
@@ -499,16 +507,15 @@ def _decision(data, rows, fields, locale):
     if data.get("changed") is not True:
         reason = data.get("reason")
         return None, reason.strip()[:300] if isinstance(reason, str) else ""
-    now, story, reason = (data.get(k).strip() if isinstance(data.get(k), str) else "" for k in
-                          ("now", "story", "reason"))
+    text, reason = (data.get(k).strip() if isinstance(data.get(k), str) else "" for k in ("self", "reason"))
     evidence = _strings(data.get("evidence"), len(rows))
-    room = 2 if locale == "zh" else 6   # Some slack over the length asked for.
-    if (not now or not story or not reason or not evidence or not set(evidence) <= rows.keys()
-            or len(now) > min(600 * room, _LIMITS["now"]) or len(story) > min(400 * room, _LIMITS["story"])):
+    # Some slack over the length asked for.
+    if (not text or not reason or not evidence or not set(evidence) <= rows.keys()
+            or len(text) > (6000 if locale == "zh" else 20000)):
         raise _Stop("invalid_reply")
-    if now == fields["now"]:
+    if text == fields["self"]:
         return None, reason[:300]
-    return dict(now=now, story=story, evidence=evidence), reason[:300]
+    return dict(text=text, evidence=evidence), reason[:300]
 
 
 async def run(app, session, m, about, *, run_id=None, ledger=None, transport=None):
@@ -543,13 +550,12 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         rows.update(_label([r for r in recent if (r["id"], r["start_char"]) not in seen], len(rows)))
 
         card = cognition.effective(m, review.profile)
-        words = ("600 字", "400 字") if locale == "zh" else ("450 words", "300 words")
-        persona = expand_macros("\n\n".join(persona_prompt_parts(card)), review.macros(card))
-        task = rule("write", about=about, limit_now=words[0], limit_story=words[1])
+        macros = review.macros(card)
+        persona = expand_macros(self_persona(card), macros)
+        task = rule("write", about=about)
         output = rule("write_output")
         thoughts = _thoughts(m)
-        data = dict(now=fields["now"], story=fields.get("story", ""),
-                    thoughts=[r["content"][:300] for r in thoughts])
+        data = dict(thoughts=[r["content"][:300] for r in thoughts])
         for look in (True, False):
             system = "\n\n".join([persona, task, *([rule("write_look")] if look else []), output])
             review.supplied = _refs([*rows.values(), *thoughts])
@@ -574,67 +580,12 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
                     or 0 not in cognition._verify(m)({0: refs})):
                 return dict(status="failed", reason="source_changed")
             draft = deepcopy(current["draft"])
-            draft["fields"].update(now=change["now"], story=change["story"])
+            draft["fields"]["self"] = change["text"]
             # The new text grew out of the old one, so it also rests on the earlier sources.
             draft["refs"].extend(r for r in refs if r not in draft["refs"])
             version = _append(db, saved, current, draft, KIND, reason,
                               sha256(task.encode()).hexdigest(), review.job)
         return dict(status="changed", version=version, reason=reason)
-    except _Stop as exc:
-        return dict(status="failed", reason=str(exc))
-    except BudgetDenied:
-        return dict(status="failed", reason="budget")
-    except SendError as exc:
-        return dict(status="failed", reason=exc.public_reason())
-    except (PermissionError, StaleEngine, FileNotFoundError):
-        return dict(status="failed", reason="source_changed")
-
-
-def _pieces(text):
-    """Sentences and line breaks that join back into exactly the same text."""
-    return [p for p in re.split(r"(?<=[。！？!?])(?=[^。！？!?”」』）)\n])|(?<=[.])(?= )|(\n+)", text) if p]
-
-
-def _divide(pieces, moves):
-    """Remove the chosen sentences. A heading goes only when nothing is left under it."""
-    kept = "".join(p for i, p in enumerate(pieces, 1) if i not in moves)
-    sections = re.split(r"(?m)^(?=[ \t]*(?:【[^】\n]{1,24}】|\[[^\]\n]{1,24}\]|#{1,6} )[^\n]*$)", kept)
-    original = "".join(pieces)
-    kept = "".join(s for s in sections if "\n" in s.strip() or s.strip() in original.splitlines()[-1:]
-                   or not re.match(r"[ \t]*(?:【|\[|#)", s))
-    return re.sub(r"\n{3,}", "\n\n", kept).strip()
-
-
-async def split(app, session, m, *, ledger=None, transport=None):
-    """Propose a division of the persona in use. Nothing is saved until the user confirms."""
-    try:
-        review = _Review(app, session, m, None, ledger, transport)
-        if not _enabled(m, review.profile):
-            return dict(status="failed", reason="disabled")
-        changed = review.current and review.current["draft"]["authored"] != review.authored
-        card = review.profile if changed else cognition.effective(m, review.profile)
-        evolved = card.get("persona_evolved") or {}
-        base = ((evolved.get("base_prompt") if evolved.get("enabled", True) and not changed else "")
-                or review.profile.get("base_prompt") or "").strip()
-        if not base:
-            return dict(status="failed", reason="empty_persona")
-        rule = get_prompt("self_evolution.split", locale=review.locale).strip()
-        if not rule:
-            return dict(status="failed", reason="missing_template")
-        pieces = _pieces(base)
-        sentences = {i: p.strip() for i, p in enumerate(pieces, 1) if p.strip()}
-        data = await review.ask(rule, dict(persona=sentences), own_voice=True)
-        moves, now = data.get("moves"), data.get("now")
-        moves = ({int(i) for i in moves if type(i) is int or isinstance(i, str) and i.isdecimal()}
-                 if isinstance(moves, list) else set())
-        now = now.strip() if isinstance(now, str) else ""
-        moved = sum(len(sentences.get(i, "")) for i in moves)
-        core = _divide(pieces, moves)
-        # A rewrite much shorter than what it replaces has lost part of the persona.
-        if (not moves or not moves <= sentences.keys() or not core or len(now) < moved * 0.4
-                or len(core) > _LIMITS["core"] or len(now) > _LIMITS["now"]):
-            return dict(status="failed", reason="invalid_reply")
-        return dict(status="completed", core=core, now=now)
     except _Stop as exc:
         return dict(status="failed", reason=str(exc))
     except BudgetDenied:

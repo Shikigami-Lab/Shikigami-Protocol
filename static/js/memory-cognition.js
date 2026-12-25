@@ -15,9 +15,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
     effective() {
       if (this.own?.active) {
         const own=this.own.current;
-        return {evolved:true, style:this.original.style_constraint || this.styleText || this.scope?.style,
-          text:[own.core, this.tr('[Who I am now]','【现在的我】')+'\n'+own.now,
-            own.story && this.tr('[How I got here]','【来路】')+'\n'+own.story].filter(Boolean).join('\n\n')};
+        return {evolved:true, style:'', text:this.tr('[What never changes]','【不变的根本】')+'\n'+own.anchor+'\n\n'+own.self};
       }
       const active = this.legacy ? this.legacyPersona?.profileId===this.pid && this.legacyPersona?.enabled : this.scope?.editable;
       const draft = this.legacy ? this.legacyPersona?.base_prompt_evolved : this.original.base_prompt;
