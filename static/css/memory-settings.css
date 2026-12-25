@@ -126,3 +126,6 @@
   color:var(--text-primary);border:1px solid var(--line);border-radius:9px;line-height:1.85 }
 .cog-preview h4 { margin:18px 0 8px;font:inherit;font-weight:550 }
 .cog-preview .form-hint { margin:12px 0 8px }
+.self-run { padding:10px 0;border-top:1px solid var(--line) }
+.self-run:first-of-type { border-top:0 }
+.self-evolution { margin:18px 0 }

@@ -82,7 +82,9 @@
     v3_daily_cost: ['人格每日费用上限（元）', 'Daily cost per profile (CNY)'],
     v3_total_cost: ['全局每日费用上限（元）', 'Daily cost across profiles (CNY)'],
     v3_allow_forget: ['允许自主遗忘', 'Allow autonomous forgetting'],
-    v3_evolution_interval: ['审视间隔（轮，0 关闭定期审视）', 'Turns between reviews (0 disables periodic reviews)'],
+    v3_evolution_interval: ['定期审视间隔（轮，0 关闭）', 'Turns between reviews (0 disables periodic reviews)'],
+    v3_self_evolution_enabled: ['由角色自己发起和决定', 'Let the character start and decide'],
+    v3_self_evolution_daily: ['每天最多回看几次', 'Times it may look back per day'],
     v3_portrait_enabled: ['用户画像', 'User portrait'], v3_evolution_enabled: ['人格演化', 'Persona evolution'],
     day_summary_enabled: ['每日摘要（第一人称，每天一篇）', 'Daily summary (one first-person entry per day)'],
     daily_run_at_hour: ['每日执行小时（0–23）', 'Daily hour (0–23)'],
@@ -213,7 +215,8 @@
         return raw?.legacy_management?.[this.language] && raw?.management?.[this.language];
       },
       groups() {
-        if (this.evolutionOnly) return {personaReview:['v3_evolution_enabled','v3_evolution_interval']};
+        if (this.evolutionOnly) return {personaReview:['v3_evolution_enabled','v3_self_evolution_enabled',
+          ...(this.snapshot?.effective.v3_self_evolution_enabled ? ['v3_self_evolution_daily'] : []),'v3_evolution_interval']};
         return {
           basics:['enabled',preset],
           recall:['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',
