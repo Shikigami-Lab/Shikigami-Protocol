@@ -252,7 +252,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         view = await self.read(PROFILE)
         english = await self.read(PROFILE + "?locale=en")
         self.assertIn("organize", view["prompts"])
-        self.assertEqual(set(view["prompts"]), {"management", "mandates", "organize", "review", "daily_summary"})
+        self.assertEqual(set(view["prompts"]), {"management", "mandates", "organize", "review", "daily_summary", "evolution"})
         for key, item in view["prompts"].items():
             self.assertTrue(item["default"])
             self.assertNotEqual(item["default"], english["prompts"][key]["default"])
@@ -268,7 +268,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         view = await self.read(PROFILE)
         self.assertEqual(view["prompts"]["daily_summary"]["effective"], "Prior day")
         self.assertEqual(view["prompts"]["review"]["effective"], "Prior review")
-        keys = ("management", "daily_summary", "review", "mandates", "organize")
+        keys = ("management", "daily_summary", "review", "mandates", "organize", "evolution")
         global_rules = {key: {"zh":"G "+key, "en":"EN "+key} for key in keys}
         await self.save(GLOBAL, {"v3_prompts":global_rules})
         personal = await self.save(PROFILE, {"v3_prompts":{k:{"zh":"P "+k} for k in keys}})

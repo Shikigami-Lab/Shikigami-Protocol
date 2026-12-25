@@ -90,6 +90,8 @@
     daily_run_at_hour: ['每日执行小时（0–23）', 'Daily hour (0–23)'],
     daily_run_at_minute: ['每日执行分钟（0–59）', 'Daily minute (0–59)'],
     daily_summary:['每日随记','Daily diary'], review:['记忆遗忘','Memory review'],
+    evolution:['人格演化','Persona evolution'],
+    evolutionHint:['决定如何理解自身变化和双方的相处。修改后用于下一次审视，不会直接改写当前人格。','Guide how the character interprets growth and relationships at the next review. Editing this leaves the current persona intact.'],
     managementHint:['决定日常对话中的记忆提取、更正和主题关联。','Guides capture, corrections and topic links in everyday conversations.'],
     reviewHint:['用于定期遗忘审阅和手动批量预览，决定保留或归档。','Guides scheduled reviews and manual batch previews.'],
     daily_summaryHint:['按当前角色的口吻写下当天的经历和感受。','Write about the day in the character’s own voice.'],
@@ -159,7 +161,7 @@
     }
     return draft;
   }
-  const tasks = ['management','review','daily_summary','mandates','organize'];
+  const tasks = ['management','review','daily_summary','mandates','organize','evolution'];
   function original(values, key, lang) {
     const value = values?.[key];
     return typeof value === 'string' ? value : value?.[lang] ||

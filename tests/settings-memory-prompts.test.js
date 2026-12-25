@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {editor,component,strings} = require('../static/js/memory-v3-settings.js');
-const tasks=['management','review','daily_summary','mandates','organize'];
+const tasks=['management','review','daily_summary','mandates','organize','evolution'];
 const views=Object.fromEntries(tasks.map(k=>[k,{source:'default', effective:k, inherited:k}]));
 function instance(pid) {
   const ctx=Object.assign(editor.data(),editor.methods,{pid,locale:'zh',$emit(){}});
@@ -42,10 +42,11 @@ for (const pid of ['','fixture']) test((pid||'global')+' sparse rule save and re
   ctx.prompts.review.zh=' ';
   ctx.prompts.daily_summary.en=' Personal diary ';
   ctx.prompts.organize.zh='New';
+  ctx.prompts.evolution.en='Growth';
   assert.equal(ctx.dirty,true);
   await ctx.save();
   assert.equal(ctx.status,'saved');
-  assert.deepEqual(sent,[{v3_prompts:{review:{zh:null},daily_summary:{en:'Personal diary'},organize:{zh:'New'}}}]);
+  assert.deepEqual(sent,[{v3_prompts:{review:{zh:null},daily_summary:{en:'Personal diary'},organize:{zh:'New'},evolution:{en:'Growth'}}}]);
   assert.equal(ctx.dirty,false);
 });
 test('switching characters discards a late response, a conflict keeps the draft',async t=>{

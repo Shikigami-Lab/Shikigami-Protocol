@@ -120,6 +120,50 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["quote"], "left，right")
         self.assertEqual(data["quotes"]["b"], "left,wrong")
 
+    async def test_reflection_can_support_but_not_replace_conversation(self):
+        from src.memory.reflection_history import ReflectionHistory
+        from src.memory.v3 import revisit
+        self.m.reflections = ReflectionHistory(self.m._storage_root)
+        self.m._cfg["reflection_history_enabled"] = True
+        self.m.reflections.append("I keep noticing the color.", 1234567890)
+        self.replies = [{"core_anchor": "Describe exhibits."},
+                        dict(base_prompt=self.evolution["base_prompt"], reason="Order",
+                             evidence=["r2","r4","r5"], anchor_preserved=True, style_preserved=True)]
+        result = await revisit.review(self.app, self.session, self.m, "evolution",
+                                      self.history("evolution")["revision"], ledger=self.ledger,
+                                      transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result["results"].get("evolution"), "applied")
+        entry = self.history("evolution")["entries"][0]
+        self.assertEqual(entry["sources"][-1]["source"], "reflection")
+        self.m._cfg["reflection_history_enabled"] = False
+        self.assertEqual(self.history("evolution")["entries"][0]["status"], "withdrawn")
+
+    async def test_feedback_and_own_reply_from_separate_turns(self):
+        from src.memory.v3 import revisit
+        self.replies = [{"core_anchor":"Describe exhibits."},
+                        dict(base_prompt=self.evolution["base_prompt"], reason="Feedback",
+                             evidence=["r1","r4"], anchor_preserved=True, style_preserved=True)]
+        result = await revisit.review(self.app, self.session, self.m, "evolution",
+                                      self.history("evolution")["revision"], ledger=self.ledger,
+                                      transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result["results"]["evolution"], "applied")
+        refs = self.history("evolution")["entries"][0]["sources"]
+        self.assertEqual([r["speaker_role"] for r in refs], ["user", "assistant"])
+
+    def test_small_page_keeps_complete_exchanges_across_time(self):
+        from src.memory.v3.revisit import _sample_turns
+        pool = [(dict(turn_id=t),0,role) for t in range(100) for role in ("a","b")]
+        sample = _sample_turns(pool, 7)
+        self.assertEqual([r["turn_id"] for r, _, _ in sample], [0,0,99,99,50,50])
+
+    def test_feedback_cannot_manufacture_character_change(self):
+        from src.memory.v3.cognition import _evolution_evidence
+        user = dict(source="single", turn_id="a", role="user")
+        own = dict(user, role="assistant")
+        self.assertFalse(_evolution_evidence([user, own, dict(own, source="reflection",turn_id="b")]))
+        self.assertFalse(_evolution_evidence([user, dict(user, turn_id="b")]))
+        self.assertTrue(_evolution_evidence([own, dict(user, turn_id="b")]))
+
     async def test_revisit_anchors_complete_turns_and_keeps_style(self):
         from src.memory.v3 import revisit
         self.replies = [{"core_anchor": "Describe exhibits."},
@@ -221,14 +265,14 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         result = await self.process("evolution", "portrait")
         self.assertEqual(result["status"], "completed")
         anchor, evolution, portrait = [str(c["messages"]) for c in self.sent]
-        for call, key in zip((anchor, evolution, portrait),
-                             ("persona_evolution.anchor_extract", "persona_evolution.evolve", "user_portrait.refresh")):
-            self.assertIn(get_prompt(key, locale="en").split("$")[0].strip(), call)
+        for sent, call, key in zip(self.sent, (anchor, evolution, portrait),
+                             ("persona_evolution.anchor_extract", "memory_cognition.evolution", "user_portrait.refresh")):
+            self.assertIn(get_prompt(key, locale="en").split("$")[0].strip(), sent["messages"][0]["content"])
             self.assertNotIn("$", call)
         self.assertNotIn("I design labels", anchor)
         self.assertNotIn("anchor_preserved: false", evolution)
         self.assertNotIn("change_summary", evolution)
-        self.assertIn("Resist RLHF drift", evolution)
+        self.assertIn("Look for counterexamples", evolution)
         self.assertIn("Echo core_anchor exactly", evolution)
         self.assertIn("Glossy tags", portrait)
         self.assertNotIn("Expired", portrait)
@@ -248,7 +292,8 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.policy.restrict("single", 1, "no_record")
         self.assertNotIn("address_forms", self.effective()["user_portrait"])
 
-    async def test_no_call_without_two_own_turns(self):
+    async def test_no_call_without_any_own_reply(self):
+        self.work["rows"]["single:2"]["foreign_speaker"] = True
         self.work["rows"]["single:4"]["foreign_speaker"] = True
         result = await self.process("evolution")
         self.assertEqual(result["results"], {"evolution": "unchanged"})
@@ -425,6 +470,16 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Old", str(card))
         self.assertEqual(card["persona_evolved"]["min_interval_turns"], 90)
         self.assertEqual(card["user_persona"], self.profile["user_persona"])
+
+    async def test_reflection_request_can_indirectly_trigger_evolution(self):
+        self.m._cfg.update(v3_evolution_enabled=True, v3_evolution_interval=150)
+        self.replies = [dict(operations=[], cognition=["evolution"]),
+                        {"core_anchor": self.evolution["core_anchor"]}, self.evolution]
+        result = await host.process(self.app, self.session, reason="reflection",
+                                    ledger=self.ledger, transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(self.effective()["persona_evolved"]["base_prompt"], self.evolution["base_prompt"])
+        self.assertNotIn("persona_review", result)
 
     async def test_chat_wakeup_can_extract_anchor_without_maintenance(self):
         self.m._cfg.update(v3_evolution_enabled=True, v3_auto_enabled=True)

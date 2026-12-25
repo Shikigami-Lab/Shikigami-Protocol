@@ -29,10 +29,10 @@ GLOBAL_ONLY = {"v3_total_calls", "v3_total_cost", "daily_run_at_hour", "daily_ru
 PROFILE_ONLY = {"group_chat_merge_into_history", "group_chat_self_recap_max_groups"}
 REVIEW_CLOCK = {"curation_run_at_hour": "daily_run_at_hour", "curation_run_at_minute": "daily_run_at_minute"}
 LANGS = ("zh", "en")
-EDITABLE = ("management", "review", "daily_summary", "mandates", "organize")
+EDITABLE = ("management", "review", "daily_summary", "mandates", "organize", "evolution")
 LEGACY_TASKS = {"review": "review_prompt", "daily_summary": "day_summary_prompt"}
 PARTS = ("write", "topics", "maintenance")
-TEMPLATES = (*EDITABLE, *PARTS, "portrait", "evolution", "anchor", "day", "diary")
+TEMPLATES = (*EDITABLE, *PARTS, "portrait", "anchor", "day", "diary")
 MAX_SAFE = 2**53 - 1
 RECALL_BOUNDS = {
     "max_facts_in_prompt": (0, MAX_SAFE), "diary_recent_days": (0, 365),
@@ -175,7 +175,7 @@ def task_instruction(cfg, key, locale):
     """Resolve exactly the editable rule. Protocols and persona stay separate."""
     if key not in EDITABLE:
         raise ValueError("Unknown memory task")
-    path = {"daily_summary": "memory.day_summary_task", "organize": "memory_organize.organize"}.get(
+    path = {"evolution": "memory_cognition.evolution", "daily_summary": "memory.day_summary_task", "organize": "memory_organize.organize"}.get(
         key, "memory_v3." + key)
     return v3_override(cfg, key, locale) or get_prompt(path, locale=locale).strip()
 

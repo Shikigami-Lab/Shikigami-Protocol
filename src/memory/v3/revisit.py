@@ -62,6 +62,31 @@ def _background(m):
     return {"memory_facts": notes, "day_summaries": days}
 
 
+def _sample_turns(pool, limit):
+    """Keep both sides together and spread candidate turns over the time range."""
+    units = {}
+    for entry in pool:
+        units.setdefault(entry[0]["turn_id"], []).append(entry)
+    pool = list(units.values())
+    selected = []
+    # Visit both ends first, then bisect the remaining intervals. A full page
+    # should not concentrate all evidence in the most recent conversations.
+    from collections import deque
+    pending = deque([(0, len(pool))])
+    while pending and limit > 0 and len(selected) < 200:
+        start, stop = pending.popleft()
+        if start >= stop:
+            continue
+        i = start if start == 0 else stop - 1 if stop == len(pool) else (start + stop) // 2
+        pending.extend(((start, i), (i + 1, stop)))
+        unit = pool[i]
+        size = sum(len(text) for _, _, text in unit)
+        if len(selected) + len(unit) <= 200 and size <= limit:
+            selected.extend(unit)
+            limit -= size
+    return selected
+
+
 def sample(m, session, app, profile, kind, cutoff):
     limit = host.options(m)["page_chars"]
     # Single-chat pre-ledger utterances can support a portrait, never invented turn IDs.
@@ -77,18 +102,21 @@ def sample(m, session, app, profile, kind, cutoff):
             if kind == "evolution" and not ref.get("turn_id"):
                 continue
             pool.append((ref, offset, text))
-    # Distribute the input budget across dates instead of filling it with the last evening.
-    selected = []
-    while pool and limit > 0:
-        step = max(1, len(pool) // 120)
-        for ref, offset, text in pool[::step]:
-            if len(selected) >= 200:
-                pool = []
-                break
-            if len(text) <= limit:
-                selected.append((ref, offset, text))
-                limit -= len(text)
-        pool = [row for i, row in enumerate(pool) if i % step]
+    if kind == "evolution":
+        selected = _sample_turns(pool, limit)
+    else:
+        # Distribute the input budget across dates instead of filling it with the last evening.
+        selected = []
+        while pool and limit > 0:
+            step = max(1, len(pool) // 120)
+            for ref, offset, text in pool[::step]:
+                if len(selected) >= 200:
+                    pool = []
+                    break
+                if len(text) <= limit:
+                    selected.append((ref, offset, text))
+                    limit -= len(text)
+            pool = [row for i, row in enumerate(pool) if i % step]
     rows = {}
     for ref, offset, text in sorted(selected, key=lambda x: (x[0]["timestamp"], x[1])):
         key = f"single:{ref['id']}#{offset}-{offset+len(text)}"
@@ -125,6 +153,25 @@ def resolve_quotes(data, rows):
             field[key] = source[start:start + len(needle)]
 
 
+def _add_reflections(m, rows, cutoff):
+    if not m._cfg.get("reflection_history_enabled") or not getattr(m, "reflections", None):
+        return
+    path = visibility._path(m, "reflection")
+    if not path or not path.is_file() or path.is_symlink():
+        return
+    from ..source_policy import SourcePolicy
+    policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
+        ids = [r[0] for r in db.execute(
+            "SELECT id FROM thoughts WHERE timestamp<? ORDER BY id DESC LIMIT 12", (cutoff,))]
+    for mid, (stamp, role, digest, masks, text, _) in visibility._verify_stream(
+            m, policy, "reflection", ids).items():
+        if not masks and text:
+            rows[f"r{len(rows)+1}"] = dict(source="reflection", id=mid, timestamp=stamp,
+                reference=f"reflection:{mid}", role=role, speaker_role=role,
+                content=text, content_hash=digest, start_char=0, end_char=len(text))
+
+
 async def review(app, session, m, kind, revision, *, anchor_only=False, limit=None, **options):
     from . import cognition
     profile = host._profile(session)
@@ -141,16 +188,12 @@ async def review(app, session, m, kind, revision, *, anchor_only=False, limit=No
         if anchor_only:
             return {}
         data = _background(m)
-        if kind == "evolution" and m._cfg.get("reflection_history_enabled") and getattr(m, "reflections", None):
-            path = m.reflections.path
-            if path.is_file():
-                from ..source_policy import SourcePolicy
-                policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
-                with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
-                    ids = [r[0] for r in db.execute("SELECT id FROM thoughts WHERE timestamp<? ORDER BY id DESC LIMIT 12", (cutoff,))]
-                thoughts = visibility._verify_stream(m, policy, "reflection", ids)
-                data["reflections"] = [r[4] for r in thoughts.values() if not r[3] and len(r[4]) <= 600]
+        if kind == "evolution":
+            data["prior_revisions"] = [e["reason"] for e in current()["entries"]
+                                       if e.get("status") == "applied" and e.get("reason")][:5]
         return data
+    if kind == "evolution" and not anchor_only:
+        _add_reflections(m, rows, cutoff)
     # A turn in flight at cutoff may close while the model is working. Revalidate
     # the exact visible spans sent, not a new sample of every now-closed turn.
     from ..extraction_batches import message_hash

@@ -789,16 +789,17 @@ class ReflectionEngine:
                 "\nYou may add memory_review: true to the JSON to organize new memories, even while silent."
                 if get_locale() == "en" else
                 "\n有需要时可在 JSON 中加入 memory_review: true，整理新经历。安静时也可以，不必每次请求。")
-        from src.memory.v3 import evolve
-        can_evolve = (is_v3(_mm) and evolve.available(self._app, session)
-                      and evolve.worth_another_look(_mm, session))
-        if can_evolve:
-            messages[-1]["content"] += get_prompt("self_evolution.reflection")
         preset, used_fallback, model_name = self._get_preset()
         if preset is None:
             log_reflection_skip(session.id, "model_disabled")
             logger.debug("[reflection] no reflection preset available, skipping")
             return
+
+        from src.memory.v3 import evolve
+        can_evolve = (is_v3(_mm) and evolve.available(self._app, session)
+                      and evolve.worth_another_look(_mm, session))
+        if can_evolve:
+            messages[-1]["content"] += get_prompt("self_evolution.reflection")
 
         from src.core.screen_observation import as_context, observer, screen_mode
         visual = None
@@ -1033,11 +1034,11 @@ class ReflectionEngine:
                                         session.reflection_state["updated_at"])
             except Exception as exc:
                 logger.warning("[reflection] failed to record thought (%s)", type(exc).__name__)
+        if saved is True and can_evolve and result.get("evolve_self"):
+            evolve.start(self._app, session, result["evolve_self"], "reflection")
         if saved is True and can_review and result.get("memory_review"):
             from src.memory.v3.host import schedule
             schedule(self._app, session, "reflection")
-        if saved is True and can_evolve and result.get("evolve_self"):
-            evolve.start(self._app, session, result["evolve_self"], "reflection")
         if saved is True and growth_offer:
             try:
                 await growth.apply(runtime, session, growth_offer, result,
