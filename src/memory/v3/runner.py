@@ -178,6 +178,8 @@ def _optional(issue):
     return not issue.get('grouped') and issue.get('reason') in {
         'add': ('operation_conflict', 'existing_event', 'Source already belongs to another event'),
         'link': ('Invalid record pair', 'same_target', 'stale_revision', 'protected'),
+        # Asking to leave a record alone, with fields that do not belong there.
+        'keep': ('unexpected_fields',),
     }.get(issue.get('op'), ())
 
 

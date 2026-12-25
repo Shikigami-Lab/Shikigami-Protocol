@@ -268,16 +268,16 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.ops.apply = refuse
 
     async def test_repeated_records_and_failed_links_are_skipped_after_one_correction(self):
-        self.refusing({'blue': 'operation_conflict', 'link': 'Invalid record pair'})
+        self.refusing({'blue': 'operation_conflict', 'link': 'Invalid record pair', 'keep': 'unexpected_fields'})
         link = dict(op='link', id='x', target_id='y', evidence=['r'], quote='red')
-        decide = AsyncMock(return_value={'operations': [A, B, link], 'cognition': ['portrait']})
+        decide = AsyncMock(return_value={'operations': [A, B, link, dict(op='keep', id='z')], 'cognition': ['portrait']})
         specialize = AsyncMock(return_value=dict(status='completed', requests=1, results={'portrait': 'applied'}))
         done = await self.execute(decide, 6, automatic=True, specialize=specialize)
         self.assertEqual((done['status'], decide.await_count), ('completed', 2))
         self.assertEqual(done['cognition_results'], {'portrait': 'applied'})
         self.assertEqual({(r['op'], r['status'], r['reason']) for r in done['results']},
                          {('add', 'applied', 'applied'), ('add', 'skipped', 'operation_conflict'),
-                          ('link', 'skipped', 'Invalid record pair')})
+                          ('link', 'skipped', 'Invalid record pair'), ('keep', 'skipped', 'unexpected_fields')})
         self.assertEqual(self.effects(), ['red', 'ack:page'])
 
     async def test_other_problems_still_stop_a_page_with_optional_ones(self):
