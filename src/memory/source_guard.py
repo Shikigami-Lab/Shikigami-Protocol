@@ -42,6 +42,16 @@ def current_evolution(card, root=None):
             if k not in ("base_prompt", "style_constraint", "core_anchor", "memory_generation")}
 
 
+def current_self(card, root=None):
+    """The character's own texts, only while the sources behind them are current."""
+    data = card.get("persona_self") or {}
+    root = root or getattr(card, "memory_root", None)
+    if not data.get("core") or not data.get("now") or not root:
+        return {}
+    version = epoch(root)
+    return data if version is not None and data.get("memory_generation", "") == version else {}
+
+
 def source_days(fact):
     """Date is the finest provenance retained by a daily summary."""
     from datetime import datetime

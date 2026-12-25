@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from src.agent.chat_routing import NATIVE_FRAMES, route_chat_reply, reroute, speech_only
 from src.agent.projection import reply_evidence
 from src.config.effective_config import get_effective_max_history_turns
-from src.config.prompt_loader import get_locale
+from src.config.prompt_loader import get_locale, get_prompt
 from src.core.broadcast import broadcast
 from src.core.session import chat_context
 from src.prompt.pipeline import build_messages
@@ -126,7 +126,7 @@ async def _recover_character_reply(llm, messages, context_valid):
     if not context_valid() or not isinstance(reply, str):
         return ""
     reply = strip_time_labels(reply).replace("**", "").strip()
-    if any(marker in reply for marker in (*NATIVE_FRAMES, "[LLM Error:", "<shikigami-", "<todo-review", "</todo-review>", "<todo-progress", "</todo-progress>")):
+    if any(marker in reply for marker in (*NATIVE_FRAMES, "[LLM Error:", "<shikigami-", "<todo-review", "</todo-review>", "<todo-progress", "</todo-progress>", "<evolve-self", "</evolve-self>")):
         return ""
     return reply
 
@@ -449,6 +449,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 run_state = 'completed'
                 goal = None
                 tracking = None
+                self_call = None
                 llm = get_provider(preset)
                 if not body.continue_run_id:
                     chat_messages = [dict(message) for message in messages]
@@ -475,6 +476,11 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                                           user_text=body.message,visible_ids=tasks,request_id=turn.request_id,
                                           user_message_id=user_message_id)
                             _inject_context(chat_messages,tracking_instruction(tasks,get_locale()))
+                    if not turn.user_id and not user_msg.startswith("/") and is_v3(current_mem):
+                        from src.memory.v3 import evolve
+                        if evolve.available(request.app, session):
+                            self_call = evolve.SelfCall()
+                            _inject_context(chat_messages, get_prompt("self_evolution.chat"))
                     if not plain_context_valid():
                         turn.finish("cancelled")
                         yield _CONTEXT_CHANGED
@@ -493,6 +499,8 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         if review or progress:
                             # A label can also follow the private header.
                             reply_tokens = without_time_labels(reply_tokens, body.message)
+                        if self_call:
+                            reply_tokens = self_call.visible(reply_tokens)
                         async def retry_route():
                             await reroute(llm, chat_messages, stream_context_valid)
                             # The renewed decision grants routing only. The worker
@@ -705,6 +713,10 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                         if not plain_context_valid():
                             yield _CONTEXT_CHANGED
                             return
+
+                # Only a saved reply can carry the character's request to look back.
+                if self_call and self_call.about and run_state == "completed":
+                    evolve.start(request.app, session, self_call.about, "chat")
 
                 # ── P4: 情绪分类 + 好感度 LLM（fire-and-forget）──────────────────
                 if run_state == 'completed':

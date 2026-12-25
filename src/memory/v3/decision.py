@@ -519,7 +519,8 @@ def make_decider(m, profile, app, ledger, *, transport=None):
                             and not row.get('foreign_speaker') for row in data['rows'].values())
         data['cognition_enabled'] = [kind for kind in ('portrait', 'evolution')
                                      if m._cfg.get('v3_'+kind+'_enabled', True)
-                                     and (kind != 'portrait' or user_evidence)]
+                                     and (kind != 'portrait' or user_evidence)
+                                     and (kind != 'evolution' or not active_profile.get('persona_self'))]
         if targets:
             data["cognition_enabled"] = []
         system = '\n\n'.join((persona, rules)).strip()

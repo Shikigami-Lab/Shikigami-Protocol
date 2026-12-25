@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from src.api.agent import same_origin
 from src.api.memory import _memory_registry, get_or_create_manager
 from src.memory.engine import StaleEngine
-from src.memory.v3 import cognition, host
+from src.memory.v3 import cognition, evolve, host
 from src.memory.v3.api_guard import HEADER, admit_request, require_current, inspect_version, version_key
 
 router = APIRouter(prefix="/memory/{profile_id}/v3/cognition", tags=["memory"])
@@ -84,6 +84,41 @@ def save(profile_id: str, kind: Kind, request: Request, response: Response, body
         if result["status"] != "applied":
             raise StaleEngine()
         return result
+
+
+@router.get("/evolution/self")
+def read_self(profile_id: str, request: Request, response: Response):
+    with _scope(profile_id, request, response) as (m, card):
+        return evolve.state(request.app, m, card)
+
+
+@router.post("/evolution/self")
+def save_self(profile_id: str, request: Request, response: Response, body: dict):
+    with _scope(profile_id, request, response) as (m, card):
+        revision = body.pop("expected_revision", None)
+        if not isinstance(revision, str):
+            raise StaleEngine()
+        if set(body) == {"changes"}:
+            result = evolve.edit(m, card, body["changes"], expected_revision=revision)
+        elif set(body) == {"version"}:
+            result = evolve.rollback(m, card, body["version"], expected_revision=revision)
+        elif body in ({"reset": True}, {"keep_core": True}):
+            action = evolve.reset if "reset" in body else evolve.keep_core
+            result = action(m, card, expected_revision=revision)
+        else:
+            raise ValueError()
+        if result["status"] != "applied":
+            raise StaleEngine()
+        return result
+
+
+@router.post("/evolution/self/split")
+async def split_self(profile_id: str, request: Request, response: Response, body: dict):
+    if body:
+        raise HTTPException(422, "Unexpected fields")
+    with _scope(profile_id, request, response) as (m, _):
+        session = request.app.state.session_manager.get_by_id(profile_id)
+        return await evolve.split(request.app, session, m)
 
 
 @router.post("/{kind}/review")

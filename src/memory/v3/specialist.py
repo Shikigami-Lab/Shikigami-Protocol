@@ -46,12 +46,15 @@ def quote(app, ledger, model, route, system, prompt, output):
     return None, len(system.encode()) + len(prompt.encode()) + 256
 
 
-async def generate(app, m, *, purpose, job_id, system, prompt, valid, ledger=None, transport=None):
+async def generate(app, m, *, purpose, job_id, system, prompt, valid, ledger=None, transport=None,
+                   preset=None, minimum_output=0):
     from .decision import _route, _send_guard
     from .host import _ledger
     if not m._cfg.get("enabled") or m.engine_version.engine != 'v3' or valid() is not True:
         raise PermissionError('stale memory scope')
-    model, output, route = _route(app.state.config, m._cfg.get('extraction_llm_preset'))
+    model, output, route = _route(app.state.config, m._cfg.get('extraction_llm_preset') if preset is None else preset)
+    if output is not None:
+        output = max(output, minimum_output)
     ledger = ledger or _ledger(m)
     rates, bound = quote(app, ledger, model, route, system, prompt, output)
     call = Call(m.engine_version.profile_id, job_id, purpose, model, bound, output, rates,

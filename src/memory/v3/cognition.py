@@ -179,6 +179,11 @@ def effective_with_evolution_refs(m, profile):
             else:
                 card[field]["enabled"] = enabled
                 evolution_refs = draft["refs"]
+                from . import evolve
+                own, refs = evolve.project(m, db, profile, scope[0]) if enabled else (None, [])
+                if own:
+                    card["persona_self"] = own
+                    evolution_refs = refs
     if scope != _scope(m):
         raise StaleEngine("source_changed")
     return card, evolution_refs
@@ -611,6 +616,12 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
             if not _enabled(m, profile, kind):
                 results[kind] = "disabled"
                 continue
+            if kind == "evolution":
+                from . import evolve
+                if evolve.active(m, profile):
+                    # The character now decides this for itself.
+                    results[kind] = "disabled"
+                    continue
             rows = work["rows"].values()
             if kind == "portrait":
                 possible = any(row.get("role") == "user" for row in rows)

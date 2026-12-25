@@ -23,6 +23,7 @@ DEFAULTS = {
     "v3_mandate_page_size": 10, "v3_daily_calls": None, "v3_daily_cost": None,
     "v3_total_calls": None, "v3_total_cost": None, "v3_diary_enabled": False,
     "v3_allow_forget": False, "v3_portrait_enabled": True, "v3_evolution_enabled": True,
+    "v3_self_evolution_enabled": False, "v3_self_evolution_daily": 3,
 }
 GLOBAL_ONLY = {"v3_total_calls", "v3_total_cost", "daily_run_at_hour", "daily_run_at_minute"}
 PROFILE_ONLY = {"group_chat_merge_into_history", "group_chat_self_recap_max_groups"}
@@ -40,7 +41,7 @@ RECALL_BOUNDS = {
     "linked_fact_limit": (0, 50), "topic_member_limit": (0, 50),
     "topic_summary_limit": (0, 50), "topic_directory_limit": (0, 500),
 }
-BOUNDS = {**RECALL_BOUNDS, "v3_evolution_interval": (0, 100000), "daily_run_at_hour": (0, 23),
+BOUNDS = {**RECALL_BOUNDS, "v3_evolution_interval": (0, 100000), "v3_self_evolution_daily": (1, 50), "daily_run_at_hour": (0, 23),
           "curation_active_limit": (1, 1_000_000), "curation_batch_size": (1, MAX_CURATION_BATCH_SIZE),
           "curation_interval_days": (1, 30), "curation_run_at_hour": (0, 23), "curation_run_at_minute": (0, 59),
           "recent_days": (1, 30), "recent_fact_quota": (0, 20), "semantic_fact_quota": (0, 20),

@@ -191,6 +191,9 @@ async def periodic(app, session, m, result, **options):
     profile = host._profile(session)
     if remaining <= 0 or not profile.get("base_prompt") or not cognition._enabled(m, profile, "evolution"):
         return
+    from . import evolve
+    if evolve.active(m, profile):
+        return
     state = cognition.history(m, profile, "evolution")
     info = state["progress"]
     if result.get("cognition_results", {}).get("evolution") in ("applied", "unchanged"):
