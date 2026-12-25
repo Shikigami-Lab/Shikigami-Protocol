@@ -247,17 +247,51 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual(data["thoughts"], ["Maybe I talk over them."])
         self.assertNotIn("talk over", str(data["rows"]))
 
+    async def test_own_model_uses_the_same_proxy_as_chat(self):
+        self.confirm()
+        built = []
+
+        def transport(**options):
+            built.append(options["proxy"])
+            return httpx.MockTransport(self.capture)
+        self.replies = [{"changed": False}]
+        review = evolve._Review(self.app, self.session, self.m, ledger=self.ledger)
+        with patch.object(specialist, "getproxies", return_value={"https": "http://127.0.0.1:9"}), \
+                patch.object(specialist, "proxy_bypass", return_value=False), \
+                patch.object(specialist.httpx, "HTTPTransport", side_effect=transport):
+            await review.ask("Rules", {}, own_voice=True)
+            self.assertEqual(specialist._proxy("http://localhost:1234/v1"), None)
+        self.assertEqual(built, ["http://127.0.0.1:9"])
+
+    def test_unlisted_thinking_tokens_do_not_discard_a_reply(self):
+        from types import SimpleNamespace as NS
+        from src.memory.v3.transport import _usage
+        data = {"usage": {"prompt_tokens": 6, "completion_tokens": 1, "total_tokens": 122}}
+        call = NS(model="gemini-pro", input_bound=100, output_bound=None, rates=None)
+        self.assertEqual(_usage(data, False, False, call).reasoning_tokens, 115)
+        with self.assertRaises(ValueError):
+            _usage(data, False, False, NS(**{**vars(call), "model": "other"}))
+
     async def test_division_is_only_a_proposal(self):
-        proposal = {"core": "[Identity]\nDescribe the exhibits.", "now": "I keep it short."}
-        self.replies = [proposal, {"core": "A", "now": "B"}]
-        first = await evolve.split(self.app, self.session, self.m, ledger=self.ledger,
-                                   transport=httpx.MockTransport(self.capture))
-        self.assertEqual(first, dict(proposal, status="completed"))
+        self.profile["base_prompt"] = ("[Identity]\nA museum guide. Knows every label.\n\n[Closeness]\nShe teases him.\n\n"
+                                       "[Rules]\nShe misses him. Never lies about dates.")
+        self.replies = [{"moves": [6, "8"], "now": "I tease him, and I miss him."},
+                        {"moves": [99], "now": "I tease him."}, {"moves": [], "now": "x"}, {"moves": [6], "now": "I"}]
+
+        async def split():
+            return await evolve.split(self.app, self.session, self.m, ledger=self.ledger,
+                                      transport=httpx.MockTransport(self.capture))
+        pieces = evolve._pieces(self.profile["base_prompt"])
+        self.assertEqual("".join(pieces), self.profile["base_prompt"])
+        numbers = {p.strip(): i for i, p in enumerate(pieces, 1)}
+        self.replies[0]["moves"] = [numbers["She teases him."], str(numbers["She misses him."])]
+        self.assertEqual(await split(), dict(
+            status="completed", now="I tease him, and I miss him.",
+            core="[Identity]\nA museum guide. Knows every label.\n\n[Rules]\n Never lies about dates."))
         self.assertEqual(self.sent[0]["model"], "chat")
         self.assertFalse(self.state()["active"])
-        short = await evolve.split(self.app, self.session, self.m, ledger=self.ledger,
-                                   transport=httpx.MockTransport(self.capture))
-        self.assertEqual(short, dict(status="failed", reason="invalid_reply"))
+        for _ in range(3):
+            self.assertEqual(await split(), dict(status="failed", reason="invalid_reply"))
         with self.assertRaises(ValueError):
             evolve.edit(self.m, self.profile, {"core": CORE}, expected_revision=self.state()["revision"])
 

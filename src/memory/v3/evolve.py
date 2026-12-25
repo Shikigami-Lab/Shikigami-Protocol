@@ -15,6 +15,7 @@ from itertools import zip_longest
 import json
 import logging
 import math
+import re
 import sqlite3
 from string import Template
 import time
@@ -39,6 +40,7 @@ _ROWS = 24          # Rows the character reads.
 _FOUND = 100        # Rows the memory agent chooses from.
 _ROW_CHARS = 600
 _OUTPUT = 4096      # Chat presets often cap replies below one rewritten persona.
+_PATIENCE = 300     # Seconds. Reasoning models think before they write.
 _EMPTY = dict(fields={}, refs=[], authored="")
 
 
@@ -482,7 +484,7 @@ class _Review:
             with self.m.facts.transaction() as db:
                 db.execute("UPDATE v3_self_runs SET requests=requests+1 WHERE id=?", (self.run_id,))
         # The memory model looks things up. Only the character's own model writes for the character.
-        options = dict(preset="", minimum_output=_OUTPUT) if own_voice else {}
+        options = dict(preset="", minimum_output=_OUTPUT, timeout=_PATIENCE) if own_voice else {}
         text = await specialist.generate(self.app, self.m, purpose="evolution", job_id=self.job, system=system,
                                          prompt=_json({"input": data}), valid=self.valid, ledger=self.ledger,
                                          transport=self.transport, **options)
@@ -588,6 +590,21 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         return dict(status="failed", reason="source_changed")
 
 
+def _pieces(text):
+    """Sentences and line breaks that join back into exactly the same text."""
+    return [p for p in re.split(r"(?<=[。！？!?])(?=[^。！？!?”」』）)\n])|(?<=[.])(?= )|(\n+)", text) if p]
+
+
+def _divide(pieces, moves):
+    """Remove the chosen sentences. A heading goes only when nothing is left under it."""
+    kept = "".join(p for i, p in enumerate(pieces, 1) if i not in moves)
+    sections = re.split(r"(?m)^(?=[ \t]*(?:【[^】\n]{1,24}】|\[[^\]\n]{1,24}\]|#{1,6} )[^\n]*$)", kept)
+    original = "".join(pieces)
+    kept = "".join(s for s in sections if "\n" in s.strip() or s.strip() in original.splitlines()[-1:]
+                   or not re.match(r"[ \t]*(?:【|\[|#)", s))
+    return re.sub(r"\n{3,}", "\n\n", kept).strip()
+
+
 async def split(app, session, m, *, ledger=None, transport=None):
     """Propose a division of the persona in use. Nothing is saved until the user confirms."""
     try:
@@ -604,11 +621,18 @@ async def split(app, session, m, *, ledger=None, transport=None):
         rule = get_prompt("self_evolution.split", locale=review.locale).strip()
         if not rule:
             return dict(status="failed", reason="missing_template")
-        data = await review.ask(rule, dict(persona=base), own_voice=True)
-        core, now = (data.get(k).strip() if isinstance(data.get(k), str) else "" for k in ("core", "now"))
-        # A division moves text around. A much shorter result has lost part of the persona.
-        if not core or not now or len(core) > _LIMITS["core"] or len(now) > _LIMITS["now"] \
-                or len(core) + len(now) < len(base) * 0.6:
+        pieces = _pieces(base)
+        sentences = {i: p.strip() for i, p in enumerate(pieces, 1) if p.strip()}
+        data = await review.ask(rule, dict(persona=sentences), own_voice=True)
+        moves, now = data.get("moves"), data.get("now")
+        moves = ({int(i) for i in moves if type(i) is int or isinstance(i, str) and i.isdecimal()}
+                 if isinstance(moves, list) else set())
+        now = now.strip() if isinstance(now, str) else ""
+        moved = sum(len(sentences.get(i, "")) for i in moves)
+        core = _divide(pieces, moves)
+        # A rewrite much shorter than what it replaces has lost part of the persona.
+        if (not moves or not moves <= sentences.keys() or not core or len(now) < moved * 0.4
+                or len(core) > _LIMITS["core"] or len(now) > _LIMITS["now"]):
             return dict(status="failed", reason="invalid_reply")
         return dict(status="completed", core=core, now=now)
     except _Stop as exc:

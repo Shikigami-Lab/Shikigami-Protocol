@@ -87,6 +87,10 @@ def _usage(data, native, vector, call):
             raise ValueError
         output = completion - reasoning
         total = counts.get('total_tokens')
+        if (call.model.removeprefix('models/').startswith('gemini') and 'reasoning_tokens' not in details
+                and type(total) is int and type(incoming) is int and total > incoming + completion):
+            # Google's compatible endpoint counts thinking in the total but does not itemize it.
+            reasoning = total - incoming - completion
     if total is not None and (type(total) is not int or total != incoming + output + reasoning):
         raise ValueError
     if incoming > call.input_bound or (call.output_bound is not None and output + reasoning > call.output_bound):
@@ -133,7 +137,8 @@ def _output(data, native, batch):
 
 class BudgetTransport:
     """Synchronous, non-streaming. An injected transport must handle exactly one HTTP exchange."""
-    def __init__(self, ledger: BudgetLedger, *, transport: httpx.BaseTransport | None = None):
+    def __init__(self, ledger: BudgetLedger, *, transport: httpx.BaseTransport | None = None, timeout=90):
+        self.timeout = timeout
         self.ledger = ledger
         self.transport = transport
 
@@ -179,7 +184,7 @@ class BudgetTransport:
             headers.update({'x-goog-api-key': api_key} if native else {'Authorization': 'Bearer ' + api_key})
         try:
             request = httpx.Request('POST', url, headers=headers, json=payload,
-                                    extensions={'timeout': httpx.Timeout(90, connect=15).as_dict()})
+                                    extensions={'timeout': httpx.Timeout(self.timeout, connect=15).as_dict()})
             endpoint = request.url
             valid = endpoint.scheme == 'https'
             if endpoint.scheme == 'http' and not vector and not self.ledger.strict:
