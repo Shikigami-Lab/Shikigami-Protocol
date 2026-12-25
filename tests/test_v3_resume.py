@@ -281,7 +281,7 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.effects(), ['red', 'ack:page'])
 
     async def test_other_problems_still_stop_a_page_with_optional_ones(self):
-        self.refusing({'blue': 'operation_conflict'})
+        self.refusing({'blue': 'inactive_target'})
         bad = dict(A, evidence=['missing'])
         for ops in ([B, bad], [dict(B, group='g'), A]):
             self.work['key'] += 'x'
@@ -290,7 +290,7 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse([e for e in self.effects() if e.startswith('ack')])
 
     async def test_unreadable_correction_settles_only_optional_items(self):
-        self.refusing({'blue': 'operation_conflict'})
+        self.refusing({'blue': 'inactive_target'})
         for first, status in (([A, B], 'completed'), ([A, dict(A, evidence=['missing'])], 'failed')):
             self.work['key'] += 'x'
             decide = AsyncMock(side_effect=[{'operations': first}, ValueError()])

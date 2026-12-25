@@ -176,7 +176,9 @@ def _optional(issue):
     # together. Nothing is missing from the page itself, so it need not wait.
     # Failed evidence, authorization and unknown targets never qualify.
     return not issue.get('grouped') and issue.get('reason') in {
-        'add': ('operation_conflict', 'existing_event', 'Source already belongs to another event'),
+        # An inactive target means an archived record holds these words. It stays archived.
+        'add': ('operation_conflict', 'existing_event', 'inactive_target',
+                'Source already belongs to another event'),
         'link': ('Invalid record pair', 'same_target', 'stale_revision', 'protected'),
         # Asking to leave a record alone, with fields that do not belong there.
         'keep': ('unexpected_fields',),
