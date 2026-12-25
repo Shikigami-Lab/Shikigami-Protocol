@@ -69,7 +69,17 @@
     shared: ['同名设置与旧版共用。切换此处的标签不会改变正在使用的版本。', 'Recall, review, history and summary fields are shared with legacy settings. Changing tabs does not switch engines.'],
     schedule: ['全局每日时间', 'Global daily time'],
     automation: ['整理与遗忘', 'Organization and forgetting'], budget: ['请求与费用', 'Requests and cost'],
-    personaReview: ['演化设置', 'Evolution settings'],
+    personaReview: ['演化方式（三选一）', 'How the persona evolves (choose one)'],
+    evoSelf: ['角色自己决定', 'The character decides'], evoTurns: ['按轮次检查', 'Check every few turns'], evoOff: ['不演化', 'No evolution'],
+    evoSelfHint: ['角色在聊天或自省时自己发起，除锚点外都能重写。选了它，按轮次检查就停止。', 'The character starts it while chatting or reflecting and may rewrite everything but the anchor. Turn checks stop.'],
+    evoTurnsHint: ['每聊够设定的轮数检查一次，整理记忆时发现明显变化也会检查。每次小幅修改。选了它，角色就不能自己发起。', 'Checks after the set number of turns, or when memory processing notices a clear change. Edits are small. The character cannot start it.'],
+    evoOffHint: ['一直使用基础人设。已有的演化内容会保留，不会使用。', 'Always uses the original persona. Earlier changes are kept but not used.'],
+    evoNeeds: ['需要', 'Requires'], evoUnrelated: ['与这些开关无关', 'Not involved'],
+    needMemory: ['记忆总开关已开启（关闭后会用回基础人设）', 'Memory is on (when off, the original persona is used)'],
+    needModel: ['已选择记忆模型', 'A memory model is selected'], needAnchor: ['已确认锚点（确认前仍按轮次检查）', 'Anchor confirmed (turn checks continue until then)'],
+    needAuto: ['记忆的自动整理已开启', 'Automatic memory maintenance is on'], needInterval: ['审视间隔大于 0', 'Interval above 0'],
+    evoUnrelatedList: ['聊天工具、按含义查找记忆（向量）', 'Chat tools and search by meaning (vectors)'],
+    evoReflection: ['关闭自省后，角色仍能在聊天里发起。', 'With reflection off, the character can still start it while chatting.'],
     cognition: ['画像与每日摘要', 'Profile and daily summary'], prompts: ['记忆系统', 'Memory'],
     enabled: ['记忆总开关', 'Memory'], vector_enabled: ['按含义查找记忆', 'Search by meaning'],
     vectorHint: ['开启后，事实和主题同时按词项（BM25）和语义检索。关闭向量或向量不可用时，仍会使用 BM25。本地索引可在整理后自动重建。远程索引可在维护中手动重建。远程嵌入服务会收到查询文本，可能产生费用。', 'Facts and topics use BM25 and semantic search together. BM25 stays available when vectors are off or unavailable. Local indexes can rebuild automatically after organization. Review remote rebuilds in Maintenance. Remote embedding services receive query text and may incur charges.'],
@@ -201,7 +211,7 @@
   }
 
   const component = {
-    props: {evolutionOnly:Boolean, pid: String, legacyChoice: Function, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
+    props: {evolutionOnly:Boolean, anchored:Boolean, pid: String, legacyChoice: Function, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
     emits: ['advanced','preview','rebuild','saved','invalidated'],
     data: () => ({saveTimer:null, writing:null, queued:false, snapshot:null, draft:{}, prompts:{}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
     computed: {
@@ -216,9 +226,23 @@
         const raw = this.snapshot.values.v3_prompts;
         return raw?.legacy_management?.[this.language] && raw?.management?.[this.language];
       },
+      // The two switches describe one choice. Show it as one.
+      evolutionMode() {
+        if (!this.snapshot) return '';
+        const on = k => this.draft[k] ?? this.snapshot.effective[k];
+        return !on('v3_evolution_enabled') ? 'off' : on('v3_self_evolution_enabled') ? 'self' : 'turns';
+      },
+      evolutionNeeds() {
+        const cfg = this.snapshot.effective, self = this.evolutionMode === 'self';
+        return [
+          [cfg.enabled, this.l.needMemory],
+          [cfg.extraction_llm_preset !== '__none__', this.l.needModel],
+          ...(self ? [[this.anchored, this.l.needAnchor]]
+            : [[cfg.v3_auto_enabled, this.l.needAuto], [cfg.v3_evolution_interval > 0, this.l.needInterval]])
+        ].map(([ok,text]) => ({ok:!!ok,text}));
+      },
       groups() {
-        if (this.evolutionOnly) return {personaReview:['v3_evolution_enabled','v3_self_evolution_enabled',
-          ...(this.snapshot?.effective.v3_self_evolution_enabled ? ['v3_self_evolution_daily'] : []),'v3_evolution_interval']};
+        if (this.evolutionOnly) return {personaReview:{self:['v3_self_evolution_daily'],turns:['v3_evolution_interval']}[this.evolutionMode] || []};
         return {
           basics:['enabled',preset],
           recall:['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',
@@ -326,6 +350,11 @@
         } catch {
           this.status = 'failed';
         } finally { this.switching = false; }
+      },
+      setEvolution(mode) {
+        this.draft.v3_evolution_enabled = mode !== 'off';
+        if (mode !== 'off') this.draft.v3_self_evolution_enabled = mode === 'self';
+        this.scheduleSave();
       },
       dependency(k) {
         const cfg = this.snapshot.effective;
@@ -435,6 +464,19 @@
           <component v-for="(keys,group) in groups" :key="group" :is="group==='technical' ? 'details' : 'div'" class="settings-param-block">
             <summary v-if="group==='technical'" class="block-header">{{ l[group] }}</summary>
             <div v-else class="block-header">{{ l[group] }}</div>
+            <template v-if="group==='personaReview'">
+              <div class="memory-panel-tabs evo-modes" role="radiogroup" :aria-label="l.personaReview">
+                <button v-for="m in ['self','turns','off']" :key="m" type="button" role="radio" :aria-checked="evolutionMode===m"
+                  :class="{active:evolutionMode===m}" @click="evolutionMode!==m && setEvolution(m)">{{ l[{self:'evoSelf',turns:'evoTurns',off:'evoOff'}[m]] }}</button>
+              </div>
+              <p class="form-hint">{{ l[{self:'evoSelfHint',turns:'evoTurnsHint',off:'evoOffHint'}[evolutionMode]] }}</p>
+              <div v-if="evolutionMode!=='off'" class="evo-needs">
+                <strong>{{ l.evoNeeds }}</strong>
+                <span v-for="n in evolutionNeeds" :key="n.text" :class="{missing:!n.ok}">{{ n.ok ? '✓' : '✗' }} {{ n.text }}</span>
+                <strong>{{ l.evoUnrelated }}</strong><span>{{ l.evoUnrelatedList }}</span>
+                <small v-if="evolutionMode==='self'" class="form-hint">{{ l.evoReflection }}</small>
+              </div>
+            </template>
             <template v-if="group==='scheduleReview'">
               <p class="form-hint">{{ l.scheduleReviewHint }}</p>
               <p v-if="!snapshot.effective.v3_allow_forget" class="form-hint">{{ l.forgetOff }}</p>

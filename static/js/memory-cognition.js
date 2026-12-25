@@ -187,7 +187,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
         <p v-if="!scope.editable" class="form-hint">{{tr('Read only. Check Memory and the update switch for this character.', '当前只读。请检查「记忆」及该角色的更新开关。')}}</p>
         <p v-else-if="portrait" class="form-hint">{{tr('Updates when memory processing finds lasting changes. Review recent history now to rebuild a sparse portrait.', '整理记忆时，发现新的长期特征才会更新。内容太少时，可从近期历史重新整理。')}}</p>
         <memory-v3-settings v-if="!portrait" :inert="dirty || saving" :pid="pid" :locale="locale" :expected-key="scope.key"
-          evolution-only @saved="dirty ? conflict=true : reload()"></memory-v3-settings>
+          evolution-only :anchored="!!own?.current?.anchor" @saved="dirty ? conflict=true : reload()"></memory-v3-settings>
         <self-evolution v-if="own?.enabled" :locale="locale" :scope="scope" :own="own" :blocked="conflict || saving"
           @dirty="ownDirty=$event" @changed="ownDirty=false; reload()" @conflict="conflict=true"></self-evolution>
         <template v-if="!portrait && progress && !own?.active">

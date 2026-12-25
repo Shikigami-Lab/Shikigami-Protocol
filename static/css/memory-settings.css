@@ -129,3 +129,9 @@
 .self-run { padding:10px 0;border-top:1px solid var(--line) }
 .self-run:first-of-type { border-top:0 }
 .self-evolution { margin:18px 0 }
+.evo-modes { margin:4px 0 10px;flex-wrap:wrap }
+.evo-needs { display:grid;gap:5px;margin:12px 0;padding:12px 14px;border:1px solid var(--line);border-radius:9px }
+.evo-needs strong:not(:first-child) { margin-top:6px }
+.evo-needs strong { font-weight:550 }
+.evo-needs span { color:var(--text-secondary) }
+.evo-needs .missing { color:var(--danger,#c0392b) }
