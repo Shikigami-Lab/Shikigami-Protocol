@@ -106,6 +106,47 @@ class OwnerFacts(IsolatedAsyncioTestCase):
             rows = (await self.call("facts?sort=" + sort))["items"]
             self.assertEqual(rows[0]["content"], expected)
 
+    async def test_imported_portrait_survives_corrections_but_not_forgetting(self):
+        from src.memory.source_guard import bind_card
+        from src.memory.v3 import cognition
+        first, second, third = "floor", "cat", "coriander"
+        self.import_uncited([first, second, third])
+        profile = bind_card(dict(profile_id=self.m._profile_id, base_prompt="Keep a bookshop.",
+                                 user_portrait={"content": "Has an orange cat."},
+                                 persona_evolved={"core_anchor": "Loves cats."}), self.m._storage_root)
+
+        def seen():
+            card = cognition.effective(self.m, profile)
+            return card["user_portrait"].get("content"), card["persona_evolved"].get("core_anchor")
+        kept = ("Has an orange cat.", "Loves cats.")
+        self.assertEqual(seen(), kept)
+        for fact, text in ((first, "Moved to the ground floor"), (third, "Likes coriander now")):
+            before = epoch(self.m._storage_root)
+            with self.m.facts.transaction() as db:
+                rows = {f.id: f for f in self.m.facts.get_all()}
+                rows[fact].content = text
+                save_facts(db, [rows[fact]], incremental=True)
+            self.assertNotEqual(epoch(self.m._storage_root), before)
+            self.assertEqual(seen(), kept)
+        await self.confirm("facts/" + second + "/archive", await self.call("facts/" + second))
+        self.assertEqual(seen(), (None, None))
+        # A later correction cannot bring the withdrawn text back.
+        with self.m.facts.transaction() as db:
+            rows = {f.id: f for f in self.m.facts.get_all()}
+            rows[first].content = "Lives by the canal"
+            save_facts(db, [rows[first]], incremental=True)
+        self.assertEqual(seen(), (None, None))
+
+    async def test_revoked_source_retires_an_imported_portrait(self):
+        from src.memory.source_guard import bind_card
+        from src.memory.v3 import cognition
+        self.import_uncited(["Has an orange cat"])
+        profile = bind_card(dict(profile_id=self.m._profile_id, user_portrait={"content": "Has an orange cat."}),
+                            self.m._storage_root)
+        self.assertTrue(cognition.effective(self.m, profile)["user_portrait"].get("content"))
+        revoke(self.m._storage_root)
+        self.assertFalse(cognition.effective(self.m, profile)["user_portrait"].get("content"))
+
     def import_uncited(self, names):
         facts = [LongTermFact(s, id=s, source="auto", is_manual=False) for s in names]
         v = self.version

@@ -125,8 +125,8 @@ def _write_new(path, data):
         raise OSError("Incomplete migration write")
 
 
-def _result(v, original, digest, counts, blockers=()):
-    return dict(version=v.token(), engine=original, digest=digest, counts=counts,
+def _result(v, original, digest, counts, blockers=(), warnings=()):
+    return dict(version=v.token(), engine=original, digest=digest, counts=counts, warnings=list(warnings),
                 blockers=sorted(set(blockers)), ready=not blockers)
 
 
@@ -191,7 +191,7 @@ def _commitments(app, v, root):
              WHERE profile=? AND instance=? ORDER BY id""", (v.profile_id, v.profile_instance)).fetchall()
 
 
-def _trial(m, blockers):
+def _trial(m, blockers, warnings):
     v = m.engine_version
     path = m.engine_registry.root / "memory_v3" / v.generation / "memory.sqlite3"
     with _read(path) as db:
@@ -204,8 +204,10 @@ def _trial(m, blockers):
                 "SELECT 1 FROM runner_jobs WHERE pending IS NOT NULL LIMIT 1").fetchone():
             blockers.append("pending_action")
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_cognition'").fetchone():
-            if db.execute("SELECT 1 FROM v3_cognition WHERE action IN ('manual','rollback') LIMIT 1").fetchone():
-                blockers.append("manual_cognition")
+            # The earlier engine has no place for these. Say so before the switch instead of
+            # refusing it, or anyone who once edited or confirmed a text could never go back.
+            if db.execute("SELECT 1 FROM v3_cognition LIMIT 1").fetchone():
+                warnings.append("cognition_left_behind")
         return load_facts(db), revision, json.loads(state)
 
 
@@ -417,7 +419,8 @@ def _prepare(app, session, m):
     tasks = _commitments(app, v, policy.root)
     counts["commitments"] = len(tasks)
     counts["active_commitments"] = sum(t[1] == "active" for t in tasks)
-    facts, revision, state = _trial(m, blockers)
+    warnings = []
+    facts, revision, state = _trial(m, blockers, warnings)
     payload = _payload(m, policy, old, plan, facts, state, counts, blockers, queue, archives)
     # A proven withdrawal remains in the signed comparison, but a dangling
     # legacy cursor would require the vanished database on the next trial.
@@ -431,7 +434,7 @@ def _prepare(app, session, m):
                       revision, state, payload, days, diary_digest, epoch(policy.root),
                       _hash(policy.root.parent / (v.profile_id + ".json"))])
     m.engine_registry.inspect().validate(v)
-    return _result(v, original.engine, digest, counts, blockers), (payload, days)
+    return _result(v, original.engine, digest, counts, blockers, warnings), (payload, days)
 
 
 def _checked(app, session, m):

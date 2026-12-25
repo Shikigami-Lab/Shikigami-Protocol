@@ -320,6 +320,24 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             result = await self.execute(AsyncMock(return_value=reply), limit, specialize=specialize)
             self.assertEqual((result['status'], specialize.await_count), (status, calls))
 
+    async def test_rewording_fresh_records_stops_buying_requests(self):
+        def write(db, ops, rows, **kwargs):
+            return [dict(op=op['op'], id=op.get('id', 'one'), status='applied', reason='') for op in ops]
+        self.ops.apply = write
+        def update(n, key='one'):
+            return dict(op='update', id=key, expected_revision='current', evidence=['r'], quote='red', content=str(n))
+        rounds = iter([[A], *[[update(n)] for n in range(9)]])
+        decide = AsyncMock(side_effect=lambda *a: {'operations': next(rounds), 'remaining': ['polish']})
+        result = await self.execute(decide, 8)
+        self.assertEqual((result['status'], decide.await_count), ('paused_no_progress', 3))
+        # Correcting other, older records remains real progress.
+        self.work['key'] = 'older'
+        rounds = iter([[A], *[[update(n, f'old{n}')] for n in range(4)], []])
+        decide = AsyncMock(side_effect=lambda *a: (lambda ops: {
+            'operations': ops, 'remaining': ['more'] if ops else []})(next(rounds)))
+        result = await self.execute(decide, 8)
+        self.assertEqual((result['status'], decide.await_count), ('completed', 6))
+
     async def test_reply_cannot_settle_itself(self):
         self.refusing({'blue': 'operation_conflict'})
         result = await self.execute(AsyncMock(return_value={'operations': [B], 'settle': True}), 3)

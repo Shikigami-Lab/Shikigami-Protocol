@@ -165,7 +165,9 @@ class ReturnTest(unittest.TestCase):
         with self.m.facts.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS v3_cognition(action TEXT)")
             db.execute("INSERT INTO v3_cognition(action) VALUES('manual')")
-        self.assertIn("manual_cognition", route.preview(*self.args)["blockers"])
+        plan = route.preview(*self.args)
+        self.assertEqual((plan["warnings"], plan["blockers"]), (["cognition_left_behind"], []))
+        self.assertTrue(route.stage(*self.args, "b"*32, plan)["ready"])
 
     def test_rules_cannot_be_removed_under_a_later_version(self):
         policy = SourcePolicy(self.root, self.old.profile_instance)

@@ -1,6 +1,8 @@
 """Owner-only changes to uncited imports. Never create a new source grant."""
+from contextlib import closing
 from dataclasses import replace
 import os
+import sqlite3
 import time
 from uuid import uuid4
 
@@ -135,6 +137,17 @@ def clean_boundary(db, token):
                 and db.execute("SELECT 1 FROM legacy_projection WHERE token=?", (token,)).fetchone())
 
 
+def text_boundary(store, token):
+    """Whether imported portraits and personas still rest on everything they were written from."""
+    if token == "":
+        return True
+    try:
+        with closing(sqlite3.connect(store.path.as_uri() + "?mode=ro", uri=True)) as db:
+            return bool(token and db.execute("SELECT 1 FROM legacy_text WHERE token=?", (token,)).fetchone())
+    except sqlite3.Error:
+        return False
+
+
 def advance_revision(store, db, fact, previous):
     """Move only a live grant that preserve_grants can carry through commit."""
     v = store.version
@@ -188,4 +201,9 @@ def preserve_grants(store, db, old):
     db.execute("CREATE TABLE IF NOT EXISTS legacy_projection(token TEXT PRIMARY KEY)")
     db.execute("DELETE FROM legacy_projection")
     db.execute("INSERT INTO legacy_projection VALUES(?)", (token,))
+    db.execute("CREATE TABLE IF NOT EXISTS legacy_text(token TEXT PRIMARY KEY)")
+    kept = old == "" or db.execute("SELECT 1 FROM legacy_text WHERE token=?", (old,)).fetchone()
+    db.execute("DELETE FROM legacy_text")
+    if kept and not db.execute("SELECT 1 FROM projection_changed WHERE id=3").fetchone():
+        db.execute("INSERT INTO legacy_text VALUES(?)", (token,))
     return True

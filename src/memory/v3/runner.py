@@ -258,7 +258,9 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     denied_groups = {fresh[k]['group'] for k in denied if fresh[k].get('group')}
     accepted = {}
     intents = {}
-    applied = 0
+    applied = polished = 0
+    # Records this page already wrote in an earlier round.
+    written = {r['id'] for r in state['results'] if r['status'] == 'applied' and r.get('id')}
     for oid, op in fresh.items():
         conflict = oid in conflicts or op.get('group') in conflicting_groups
         if conflict or oid in denied or op.get('group') in denied_groups:
@@ -314,6 +316,9 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
                 issues[oid]['date_source'] = _date_source(fresh[oid], work['rows'])
         elif row['status'] in ('applied', 'unchanged'):
             applied += int(row['status'] == 'applied')
+            # Rewording what the page has just recorded is saved, but buys no further requests.
+            polished += int(row['status'] == 'applied' and row['op'] in ('update', 'reinforce', 'merge')
+                            and row['id'] in written and not fresh[oid].get('resolves'))
             results[oid] = row
             issues.pop(oid, None)
             if (batch.get('date_retry') and row['op'] == 'add'
@@ -356,7 +361,7 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
                    reads=batch['reads'], remaining=batch['remaining'],
                    **({'waived': True} if state.get('waived') else {}),
                    progress_count=state.get('progress_count', 0) + applied, no_progress_count=0)
-    if not applied and not deliveries and not new_pages and (
+    if applied == polished and not deliveries and not new_pages and (
             batch['more'] or issues or updated['reads'] or updated['remaining']):
         updated['no_progress_count'] = state.get('no_progress_count', 0) + 1
         repeated = any(r['operation_id'] in fresh and r['operation_id'] in issues

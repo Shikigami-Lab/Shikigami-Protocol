@@ -71,7 +71,8 @@ def _scope(m):
     allow = policy.permits_projection() and marker is not None
     if allow:
         policy.track({}, (), marker)
-    return marker, allow and marker == "" and policy.memory_version() == 0, allow
+    from .owner_facts import text_boundary
+    return marker, allow and policy.memory_version() == 0 and text_boundary(m.facts, marker), allow
 
 
 def _origin(profile, kind):
@@ -429,6 +430,11 @@ def _messages(app, profile, card, work, purpose, rules, locale):
             data[key] = expand_macros(data[key], macros)
     values.update({key: "input." + key for key in data})
     system = expand_macros(Template(rules).safe_substitute(values), macros)
+    if purpose == "portrait":
+        system += ("\n上一版画像里的事都是已知的。这次的对话没提到，不等于不知道，不要写成“没说明”或“不确定”。"
+                   if locale == "zh" else
+                   "\nThe previous portrait is already known. Something missing from this conversation is not "
+                   "unknown, so never describe it as unstated or uncertain.")
     if purpose == "portrait" and work.get("background") is not None:
         system += ("\n这次是用户主动要求从历史重建完整画像。检查所有 input.rows 后基于原话写完整正文，"
                    "完善过于简略的旧稿。称呼是可选附属字段，不能替代正文。证据用 rows 中的短编号。"

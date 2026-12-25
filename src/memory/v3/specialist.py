@@ -1,9 +1,6 @@
 """Single-shot memory generations with host-controlled pricing, routing and scope."""
 import asyncio
 from urllib.parse import urlsplit
-from urllib.request import getproxies, proxy_bypass
-
-import httpx
 
 from .budget import BudgetDenied, Call, Rates
 from .transport import BudgetTransport
@@ -62,28 +59,12 @@ async def generate(app, m, *, purpose, job_id, system, prompt, valid, ledger=Non
     rates, bound = quote(app, ledger, model, route, system, prompt, output)
     call = Call(m.engine_version.profile_id, job_id, purpose, model, bound, output, rates,
                 parts={'tools':len(system.encode()),'source':len(prompt.encode())})
-    own = None
-    if transport is None and preset is not None and (proxy := _proxy(route['url'])):
-        # The character's chat model may only be reachable the way chat reaches it.
-        transport = own = httpx.HTTPTransport(retries=0, trust_env=False, proxy=proxy)
     client = BudgetTransport(ledger, transport=transport, timeout=timeout)
-    try:
-        response = await asyncio.to_thread(client.generate, call, system=system, prompt=prompt,
-                                           admit_send=_send_guard(valid), **route)
-    finally:
-        if own:
-            own.close()
+    response = await asyncio.to_thread(client.generate, call, system=system, prompt=prompt,
+                                       admit_send=_send_guard(valid), **route)
     if valid() is not True:
         raise PermissionError('memory scope changed')
     return response.text
-
-
-def _proxy(url):
-    """The proxy ordinary chat would use for this host, if any."""
-    host, proxies = urlsplit(url).hostname or "", getproxies()
-    if proxy_bypass(host) or host in ("localhost", "127.0.0.1", "::1"):
-        return None
-    return proxies.get(urlsplit(url).scheme) or proxies.get("all")
 
 
 def snapshot(m, job_id=None):

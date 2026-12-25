@@ -90,6 +90,9 @@ def _persist(db, facts, rows, changed, removed):
             "SELECT 1 FROM sqlite_temp_master WHERE name='projection_changed'").fetchone():
         from . import topics
         db.execute("INSERT OR IGNORE INTO projection_changed VALUES(1)")
+        # Text written from a record goes when that record is taken away, not when it is corrected.
+        if removed or any(f.id in changed and f.archive_reason in ("forgotten", "source_changed") for f in facts):
+            db.execute("INSERT OR IGNORE INTO projection_changed VALUES(3)")
         for key, in removed:
             topics.invalidate(db, key)
         for f in facts:

@@ -112,7 +112,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
     unattributed:['部分旧记忆没有附带原话。','Some old memories have no original messages attached.'],
     removed:['包含已移除的记录。','Includes removed records.'],
     pending_action:['仍有操作待核实。','Some actions still await verification.'],
-    manual_cognition:['手动修改的认知尚未核对。','Manual cognition edits need review.'],
+    cognition_left_behind:['新版的用户画像和角色自己写的人设不会带回旧版，再次升级也不会恢复。想保留请先复制。','The portrait and any persona the character wrote stay behind. Upgrading again does not bring them back. Copy them first to keep them.'],
     restricted_edit:['部分修改受来源权限限制。','Source permissions restrict some edits.'],
     unverified_edit:['部分更正尚未核实。','Some corrections remain unverified.'],
     legacy_changed:['旧库已变化，无法直接回退。','The original store changed. Rollback is blocked.'],

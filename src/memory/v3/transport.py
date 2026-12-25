@@ -1,6 +1,7 @@
 """One V3 host dispatch per authorization. No provider SDK, redirect or retry layer."""
 import time
 from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -21,6 +22,15 @@ class SendError(RuntimeError):
                     "timeout"}:
             return code
         return "network_error"
+
+
+def system_proxy(url):
+    """The proxy that chat uses for this host, if any. Local models never go through it."""
+    target, proxies = urlsplit(url), getproxies()
+    host = target.hostname or ""
+    if host in ("localhost", "127.0.0.1", "::1") or proxy_bypass(host):
+        return None
+    return proxies.get(target.scheme) or proxies.get("all")
 
 
 def _response_shape(data):
@@ -206,7 +216,7 @@ class BudgetTransport:
 
         # Use the single-exchange transport directly; an HTTP client can log URLs and redirect.
         channel = (nullcontext(self.transport) if self.transport is not None
-                   else httpx.HTTPTransport(retries=0, trust_env=False))
+                   else httpx.HTTPTransport(retries=0, trust_env=False, proxy=system_proxy(str(request.url))))
         with channel as http:
             self.ledger.reserve(call, provider, vector=vector)
             try:

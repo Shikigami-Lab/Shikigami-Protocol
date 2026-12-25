@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 
 from src.memory.source_guard import revoke
-from src.memory.v3 import cognition, decision, evolve, revisit, specialist
+from src.memory.v3 import cognition, decision, evolve, revisit
 from src.utils.persona_context import get_persona_context_for_secondary_llm, persona_prompt_parts
 from tests import test_v3_identity as fixture
 
@@ -266,12 +266,15 @@ class SelfEvolution(IsolatedAsyncioTestCase):
             return httpx.MockTransport(self.capture)
         self.replies = [{"changed": False}]
         review = evolve._Review(self.app, self.session, self.m, ledger=self.ledger)
-        with patch.object(specialist, "getproxies", return_value={"https": "http://127.0.0.1:9"}), \
-                patch.object(specialist, "proxy_bypass", return_value=False), \
-                patch.object(specialist.httpx, "HTTPTransport", side_effect=transport):
-            await review.ask("Rules", {}, own_voice=True)
-            self.assertEqual(specialist._proxy("http://localhost:1234/v1"), None)
-        self.assertEqual(built, ["http://127.0.0.1:9"])
+        from src.memory.v3 import transport as wire
+        with patch.object(wire, "getproxies", return_value={"https": "http://127.0.0.1:9"}), \
+                patch.object(wire, "proxy_bypass", return_value=False), \
+                patch.object(wire.httpx, "HTTPTransport", side_effect=transport):
+            for own_voice in (True, False):
+                self.replies = [{"changed": False}]
+                await review.ask("Rules", {}, own_voice=own_voice)
+            self.assertEqual(wire.system_proxy("http://localhost:1234/v1"), None)
+        self.assertEqual(built, ["http://127.0.0.1:9"] * 2)
 
     def test_unlisted_thinking_tokens_do_not_discard_a_reply(self):
         from types import SimpleNamespace as NS
