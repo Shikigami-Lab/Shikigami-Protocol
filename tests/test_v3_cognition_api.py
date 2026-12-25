@@ -81,3 +81,19 @@ class Editor(IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.post(path, json=dict(expected_revision=info["revision"], reset=True))).status_code, 200)
         self.assertFalse((await self.http.get(path)).json()["active"])
         self.assertEqual((await self.http.post(path + "/split", json={})).status_code, 404)
+
+    async def test_memory_center_loads_a_character_that_has_not_spoken_yet(self):
+        from src.api import memory_v3
+        app = self.http._transport.app
+        app.include_router(memory_v3.router)
+        self.http.headers["X-Memory-Version"] = self.token
+        app.state.memory_managers.clear()
+        app.state.config = NS(get_memory_config=lambda: {"enabled": True}, get_llm_preset=lambda name: {},
+                              get_active_llm_preset=lambda: {})
+        with patch("src.api.memory._profile_memory_config", return_value={}):
+            result = await self.http.get("/memory/demo/v3/overview")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.addCleanup(app.state.memory_managers["demo"].shutdown)
+        app.state.memory_managers.clear()
+        app.state.session_manager = NS(get_by_id=lambda pid: None, get_current=lambda: None)
+        self.assertNotEqual((await self.http.get("/memory/demo/v3/overview")).status_code, 200)

@@ -26,8 +26,12 @@ const MemoryV3 = window.MemoryV3 = (() => {
       localStorage.removeItem(eventName);
     } catch { /* The server fence also applies without cross-tab messaging. */ }
   }
+  // fetch() rejects with a TypeError only when nothing answered at all.
+  function connect(url,options) {
+    return fetch(url,options).catch(e => { throw e instanceof TypeError ? Error('offline') : e; });
+  }
   async function resolve(pid,signal) {
-    const res = await fetch(base(pid)+'/version',{cache:'no-store',signal});
+    const res = await connect(base(pid)+'/version',{cache:'no-store',signal});
     if (!res.ok) throw Error('stale');
     const key = res.headers.get(header);
     const {version:v} = await res.json();
@@ -90,6 +94,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
     stale_revision:['内容已更新','Revision changed'],conflict:['有冲突','Conflict'],unknownValue:['未知','Unknown'],
     stale:['版本或内容已变化，请刷新后重新操作。','Memory changed. Refresh before trying again.'],
     denied:['未获授权或内容不可用。','Access denied or content unavailable.'],
+    offline:['连不上 Shikigami 后台程序，可能没有运行。请重新打开应用，再点刷新。记忆没有丢失。','Shikigami is not responding and may not be running. Reopen the app, then refresh. Your memories are safe.'],
     unavailable:['暂时无法核验结果，请刷新。','Cannot verify the result. Please refresh.'],
     invalid:['内容无效，请检查。','Invalid content. Please check the details.'],unpriced:['未配置计价','Pricing not configured'],
     migrate:['迁移预览','Migration preview'],rollback:['回退影响','Rollback impact'],restore:['恢复演练','Restore drill'],
@@ -471,7 +476,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
       },
       fail(error,signal) {
         if (!this.current(signal)) return;
-        this.error=['stale','denied','invalid'].includes(error.message)?error.message:'unavailable';
+        this.error=['stale','denied','invalid','offline'].includes(error.message)?error.message:'unavailable';
         if (this.error !== 'invalid') {
           this.result=this.confirmation=this.migration=this.mergeSource=this.mergeUndo=null;
           this.backstack=[];
@@ -487,7 +492,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
           headers['Content-Type']='application/json';
           Object.assign(options,{method:'POST',body:JSON.stringify(body)});
         }
-        const res=await fetch(base(version.profile_id)+'/v3/'+path,options);
+        const res=await connect(base(version.profile_id)+'/v3/'+path,options);
         if (!res.ok) throw Error(({403:'denied',404:'denied',409:'stale',422:'invalid'})[res.status] || 'unavailable');
         if (res.headers.get(header)!==key) throw Error('stale');
         return res.json();

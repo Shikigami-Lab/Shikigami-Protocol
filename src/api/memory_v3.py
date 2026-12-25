@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
 from src.api.agent import same_origin
-from src.api.memory import _memory_registry, _session_for
+from src.api.memory import _memory_registry, _session_for, get_or_create_manager
 from src.memory.engine import StaleEngine
 from src.memory.source_policy import SourcePolicy
 from src.memory.v3 import diary, host, management as mg, queries, visibility
@@ -59,7 +59,9 @@ class CenterRoute(APIRoute):
                     version = require_current(_memory_registry(request, pid), keys[0])
                     if version.engine != "v3" or not version.profile_instance:
                         raise StaleEngine("Inactive engine")
-                    m = getattr(request.app.state, "memory_managers", {}).get(pid)
+                    # Nothing is loaded right after startup or a settings change, before the next chat.
+                    m = (getattr(request.app.state, "memory_managers", {}).get(pid)
+                         or get_or_create_manager(request, pid))
                     if m is None:
                         raise HTTPException(503, "manager_unavailable")
                     if (m.engine_version != version or m._profile_id != pid or m.facts.version != version

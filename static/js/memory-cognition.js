@@ -5,7 +5,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
   emits:['manage'],
   data() {
     return {editingBase:false, seq:0, legacy:false, scope:null, revision:'', form:{}, original:{}, history:[],
-      saving:false, note:'', conflict:false, own:null, ownDirty:false};
+      saving:false, note:'', conflict:false, offline:false, own:null, ownDirty:false};
   },
   computed: {
     portrait() { return this.kind === 'portrait'; },
@@ -40,6 +40,11 @@ window.SK_COMPONENTS['memory-cognition'] = {
       return new Date(value*1000).toLocaleString(this.locale==='en'?'en-GB':'zh-CN',
         {year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
     },
+    failed(error) {
+      this.conflict=true;
+      // fetch() rejects with a TypeError only when nothing answered at all.
+      this.offline=error instanceof TypeError;
+    },
     historyReason(reason) { return window.MemoryV3.reviewReason(reason,this.locale); },
     label(field) {
       return ({content:this.tr('About you','用户画像'), core_anchor:this.tr('Core traits','核心锚点'),
@@ -53,7 +58,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
     async reload() {
       const seq=++this.seq, pid=this.pid;
       Object.assign(this,{legacy:false, own:null, ownDirty:false, scope:null, editingBase:false, history:[],form:{},original:{},revision:'',
-        saving:false,note:'',conflict:false});
+        saving:false,note:'',conflict:false,offline:false});
       if (!pid) return;
       const root = getBaseUrl() + '/memory/' + encodeURIComponent(pid);
       try {
@@ -80,8 +85,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
         this.history=info.entries;
         this.original=Object.fromEntries(this.fields.map(k=>[k,info.current[k] || '']));
         this.form={...this.original};
-      } catch {
-        if (seq===this.seq) this.conflict=true;
+      } catch (e) {
+        if (seq===this.seq) this.failed(e);
       }
     },
     refresh() {
@@ -112,8 +117,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
           data.status!=='completed'?(data.reason && window.MemoryV3
             ? this.historyReason(data.reason) : this.tr('Review incomplete','整理未完成')):
           data.results?.[anchor?'anchor':this.kind]==='applied'?this.tr('Updated','已更新'):this.tr('No change','未变化');
-      } catch {
-        if (seq===this.seq) this.conflict=true;
+      } catch (e) {
+        if (seq===this.seq) this.failed(e);
       } finally {
         if (seq===this.seq) this.saving=false;
       }
@@ -136,8 +141,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
         if (seq!==this.seq || pid!==this.pid) return;
         await this.reload();
         if (pid===this.pid && this.seq===seq+1 && !this.conflict) this.note=this.tr('Saved','已保存');
-      } catch {
-        if (seq===this.seq) this.conflict=true;
+      } catch (e) {
+        if (seq===this.seq) this.failed(e);
       } finally {
         if (seq===this.seq) this.saving=false;
       }
@@ -154,7 +159,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
       </div>
       <div v-show="editingBase"><slot></slot></div>
       <div v-if="!editingBase">
-        <p v-if="conflict" class="form-hint" role="alert"><button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button></p>
+        <p v-if="conflict" class="form-hint" role="alert"><span v-if="offline">{{tr('Shikigami is not responding. Reopen the app, then reload.','连不上 Shikigami 后台程序。请重新打开应用，再刷新。')}} </span><button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button></p>
         <p v-else-if="!scope && !legacy" class="form-hint">{{tr('Loading…','正在读取…')}}</p>
         <template v-else>
           <p class="form-hint">{{effective.evolved ? tr('Using the evolved persona','使用演化人设') : tr('Using the original persona','使用基础人设')}}</p>
@@ -170,7 +175,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
     <div v-else-if="pid" :data-cognition="kind" class="cognition-editor" :class="{'s-card':portrait}">
       <div v-if="portrait" class="s-card-title">{{tr('AI portrait of you','AI 对你的画像')}}</div>
       <p v-if="conflict" role="alert" class="form-hint">
-        {{tr('This draft may be out of date. Reload before saving.', '当前版本可能已变化，请刷新后再保存。')}}
+        {{offline ? tr('Shikigami is not responding and may not be running. Reopen the app, then reload.', '连不上 Shikigami 后台程序，可能没有运行。请重新打开应用，再刷新。')
+          : tr('This draft may be out of date. Reload before saving.', '当前版本可能已变化，请刷新后再保存。')}}
         <button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button>
       </p>
       <p v-else-if="!scope" class="form-hint">{{tr('Loading…','正在读取…')}}</p>

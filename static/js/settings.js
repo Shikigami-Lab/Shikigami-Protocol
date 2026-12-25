@@ -5187,8 +5187,8 @@ const SettingsMixin = {
           this.memoryActiveSubTab = tab;
           this.memoryStart = start || '';
           if (scope.version.engine === 'v3') return;
-        } catch {
-          if (!probe.signal.aborted) this.memoryScopeError = true;
+        } catch (e) {
+          if (!probe.signal.aborted) this.memoryScopeError = e?.message === 'offline' ? 'offline' : true;
           return;
         } finally {
           if (!probe.signal.aborted) this.memoryPanelLoading = false;
