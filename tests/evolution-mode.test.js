@@ -29,3 +29,9 @@ test('missing requirements are named for the chosen mode only', () => {
   assert.deepEqual(missing(view({v3_auto_enabled:false,v3_evolution_interval:0})),[strings.en.needAuto,strings.en.needInterval]);
   assert.deepEqual(missing(view({enabled:false,extraction_llm_preset:'__none__'})),[strings.en.needMemory,strings.en.needModel]);
 });
+test('only settings with a level above them can inherit', () => {
+  const top = (pid,k) => component.methods.topLevel.call({pid},k);
+  assert.equal(top('','v3_evolution_enabled'),true);
+  assert.equal(top('demo','v3_evolution_enabled'),false);
+  assert.equal(top('demo','group_chat_merge_into_history'),true);
+});

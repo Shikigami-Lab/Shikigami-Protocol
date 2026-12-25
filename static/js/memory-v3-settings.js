@@ -356,6 +356,8 @@
         if (mode !== 'off') this.draft.v3_self_evolution_enabled = mode === 'self';
         this.scheduleSave();
       },
+      // Nothing sits above these, so there is no value to fall back to.
+      topLevel(k) { return !this.pid || k.startsWith('group_chat_'); },
       dependency(k) {
         const cfg = this.snapshot.effective;
         if ((k.startsWith('semantic_') || k==='v3_auto_rebuild') && !cfg.vector_enabled) return this.l.vectorOff;
@@ -489,7 +491,7 @@
                 <small v-if="k==='extraction_llm_preset'" class="form-hint">{{ snapshot.model.model || l.unknown }} · {{ snapshot.model.strict ? l.strict : l.count }} · {{ l.pricing }} {{ snapshot.model.pricing_configured ? l.ready : l.unknown }}</small>
                 <small v-if="k==='v3_allow_forget'" class="form-hint">{{ l.forgetHint }}</small>
                 <small v-if="k==='enabled'" class="form-hint">{{ l.hint }}</small>
-                <small class="form-hint">{{ l.effective }} · {{ format(k) }} · {{ l[snapshot.sources[k]] }}</small>
+                <small class="form-hint">{{ l.effective }} · {{ format(k) }}<template v-if="typeof snapshot.effective[k]!=='boolean' || !topLevel(k)"> · {{ l[snapshot.sources[k]] }}</template></small>
                 <small v-if="group!=='scheduleReview' && dependency(k)" class="form-hint">{{ dependency(k) }}</small>
                 <small v-if="k==='reflection_history_enabled'" class="form-hint">{{ l.reflectionHint }}</small>
                 <small v-if="k==='group_chat_merge_into_history'" class="form-hint">{{ l.groupHint }}</small>
@@ -504,8 +506,12 @@
                 <option v-if="draft[k] && draft[k]!=='__none__' && !snapshot.presets.includes(draft[k])" :value="draft[k]" disabled>{{ draft[k] }}</option>
                 <option v-for="p in snapshot.presets" :key="p" :value="p">{{ p }}</option>
               </select>
+              <select v-else-if="typeof snapshot.effective[k]==='boolean' && topLevel(k)" class="form-select" :name="k"
+                :value="String(draft[k] ?? snapshot.effective[k])" @change="draft[k]=$event.target.value==='true'">
+                <option value="true">{{ l.on }}</option><option value="false">{{ l.off }}</option>
+              </select>
               <select v-else-if="typeof snapshot.effective[k]==='boolean'" class="form-select" :name="k" v-model="draft[k]">
-                <option :value="null">{{ k==='v3_allow_forget' ? (pid ? l.forgetInherit : l.forgetDefault) : pid && !k.startsWith('group_chat_') ? l.inherit : l.default }}</option>
+                <option :value="null">{{ k==='v3_allow_forget' ? l.forgetInherit : l.inherit }}</option>
                 <option :value="true">{{ l.on }}</option><option :value="false">{{ l.off }}</option>
               </select>
               <input v-else class="seg-num-input" :name="k" :inputmode="cost(k) || k==='semantic_distance' ? 'decimal':'numeric'" v-model="draft[k]" :placeholder="pid && !k.startsWith('group_chat_') ? l.inherit : l.default">
