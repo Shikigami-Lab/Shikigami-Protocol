@@ -491,7 +491,7 @@
                 <small v-if="k==='extraction_llm_preset'" class="form-hint">{{ snapshot.model.model || l.unknown }} · {{ snapshot.model.strict ? l.strict : l.count }} · {{ l.pricing }} {{ snapshot.model.pricing_configured ? l.ready : l.unknown }}</small>
                 <small v-if="k==='v3_allow_forget'" class="form-hint">{{ l.forgetHint }}</small>
                 <small v-if="k==='enabled'" class="form-hint">{{ l.hint }}</small>
-                <small class="form-hint">{{ l.effective }} · {{ format(k) }}<template v-if="typeof snapshot.effective[k]!=='boolean' || !topLevel(k)"> · {{ l[snapshot.sources[k]] }}</template></small>
+                <small class="form-hint">{{ l.effective }} · {{ format(k) }}{{ typeof snapshot.effective[k]==='boolean' && topLevel(k) ? '' : ' · ' + l[snapshot.sources[k]] }}</small>
                 <small v-if="group!=='scheduleReview' && dependency(k)" class="form-hint">{{ dependency(k) }}</small>
                 <small v-if="k==='reflection_history_enabled'" class="form-hint">{{ l.reflectionHint }}</small>
                 <small v-if="k==='group_chat_merge_into_history'" class="form-hint">{{ l.groupHint }}</small>

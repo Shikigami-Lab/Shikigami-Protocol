@@ -72,7 +72,8 @@ for (const pid of ['sample','']) for (const locale of ['zh','en']) {
       'reflection_fact_limit','topic_summary_limit','topic_directory_limit','v3_auto_rebuild'])
     assert.equal(count(ctx.l[k]),1,k);
   // Only a character's switch has a source to name. The global one is the source.
-  assert.equal(items.some(t=>t.includes(ctx.l.global) && t.includes(ctx.l.on)),!!pid);
+  assert.equal(items.includes([ctx.l.effective,ctx.l.on,ctx.l.global].join(' · ')),!!pid);
+  assert.equal(items.includes([ctx.l.effective,ctx.l.on].join(' · ')),!pid);
   ctx.draft.enabled = false;
   assert.ok(!output().includes(ctx.l.saved));
   ctx.status = 'conflict';
