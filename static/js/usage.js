@@ -18,14 +18,14 @@ window.SK_COMPONENTS['usage-panel'] = {
   },
   methods: {
     l(zh,en) { return this.locale === 'en' ? en : zh; },
-    // Prices are CNY per million tokens. Thinking is billed as output, and only the total always includes it.
+    // Prices are USD per million tokens. Thinking is billed as output, and only the total always includes it.
     cost(r) {
       const p=this.prices[r.model];
       if (!p || r.input==null) return null;
       const cached=Math.min(r.cached || 0,r.input), output=Math.max(r.output || 0,(r.total || 0)-r.input);
       return ((r.input-cached)*p.input + cached*(p.cached ?? p.input) + output*p.output)/1e6;
     },
-    money(n,partial=false) { return n==null ? '—' : n>0 && n<0.01 && !partial ? '<¥0.01' : (partial?'≥ ':'')+'¥'+n.toFixed(2); },
+    money(n,partial=false) { return n==null ? '—' : n>0 && n<0.001 && !partial ? '<$0.001' : (partial?'≥ ':'')+'$'+n.toFixed(n>0 && n<1 ? 3 : 2); },
     editPrice(model) {
       const p=this.prices[model] || {};
       this.editing={model,input:p.input ?? '',output:p.output ?? '',cached:p.cached ?? '',failed:false};
@@ -88,7 +88,7 @@ window.SK_COMPONENTS['usage-panel'] = {
           <span>{{l('总量未知','Missing total')}}<strong>{{number(totals.unknown)}}</strong></span>
         </div>
         <div class="usage-prices">
-          <span class="form-hint">{{l('费用按下面的单价估算，以服务商账单为准。单位：元 / 百万 Token。','Cost is an estimate from these prices, not a bill. CNY per million tokens.')}}</span>
+          <span class="form-hint">{{l('费用按下面的单价估算，以服务商账单为准。单位：美元 / 百万 Token。内置单价取高峰价，非高峰时段实际更低。','Cost is an estimate from these prices, not a bill. USD per million tokens. Built-in prices use the peak rate, so off-peak use costs less.')}}</span>
           <div v-for="m in options('model')" :key="m" class="usage-price">
             <span>{{m}}</span>
             <small v-if="prices[m]">{{l('输入','Input')}} {{prices[m].input}} · {{l('输出','Output')}} {{prices[m].output}}<template v-if="prices[m].cached!=null"> · {{l('缓存','Cache')}} {{prices[m].cached}}</template><template v-if="prices[m].source==='default'"> · {{l('内置','Built in')}}</template></small>

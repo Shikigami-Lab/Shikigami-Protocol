@@ -20,7 +20,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - [Memory] **A new memory system.** Memories keep their source messages, dates and topics. Search by topic, follow an event over time, and correct, archive or restore single records. Withdrawing a message also withdraws what was written from it.
 - [Memory] **Journals and portraits.** The character writes one first-person entry a day and keeps a structured portrait of you, both traceable to your conversations.
 - [Persona] **Characters can change themselves (opt-in).** While chatting or reflecting, a character may look back through your real conversations, decide whether it has changed and rewrite its own persona. Only the anchor you set stays fixed. Its monologue, the reason and the earlier text are kept, and every change can be undone.
-- [Usage] **Requests and estimated cost** by character, feature and model, including all background memory work. Enter your own prices per million tokens. Models without a price are shown as not counted.
+- [Usage] **Requests and estimated cost** by character, feature and model, including all background memory work. Enter your own prices in USD per million tokens. Models without a price are shown as not counted.
 - [Reflection] Characters can explore public questions on their own, keep notes on what they find and choose when to share them.
 - [Workspace] Optional personal skills and long-running projects for characters, several schedules per character, and live countdowns that survive a restart.
 

@@ -5,9 +5,9 @@ from contextlib import closing
 from queue import Full, Queue
 
 
-# CNY per million tokens, peak tariff without discounts.
-# https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ (2026-12-21)
-DEFAULT_PRICES = {"deepseek-flash": dict(input=2, output=8, cached=0.04)}
+# USD per million tokens at the peak tariff. Off-peak requests cost half as much.
+# https://api-docs.deepseek.com/quick_start/pricing/ (2026-12-26)
+DEFAULT_PRICES = {"deepseek-flash": dict(input=0.3, output=1.2, cached=0.006)}
 
 
 class UsageStore:

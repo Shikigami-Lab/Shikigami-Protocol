@@ -33,7 +33,7 @@ test('cost covers cache and unlisted thinking, and never hides what has no price
   assert.equal(totals([{...row,model:'a'},{...row,model:'c'}]).partial,true);
   assert.equal(totals([{...row,model:'c'}]).cost,null);
   assert.equal(totals([{...row,model:'a'}]).background,1);
-  assert.deepEqual([state.money(null),state.money(0.001),state.money(1.234,true)],['—','<¥0.01','≥ ¥1.23']);
+  assert.deepEqual([state.money(null),state.money(0),state.money(0.0004),state.money(0.0214),state.money(1.234,true)],['—','$0.00','<$0.001','$0.021','≥ $1.23']);
   for (const id of ['memory_v3','review','diary','organize','anchor','vector_index','vector_query'])
     assert.notEqual(state.label.call({l:zh=>zh},id),id);
 });

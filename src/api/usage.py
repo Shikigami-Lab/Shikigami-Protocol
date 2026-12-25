@@ -7,7 +7,7 @@ router = APIRouter()
 
 
 class Price(BaseModel):
-    """CNY per million tokens. Without input and output the model has no price of its own."""
+    """USD per million tokens. Without input and output the model has no price of its own."""
     model_config = ConfigDict(extra="forbid")
     model: str = Field(min_length=1, max_length=150)
     input: float | None = Field(default=None, ge=0, le=100000)
