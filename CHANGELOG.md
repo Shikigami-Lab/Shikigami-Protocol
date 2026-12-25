@@ -8,12 +8,32 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Before you upgrade
+
+- **Existing characters stay on the earlier memory until you upgrade them.** New characters start on the new one. Upgrade one character at a time from its Memory settings. The app backs up that character, rehearses restoring the backup and only then switches.
+- **You can go back** from the same page. Chat history stays, and memories added or corrected in the meantime come along. The new portrait and any persona the character wrote for itself do not. Copy them first if you want to keep them.
+- Wait for a reply to finish before switching. The app refuses while memory is still being written.
+- The new memory sends its requests to the memory model you selected, and they may cost money. Set daily limits in Memory settings and follow the spending under Usage.
+
+### Added
+
+- [Memory] **A new memory system.** Memories keep their source messages, dates and topics. Search by topic, follow an event over time, and correct, archive or restore single records. Withdrawing a message also withdraws what was written from it.
+- [Memory] **Journals and portraits.** The character writes one first-person entry a day and keeps a structured portrait of you, both traceable to your conversations.
+- [Persona] **Characters can change themselves (opt-in).** While chatting or reflecting, a character may look back through your real conversations, decide whether it has changed and rewrite its own persona. Only the anchor you set stays fixed. Its monologue, the reason and the earlier text are kept, and every change can be undone.
+- [Usage] **Requests and estimated cost** by character, feature and model, including all background memory work. Enter your own prices per million tokens. Models without a price are shown as not counted.
+- [Reflection] Characters can explore public questions on their own, keep notes on what they find and choose when to share them.
+- [Workspace] Optional personal skills and long-running projects for characters, several schedules per character, and live countdowns that survive a restart.
+
 ### Changed
 
+- [Memory] Deleting or editing direct chat messages no longer removes memories formed from them. Use the memory page to forget something.
+- [Settings] Persona evolution is one choice: the character decides, regular checks or off. The page lists what each option needs.
+- [Settings] Memory settings save as you edit them, and global switches show plain on or off.
 - [Chat] Reuse the TLS setup for OpenAI-compatible models, removing a short wait before each reply.
 
 ### Fixed
 
+- [Memory] The memory page opens right after startup and says so when the app is not running.
 - [Chat] Keep copied time labels out of replies, speech and saved history, and run a tool task that follows one.
 - [Chat] Discard a group reply when its model connection fails midway instead of saving the error as dialogue. Other members can still reply.
 - [Voice] Keep the next spoken line after interrupting playback on a slow connection.

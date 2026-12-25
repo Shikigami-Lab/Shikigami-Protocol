@@ -104,15 +104,22 @@ These features go beyond plain chat: the persona has **mood, stamina, long-term 
 
 ### Persona Evolution
 
-- **What it does**: Every N conversation turns (same counter as emotion and affinity engines), the AI quietly rewrites `base_prompt` and `style_constraint` — nudged by accumulated facts and affinity state. The persona grows through shared experience rather than being frozen at the first draft forever.
-- **Core anchor**: You (or the AI's "Re-extract" button) write a few semicolon-separated immutable traits, e.g. `hides warmth behind distance; never admits she cares first; can't be pushed around`. These are passed as a hard constraint on every rewrite, guarding against the RLHF drift that turns every character into a polite, soulless chatbot.
-- **Where**: **Settings → Profiles → Prompt Editing**, in the **Persona Evolution** collapsible below Style Constraint:
-  - **Enable toggle** (on by default) and **trigger interval** (every N conversation turns, default 200 — uses the same counter as the emotion/affinity engines).
-  - **Re-extract**: let the AI distill a core anchor from the current persona text — edit it afterwards as you like.
-  - **Original persona (read-only)**: your hand-written original, never touched by evolution, always visible for comparison.
-  - **Current evolved version**: the live persona; editable by hand and auto-saved on change.
-  - **Evolution log**: per-run change summary and rationale; click **Roll back** to restore any prior version.
-- **Tips**: Evolution needs memory extraction, because it works from new memories. If you've crafted a very precise persona and don't want autonomous rewrites, turn it off — the anchor and changelog are still useful as read-only context.
+- **What it does**: Lets a character change with what you live through together. Choose one under **Settings → Persona evolution**:
+  - **Check every few turns** (default): reviews the persona after a set number of turns (200 by default) and makes small edits only.
+  - **The character decides** (needs the new memory): while chatting or reflecting, the character looks back through your real conversations and decides whether it has changed. It may rewrite everything except the anchor.
+  - **No evolution**: always uses the persona you wrote.
+- **Anchor**: what never changes, whatever happens. Say who the character is and which limits you want kept, e.g. `hides warmth behind distance; never admits she cares first`. Confirm it before the character can decide for itself. Until then, turn checks continue.
+- **Records and undo**: every change keeps its reason and the text before and after, and can be undone. The persona you wrote is never overwritten.
+- **Requirements**: memory on and a memory model selected. Vector search and chat tools are not involved. The page lists anything missing.
+- **Tip**: to make a character think about itself, say so directly, e.g. “Look back at yourself. Do you always do this?”
+
+### Upgrading to the new memory
+
+- New characters start on it. **Existing characters stay on the earlier memory until you upgrade them one by one**: open **Settings → Memory**, select the character and choose **Preview upgrade to V3**.
+- The app backs up the character and rehearses restoring it before switching. Chat history, old memories and pins are kept.
+- **You can go back** with **Preview rollback** on the same page. Memories added or corrected in the meantime come along. The new portrait and any persona the character wrote do not, so copy them first to keep them.
+- Right after a reply you may be asked to try again, because memory is still being written. Wait a few seconds.
+- Memory processing calls the memory model you selected and may cost money. Set daily limits under **Settings → Memory** and see each item under **Settings → Usage**.
 
 ---
 
