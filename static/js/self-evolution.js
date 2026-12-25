@@ -148,6 +148,10 @@ window.SK_COMPONENTS['self-evolution'] = {
           <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn. This version is no longer used.','来源已撤回，不再使用这一版。')}}</p>
           <template v-else>
             <p v-if="h.reason">{{h.reason}}</p>
+            <details v-if="h.account" class="cog-fold">
+              <summary>{{tr('In its own words','角色的独白')}}</summary>
+              <div class="cog-text">{{h.account}}</div>
+            </details>
             <div v-for="field in fields" :key="field" class="cog-text">
               <template v-if="h[field+'_before']!==h[field+'_after']">
                 <strong>{{label(field)}}</strong>

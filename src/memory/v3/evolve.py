@@ -41,6 +41,7 @@ _FOUND = 100        # Rows the memory agent chooses from.
 _ROW_CHARS = 600
 _OUTPUT = 12000     # Chat presets often cap replies below one rewritten persona.
 _PATIENCE = 300     # Seconds. Reasoning models think before they write.
+_MIN_KEPT = 0.3      # A far shorter description was cut off or lost most of the character.
 _EMPTY = dict(fields={}, refs=[], authored="")
 
 
@@ -173,7 +174,8 @@ def state(app, m, profile):
             # The prior draft is some earlier version. It must still be usable to return to it.
             source = next((r["version"] for r in rows[i + 1:] if r["draft"] == row["prior"]), None)
             open_ = source is None and not before or bool(source and usable[source])
-            entry.update(status="applied", reason=row["reason"], sources=row["draft"]["refs"],
+            entry.update(status="applied", reason=row["reason"],
+                         account=row["draft"].get("account", "") if row["action"] == KIND else "", sources=row["draft"]["refs"],
                          can_rollback=bool(open_ and before))
             for name in FIELDS:
                 entry[name + "_before"] = before.get(name, "") if open_ else ""
@@ -503,19 +505,21 @@ class _Review:
                                  (card.get("user_persona") or {}).get("introduction") or "")
 
 
-def _decision(data, rows, fields, locale):
+def _longest(locale):
+    return 6000 if locale == "zh" else 20000
+
+
+def _decision(data, rows, locale):
     if data.get("changed") is not True:
         reason = data.get("reason")
         return None, reason.strip()[:300] if isinstance(reason, str) else ""
-    text, reason = (data.get(k).strip() if isinstance(data.get(k), str) else "" for k in ("self", "reason"))
+    text, reason = (data.get(k).strip() if isinstance(data.get(k), str) else "" for k in ("account", "reason"))
     evidence = _strings(data.get("evidence"), len(rows))
     # Some slack over the length asked for.
     if (not text or not reason or not evidence or not set(evidence) <= rows.keys()
-            or len(text) > (6000 if locale == "zh" else 20000)):
+            or len(text) > _longest(locale)):
         raise _Stop("invalid_reply")
-    if text == fields["self"]:
-        return None, reason[:300]
-    return dict(text=text, evidence=evidence), reason[:300]
+    return dict(account=text, evidence=evidence), reason[:300]
 
 
 async def run(app, session, m, about, *, run_id=None, ledger=None, transport=None):
@@ -568,8 +572,15 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             extra = [r for r in (_row(corpus[i], at) for i, at in hits.items())
                      if (r["id"], r["start_char"]) not in seen]
             rows.update(_label(extra, len(rows)))
-        change, reason = _decision(reply, rows, fields, locale)
+        change, reason = _decision(reply, rows, locale)
         if change is None:
+            return dict(status="unchanged", reason=reason)
+        # The monologue is the decision. The character then turns it into a text to be played from.
+        settled = await review.ask("\n\n".join([persona, rule("settle")]), dict(account=change["account"]), own_voice=True)
+        text = settled.get("self").strip() if isinstance(settled.get("self"), str) else ""
+        if not len(fields["self"]) * _MIN_KEPT <= len(text) <= _longest(locale):
+            raise _Stop("invalid_reply")
+        if text == fields["self"]:
             return dict(status="unchanged", reason=reason)
         if not review.valid():
             return dict(status="failed", reason="source_changed")
@@ -580,7 +591,8 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
                     or 0 not in cognition._verify(m)({0: refs})):
                 return dict(status="failed", reason="source_changed")
             draft = deepcopy(current["draft"])
-            draft["fields"]["self"] = change["text"]
+            draft["fields"]["self"] = text
+            draft["account"] = change["account"]
             # The new text grew out of the old one, so it also rests on the earlier sources.
             draft["refs"].extend(r for r in refs if r not in draft["refs"])
             version = _append(db, saved, current, draft, KIND, reason,
