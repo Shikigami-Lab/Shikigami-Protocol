@@ -24,14 +24,14 @@ window.SK_COMPONENTS['self-evolution'] = {
         {year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) : '';
     },
     label(field) {
-      return field==='anchor' ? this.tr('Anchor','锚点') : this.tr('Everything else','锚点以外的人设');
+      return field==='anchor' ? this.tr('Anchor · fixed rules','锚点 · 固定要求') : this.tr('Persona and voice','人设正文 · 含表达风格');
     },
     hint(field) {
       return field==='anchor'
-        ? this.tr('What never changes, whatever happens. Include who the character is and any limits you want kept. Only you can edit this.',
-                  '无论经历什么都不变的部分。请写上角色是谁，以及你要一直保留的界限。只有你能改。')
+        ? this.tr('Only you can edit this. Include essential traits and standing limits such as reply length, repetition and exceptions.',
+                  '只有你能改。写下不可改变的特质与要求，例如闲聊字数、避免重复，以及哪些场合可以例外。')
         : this.tr('Temperament, tastes, ways of speaking and relating. The character may rewrite all of it.',
-                  '性情、喜好、说话方式、怎么待人。角色可以整篇重写。');
+                  '性情、喜好、口吻和称呼写在一起。角色可以改写正文，不能改动锚点。');
     },
     outcome(run) {
       if (run.status==='changed') return this.tr('Changed','变了');
@@ -104,8 +104,8 @@ window.SK_COMPONENTS['self-evolution'] = {
         </div>
       </div>
       <p class="form-hint">{{own.active
-        ? tr('While you chat or during reflection, the character can look through your past conversations and rewrite itself. You cannot see it ask. The result appears here.',
-             '聊天或自省时，角色可以翻看你们过去的对话，决定要不要改变自己。除了锚点，都可以重写。它发起时不会显示在聊天里，结果会记在这里。')
+        ? tr('Reviews run in the background. See the history below for changes. Voice can evolve. You control the fixed rules.',
+             '角色会在后台回顾对话。说话风格随正文变化，固定要求由你掌握。')
         : tr('Check the anchor, then confirm. Everything else starts as the current persona, and the character may change it from there.',
              '请先核对锚点，再确认。其余内容从现在的人设开始，之后由角色自己改。')}}</p>
       <div v-if="own.active && own.authored_changed" class="cog-actions" role="alert">
@@ -116,7 +116,7 @@ window.SK_COMPONENTS['self-evolution'] = {
         <button type="button" class="s-btn" :class="own.active ? 's-btn-secondary' : 's-btn-primary'"
           :disabled="!!busy || blocked" @click="prepare">{{own.active ? tr('Start over from the new original','从新的基础人设重新开始') : tr('Check the anchor','核对锚点')}}</button>
       </div>
-      <p v-if="proposal && !form.anchor" class="form-hint" role="status">{{tr('Write a few lines, or cancel and use Extract core traits below.','请写几句，或先取消，用下面的「提取核心锚点」。')}}</p>
+      <p v-if="proposal && !form.anchor" class="form-hint" role="status">{{tr('Write a few lines, or cancel and use Extract anchor below.','请写几句，或先取消，用下面的「提取锚点」。')}}</p>
       <fieldset v-if="own.active || proposal || dirty" :disabled="!!busy || blocked">
         <label v-for="field in fields" :key="field" class="cog-field">
           <span class="cog-row"><span>{{label(field)}}</span>
@@ -130,7 +130,7 @@ window.SK_COMPONENTS['self-evolution'] = {
           <button type="button" class="s-btn s-btn-secondary" @click="form={...own.current};proposal=false">{{tr('Cancel','取消')}}</button>
         </div>
       </fieldset>
-      <details v-if="own.runs.length" class="cog-fold" open>
+      <details v-if="own.runs.length" class="cog-fold">
         <summary>{{tr('Times it looked back','回看记录')}} · {{own.runs.length}}</summary>
         <div v-for="(run,i) in own.runs" :key="i" class="self-run">
           <div class="cog-row cog-progress">

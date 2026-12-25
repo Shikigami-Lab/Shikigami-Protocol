@@ -4,24 +4,34 @@ window.SK_COMPONENTS['memory-cognition'] = {
   props: {pid:String, locale:String, kind:String, preview:Boolean, base:String, styleText:String, legacyPersona:Object},
   emits:['manage'],
   data() {
-    return {editingBase:false, seq:0, legacy:false, scope:null, revision:'', form:{}, original:{}, history:[],
+    return {editingBase:false, editingPortrait:false, seq:0, legacy:false, scope:null, revision:'', form:{}, original:{}, history:[],
       saving:false, note:'', conflict:false, offline:false, own:null, ownDirty:false};
   },
   computed: {
     portrait() { return this.kind === 'portrait'; },
+    portraitBlocks() {
+      // Keep generated content as text, including any HTML or embedded links.
+      if (!this.portrait || !this.original.content) return [];
+      return marked.lexer(this.original.content).filter(token=>token.type!=='space').map(token=>({
+        heading:token.type==='heading',
+        text:token.type==='heading' ? token.text : token.raw.trim()
+      }));
+    },
     progress() { return this.scope?.progress; },
     last() { return this.history.find(h=>h.triggered_by!=='anchor' && h.status!=='withdrawn'); },
     reviewLog() { return this.progress?.history || []; },
     effective() {
       if (this.own?.active) {
         const own=this.own.current;
-        return {evolved:true, style:'', text:this.tr('[What never changes]','【不变的根本】')+'\n'+own.anchor+'\n\n'+own.self};
+        return {evolved:true, anchor:own.anchor, text:own.self};
       }
       const active = this.legacy ? this.legacyPersona?.profileId===this.pid && this.legacyPersona?.enabled : this.scope?.editable;
       const draft = this.legacy ? this.legacyPersona?.base_prompt_evolved : this.original.base_prompt;
       const style = this.legacy ? this.legacyPersona?.style_constraint_evolved : this.original.style_constraint;
-      return {evolved:!!(active && draft), text:(active && draft) || this.base || this.scope?.base,
-        style:(active && style) || this.styleText || this.scope?.style};
+      const anchor = this.legacy ? this.legacyPersona?.core_anchor : this.original.core_anchor;
+      return {evolved:!!(active && draft), anchor:active && anchor,
+        text:[(active && draft) || (this.base ?? this.scope?.base), (active && style) || (this.styleText ?? this.scope?.style)]
+          .filter(Boolean).join('\n\n')};
     },
     fields() { return this.portrait ? ['content'] : ['core_anchor','base_prompt','style_constraint']; },
     dirty() { return this.ownDirty || this.fields.some(k => this.form[k] !== this.original[k]); }
@@ -47,7 +57,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
     },
     historyReason(reason) { return window.MemoryV3.reviewReason(reason,this.locale); },
     label(field) {
-      return ({content:this.tr('About you','用户画像'), core_anchor:this.tr('Core traits','核心锚点'),
+      return ({content:this.tr('About you','用户画像'), core_anchor:this.tr('Anchor · fixed rules','锚点 · 固定要求'),
         base_prompt:this.tr('Evolved personality','演化后的人格'), style_constraint:this.tr('Style','表达风格')})[field];
     },
     invalidate(e) {
@@ -57,7 +67,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
     },
     async reload() {
       const seq=++this.seq, pid=this.pid;
-      Object.assign(this,{legacy:false, own:null, ownDirty:false, scope:null, editingBase:false, history:[],form:{},original:{},revision:'',
+      Object.assign(this,{legacy:false, own:null, ownDirty:false, scope:null, editingBase:false, editingPortrait:false, history:[],form:{},original:{},revision:'',
         saving:false,note:'',conflict:false,offline:false});
       if (!pid) return;
       const root = getBaseUrl() + '/memory/' + encodeURIComponent(pid);
@@ -157,17 +167,27 @@ window.SK_COMPONENTS['memory-cognition'] = {
         </div>
         <button type="button" class="s-btn s-btn-secondary" @click="$emit('manage')">{{tr('Persona evolution','人格演化')}} →</button>
       </div>
-      <div v-show="editingBase"><slot></slot></div>
+      <div v-show="editingBase">
+        <p v-if="own?.active" class="form-hint">{{tr('Editing the original will not change the active self-written persona.', '当前使用角色自写人设，修改基础人设不会改变当前回复。')}}</p>
+        <slot></slot>
+      </div>
       <div v-if="!editingBase">
         <p v-if="conflict" class="form-hint" role="alert"><span v-if="offline">{{tr('Shikigami is not responding. Reopen the app, then reload.','连不上 Shikigami 后台程序。请重新打开应用，再刷新。')}} </span><button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button></p>
         <p v-else-if="!scope && !legacy" class="form-hint">{{tr('Loading…','正在读取…')}}</p>
         <template v-else>
-          <p class="form-hint">{{effective.evolved ? tr('Using the evolved persona','使用演化人设') : tr('Using the original persona','使用基础人设')}}</p>
-          <div class="cog-text cog-reading">{{effective.text || tr('No original persona yet','尚未填写基础人设')}}</div>
-          <template v-if="effective.style">
-            <h4>{{tr('Style','表达风格')}}</h4>
-            <div class="cog-text cog-reading">{{effective.style}}</div>
+          <p v-if="own?.active" class="form-hint">{{tr('Self-written persona active. Its text sets the speaking style.', '当前使用角色自写人设，表达风格由自写正文决定。')}}</p>
+          <p v-else class="form-hint">{{effective.evolved ? tr('Using the evolved persona','使用演化人设') : tr('Using the original persona','使用基础人设')}}</p>
+          <template v-if="effective.anchor">
+            <h4>{{tr('Anchor · fixed rules','锚点 · 固定要求')}}</h4>
+            <div class="cog-text cog-reading">{{effective.anchor}}</div>
           </template>
+          <h4>{{tr('Persona and voice','人设正文 · 含表达风格')}}</h4>
+          <div class="cog-text cog-reading">{{effective.text || tr('No original persona yet','尚未填写基础人设')}}</div>
+          <details v-if="own?.active && styleText" class="cog-fold cog-original-style">
+            <summary>{{tr('Original style constraint · inactive','基础风格约束 · 当前未启用')}}</summary>
+            <p class="cog-text">{{styleText}}</p>
+            <button type="button" class="s-btn s-btn-secondary" @click="editingBase=true">{{tr('Edit original','编辑基础人设')}}</button>
+          </details>
         </template>
       </div>
     </div>
@@ -186,6 +206,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
             <strong v-if="portrait">{{original.content ? tr('Current portrait','当前画像') : tr('No portrait yet','尚未生成画像')}}</strong>
             <strong v-else-if="own?.active">{{tr('Self-directed persona active','使用角色自己的人设')}}</strong>
             <strong v-else>{{scope.editable && original.base_prompt ? tr('Evolved persona active','使用演化人设') : tr('Original persona active','使用基础人设')}}</strong>
+            <span v-if="portrait && original.content">{{original.content.length}} {{tr('characters','字')}}</span>
             <span v-if="last && !own?.active">{{tr('Revision','版本')}} {{last.version}} · {{dateText(last.updated_at)}}</span>
           </div>
           <button type="button" class="s-btn s-btn-secondary" :disabled="saving" @click="refresh">{{tr('Refresh','刷新')}}</button>
@@ -216,14 +237,24 @@ window.SK_COMPONENTS['memory-cognition'] = {
         </template>
         <fieldset v-if="!own?.active" :disabled="!scope.editable || saving">
           <div class="cog-actions">
-            <button type="button" class="s-btn s-btn-primary" :disabled="dirty || conflict" @click="review()">
+            <button v-if="portrait && !editingPortrait && scope.editable" type="button" class="s-btn s-btn-primary"
+              :disabled="conflict" @click="editingPortrait=true">{{tr('Edit portrait','编辑画像')}}</button>
+            <button v-if="!editingPortrait" type="button" class="s-btn" :class="portrait?'s-btn-secondary':'s-btn-primary'" :disabled="dirty || conflict" @click="review()">
               {{portrait?tr('Review from history','从历史重新整理'):tr('Review evolution','审视人格演化')}}
             </button>
             <button v-if="!portrait && !original.core_anchor" type="button" class="s-btn s-btn-secondary"
-              :disabled="dirty || conflict" @click="review(true)">{{tr('Extract core traits','提取核心锚点')}}</button>
+              :disabled="dirty || conflict" @click="review(true)">{{tr('Extract anchor','提取锚点')}}</button>
             <span role="status" class="form-hint">{{note}}</span>
           </div>
           <div v-if="!portrait && !original.base_prompt" class="form-hint">{{tr('No revision yet. View the active text under Prompts.', '尚未演化。当前使用的全文可在「Prompt 编排」查看。')}}</div>
+          <article v-if="portrait && !editingPortrait" class="cog-portrait">
+            <p v-if="!portraitBlocks.length" class="form-hint">{{tr('No portrait yet','尚未生成画像')}}</p>
+            <template v-for="(block,i) in portraitBlocks" :key="i">
+              <h4 v-if="block.heading">{{block.text}}</h4>
+              <p v-else>{{block.text}}</p>
+            </template>
+          </article>
+          <template v-else>
           <label v-for="field in fields.filter(k=>portrait || k==='core_anchor' || original[k])" :key="field" class="cog-field">
             <span class="cog-row"><span>{{label(field)}}</span>
               <small v-if="form[field]">{{form[field].length}} {{tr('characters','字')}}</small>
@@ -233,9 +264,10 @@ window.SK_COMPONENTS['memory-cognition'] = {
                 field==='content'?tr('No portrait yet','尚未生成画像'):tr('Using original text until revised','未改写时沿用基础人设')"
               v-model="form[field]"></textarea>
           </label>
-          <div v-if="dirty" class="cog-actions">
-            <button type="button" class="s-btn s-btn-primary" :disabled="conflict" @click="commit()">{{tr('Save changes','保存修改')}}</button>
-            <button type="button" class="s-btn s-btn-secondary" @click="form={...original}">{{tr('Cancel','取消')}}</button>
+          </template>
+          <div v-if="dirty || editingPortrait" class="cog-actions">
+            <button type="button" class="s-btn s-btn-primary" :disabled="!dirty || conflict" @click="commit()">{{tr('Save changes','保存修改')}}</button>
+            <button type="button" class="s-btn s-btn-secondary" @click="form={...original}; editingPortrait=false">{{tr('Cancel','取消')}}</button>
           </div>
         </fieldset>
         <details v-if="history.length" class="cog-fold">

@@ -1690,8 +1690,23 @@ test('wizard preview and saves preserve constraints, anchor and reflection but g
   assert.equal(model.profileWizardResult.core_anchor,'Patient');
   assert.equal(model.profileWizardResult.code_expression_constraint, undefined);
   await model._saveWizardToProfile('sample');
+  assert.equal(writes[0][1].base_prompt, 'A patient guide.\n\nPlain words');
+  assert.equal(writes[0][1].style_constraint, '');
   assert.equal(writes[0][1].code_expression_constraint, undefined);
   assert.equal(writes[0][1].tool_configs,undefined);
   assert.equal(writes[1][1].system_prompts.en,'Reflect quietly');
   assert.equal(writes[2][1].core_anchor,'Patient');
+});
+
+test('opening an old persona preserves both fields until the user edits the combined text', () => {
+  const {model}=harness();
+  const card={base_prompt:'A guide',style_constraint:'Quiet voice'};
+  model.profileForm=card;
+  const initial='A guide\n\nQuiet voice';
+  assert.equal(model.authoredPersona, initial);
+  model.editPersonaBody(card,{target:{value:initial}});
+  assert.equal(card.style_constraint,'Quiet voice');
+  model.editPersonaBody(card,{target:{value:initial+' and dry humor.'}});
+  assert.equal(card.base_prompt,initial+' and dry humor.');
+  assert.equal(card.style_constraint,'');
 });

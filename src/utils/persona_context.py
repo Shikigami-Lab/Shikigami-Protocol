@@ -11,7 +11,8 @@ def self_persona(profile: Dict[str, Any]) -> str:
     if not own:
         return ""
     from src.config.prompt_loader import get_prompt
-    return "\n\n".join((get_prompt("self_evolution.heading") + "\n" + own["anchor"].strip(), own["self"].strip()))
+    return "\n\n".join((get_prompt("self_evolution.heading") + "\n" + own["anchor"].strip(),
+                        get_prompt("self_evolution.body_heading") + "\n" + own["self"].strip()))
 
 
 def persona_prompt_parts(profile: Dict[str, Any]) -> list[str]:
@@ -24,7 +25,13 @@ def persona_prompt_parts(profile: Dict[str, Any]) -> list[str]:
     # A self-written persona already says how the character speaks.
     style = "" if own else current.get("style_constraint") or profile.get("style_constraint") or ""
     expression = profile.get("code_expression_constraint") or ""
-    return [text.strip() for text in (base, style, expression) if text.strip()]
+    parts = [text.strip() for text in (base, style, expression) if text.strip()]
+    # A periodic revision keeps its anchor separately from the editable text.
+    anchor = (current.get("core_anchor") or "").strip()
+    if not own and anchor and anchor not in "\n\n".join(parts):
+        from src.config.prompt_loader import get_prompt
+        parts.append(get_prompt("self_evolution.heading") + "\n" + anchor)
+    return parts
 
 
 def resolve_user_name(profile: Dict[str, Any] | None, app) -> str:

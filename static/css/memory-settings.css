@@ -117,7 +117,7 @@
 .cog-text { white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8 }
 @container (max-width:420px) {
   .cog-meta { flex:1 1 55%;gap:2px }
-  .cog-actions button { flex:1 0 auto }
+  .cog-actions button { flex:1 1 auto }
 }
 
 .cog-preview { margin-bottom:22px }
@@ -129,9 +129,34 @@
 .self-run { padding:10px 0;border-top:1px solid var(--line) }
 .self-run:first-of-type { border-top:0 }
 .self-evolution { margin:18px 0 }
-.evo-modes { margin:4px 0 10px;flex-wrap:wrap }
+.evo-modes { display:grid; gap:6px; margin:6px 0 12px }
+.evo-modes label {
+  display:flex; align-items:flex-start; gap:11px; cursor:pointer; padding:10px 12px;
+  color:var(--text-primary); border:1px solid var(--line); border-radius:10px;
+}
+.evo-modes label.active { border-color:var(--highlight); background:var(--accent-dim) }
+.evo-modes input { width:16px; height:16px; flex:none; margin:4px 0 0; accent-color:var(--accent) }
+.evo-modes strong { font-size:14px; font-weight:550 }
+.evo-modes small { display:block; color:var(--text-secondary); font:13px/1.6 var(--font-ui); margin-top:3px }
+.evo-check summary { cursor:pointer; color:var(--highlight); font-size:13px }
+.cog-portrait { line-height:1.85; overflow-wrap:anywhere }
+.cog-portrait p { margin:0 0 12px; white-space:pre-line }
+.cog-portrait h4 { font:600 15px/1.6 var(--font-ui); margin:20px 0 8px; color:var(--highlight) }
+.cog-original-style .cog-text { margin:10px 0 }
+#app .settings-body :is(.cog-preview,.memory-settings-editor) .memory-panel-tabs button {
+  flex:1 1 auto; max-width:100%; white-space:normal; overflow-wrap:break-word;
+}
+.memory-rules .memory-rules-head label { flex-wrap:wrap }
+.memory-rules .memory-rules-head .form-hint { margin:0 }
+.memory-rules .form-select { min-width:100px }
+.reflection-editor textarea { margin-top:8px; display:block }
+.reflection-editor .cog-actions { justify-content:flex-end }
+.reflection-editor .cog-fold { padding-bottom:4px; font-size:14px; line-height:1.7 }
+.reflection-editor .cog-fold p { margin:8px 0 }
+.reflection-editor [role=status]:empty { display:none }
+#app .settings-body :is(.memory-rules,.cognition-editor) .s-btn {
+  max-width:100%; white-space:normal; overflow-wrap:break-word; line-height:1.45;
+}
 .evo-needs { display:grid;gap:5px;margin:12px 0;padding:12px 14px;border:1px solid var(--line);border-radius:9px }
-.evo-needs strong:not(:first-child) { margin-top:6px }
-.evo-needs strong { font-weight:550 }
 .evo-needs span { color:var(--text-secondary) }
 .evo-needs .missing { color:var(--danger,#c0392b) }

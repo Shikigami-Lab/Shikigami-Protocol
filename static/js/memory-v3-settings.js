@@ -69,16 +69,15 @@
     shared: ['同名设置与旧版共用。切换此处的标签不会改变正在使用的版本。', 'Recall, review, history and summary fields are shared with legacy settings. Changing tabs does not switch engines.'],
     schedule: ['全局每日时间', 'Global daily time'],
     automation: ['整理与遗忘', 'Organization and forgetting'], budget: ['请求与费用', 'Requests and cost'],
-    personaReview: ['演化方式（三选一）', 'How the persona evolves (choose one)'],
-    evoSelf: ['角色自己决定', 'The character decides'], evoTurns: ['按轮次检查', 'Check every few turns'], evoOff: ['不演化', 'No evolution'],
-    evoSelfHint: ['角色在聊天或自省时自己发起，除锚点外都能重写。选了它，按轮次检查就停止。', 'The character starts it while chatting or reflecting and may rewrite everything but the anchor. Turn checks stop.'],
-    evoTurnsHint: ['每聊够设定的轮数检查一次，整理记忆时发现明显变化也会检查。每次小幅修改。选了它，角色就不能自己发起。', 'Checks after the set number of turns, or when memory processing notices a clear change. Edits are small. The character cannot start it.'],
-    evoOffHint: ['一直使用基础人设。已有的演化内容会保留，不会使用。', 'Always uses the original persona. Earlier changes are kept but not used.'],
-    evoNeeds: ['需要', 'Requires'], evoUnrelated: ['与这些开关无关', 'Not involved'],
+    personaReview: ['人格如何变化', 'How the persona changes'],
+    evoSelf: ['角色自主改写', 'Character-led'], evoTurns: ['定期微调', 'Periodic adjustments'], evoOff: ['固定基础人设', 'Original only'],
+    evoSelfHint: ['由角色决定何时回顾对话。你确认的锚点保持不变，其余人设和说话风格由角色自己写。', 'The character chooses when to look back. Your anchor stays fixed. The character writes the rest, including how they speak.'],
+    evoTurnsHint: ['按聊天轮次审视，在原稿上小幅调整人设和风格。整理记忆时发现明显变化也可触发。', 'Review after a set number of turns or when memory processing finds a clear change. Adjust the existing persona and style gradually.'],
+    evoOffHint: ['只使用基础人设及其表达风格。保留演化历史，暂停更新。', 'Use the original persona and voice. Keep revision history and pause updates.'],
+    evoNeeds: ['启用条件', 'Requirements'], evoMissing: ['尚未满足的条件', 'Requirements to meet'],
     needMemory: ['记忆总开关已开启（关闭后会用回基础人设）', 'Memory is on (when off, the original persona is used)'],
     needModel: ['已选择记忆模型', 'A memory model is selected'], needAnchor: ['已确认锚点（确认前仍按轮次检查）', 'Anchor confirmed (turn checks continue until then)'],
     needAuto: ['记忆的自动整理已开启', 'Automatic memory maintenance is on'], needInterval: ['审视间隔大于 0', 'Interval above 0'],
-    evoUnrelatedList: ['聊天工具、按含义查找记忆（向量）', 'Chat tools and search by meaning (vectors)'],
     evoReflection: ['关闭自省后，角色仍能在聊天里发起。', 'With reflection off, the character can still start it while chatting.'],
     cognition: ['画像与每日摘要', 'Profile and daily summary'], prompts: ['记忆系统', 'Memory'],
     enabled: ['记忆总开关', 'Memory'], vector_enabled: ['按含义查找记忆', 'Search by meaning'],
@@ -101,7 +100,7 @@
     daily_run_at_minute: ['每日执行分钟（0–59）', 'Daily minute (0–59)'],
     daily_summary:['每日随记','Daily diary'], review:['记忆遗忘','Memory review'],
     evolution:['人格演化','Persona evolution'],
-    evolutionHint:['决定如何理解自身变化和双方的相处。修改后用于下一次审视，不会直接改写当前人格。','Guide how the character interprets growth and relationships at the next review. Editing this leaves the current persona intact.'],
+    evolutionHint:['用于定期微调模式下的人格审视。角色自主改写使用独立的回看流程。','Used for periodic reviews. Character-led rewriting uses a separate review process.'],
     managementHint:['决定日常对话中的记忆提取、更正和主题关联。','Guides capture, corrections and topic links in everyday conversations.'],
     reviewHint:['用于定期遗忘审阅和手动批量预览，决定保留或归档。','Guides scheduled reviews and manual batch previews.'],
     daily_summaryHint:['按当前角色的口吻写下当天的经历和感受。','Write about the day in the character’s own voice.'],
@@ -450,7 +449,7 @@
         </fieldset>
         <div v-else :class="{'s-card':!pid}">
         <div v-if="!pid || snapshot" class="memory-settings-tools">
-          <span class="form-hint"><strong v-if="pid">{{ snapshot.version.engine==='v3' ? l.currentVersion : snapshot.version.engine==='v2' ? l.previousVersion : l.legacySettings }}</strong> {{ l.auto }}</span>
+          <span class="form-hint"><strong v-if="pid && !groups.personaReview">{{ snapshot.version.engine==='v3' ? l.currentVersion : snapshot.version.engine==='v2' ? l.previousVersion : l.legacySettings }}</strong> {{ l.auto }}</span>
           <button v-if="!pid" type="button" class="s-btn s-btn-secondary" :disabled="switching || status==='saving' || status==='loading'" @click="leaveWith(load)">{{ l.reload }}</button>
           <button type="button" class="s-btn s-btn-secondary" v-if="groups.basics && pid && snapshot" @click="leaveWith(() => $emit('advanced'))">{{ l.advanced }}</button>
           <button type="button" class="s-btn s-btn-secondary" v-if="groups.basics && pid && snapshot && (snapshot.version.engine!=='v3' || snapshot.version.epoch!==0)" @click="leaveWith(() => $emit('preview'))">{{ snapshot.version.engine==='v3' ? l.preview : l.upgradePreview }}</button>
@@ -467,17 +466,21 @@
             <summary v-if="group==='technical'" class="block-header">{{ l[group] }}</summary>
             <div v-else class="block-header">{{ l[group] }}</div>
             <template v-if="group==='personaReview'">
-              <div class="memory-panel-tabs evo-modes" role="radiogroup" :aria-label="l.personaReview">
-                <button v-for="m in ['self','turns','off']" :key="m" type="button" role="radio" :aria-checked="evolutionMode===m"
-                  :class="{active:evolutionMode===m}" @click="evolutionMode!==m && setEvolution(m)">{{ l[{self:'evoSelf',turns:'evoTurns',off:'evoOff'}[m]] }}</button>
+              <div class="evo-modes" role="radiogroup" :aria-label="l.personaReview">
+                <label v-for="m in ['self','turns','off']" :key="m" :class="{active:evolutionMode===m}">
+                  <input type="radio" :name="'evolution-'+pid" @input.stop :checked="evolutionMode===m" :value="m" @change="setEvolution(m)">
+                  <span><strong>{{ l[{self:'evoSelf',turns:'evoTurns',off:'evoOff'}[m]] }}</strong>
+                    <small>{{ l[{self:'evoSelfHint',turns:'evoTurnsHint',off:'evoOffHint'}[m]] }}</small>
+                  </span>
+                </label>
               </div>
-              <p class="form-hint">{{ l[{self:'evoSelfHint',turns:'evoTurnsHint',off:'evoOffHint'}[evolutionMode]] }}</p>
-              <div v-if="evolutionMode!=='off'" class="evo-needs">
-                <strong>{{ l.evoNeeds }}</strong>
-                <span v-for="n in evolutionNeeds" :key="n.text" :class="{missing:!n.ok}">{{ n.ok ? '✓' : '✗' }} {{ n.text }}</span>
-                <strong>{{ l.evoUnrelated }}</strong><span>{{ l.evoUnrelatedList }}</span>
-                <small v-if="evolutionMode==='self'" class="form-hint">{{ l.evoReflection }}</small>
-              </div>
+              <details v-if="evolutionMode!=='off'" class="evo-check" :open="evolutionNeeds.some(n=>!n.ok)">
+                <summary>{{ evolutionNeeds.some(n=>!n.ok) ? l.evoMissing : l.evoNeeds }}</summary>
+                <div class="evo-needs">
+                  <span v-for="n in evolutionNeeds" :key="n.text" :class="{missing:!n.ok}">{{ n.ok ? '✓' : '✗' }} {{ n.text }}</span>
+                  <small v-if="evolutionMode==='self'" class="form-hint">{{ l.evoReflection }}</small>
+                </div>
+              </details>
             </template>
             <template v-if="group==='scheduleReview'">
               <p class="form-hint">{{ l.scheduleReviewHint }}</p>

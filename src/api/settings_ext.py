@@ -1773,11 +1773,11 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
             f"字段说明：\n"
             f"  display_name（字符串）：简短的角色名\n"
             f"  base_prompt（字符串）：800-2000 字。丰富的身份描述，涵盖：核心身份/背景，表面行为（3-5 个特征），深层性格（亲密后才展现），"
-            f"{_extra_zh}核心人格特质，表达规则（禁止说/做什么），记忆与互动风格\n"
-            f"  style_constraint（字符串）：200-400 字。仅说明日常聊天的语气、称谓、句式和表达偏好。不要在此规定自省或记忆任务的写法与篇幅。\n"
+            f"{_extra_zh}核心人格特质、记忆与互动风格、说话口吻、称呼和措辞偏好\n"
+            f"  style_constraint（兼容字段）：返回空字符串，表达风格已写在 base_prompt 中。\n"
             f"  core_anchor（字符串）：3～6 条分号分隔的特质陈述（每条不超过 20 字）。"
             f"这些是角色**无论经历什么都不会改变**的本质特征，以简短口语化的行为倾向描述（如「遇强则强，绝不低头」），而非单个形容词。"
-            f"缺点和矛盾性特质同样有资格。禁止包含格式规范或回复长度要求。\n"
+            f"缺点和矛盾性特质同样有资格。另起一段保留用户明确指定的长期回复规则及适用条件，例如字数、格式、避免重复。不要把语气偏好变成硬性规定。\n"
         )
     else:
         system_prompt = (
@@ -1788,14 +1788,13 @@ async def wizard_generate_profile(body: ProfileWizardBody, request: Request):
             f"  display_name (string): short character name\n"
             f"  base_prompt (string): 800-2000 chars. Rich identity block covering: core identity/background, "
             f"surface demeanor (3-5 behavioral traits), deep nature (what emerges with intimacy), "
-            f"{_extra_en}core personality traits, expression rules (what NOT to say/do), "
+            f"{_extra_en}core personality traits, tone, forms of address, phrasing, "
             f"memory & interaction style\n"
-            f"  style_constraint (string): 200-400 chars. For ordinary chat only. Do not prescribe reflection or memory formats or lengths. Include tone, "
-            f"forbidden patterns, address term for user, sentence style rules\n"
+            f"  style_constraint (legacy): return an empty string. Include voice in base_prompt.\n"
             f"  core_anchor (string): 3-6 semicolon-separated trait statements (max ~20 chars each). "
             f"These are the character's IMMUTABLE traits that never change regardless of experience. "
             f"Use concrete behavioral statements (e.g. 'stands firm against pressure, never backs down'), not single adjectives. "
-            f"Flaws and contradictions are welcome. Do NOT include formatting rules or reply-length constraints.\n"
+            f"Flaws and contradictions are welcome. In a separate paragraph preserve explicit standing limits on replies, including length, formatting and repetition, with their scope and exceptions. Do not harden preferences into rules.\n"
         )
     # emotion / energy section (already locale-aware)
     if not body.disable_emotion:
@@ -2133,7 +2132,7 @@ async def prompt_autofill_profile(body: PromptAutofillBody, request: Request):
         "Be prescriptive, not descriptive. These are hard behavioral constraints read directly by the AI.\n"
         "String keys:\n"
         "  style_constraint: 150-400 chars. Chat tone, phrasing and address only. Do not impose memory or reflection lengths here.\n"
-        "  core_anchor: 3-6 semicolon-separated trait statements (max ~20 chars each). These are the character's IMMUTABLE traits — never-changing regardless of experience. Use concrete behavioral statements, not single adjectives. Include flaws/contradictions. Do NOT include formatting rules or reply-length constraints.\n"
+        "  core_anchor: 3-6 semicolon-separated trait statements (max ~20 chars each). These are the character's IMMUTABLE traits — never-changing regardless of experience. Use concrete behavioral statements, not single adjectives. Include flaws/contradictions. In a separate paragraph preserve explicit standing limits on replies, including length, formatting and repetition, with their scope and exceptions. Do not harden preferences into rules.\n"
         "Rules: Output ONLY raw JSON — no markdown fences, no commentary. Use the same language as base_prompt when possible (Chinese if base_prompt is Chinese).\n"
         "If nothing needs filling, output exactly: {}\n"
     )

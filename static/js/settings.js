@@ -4,6 +4,11 @@
 // method bodies at call time (both are global non-module scripts).
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Read old cards without changing them. Only an explicit edit consolidates the text.
+function personaBody(card) {
+  return [card?.base_prompt, card?.style_constraint].filter(Boolean).join('\n\n');
+}
+
 const EMOTION_KEYS_FALLBACK = [
   'calm', 'joyful', 'excited', 'confident', 'gentle', 'grateful',
   'nostalgic', 'thoughtful', 'dreamy', 'concerned', 'playful_teasing',
@@ -280,7 +285,6 @@ const SettingsMixin = {
       lorebookCreateSaving: false,
       showLorebookDeleteConfirm: false,
       memoryRulesOpen: false,
-      memoryRulesGlobal: false,
       profileWizardOpen: false,
       profileWizardDesc: '',
       profileWizardGenerateReflection: false,
@@ -615,6 +619,8 @@ const SettingsMixin = {
   },
 
   computed: {
+    authoredPersona() { return personaBody(this.profileForm); },
+    wizardPersona() { return personaBody(this.profileWizardResult); },
     captureOn() { return this.captureMode === 'smart' || this.captureMode === 'legacy'; },
     captureTip() {
       return this.t(this.captureOn ? 'screenQuickOn' :
@@ -1127,6 +1133,11 @@ const SettingsMixin = {
   },
 
   methods: {
+    editPersonaBody(card, event) {
+      if (event.isComposing || event.target.value === personaBody(card)) return;
+      card.base_prompt = event.target.value;
+      card.style_constraint = '';
+    },
     async toggleGlobalScreenMode() {
       if (this.captureBusy) return;
       if (!this.captureOn && !(this.captureMode === 'off' && this.restoreCaptureMode)) {
@@ -1320,6 +1331,7 @@ const SettingsMixin = {
       this.activeTab = tab;
       this.$nextTick(() => {
         if (!this.settingsOpen || this.activeTab !== tab) return;
+        if (target === 'reflection-system-prompts' && this.$refs?.reflectionEditor) this.$refs.reflectionEditor.open = true;
         const section = document.getElementById(target);
         section?.scrollIntoView({ block: 'start' });
         section?.focus({ preventScroll: true });
@@ -1450,15 +1462,10 @@ const SettingsMixin = {
       this.loadReflectionConfig();
     },
 
-    setMemoryRulesScope(global) {
-      if (global !== this.memoryRulesGlobal && this.$refs?.memoryRules?.canLeave() !== false)
-        this.memoryRulesGlobal = global;
-    },
-
     closeSettings() {
       if (this.waitMemorySave?.(() => this.closeSettings())) return;
       if (this.$refs?.reflectionEditor?.canLeave() === false || this.$refs?.memoryRules?.canLeave() === false) return;
-      this.memoryRulesOpen = this.memoryRulesGlobal = false;
+      this.memoryRulesOpen = false;
       if (this.setupDownloadPollId) {
         clearInterval(this.setupDownloadPollId);
         this.setupDownloadPollId = null;
@@ -2383,7 +2390,6 @@ const SettingsMixin = {
       if (profileId !== this.selectedProfileId && (this.$refs?.reflectionEditor?.canLeave() === false ||
           this.$refs?.memoryRules?.canLeave() === false)) return;
       if (profileId !== this.selectedProfileId) {
-        this.memoryRulesGlobal = false;
         // Invalidate immediately, including a switch away and back before Vue's watchers run.
         this.profilesLoadSequence++;
         this.toolsLoadSequence++;
@@ -3651,7 +3657,10 @@ const SettingsMixin = {
     applyPromptAutofillPatch(patch) {
       if (!patch || typeof patch !== 'object') return;
       if (patch.style_constraint != null && String(patch.style_constraint).trim()) {
-        this.profileForm.style_constraint = String(patch.style_constraint).trim();
+        this.profileForm.base_prompt = personaBody({
+          base_prompt:this.profileForm.base_prompt, style_constraint:String(patch.style_constraint).trim()
+        });
+        this.profileForm.style_constraint = '';
       }
       if (patch.emotion_prompts && typeof patch.emotion_prompts === 'object') {
         for (const [k, v] of Object.entries(patch.emotion_prompts)) {
@@ -3718,7 +3727,8 @@ const SettingsMixin = {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fill_empty_only: !this.promptAutofillAllowOverwrite,
-            scopes: ['emotion', 'emotion_zh', 'energy', 'affinity', 'style', 'anchor', ...(this.includeReflectionAutofill ? ['reflection'] : [])],
+            // Consolidated personas have no independent voice field to fill repeatedly.
+            scopes: ['emotion', 'emotion_zh', 'energy', 'affinity', ...(snapshot.style_constraint ? ['style'] : []), 'anchor', ...(this.includeReflectionAutofill ? ['reflection'] : [])],
             snapshot,
           }),
         });
@@ -3813,8 +3823,8 @@ const SettingsMixin = {
       // Only send non-empty dicts so we don't accidentally wipe existing data
       const profileBody = {
         display_name: displayName,
-        base_prompt: r.base_prompt || '',
-        style_constraint: r.style_constraint || '',
+        base_prompt: personaBody(r),
+        style_constraint: '',
       };
       if (!this.profileWizardDisableEmotion) {
         if (Object.keys(emotionPromptsObj).length)

@@ -25,11 +25,12 @@ persona_evolution:
       1. 每条用一句简短、口语化的陈述（不超过 20 字），而非单个形容词
       2. 包含具体的行为倾向（如「遇强则强，绝不低头」），而非抽象描述（如「坚强」）
       3. 缺点和矛盾性特质同样有资格——它们往往是最真实的部分
-      4. 禁止提炼表达风格、回复长度、格式规范——这些属于 style_constraint，不是人格核心
+      4. 语气、措辞、称呼偏好等可变化的习惯留在正文。核心特质保留原文的强弱和条件，不将某一时刻的反应概括为永远如此。
+      再独立核对整个原稿里的长期规则，逐条保留在同一 core_anchor 的第二段。长度、避免重复、动作、格式等不同限制要分别核对，照原意保留数字、适用场合、例外和持续时间。不要新增限制。此段不受上面条数和字数的限制。只列可以直接核对的约束，简洁表达，不要复制整段风格说明。没有明确规则就省略。
 
       只输出一个 JSON 对象，不要任何前缀或解释：
       {
-        "core_anchor": "特质一；特质二；特质三（分号分隔，3～6 条）",
+        "core_anchor": "核心特质，以及原稿明确要求长期保留的规则（如有）",
         "rationale": "简短说明提炼依据（不超过 50 字）"
       }
     en: |
@@ -47,11 +48,12 @@ persona_evolution:
       1. Each as a short, plain-language statement (max ~20 words), not a single adjective
       2. Include specific behavioral tendencies (e.g. "stands firm against pressure, never backs down") not abstract labels (e.g. "strong")
       3. Flaws and contradictions are welcome — they are often the most authentic traits
-      4. Do not include expression style, reply length, or formatting rules — these belong to style_constraint, not core personality
+      4. Leave flexible voice, phrasing and forms of address in the persona. Preserve qualifications. Do not make a single reaction a permanent trait.
+      Separately check the entire source for standing rules. Preserve each in a second paragraph of core_anchor. Check length, repetition, gestures and formatting separately. Keep exact limits, scope, exceptions and duration. Do not invent restrictions. The trait count and word limits do not apply to this paragraph. Keep only concrete requirements, not general style descriptions. Omit it when there are no explicit rules.
 
       Output only a JSON object, no prefix or explanation:
       {
-        "core_anchor": "trait one; trait two; trait three (semicolon-separated, 3–6 items)",
+        "core_anchor": "core traits plus any explicit standing rules",
         "rationale": "brief note on extraction rationale (max 50 words)"
       }
 

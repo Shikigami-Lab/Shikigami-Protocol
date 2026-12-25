@@ -27,8 +27,10 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         fixture.Identity.setUp(self)
         self.m._cfg["v3_self_evolution_enabled"] = True
         self.session.last_user_message_time = 0
-        for target in ("src.memory.v3.evolve.get_locale", "src.config.prompt_loader.get_locale"):
-            self.enterContext(patch(target, return_value="en"))
+        # Modules imported during this test must not retain a mocked get_locale.
+        prefs = self.m._storage_root / "ui_prefs.json"
+        prefs.write_text('{"locale":"en"}', encoding="utf-8")
+        self.enterContext(patch("src.config.prompt_loader._PREFS_FILE", prefs))
         self.find = {"queries": ["color tags", "tray"]}
         self.write = dict(changed=True, account=TALE, evidence=["r1", "r2"], reason="They wanted shapes.")
 
@@ -56,9 +58,23 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertFalse(evolve.available(self.app, self.session))
         self.assertEqual(self.confirm()["status"], "applied")
         text = self.persona()
-        self.assertEqual(text, "[What never changes]\n" + ANCHOR + "\n\n" + NOW)
+        self.assertTrue(text.startswith("[What never changes]\n" + ANCHOR + "\n\n[Persona and voice]"))
+        self.assertTrue(text.endswith("\n" + NOW))
+        self.assertEqual(text.count(ANCHOR), 1)
         self.assertIn(NOW, get_persona_context_for_secondary_llm(self.effective()))
         self.assertNotIn("persona_self", self.profile)
+
+    async def test_chat_rules_stay_in_anchor_when_voice_changes(self):
+        anchor = ANCHOR + " Keep casual replies under 50 words. Tutorials are exempt."
+        self.confirm(anchor=anchor)
+        outcome = await self.look(self.find, self.write)
+        self.assertEqual(outcome["status"], "changed")
+        self.assertEqual(self.state()["current"]["anchor"], anchor)
+        text = self.persona()
+        self.assertEqual(text.count(anchor), 1)
+        self.assertIn(LATER, text)
+        self.assertNotIn(NOW, text)
+        self.assertNotIn(self.profile["style_constraint"], text)
 
     def test_switching_off_restores_the_earlier_behavior_exactly(self):
         self.m._cfg["v3_self_evolution_enabled"] = False

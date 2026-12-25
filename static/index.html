@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="css/settings.css?v=workspaceClock1" />
   <link rel="stylesheet" href="css/conversation.css?v=workspaceClock1" />
   <link rel="stylesheet" href="css/preferences.css?v=scopeNav" />
-  <link rel="stylesheet" href="css/memory-settings.css?v=self2" />
+  <link rel="stylesheet" href="css/memory-settings.css?v=reading1" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
   <link rel="stylesheet" href="css/memory-v3.css?v=scopeNav" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=workspaceClock1"></script>
+  <script src="js/i18n.js?v=reading1"></script>
 </head>
 <body>
 
@@ -2908,21 +2908,12 @@
                   :legacy-persona="personaEvolutionForm" :base="profileForm.base_prompt" :style-text="profileForm.style_constraint"
                   @manage="profileSubTab='evolution'">
                 <div class="form-field">
-                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblBasePrompt') }}
+                  <div class="form-label">{{ locale==='en' ? 'Original persona and voice' : '基础人设与表达风格' }}
                     <button type="button" class="detail-link pref-expand" @click="togglePrefEditor($event)" :aria-label="t('layoutExpand')" :title="t('layoutExpand')"><app-icon name="arrow-up-right" :size="15"></app-icon></button>
                   </div>
-                  <textarea class="form-input" :rows="textareaRows(profileForm.base_prompt, 14, 60)" v-model="profileForm.base_prompt"
-                    style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
+                  <p v-if="profileForm.style_constraint" class="form-hint">{{locale==='en'?'The original style is included below. Editing this text merges it into the original persona.':'下方已包含旧版风格约束。编辑正文后，风格将合并保存到基础人设。'}}</p>
+                  <textarea class="form-input" :rows="textareaRows(authoredPersona, 14, 60)" :value="authoredPersona" @input="editPersonaBody(profileForm, $event)" @compositionend="editPersonaBody(profileForm, $event)"></textarea>
                 </div>
-
-                <div class="form-field">
-                  <div class="form-label" style="font-size:13px;font-weight:600;">{{ t('lblStyleConstraint') }}
-                    <button type="button" class="detail-link pref-expand" @click="togglePrefEditor($event)" :aria-label="t('layoutExpand')" :title="t('layoutExpand')"><app-icon name="arrow-up-right" :size="15"></app-icon></button>
-                  </div>
-                  <textarea class="form-input" :rows="textareaRows(profileForm.style_constraint, 8, 40)" v-model="profileForm.style_constraint"
-                    style="resize:vertical;font-size:13px;line-height:1.6;"></textarea>
-                </div>
-
                 </memory-cognition>
 
                 <!-- 情绪 Prompt 覆盖 -->
@@ -4075,24 +4066,13 @@
 
             </div><!-- end profile-specific settings -->
             <reflection-system-editor v-if="profileSubTab === 'prompts' && settingsOpen"
-              ref="reflectionEditor" :pid="selectedProfileId || ''" :name="prefName" :locale="locale"
+              ref="reflectionEditor" :pid="selectedProfileId || ''" :locale="locale"
               @saved="id => { if (id && id===selectedProfileId) loadReflectionProfileConfig(id) }"></reflection-system-editor>
             <collapsible-section v-if="profileSubTab === 'prompts'" id="memory-system-prompts" tabindex="-1"
                                  :title="t('memoryRulesTitle')" :open="memoryRulesOpen" @update:open="v => { if (v || $refs.memoryRules?.canLeave() !== false) memoryRulesOpen = v }">
-              <div class="memory-panel-tabs" :aria-label="t('memoryRulesTitle')">
-                <button type="button" :aria-pressed="memoryRulesGlobal || !selectedProfileId"
-                        :class="{active:memoryRulesGlobal || !selectedProfileId}" @click="setMemoryRulesScope(true)">
-                  {{ t('layoutGlobal') }}
-                </button>
-                <button v-if="selectedProfileId" type="button" :aria-pressed="!memoryRulesGlobal"
-                        :class="{active:!memoryRulesGlobal}" @click="setMemoryRulesScope(false)">
-                  {{ prefName }}
-                </button>
-              </div>
-              <p class="form-hint">{{ t(memoryRulesGlobal || !selectedProfileId ? 'memoryRulesShared' : 'memoryRulesPersonal') }}</p>
+              <p class="form-hint">{{ t(selectedProfileId ? 'memoryRulesPersonal' : 'memoryRulesShared') }}</p>
               <memory-task-prompts v-if="settingsOpen && memoryRulesOpen" ref="memoryRules"
-                 :key="memoryRulesGlobal ? 'global' : 'persona:'+selectedProfileId"
-                 :pid="memoryRulesGlobal ? '' : selectedProfileId" :locale="locale"></memory-task-prompts>
+                 :key="selectedProfileId || 'global'" :pid="selectedProfileId || ''" :locale="locale"></memory-task-prompts>
             </collapsible-section>
           </div>
 
@@ -6250,12 +6230,8 @@
               <input class="form-input" v-model="profileWizardResult.display_name" />
             </div>
             <div class="form-field">
-              <div class="form-label">{{ t('lblBasePrompt') }}</div>
-              <textarea class="form-input" v-model="profileWizardResult.base_prompt" style="font-size:13px;min-height:160px;"></textarea>
-            </div>
-            <div class="form-field">
-              <div class="form-label">{{ t('lblStyleConstraint') }}</div>
-              <textarea class="form-input" v-model="profileWizardResult.style_constraint" style="font-size:13px;min-height:80px;"></textarea>
+              <div class="form-label">{{locale==='en'?'Persona and voice':'人设正文与表达风格'}}</div>
+              <textarea class="form-input" :value="wizardPersona" @input="editPersonaBody(profileWizardResult, $event)" @compositionend="editPersonaBody(profileWizardResult, $event)" style="min-height:220px;"></textarea>
             </div>
             <div style="font-size:12px;color:var(--text-secondary);margin-top:8px;line-height:1.6;">
               <label class="form-field">{{ t('wizardAnchor') }}
@@ -6331,9 +6307,9 @@
 <script src="js/components.js?v=tools3"></script>
 <script src="js/usage.js?v=usd1"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=self4"></script>
-<script src="js/reflection-prompt.js?v=reflection1"></script>
-<script src="js/settings.js?v=offline1"></script>
+<script src="js/memory-v3-settings.js?v=reading1"></script>
+<script src="js/reflection-prompt.js?v=reading1"></script>
+<script src="js/settings.js?v=reading1"></script>
 <script src="js/memory-entries.js?v=v3Reasons1"></script>
 <script src="js/memory-history.js?v=chatMemory1"></script>
 <script src="js/memory-journal.js?v=episodeReview1"></script>
@@ -6346,8 +6322,8 @@
 <script src="js/pet-settings.js?v=20261218appearance"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
 <script src="js/preferences.js?v=reflection1"></script>
-<script src="js/self-evolution.js?v=self3"></script>
-<script src="js/memory-cognition.js?v=self4"></script>
+<script src="js/self-evolution.js?v=reading1"></script>
+<script src="js/memory-cognition.js?v=reading1"></script>
 <script src="js/app.js?v=durableClock1"></script>
 </body>
 </html>
