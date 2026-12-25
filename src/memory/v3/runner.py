@@ -171,6 +171,20 @@ def _reviewable(issue):
     }
 
 
+def _optional(issue):
+    # The quoted words already carry a record, or two records could not be tied
+    # together. Nothing is missing from the page itself, so it need not wait.
+    # Failed evidence, authorization and unknown targets never qualify.
+    return not issue.get('grouped') and issue.get('reason') in {
+        'add': ('operation_conflict', 'existing_event', 'Source already belongs to another event'),
+        'link': ('Invalid record pair', 'same_target', 'stale_revision', 'protected'),
+    }.get(issue.get('op'), ())
+
+
+def _only_optional(issues):
+    return bool(issues) and all(map(_optional, issues))
+
+
 def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     from . import operations
     results = {r['operation_id']: r for r in state['results']}
@@ -336,13 +350,21 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
                    cognition=sorted(set(state.get('cognition', [])) | set(batch.get('cognition', []))),
                    visited_pages=sorted(pages | new_pages),
                    reads=batch['reads'], remaining=batch['remaining'],
+                   **({'waived': True} if state.get('waived') else {}),
                    progress_count=state.get('progress_count', 0) + applied, no_progress_count=0)
     if not applied and not deliveries and not new_pages and (
             batch['more'] or issues or updated['reads'] or updated['remaining']):
         updated['no_progress_count'] = state.get('no_progress_count', 0) + 1
         repeated = any(r['operation_id'] in fresh and r['operation_id'] in issues
                        for r in state['unresolved'])
-        if repeated or updated['no_progress_count'] >= _STALL_LIMIT:
+        if repeated or batch.get('settle') or updated['no_progress_count'] >= _STALL_LIMIT:
+            waiting = batch['more'] or updated['reads'] or updated['remaining']
+            # The model had its chance to correct these. Keep them on record as skipped.
+            # Work it still announces gets one more round, never an open-ended one.
+            if _only_optional(updated['unresolved']) and not (waiting and state.get('waived')):
+                updated['results'].extend(dict(r, status='skipped') for r in updated['unresolved'])
+                updated.update(unresolved=[], waived=True)
+                return updated, 'running'
             return updated, 'paused_no_progress'
     return updated, 'delivering' if deliveries else 'running'
 
@@ -373,7 +395,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
     mandates = deepcopy(work['mandates'])
     owner = uuid4().hex
     requests = 0
-    corrected = False
+    corrected = redrafted = False
     changed_ids = set()
     state = dict(results=[], unresolved=[], reads=[], remaining=[], progress_count=0, no_progress_count=0)
     claimed = False
@@ -490,6 +512,11 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                                                _admit_send=admit_send), state['cognition'])
                 requests += result.get('requests', 0)
                 if result['status'] != 'completed':
+                    if (result.get('reason') == 'invalid_cognition' and not redrafted
+                            and requests < max_requests):
+                        # The model answered, but the draft broke a rule. A fresh one often passes.
+                        redrafted = True
+                        continue
                     return report(result['status'], result.get('reason') or 'specialist_pending')
                 # Store disposition codes only. Generated drafts have separate source grants.
                 state.update(specializing=False, cognition_completed=list(state['cognition']))
@@ -521,13 +548,17 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                     db.execute("""UPDATE runner_jobs SET status='running',reason='awaiting_decision'
                                   WHERE page=?""", (key,))
                 requests += 1
+                settle = False
                 try:
                     page['_admit_send'] = admit_send
                     reply = await decide(page, context)
                 except (TypeError, ValueError):
-                    return report('failed', 'invalid_decision')
+                    if not _only_optional(state['unresolved']) or state['reads'] or state['remaining']:
+                        return report('failed', 'invalid_decision')
+                    # An unreadable correction leaves only optional items open.
+                    reply, settle = dict(operations=[]), True
                 try:
-                    pending = _json(dict(_decision(reply, page, reads), recheck=recheck,
+                    pending = _json(dict(_decision(reply, page, reads), recheck=recheck, settle=settle,
                                          date_retry=date_retry, authorization=authorization))
                 except (TypeError, ValueError):
                     # Only a returned decision failed local validation. Never

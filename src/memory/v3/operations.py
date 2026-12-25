@@ -212,8 +212,13 @@ def _metric_delta(fact, op):
     return [dict(m, value=number) if i == index else dict(m) for i, m in enumerate(metrics)]
 
 
+def _kind(fact):
+    """Records from before types existed carry none. A dated one described an event."""
+    return fact.kind or ("event" if fact.event_date else "stable")
+
+
 def _fields(op, fact, by_id):
-    kind = op.get("kind", fact.kind if fact else "stable")
+    kind = op.get("kind", _kind(fact) if fact else "stable")
     if not isinstance(kind, str) or kind not in legacy._KINDS:
         raise ValueError("invalid_kind")
     if "weight" in op and type(op["weight"]) not in (int, float):
@@ -433,10 +438,13 @@ def _write(db, op, by_id, targets, evidence, anchor, *, lock):
             prior = topics.for_fact(db, fact.id, by_id=by_id)
             inherited_topics = bool(prior and ("topic" not in op or
                                                 (prior[1:] and "related_topics" not in op)))
+            if not fact.kind:
+                # Decide from the stored date before the rewrite below clears it.
+                op = {"kind": _kind(fact), **op}
             kind = op.get("kind", fact.kind)
             inherited_time = kind == "temporary" and fact.expires_at is not None and "expires_on" not in op
             status = "unconfirmed" if kind == "event" else ""
-            if kind == fact.kind and kind in ("event", "experience"):
+            if kind == _kind(fact) and kind in ("event", "experience"):
                 status = fact.event_status
                 if not op.keys() & {"event_date", "occurred_from", "occurred_to"} and not (
                         status in ("planned", "postponed") and op.get("event_status") == "completed"):

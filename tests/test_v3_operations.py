@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -559,6 +560,26 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.topics.for_fact(self.db, a.id), ["Press Line", "Ink"])
         self.assertEqual(self.apply(change("update", updated, "b", "更正", activity="Cut")), ["applied"])
         self.assertEqual(self.facts()[0].timeline["activity"], "cut")
+
+    def test_records_from_before_types_existed_can_be_updated(self):
+        self.apply(self.add)
+        original, = self.facts()
+        for date, kind in ((None, "stable"), ("2024-01-02", "event")):
+            older = replace(original, kind="", event_status="", event_date=date, category="milestone")
+            with self.subTest(date=date):
+                self.db.execute("SAVEPOINT s")
+                self.store.save_facts(self.db, [older])
+                current, = self.facts()
+                self.assertEqual(self.apply(change("update", current, "b", "昨天印了三张", content="昨天印了三张。")),
+                                 ["applied"])
+                fact, = self.facts()
+                self.assertEqual((fact.content, fact.kind, fact.event_date), ("昨天印了三张。", kind, date))
+                self.db.execute("ROLLBACK TO s")
+                self.store.save_facts(self.db, [older])
+                current, = self.facts()
+                self.assertEqual(self.apply(change("update", current, "b", "昨天印了三张", weight=1.5)), ["applied"])
+                self.assertEqual(self.facts()[0].kind, kind)
+                self.db.execute("ROLLBACK TO s")
 
     def test_runner_pauses_on_repeated_current_topic_updates(self):
         import asyncio
