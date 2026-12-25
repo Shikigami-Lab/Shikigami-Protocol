@@ -182,6 +182,8 @@ class GeminiNativeProvider(LLMProvider):
         client = self._get_client()
         try:
             with attempt(self.model, "vision") as meter:
+                meter.request({"model":self.model, "contents":[{"role":"user","parts":[{"text":prompt}]}],
+                               "generation_config":config}, self.api_key)
                 response = await client.aio.models.generate_content(
                     model=self.model,
                     contents=[types.Content(role="user", parts=parts)],
@@ -218,6 +220,8 @@ class GeminiNativeProvider(LLMProvider):
             system_instruction, contents = self._build_contents(types, messages)
             config = self._build_config(types, system_instruction, merged)
             with attempt(self.model) as meter:
+                meter.request({"model":self.model, "system_instruction":system_instruction, "contents":contents,
+                               "generation_config":config}, self.api_key)
                 stream = await client.aio.models.generate_content_stream(
                     model=self.model,
                     contents=contents,
@@ -260,6 +264,8 @@ class GeminiNativeProvider(LLMProvider):
             system_instruction, contents = self._build_contents(types, messages)
             config = self._build_config(types, system_instruction, merged)
             with attempt(self.model) as meter:
+                meter.request({"model":self.model, "system_instruction":system_instruction, "contents":contents,
+                               "generation_config":config}, self.api_key)
                 result = await client.aio.models.generate_content(
                     model=self.model,
                     contents=contents,

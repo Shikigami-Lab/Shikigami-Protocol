@@ -65,7 +65,7 @@ class InterruptedReplyTests(unittest.IsolatedAsyncioTestCase):
             response = await groups.group_chat("g", request, groups.GroupChatRequest(message="Where is it?"))
             events = await frames(response)
         self.assertNotIn("LLM Error", json.dumps([events, store.rows]))
-        self.assertEqual([("user", "Where is it?", "Alex"), ("assistant", "", "ash"),
+        self.assertEqual([("user", "Where is it?", "Alex"),
                           ("assistant", "The ladder is in the shed.", "birch")], store.rows)
         self.assertEqual(["ash"], [event["sender"] for event in events if event.get("error")])
 
@@ -81,7 +81,7 @@ class InterruptedReplyTests(unittest.IsolatedAsyncioTestCase):
                 "ash", chat.SystemTriggerRequest(message="Timer finished"), request)
             events = await frames(response)
         self.assertNotIn("LLM Error", json.dumps([events, store.rows]))
-        self.assertEqual([("assistant", "", "Ash")], store.rows)
+        self.assertEqual([], store.rows)
         self.assertTrue(events[-1]["error"])
 
 

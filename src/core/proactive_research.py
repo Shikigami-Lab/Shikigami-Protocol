@@ -7,24 +7,57 @@ import json
 import re
 
 from src.agent.chat_routing import route_chat_reply
-from src.agent.public_topics import is_public_query
+from src.agent.public_topics import exploration_choices, public_catalog, select_topic
 from src.llm.time_labels import without_time_labels
 
 
 _DISPATCH = """[Optional public topic research]
 You are deciding what to say in this proactive turn, using its full context.
 Speak naturally or stay silent as usual if research would not help. If you
-genuinely want to discover something public to share, choose the search
-subject yourself and output only:
-<shikigami-task>{"goal":"short public search query"}</shikigami-task>
-Keep the query under 300 characters. Leave private details and conversation
-excerpts out of the query. The result will be available before you speak.
-Do not claim to have searched in a normal reply."""
+genuinely want to discover something public to share, choose one ID below and output only:
+<shikigami-task>{"goal":"pub-ID"}</shikigami-task>
+Copy the exact ID without any question or context. An isolated researcher
+will choose its own question within that public subject. If nothing fits,
+speak naturally or stay silent. Never claim a search in a normal reply.
+"""
 _URL = re.compile(r"""https?://[^\s<>()\[\]"'，。]+""", re.IGNORECASE)
 _PRICE = re.compile(r"[$¥￥€£]\s*(\d+(?:[.,]\d+)*)|(\d+(?:[.,]\d+)*)\s*(?:元|美元|美金|USD|RMB|CNY|dollars?)",
                     re.IGNORECASE)
 _EN_EVENT_YEAR = re.compile(r"\b(open(?:ed|s)?|clos(?:ed|es))\s+(?:in\s+)?(20\d{2})\b", re.IGNORECASE)
 _ZH_EVENT_YEAR = re.compile(r"(20\d{2})\s*年\s*(开放|开幕|开馆|关闭|闭馆|结束)")
+
+
+_PERSONAL_CHAT = """[Optional personal conversation]
+There is no research evidence for this turn. Choose freely between silence and ordinary
+personal conversation in your own voice. A feeling, thought or question is fine.
+Never report a lookup, suggest that you verified anything, present findings, provide links
+or request tools. If your reply depends on research or implies a search, choose silence.
+Return exactly one JSON object, with no other output:
+{"kind":"silence"} or {"kind":"personal","claims_research":false,"text":"your own plain text"}.
+Only use the personal form after checking that your text makes no research claims."""
+
+# Structural link and tag syntax only. Do not infer the intent of conversational prose.
+_LINK_OR_TAG = re.compile(
+    r"https?://|//[\w-]+(?:\.[\w-]+)+|\[[^\[\]\n]*\]\([^\s)]+|^\s*\[[^\]\n]+\]:\s*\S+|</?[a-z][^<>]*>",
+    re.I | re.M,
+)
+
+
+def _personal_text(raw):
+    """The model attests to intent. Host checks the envelope, not the truth of free text."""
+    try:
+        fields = json.loads(raw, object_pairs_hook=tuple)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(fields, tuple) or len(fields) != 3:
+        return None
+    value = dict(fields)
+    if set(value) != {"kind", "claims_research", "text"} or value["kind"] != "personal":
+        return None
+    text = value["text"]
+    if value["claims_research"] is not False or not isinstance(text, str) or not text.strip():
+        return None
+    return None if _LINK_OR_TAG.search(text) else text
 
 
 def _event_years(text):
@@ -50,20 +83,37 @@ def _source_id(url):
     return sha256(url.encode("utf-8")).hexdigest()[:24]
 
 
-async def stream_reply(llm, messages, research, still_valid, recent, outcome):
+async def stream_reply(llm, messages, research, still_valid, recent, outcome, *, catalog=None):
     """Keep ordinary speech on its first call and expose only final grounded speech after tools."""
+    if not still_valid():
+        return
+    catalog = public_catalog() if catalog is None else catalog
     query = None
     async with aclosing(without_time_labels(
-            llm.stream_chat(_with_context(messages, _DISPATCH)))) as tokens:
+            llm.stream_chat(_with_context(messages, _DISPATCH + exploration_choices(catalog))))) as tokens:
         async for token, query in route_chat_reply(tokens):
             if not still_valid():
                 return
             if token:
                 yield token
-    if not is_public_query(query) or not still_valid():
+    if not query or not still_valid():
         return
-    evidence = await research(query)
-    if not evidence or not still_valid():
+    topic = select_topic(query, catalog)
+    evidence = await research(topic) if topic else None
+    if not still_valid():
+        return
+    if not evidence or not evidence.get("sources"):
+        # One private fallback, without replaying the rejected selector or permitting tools.
+        reply = ""
+        request = _with_context(messages, _PERSONAL_CHAT)
+        async with aclosing(without_time_labels(llm.stream_chat(request))) as tokens:
+            async for token in tokens:
+                if not still_valid():
+                    return
+                reply += token
+        personal = _personal_text(reply)
+        if personal and still_valid():
+            yield personal
         return
     async for token in stream_grounded_reply(llm, messages, evidence, still_valid, recent, outcome):
         yield token

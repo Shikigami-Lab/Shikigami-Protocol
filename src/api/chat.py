@@ -1,4 +1,4 @@
-from src.usage.context import attributed_stream
+from src.usage.context import attributed_stream, exclude_diagnostics
 import asyncio
 from contextlib import aclosing, nullcontext
 import json
@@ -333,6 +333,8 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                 )
             with source_version.capture():
                 messages = await asyncio.to_thread(assemble) if remote_memory else assemble()
+            if prompt_extras.get("diagnostics_excluded"):
+                exclude_diagnostics()
 
             def character_messages(source):
                 # Add private context after the shared chat/worker prompt has been built.
@@ -354,6 +356,7 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     try:
                         visual = service.reflection_context(session, stamp)
                         if visual:
+                            exclude_diagnostics()
                             _inject_context(result, visual)
                     except Exception as error:
                         logger.debug("Reflection screen unavailable (%s)", type(error).__name__)
@@ -600,6 +603,8 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                     result = agent_runtime.store.task_context(session.profile_id, agent_run.id)
                     evidence = reply_evidence(agent_run, run_row, result,
                                               screen_allowed=agent_runtime.permissions_valid(agent_run))
+                    if evidence.get("foreground_observation"):
+                        exclude_diagnostics()
                     _inject_context(messages, _task_result(evidence, get_locale()))
                     log_debug("chat_task_reply", session_id=session.id, model=preset.get("model", ""),
                               run_id=agent_run.id, task_state=run_state)
@@ -753,7 +758,8 @@ async def chat_endpoint(request: Request, body: ChatRequest):
                                 role, content, sender = m.get("role", "user"), (m.get("content") or "").strip(), (m.get("sender") or "").strip()
                                 if m.get("source") == "group":
                                     content = f"【群「{m.get('gname', '')}」】{sender}: {content}"
-                                recent_turns.append({"role": role, "content": content, "sender": sender})
+                                recent_turns.append({"role": role, "content": content, "sender": sender,
+                                                     "source": m.get("source")})
                         else:
                             recent_turns = store.get_recent(freq)
                         _turns_aff = recent_turns

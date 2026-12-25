@@ -78,6 +78,7 @@ window.SK_COMPONENTS = {
       timeLabel: { type: String, default: '' },
       eventLabel: { type: Function, required: true },
       eventText: { type: Function, required: true },
+      workspaceNotice: { type: Function, default: () => '' },
       artifactPath: { type: Function, required: true },
       terminal: { type: Boolean, default: false },
       canContinue: { type: Boolean, default: false },
@@ -87,6 +88,11 @@ window.SK_COMPONENTS = {
     emits: ['cancel', 'continue', 'approve', 'artifact', 'timers', 'detach'],
     data() { return { expanded: false }; },
     computed: {
+      webScopeLabel() {
+        const scope = this.run.web_scope;
+        return this.t(['isolated_public', 'disabled', 'direct'].includes(scope)
+          ? 'agentWebScope_' + scope : 'agentWebScope_unknown');
+      },
       pendingApprovalKey() {
         return !this.terminal && this.run.approval
           ? (this.run.approval.approval_id || this.run.approval.sequence || 'pending') : null;
@@ -111,6 +117,8 @@ window.SK_COMPONENTS = {
           <span v-if="run.error" class="agent-error agent-task-attention">{{ t('agentNeedsAttention') }}</span>
           <time v-if="timeLabel" class="agent-task-time">{{ timeLabel }}</time>
         </button>
+        <p v-if="run.workspace_warning" class="form-hint agent-warning" role="status">{{ workspaceNotice(run.workspace_warning) || run.workspace_warning }}</p>
+        <p v-if="workspaceNotice(run.error)" class="agent-error" role="alert">{{ workspaceNotice(run.error) }}</p>
         <div v-show="expanded" class="agent-task-details">
           <div class="agent-run-header">
             <span class="agent-state" :class="['agent-state-' + run.state, { 'agent-state-tool-warning': toolWarning }]">{{ stateLabel || label }}</span>
@@ -122,6 +130,7 @@ window.SK_COMPONENTS = {
               <button v-if="canDetach" type="button" class="s-btn s-btn-small s-btn-secondary" @click="$emit('detach')">{{ t('agentBackground') }}</button>
             </div>
           </div>
+          <p class="form-hint agent-web-scope">{{ webScopeLabel }}</p>
           <p v-if="run.state === 'cancelled'" class="form-hint">{{ t('agentRunInterrupted') }}</p>
           <p v-else-if="run.state === 'completed' && run.events?.some(e => e.type === 'tool_result' && e.is_error)" class="form-hint">{{ t('agentRunReview') }}</p>
           <p v-if="run.parent_run_id" class="form-hint">{{ t('agentParentTask') }}</p>
@@ -140,8 +149,7 @@ window.SK_COMPONENTS = {
               <button type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="run.approvalBusy || run.cancelling" @click="$emit('approve', 'rejected')">{{ t('agentReject') }}</button>
             </div>
           </div>
-          <p v-if="run.workspace_warning" class="form-hint agent-warning" role="status">{{ run.workspace_warning }}</p>
-          <p v-if="run.error" class="agent-error" role="alert">{{ run.error }}</p>
+          <p v-if="run.error && !workspaceNotice(run.error)" class="agent-error" role="alert">{{ run.error }}</p>
           <div class="agent-task-events">
             <div v-for="event in run.events" :key="event.sequence" class="agent-event">
               <div :class="{ 'agent-error': event.is_error || event.type === 'failed' }">{{ eventLabel(event, run) }}</div>

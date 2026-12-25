@@ -27,7 +27,7 @@ user_portrait:
       ━━ 你的角色设定（你是谁）━━
       $base_prompt
 
-      ━━ 双方称呼（已确认事实）━━
+      ━━ 双方称呼（设置与过往用法）━━
       对方希望被称呼为：$user_name
       对方对你的称呼：$known_address_forms
       $mutual_address
@@ -62,7 +62,7 @@ user_portrait:
       每节从多次行为里归纳出值得记住的特点，写出触发条件、边界与例外。每个特点至多举一个必要例子，不列清单。一次选择不能推出偏好，旁人的习惯不要写进对方画像。只在有原话支持时纠正旧误解。观察写成自己的暂定判断，注明依据。将零散事件归纳成持续特征，不按时间复述。摘要与事实是线索，新增认识必须能回到用户原话。
       1. 先看旧画像。保留仍成立的特点和用户明确指定的偏好、边界与称呼，即使最近没提到。尊重用户原意，以明确更正为准。删掉过期细节，合并重复内容。
       2. 对方明确说过一次的长期偏好就可以记。习惯要有多次独立的行为作依据。同一件事在对话、摘要和事实中出现多次仍算一次。
-      3. content 用具体、自然的话写稳定特征、习惯、偏好和相处方式。写清在什么情况下，怎样回应对方更合适。长期目标只在影响日常相处时提及。保留已确认的双方称呼，写清谁怎么称呼谁。别把称呼当姓名，也别填补未知项。
+      3. content 用具体、自然的话写稳定特征、习惯、偏好和相处方式。写清在什么情况下，怎样回应对方更合适。长期目标只在影响日常相处时提及。双方称呼随语境变化，以最新反馈为准，旧用法不构成要求，停止使用的昵称从正文移除。别把称呼当姓名，也别填补未知项。
       4. recent_context 默认填 ""。仅当新证据表明某种状态仍在持续、确实需要暂时改变回应方式时，用一句话写出该怎么调整。
       5. contextual_details 只放特定话题下才有用的持久偏好或约束，最多 5 条，每条 summary 不超过 120 字，keywords 为 2～6 个关键词。没有就填 []。
       6. 三层互不重复。近期事件、行程、待办和计划进度留给摘要与事实库。即使从中看出了稳定规律，也只写规律，省去经过。
@@ -86,7 +86,7 @@ user_portrait:
       ━━ Your character setting (who you are) ━━
       $base_prompt
 
-      ━━ Mutual address (confirmed facts) ━━
+      ━━ Mutual address (settings and past usage) ━━
       They prefer to be called: $user_name
       How they address you: $known_address_forms
       $mutual_address
@@ -118,7 +118,7 @@ user_portrait:
       ━━ How to revise ━━
       1. Start with the previous portrait. Keep traits that still hold and preserve the preferences, boundaries and forms of address the user specified, even if they did not come up recently. Respect the user's intent and explicit corrections. Remove stale details and combine duplicates.
       2. One clear statement can establish a lasting preference. A habit takes repeated behavior on separate occasions. An event mentioned in chat, summaries and facts still counts only once.
-      3. In content, describe stable traits, habits, preferences and ways of interacting. Say what kind of response helps in which situations. Mention long-term goals only when they affect everyday interactions. Keep confirmed forms of address clear in both directions. Never infer a name from a nickname or fill in missing information.
+      3. In content, describe stable traits, habits, preferences and ways of interacting. Say what kind of response helps in which situations. Mention long-term goals only when they affect everyday interactions. Distinguish directions and contexts. Past usage is optional. Remove outdated nicknames in light of corrections. Never infer a name from a nickname or fill in missing information.
       4. Default recent_context to "". Only when fresh evidence shows an ongoing situation calls for a temporary change in how you respond, describe that adjustment in one sentence.
       5. Reserve contextual_details for lasting preferences or constraints relevant only to specific topics. Include up to 5 entries, each with a summary of up to 50 words and 2–6 keywords. Use [] if none apply.
       6. Avoid repetition across layers. Leave recent events, schedules, errands and progress on plans to summaries and facts. If they reveal a lasting pattern, keep only the pattern.
@@ -140,68 +140,43 @@ user_portrait:
     en: "Update the three-layer portrait. Output only the JSON object, with no prefix or explanation."
 
 # ── Address-form detection ───────────────────────────────────────────────────
-# A small task kept apart from the portrait text: it only finds the words the user uses to address the character.
+# Directional updates supported by the user’s own words.
 # Variables: $persona_name, $user_label, $conversation, $known_address_forms
 # $conversation holds only messages newer than the last scan; every user line starts with $user_label.
 
   address_forms:
     zh: |
-      任务：从下面的对话里找出「用户用来称呼对方的称呼语」。
-
-      对方是 AI 角色「$persona_name」。你不是在总结对话，也不是在描述用户性格。
-      你只做一件事：找出用户**直接呼唤对方时用的那个词**。
-
-      ━━ 已确认的称呼（长期有效，不要因为本轮没出现就忽略）━━
+      根据用户（$user_label）的原话更新与角色（$persona_name）的双方称呼。
+      过往用法，仅供对照：
       $known_address_forms
-      若对话中再次出现这些称呼，也请输出以便累加计数。
 
-      ━━ 判定标准（必须全部满足）━━
-      1. 必须出现在**用户说的话**里（以「$user_label」开头的行）。对方说的话一概不看。
-      2. 必须是**直接呼唤对方**的用法。典型位置：句首后跟逗号或语气词（「小A，在吗」）、
-         句尾（「晚安，小A」）、或单独成句。
-      3. 必须是**专指对方**的名字、简称或昵称。
-
-      ━━ 必须排除（重要）━━
-      - 通用人称代词：你、您、你们、AI、助手、机器人
-      - 角色设定里的术语、职称或隐喻性称谓（如「契约者」「债权人」这类），
-        除非用户在日常语境里**反复自发**使用
-      - 从对方自己的话里学来的自称
-      - 只出现一次且无法确认是在呼唤对方的词
-      - 任何你不确定的词 —— **宁可漏掉，也不要写错**
+      ━━ 判定标准 ━━
+      1. 只用用户原话（以「$user_label」开头的行）。
+      2. user_to_character 是用户直接呼唤角色。character_to_user 是用户明确希望或认可角色这样叫自己。不能从角色的自称、单方叫法或提及同名者推断。
+      3. 保留实际语境和例外，不把一时玩笑当长期要求。明确停用时按原方向输出旧称呼并设 active 为 false。未提及不等于停用。每个方向每个称呼只报最新结论。
+      4. 排除代词、转述、虚构台词和不确定的用法。称呼原文必须出现在引用中。
 
       ━━ 输出格式 ━━
-      只输出 JSON 数组，不要任何解释、前缀或代码块：
-      [{"form": "称呼词", "count": 出现次数, "evidence": "用户原话片段，30字以内"}]
+      只输出 JSON 数组：
+      [{"form":"称呼词","direction":"user_to_character","context":"适用场合","active":true,"count":1,"evidence":"用户原话片段"}]
       找不到符合标准的称呼时，输出 []
 
       ━━ 对话 ━━
       $conversation
     en: |
-      Task: find the **forms of address the user uses to call the other party** in the conversation below.
-
-      The other party is the AI character "$persona_name". You are not summarizing the
-      conversation or describing the user's personality. You do exactly one thing:
-      find the word the user uses to **directly address** the other party.
-
-      ━━ Already confirmed forms (still valid even if absent this round) ━━
+      Update mutual address between the user ($user_label) and character ($persona_name).
+      Past usage for comparison:
       $known_address_forms
-      If these forms appear again in the conversation, include them so counts can accumulate.
 
-      ━━ Criteria (ALL must be met) ━━
-      1. Must appear in **user lines** (lines starting with "$user_label"). Ignore the other party's lines entirely.
-      2. Must be a **direct address** to the other party. Typical positions: after the start of a sentence with a comma/particle, at the end of a sentence, or as a stand-alone utterance.
-      3. Must be a name, short name, or nickname that specifically refers to the other party.
-
-      ━━ Must exclude ━━
-      - Generic pronouns: you, y'all, AI, assistant, bot
-      - Setting jargon, titles, or metaphorical labels from the character card, unless the user spontaneously and repeatedly uses them in ordinary speech
-      - Self-names learned from the other party's own speech
-      - Words that appear only once and cannot be confirmed as address
-      - Anything uncertain — **prefer missing over wrong**
+      ━━ Criteria ━━
+      1. Use only the user's own words (lines starting with "$user_label").
+      2. user_to_character means the user directly addresses the character. character_to_user requires the user requesting or endorsing that name for themselves. Never infer this from a character's own words or namesakes.
+      3. Preserve contexts and exceptions. A passing joke is no standing preference. For explicit withdrawal report the old form in its direction with active false. Absence alone changes nothing. Report the latest decision per direction and form.
+      4. Exclude pronouns, reported speech, fictional dialogue and uncertain uses. The exact form must occur in the quote.
 
       ━━ Output ━━
-      Output only a JSON array, with no explanation, prefix, or code fence:
-      [{"form": "address word", "count": times_seen, "evidence": "short user quote, <=30 chars"}]
+      Return only a JSON array:
+      [{"form":"address word","direction":"user_to_character","context":"when used","active":true,"count":1,"evidence":"user quote"}]
       If none qualify, output []
 
       ━━ Conversation ━━

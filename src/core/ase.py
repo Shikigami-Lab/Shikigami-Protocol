@@ -808,6 +808,9 @@ class AseEngine:
                 vlm_description = await self._request_screenshot_and_describe(session)
             else:
                 observer(app).legacy_event(session, "skipped")
+        if vlm_description:
+            from src.usage.context import exclude_diagnostics
+            exclude_diagnostics()
         if not turn_valid():
             return
 
@@ -914,6 +917,7 @@ class AseEngine:
         ]
 
         research_topic = {}
+        research_turn = False
 
         def research_valid():
             if not (turn_valid() and autonomy and autonomy.research_enabled(session)):
@@ -958,14 +962,17 @@ class AseEngine:
                 if not research_valid():
                     return
                 recent = recently_used_refs(session.storage_root, 10)
+                research_turn = True
                 tokens = stream_grounded_reply(llm, messages, discovery, research_valid, recent, research_topic)
             elif not pending and research_valid():
                 from src.core.proactive_research import stream_reply
                 from src.prompt.segments.reflection.topic_candidates import recently_used_refs
 
                 recent = recently_used_refs(session.storage_root, 10)
+                research_turn = True
                 tokens = stream_reply(llm, messages, lambda query: autonomy.research(session, query, now),
-                                      research_valid, recent, research_topic)
+                                      research_valid, recent, research_topic,
+                                      catalog=getattr(autonomy, "public_topics", None))
             else:
                 tokens = without_time_labels(llm.stream_chat(messages))
             speech = TopicSpeech()
@@ -1161,7 +1168,9 @@ class AseEngine:
             # The frontend SSE handler for "new_message" will initiate TTS if enabled
 
         except Exception as e:
-            if isinstance(e, ProviderStreamError) and session.reflection_state:
+            # A broken research handoff or fallback must not replay this turn on the next tick.
+            if ((research_turn or isinstance(e, ProviderStreamError))
+                    and session.reflection_state is reflection_state and reflection_state):
                 session.reflection_state["urgency"] = 0.0
                 session.save_runtime_state()
             logger.error("[ASE] session=%s speak error: %s", session.id, e)
@@ -1219,7 +1228,9 @@ class AseEngine:
                 return ""
             from src.api.vlm import _call_vlm
             service.legacy_event(session, "recognizing")
-            description = await _call_vlm(preset, b64, session_id=session.id)
+            from src.usage.context import diagnostic_scope
+            with diagnostic_scope(exclude=True):
+                description = await _call_vlm(preset, b64, session_id=session.id)
             if not valid():
                 return ""
             service.legacy_event(session, "fresh" if description else "failed", description)

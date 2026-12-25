@@ -42,6 +42,7 @@
 !config/prompts/memory_organize.yaml
 !config/prompts/memory_day.yaml
 !config/prompts/persona_evolution.yaml
+!config/prompts/self_evolution.yaml
 !config/prompts/reflection.yaml
 !config/prompts/time_context.yaml
 !config/prompts/user_portrait.yaml
@@ -127,6 +128,7 @@
 !src/api/usage.py
 !src/usage/__init__.py
 !src/usage/context.py
+!src/usage/diagnostics.py
 !src/usage/recorder.py
 !src/usage/store.py
 !static/js/growth.js
@@ -231,6 +233,7 @@
 !src/memory/v3/classification.py
 !src/memory/v3/decision.py
 !src/memory/v3/episodes.py
+!src/memory/v3/evolve.py
 !src/memory/v3/lexical.py
 !src/memory/v3/revisit.py
 !src/memory/v3/host.py
@@ -393,6 +396,7 @@
 !static/css/settings.css
 !static/css/memory-v3.css
 !static/css/styles.css
+!static/css/app-dialog.css
 !static/css/conversation.css
 !static/css/preferences.css
 !static/coast.svg
@@ -405,6 +409,7 @@
 !static/js/agent-ui.js
 !static/js/api-paths.js
 !static/js/app.js
+!static/js/app-dialog.js
 !static/js/conversation-layout.js
 !static/js/preferences.js
 !static/js/components.js
@@ -414,6 +419,7 @@
 !static/js/reflection-prompt.js
 !static/js/settings.js
 !static/js/memory-cognition.js
+!static/js/self-evolution.js
 !static/js/memory-v3.js
 !static/js/memory-v3-settings.js
 !static/js/setup_wizard.js

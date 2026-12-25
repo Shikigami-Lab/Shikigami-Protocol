@@ -8,9 +8,13 @@ import stat
 import uuid
 
 from src.agent.workspace import (
-    MAX_FILES, MAX_WORKSPACE_BYTES, WorkspaceChangedError, WorkspaceLimitError,
+    MAX_FILES, MAX_WORKSPACE_BYTES, WORKSPACE_REPAIR, WorkspaceChangedError, WorkspaceLimitError,
     _directory, _linked, _lstat, _open_file, _parts, _regular, validate_profile_id,
 )
+
+
+class PublicationDenied(WorkspaceChangedError):
+    """Only fixed, user-facing messages. Never include worker paths or contents."""
 
 
 @contextmanager
@@ -199,7 +203,8 @@ class WorkerMount:
                 self.policy = self.projects.file_policy(profile, run_id) if self.projects else {}
                 self.base = store.directory(profile)
                 self.base_id = store.policy.identity(self.base.lstat())
-                store.snapshot(profile, run_id + "-before", copy_file=self._copy)
+                sid = store.snapshot(profile, run_id + "-before", copy_file=self._copy)
+                self.partial = not store.snapshot_manifest(profile, sid)["complete"]
         except BaseException:
             self.discard()
             raise
@@ -254,11 +259,15 @@ class WorkerMount:
             self._verify()
             if self.store.policy.identity(self.base.lstat()) != self.base_id:
                 raise WorkspaceChangedError("Workspace replaced")
-            current = self.store.inventory(self.profile)
             output = self.store._inventory_at(self.path)
-            if current["truncated"] or output["truncated"]:
-                raise WorkspaceLimitError("Incomplete workspace inventory")
-            sizes = {row["path"]: row["size"] for row in current["files"]}
+            if output["truncated"]:
+                raise WorkspaceLimitError("Incomplete worker output")
+            # Only copied files count. Protected, omitted and concurrent host files
+            # are never evidence of worker removal. Reject before staging any edits.
+            if self.before.keys() - {row["path"] for row in output["files"]}:
+                raise PublicationDenied(
+                    "Tasks cannot delete, move or rename original files. No workspace edits were saved. "
+                    "Request a copy under a new name, or manage ordinary files manually after tasks stop.")
             total = 0
             edits = {}
             for row in output["files"]:
@@ -269,14 +278,21 @@ class WorkerMount:
                     raise WorkspaceLimitError("Worker output exceeds budget")
                 if name in self.before and hashlib.sha256(data).digest() == self.before[name][1]:
                     continue
-                sizes[name] = len(data)
                 edits[name] = data
-            if edits and (len(sizes) > MAX_FILES or sum(sizes.values()) > MAX_WORKSPACE_BYTES):
-                raise WorkspaceLimitError("Workspace exceeds budget")
             if not edits:
                 authorize()
                 sid = self.store.snapshot(self.profile, self.run_id, before_commit=lambda _: authorize())
                 return [], self.store.snapshot_manifest(self.profile, sid)
+
+            # The copy omits empty directories and filtered entries. Check the merged
+            # tree before _stage can create even one directory on the host.
+            current = self.store._inventory_at(self.base, planned=edits)
+            if self.partial or current["truncated"]:
+                raise PublicationDenied("Partial workspace is read-only. No files saved. " + WORKSPACE_REPAIR)
+            sizes = {row["path"]: row["size"] for row in current["files"]}
+            sizes.update({name: len(data) for name, data in edits.items()})
+            if len(sizes) > MAX_FILES or sum(sizes.values()) > MAX_WORKSPACE_BYTES:
+                raise WorkspaceLimitError("Workspace exceeds budget")
 
             record = dict(version=1, profile=self.profile, base=self.base_id, project=self.project,
                           run=self.run_id, snapshot=None, phase="prepared", files=[])
@@ -297,11 +313,18 @@ class WorkerMount:
                 for entry in record["files"]:
                     authorize()
                     self._install(entry)
-                artifacts = [f for f in self.store.list_files(self.profile) if f["path"] in edits]
+                rollback_paths = {(self.base / entry["path"]).parent / (".prior-" + entry["token"])
+                                  for entry in record["files"] if entry["previous"]}
+                installed = self.store._inventory_at(self.base, rollback_paths=rollback_paths)
+                if "entry_limit" in installed["truncation_reasons"]:
+                    raise WorkspaceLimitError("Workspace exceeds budget")
+                artifacts = [f for f in installed["files"] if f["path"] in edits]
                 manifest = {}
 
                 def finish(result):
                     authorize()
+                    if "entry_limit" in result["truncation_reasons"]:
+                        raise WorkspaceLimitError("Workspace exceeds budget")
                     # The existing snapshot transaction has inserted its row but
                     # has not committed. Persist its exact ID as the commit witness.
                     db = self.store._snapshot_local.db
@@ -316,7 +339,7 @@ class WorkerMount:
                     authorize()
                     manifest.update(result)
 
-                self.store.snapshot(self.profile, self.run_id, before_commit=finish)
+                self.store.snapshot(self.profile, self.run_id, before_commit=finish, rollback_paths=rollback_paths)
                 return artifacts, manifest
             finally:
                 _recover(self.store, marker, self.profile)
@@ -328,7 +351,8 @@ class WorkerMount:
         new = target.parent / (".output-" + token)
         with _directory(target.parent, create=True) as fd:
             if previous is None and self.store._entry_info(target) is not None:
-                raise WorkspaceChangedError("Workspace target appeared")
+                raise PublicationDenied("A target is unavailable or already exists. No files saved. "
+                                        "Refresh the workspace and choose a new filename.")
             opts = {} if fd is None else {"dir_fd": fd}
             path = new if fd is None else new.name
             handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |

@@ -164,10 +164,10 @@ const PreferencesMixin = (() => {
           if (this.prefProfiles.length) this.pickPrefProfile(this.prefProfiles[0].profile_id);
         } else if (this.prefMatches.length) this.choosePrefResult(this.prefMatches[0]);
       },
-      openPrefMemory() {
+      async openPrefMemory() {
         if (this.waitMemorySave?.(() => this.openPrefMemory())) return;
         if (!this.prefId) return;
-        this.selectMemoryProfile(this.prefId);
+        if (!await this.canLeavePrompts() || await this.selectMemoryProfile(this.prefId) === false) return false;
         this.memoryStart = '';
         this.memoryActiveSubTab = 'facts';
         this.settingsTabBeforeMemory = 'memory';
@@ -235,18 +235,18 @@ const PreferencesMixin = (() => {
         this.$nextTick(() => this.focusPreference(this.$refs.settingsBodyScroll?.querySelector('[data-permission="' + key + '"]')));
       },
       focusPreferenceAt(index) { this.focusPreference(this._prefAnchors?.[index]); },
-      prefNavigate(item, global = false) {
+      async prefNavigate(item, global = false) {
         if (this.waitMemorySave?.(() => this.prefNavigate(item, global))) return;
-        if (item.id !== 'prompts' && (this.$refs?.reflectionEditor?.canLeave() === false ||
-            this.$refs?.memoryRules?.canLeave() === false)) return;
+        if (item.id !== 'prompts' && (this.$refs?.reflectionEditor || this.$refs?.memoryRules) &&
+            !await this.canLeavePrompts()) return false;
         this.prefMenu = this.prefInfo = false;
         this.closePrefPopup();
         this.prefOnlyOverrides = false;
         const key = item.id;
         if (item.app) this.activeTab = key;
         else if (key === 'memory') {
-          if (this.activeTab !== 'memory' && this.activeTab !== 'memory-content' && this.selectedProfileId)
-            this.selectMemoryProfile(this.selectedProfileId);
+          if (this.activeTab !== 'memory' && this.activeTab !== 'memory-content' && this.selectedProfileId &&
+              await this.selectMemoryProfile(this.selectedProfileId) === false) return false;
           this.memorySettingsScope = global ? 'global' : 'persona';
           this.activeTab = 'memory';
         } else if (['personal','behavior','proactive','screen','emotion','portrait'].includes(key)) {
@@ -281,7 +281,7 @@ const PreferencesMixin = (() => {
         this.$refs.prefDialog?.close();
         this.prefPopup = '';
       },
-      pickPrefProfile(id) {
+      async pickPrefProfile(id) {
         if (this.waitMemorySave?.(() => this.pickPrefProfile(id))) return;
         if (this.profileDragging || Date.now() - (this._profileDragEndAt || 0) < 300) return;
         this.closePrefPopup();
@@ -295,16 +295,15 @@ const PreferencesMixin = (() => {
           return;
         }
         const page = this.prefPage;
-        if (id !== this.selectedProfileId) this.selectProfile(id);
-        this.prefNavigate(page);
+        if (id !== this.selectedProfileId && await this.selectProfile(id) === false) return false;
+        return this.prefNavigate(page);
       },
-      choosePrefResult(item) {
+      async choosePrefResult(item) {
         if (this.waitMemorySave?.(() => this.choosePrefResult(item))) return;
         this.closePrefPopup();
         if (!item.tab) return this.prefNavigate(item.page);
         if (item.browser) {
-          if (this.prefId) this.openPrefMemory();
-          else this.openMemoryPanel();
+          if (await (this.prefId ? this.openPrefMemory() : this.openMemoryPanel()) === false) return;
           if (item.memoryTab && this.isMemoryBrowser) {
             this.memoryActiveSubTab = item.memoryTab;
             if (item.memoryTab === 'history') this.loadChatHistory(this.memoryProfileId);
@@ -312,7 +311,7 @@ const PreferencesMixin = (() => {
           }
         }
         else {
-          this.prefNavigate(item.page, item.global);
+          if (await this.prefNavigate(item.page, item.global) === false) return;
           if (item.tab === 'behavior' && item.sub) this.behaviorSubTab = item.sub;
         }
         if (item.advanced) {

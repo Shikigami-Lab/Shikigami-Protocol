@@ -6,6 +6,11 @@
     computed:{ info(){ return this.center.result; } },
     methods:{
       t(zh,en){ return this.locale==='en' ? en : zh; },
+      ask(message) {
+        const c = this.center;
+        return window.AppDialog.ask(this, message, () => [this.center, c.scope, c.controller, c.result,
+          c.saving, c.busy, this.plan, this.overwrite, this.draft, JSON.stringify(this.selected)]);
+      },
       async submit(work){
         const c=this.center;
         if(c.saving || c.busy || c.scope.signal.aborted) return;
@@ -51,7 +56,7 @@
       },
       async generate(){
         const rows=this.plan.filter(row=>row.can_generate && (this.overwrite || row.status!=='completed'));
-        if(!rows.length || !window.confirm(this.t('将调用记忆模型，可能产生费用。生成天数为 ','Model calls may incur costs. Days to generate · ')+rows.length+
+        if(!rows.length || !await this.ask(this.t('将调用记忆模型，可能产生费用。生成天数为 ','Model calls may incur costs. Days to generate · ')+rows.length+
           (rows.some(row=>row.status==='completed')?this.t('，将覆盖已有随记。',' including replacements.') : ''))) return;
         await this.submit(async post=>{
           let n=0;
@@ -79,7 +84,7 @@
         });
       },
       async remove(day){
-        if(!window.confirm(this.t('删除这篇随记并停止召回？聊天记录会保留。','Delete this diary entry and stop recalling it? Chat history stays intact.')+' '+day.date))return;
+        if(!await this.ask(this.t('删除这篇随记并停止召回？聊天记录会保留。','Delete this diary entry and stop recalling it? Chat history stays intact.')+' '+day.date))return;
         await this.submit(async post=>{
           if(!day.revision)throw Error('stale');
           const result=await post('diary/delete',{date:day.date,revision:day.revision});
@@ -141,7 +146,7 @@
     },
     methods:{
       async preview(){
-        if(!window.confirm(this.t('将调用记忆模型生成预览，可能产生费用。此步骤不归档。','Generate a review with the memory model? Charges may apply. No changes yet.')))return;
+        if(!await this.ask(this.t('将调用记忆模型生成预览，可能产生费用。此步骤不归档。','Generate a review with the memory model? Charges may apply. No changes yet.')))return;
         await this.submit(async post=>{
           const data=await post('maintenance/review',{request_id:crypto.randomUUID(),
             expected_revision:this.info.revision,...(this.selected.length?{fact_ids:this.selected}:{})});
@@ -154,7 +159,7 @@
         });
       },
       async commit(){
-        if(!this.selected.length || !window.confirm(this.t('归档已选记忆？','Archive the selected memories?'))) return;
+        if(!this.selected.length || !await this.ask(this.t('归档已选记忆？','Archive the selected memories?'))) return;
         await this.submit(async post=>{
           const data=await post('maintenance/apply',{request_id:crypto.randomUUID(),
             expected_revision:this.draft.revision,review_id:this.draft.review_id,fact_ids:this.selected});

@@ -254,15 +254,14 @@ class MessageBroadcastIdTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("assistant", frames[-1].get("message_role"))
         self.assertTrue(frames[-1]["done"])
 
-    async def test_system_trigger_saved_failures_also_share_id(self):
+    async def test_system_trigger_failures_do_not_create_or_broadcast_empty_messages(self):
         for tokens in ([], ["[LLM Error: fixture failure]"]):
             with self.subTest(tokens=tokens):
                 self.provider.tokens = tokens
                 frames = await self._trigger()
-                row = self.store.rows[-1]
-                self.assertEqual("", row["content"])
-                self.assertEqual(row["id"], self.events[-1].get("message_id"))
-                self.assertEqual(row["id"], frames[-1].get("message_id"))
+                self.assertEqual([], self.store.rows)
+                self.assertEqual([], self.events)
+                self.assertNotIn("message_id", frames[-1])
                 self.assertTrue(frames[-1]["done"])
                 self.assertIn("error", frames[-1])
 

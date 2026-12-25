@@ -1329,9 +1329,9 @@ const App = {
     async clearGroupHistory() {
       const gid = this.currentGroupId;
       if (!gid) return;
-      if (!confirm(this.t('uiGroupErase'))) return;
+      if (!await window.AppDialog.ask(this, this.t('uiGroupErase'), () => [this.showGroupSettingsModal]) || gid !== this.currentGroupId) return;
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.groupMessagesClear(this.currentGroupId), { method: 'DELETE' });
+        const res = await fetch(getBaseUrl() + API_PATHS.groupMessagesClear(gid), { method: 'DELETE' });
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
         if (gid !== this.currentGroupId) return;
         this.showGroupSettingsModal = false;

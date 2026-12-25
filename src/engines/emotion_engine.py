@@ -338,6 +338,9 @@ class EmotionEngine:
             try:
                 from src.memory.merged_history import get_merged_recent_messages
                 merged_for_emotion = get_merged_recent_messages(session, app, profile, 6, cap=None)
+                from src.usage.context import exclude_diagnostics, has_group_source
+                if has_group_source(merged_for_emotion):
+                    exclude_diagnostics()
                 recent_ai_msgs = [m.get("content", "") for m in merged_for_emotion if m.get("role") == "assistant"][-3:]
             except Exception:
                 pass

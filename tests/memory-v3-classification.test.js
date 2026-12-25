@@ -33,6 +33,34 @@ for (const locale of ['zh','en']) test(locale+' renders safe run reasons and dia
   assert.equal(view.reviewReason('ineligible_review'),view.label('ineligible_review'));
 });
 
+for (const locale of ['zh','en']) test(locale+' requires an explicit choice to set aside stalled work',()=>{
+  const view={locale,scope:{version:{engine:'v3'}},...center.data(),...center.methods};
+  for (const [name,get] of Object.entries(center.computed)) Object.defineProperty(view,name,{get});
+  view.route={page:'jobs',kind:'job'};
+  view.result={id:'batch',revision:'r',status:'paused_no_progress',can_resume:true,
+    read_count:5,remaining_count:2,cognition_count:1,applied_count:8,review_count:5};
+  const writes=[];
+  view.write=(path,revision,params)=>writes.push([path,revision,params?.defer_remaining]);
+  const first=screen(view);
+  assert.equal(first.actions.defer,undefined);
+  assert.match(first.text,locale==='zh'?/待补查 5.*待办 2.*待处理认知任务 1/:/Pending reads 5.*Pending tasks 2.*Pending cognition tasks 1/);
+  first.actions.resume();
+  view.result.can_defer=true;
+  const stalled=screen(view);
+  assert.match(stalled.text,locale==='zh'?/可能计费/:/may incur charges/);
+  assert.match(stalled.text,locale==='zh'?/搁置全部剩余工作（不调用模型）/:/without calling the model/);
+  assert.equal(writes.length,1);
+  stalled.actions.defer();
+  assert.deepEqual(writes,[['jobs/batch/resume','r',undefined],['jobs/batch/resume','r',true]]);
+  Object.assign(view.result,{status:'partial',reason:'work_deferred',continued:true,deferred:true,
+    can_defer:false,can_resume:false});
+  const closed=screen(view);
+  assert.equal(closed.actions.defer,undefined);
+  assert.equal(closed.actions.resume,undefined);
+  assert.match(closed.text,locale==='zh'?/已搁置认知任务 1.*已搁置继续请求/:/Cognition tasks set aside 1.*Continuation set aside/);
+  assert.doesNotMatch(closed.text,/可能计费|may incur charges|Pending cognition tasks/);
+});
+
 function screen(view) {
   const actions = {};
   function visit(node) {

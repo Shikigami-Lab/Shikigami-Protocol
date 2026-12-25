@@ -211,7 +211,8 @@
         const hint = remove
           ? this.tr('Delete imported copy? Original files are kept.', '删除导入副本？原始文件会保留。')
           : this.tr('Choose an update of the same type. Profiles affected: ', '请选择同类型的更新文件，使用这个模型的人格会一起更新。涉及人格数 ') + uses;
-        if (!window.confirm(item.name + '\n' + hint)) return;
+        if (!await window.AppDialog.ask(this, item.name + '\n' + hint,
+          () => [this.cfg, this.status, this.usage(item.id), item.id, item.name])) return;
         this.status = 'importing';
         try {
           await pending;

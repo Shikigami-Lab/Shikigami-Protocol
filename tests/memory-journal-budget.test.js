@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 test('a paused entry stops the batch and identifies the next independent date', async () => {
-  const window = {confirm:()=>true};
+  const window = {AppDialog:{ask:()=>true}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/js/memory-journal.js'), 'utf8'), {window});
   const def = window.SK_COMPONENTS['memory-diary'];
   const plan = ['2030-01-01','2030-01-02','2030-01-03'].map(date=>({date,can_generate:true}));

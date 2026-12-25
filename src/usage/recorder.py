@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from uuid import uuid4
 
 from .context import current
+from . import diagnostics
 
 sink = None
 _sending = ContextVar("sending_attempt", default=None)
@@ -17,8 +18,16 @@ async def observe_retry(request):
     if meter is not None and request.headers.get("x-stainless-retry-count", "0") != "0":
         meter.finish("retry")
         operation = meter.operation or meter.id
+        retry = meter.retry + 1
         meter.__init__(meter.model, meter.feature)
         meter.operation = operation
+        meter.retry = retry
+    if meter is not None:
+        try:
+            token = request.headers.get('authorization','').removeprefix('Bearer ')
+            meter.request(request.content, token)
+        except Exception:
+            pass
 
 
 async def send(meter, request):
@@ -49,12 +58,20 @@ class Attempt:
         self.start = time.time()
         self.clock = time.monotonic()
         self.failed = False
+        self.failure = None
+        self.retry = 0
         self.counts = (None,) * 5
         self.buffer = b""
         self.id = uuid4().hex
+        self.trace = None
+
+    def request(self, payload, secret=""):
+        self.trace = diagnostics.begin(self, payload, secret)
 
     def observe(self, response):
-        if sink is None:
+        if self.trace:
+            self.trace.observe(response)
+        if sink is None and not self.trace:
             return
         try:
             actual = value(response, "model", "modelVersion", "model_version")
@@ -78,24 +95,33 @@ class Attempt:
             pass
 
     def feed(self, data):
-        if sink is None:
+        if sink is None and not self.trace:
             return
         lines = (self.buffer + data).split(b"\n")
         self.buffer = lines.pop()
-        if len(self.buffer) > 262144:
+        if len(self.buffer) > (4 * 1024 * 1024 if self.trace else 262144):
             self.buffer = b""
+            if self.trace:
+                self.trace.incomplete = True
         for line in lines:
             line = line.removeprefix(b"data:").strip()
             if line.startswith(b"{"):
                 try:
                     self.observe(json.loads(line))
                 except (ValueError, RecursionError):
-                    continue
+                    if self.trace:
+                        self.trace.incomplete = True
+            elif self.trace and line and line != b"[DONE]" and not line.startswith((b"event:",b":",b"id:",b"retry:")):
+                self.trace.incomplete = True
 
-    def finish(self, state):
+    def finish(self, state, error=None):
+        if self.buffer:
+            self.feed(b"\n")
+        if self.trace:
+            self.trace.finish(self, state, error)
+            self.trace = None
         if sink is not None:
             try:
-                self.feed(b"\n")
                 sink.record((self.id, self.start, self.profile, self.feature, self.operation or self.id,
                              self.model, state, int((time.monotonic()-self.clock)*1000), *self.counts))
             except Exception:
@@ -108,7 +134,7 @@ def attempt(model, feature=None):
     try:
         yield call
     except BaseException as exc:
-        call.finish("cancelled" if type(exc).__name__ in {"CancelledError", "GeneratorExit"} else "error")
+        call.finish("cancelled" if type(exc).__name__ in {"CancelledError", "GeneratorExit"} else "error", exc)
         raise
     else:
         call.finish("error" if call.failed else "ok")

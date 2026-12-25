@@ -320,3 +320,16 @@
   #app .scope-switch button {gap:5px;min-width:0}
   #app .scope-switch .pref-role span:not(.header-avatar) {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 }
+
+.call-inspector { margin:12px 0; padding:12px 0; border-block:1px solid var(--line); overflow-wrap:anywhere }
+.call-inspector summary { cursor:pointer; color:var(--highlight); font-weight:550 }
+.call-inspector .usage-controls { margin-bottom:10px }
+.call-entry { border-top:1px solid var(--line); padding:6px 0 }
+.call-summary { display:flex; flex-wrap:wrap; align-items:center; width:100%; text-align:left; padding:9px 5px;
+  gap:6px 12px; background:none; font:inherit; color:var(--text-primary); border:0; cursor:pointer; border-radius:8px }
+.call-summary:hover,.call-summary[aria-expanded=true] { background:var(--choice) }
+.call-summary small { margin-left:auto; color:var(--text-secondary) }
+.call-entry pre { max-height:44vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere;
+  padding:12px; color:var(--text-primary); background:var(--bg-app); border-radius:9px; font:14px/1.65 var(--font-ui) }
+.call-entry h4,.call-entry .cog-row { margin:12px 0 }
+.call-entry strong { color:var(--highlight) }

@@ -410,6 +410,8 @@ _PARAMS = {"correct": {"content": str}, "pin": {"pinned": bool}, "restore": {"in
 
 def _validate(action, body, preview):
     fields = {"expected_revision": str, **_PARAMS.get(action, {})}
+    if action == "resume" and "defer_remaining" in body:
+        fields["defer_remaining"] = bool
     if action == "membership":
         fields["topic_revision"] = str
         if "primary" in body:
@@ -548,7 +550,7 @@ def _claim(request, body, action, key):
             raise Blocked("stale_revision")
         if action == "resume":
             target = mg.job_item(m, state.session, db, mg.job_row(db, key))
-            enabled = target["can_resume"]
+            enabled = target["can_defer"] if body.get("defer_remaining") else target["can_resume"]
         elif action in ("manual", "organize", "backfill"):
             target = mg.overview(m, state.session, db, allowed, organization=counts,
                                  fingerprint=state.organization_key)
@@ -608,7 +610,8 @@ async def dispatch(request: Request, body: dict):
         result = await m.repair_v3_index(allow_remote=True, **options)
         status = "completed" if result["status"] == "ready" else result["status"]
     else:
-        result = await host.process(request.app, state.session, reason="manual", expected_job=key)
+        options = {"defer_revision": body["expected_revision"]} if body.get("defer_remaining") else {}
+        result = await host.process(request.app, state.session, reason="manual", expected_job=key, **options)
         status = result["status"]
     _current(request)
     receipt = dict(status=status, reason=result.get("reason", ""), job_id=key or result.get("job_id"))

@@ -59,6 +59,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({rows[0].id: "vector"}, self.chosen("第一次排练"))
 
     def test_unrelated_cardinal_never_selects_prior_topics(self):
+        self.m._cfg["recent_fact_quota"] = 0  # Test context-only retrieval.
         self.fact("换纸", "绘图")
         self.fact("上釉", "陶艺")
         common = self.fact("采购材料", "绘图")

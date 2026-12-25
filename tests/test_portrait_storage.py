@@ -212,6 +212,43 @@ class AddressFormRefreshTests(_TempProfileTest):
         self.assertIn("以「小明」开头的行", calls[0])
         self.assertIn("小明: 小A，在吗", calls[0])
 
+    def test_directional_updates_need_a_user_quote(self):
+        self.write_card({"display_name": "Beacon", "user_portrait": {}})
+        turns = [_turn("user", "Call me Pin on stage.", 100), _turn("assistant", "Hi Gem", 101)]
+        forms = [dict(form="Pin", direction="character_to_user", evidence="Call me Pin", context="on stage"),
+                 dict(form="Gem", direction="character_to_user", evidence="Hi Gem")]
+        self.run_refresh(turns, [json.dumps(forms)])
+        self.assertEqual(self.forms(), {"Pin": 1})
+        self.assertFalse(user_portrait.delete_address_form(PROFILE_ID, "Pin"))
+        self.assertTrue(user_portrait.delete_address_form(PROFILE_ID, "Pin", "character_to_user"))
+
+    def test_stop_is_directional_and_old_evidence_cannot_reactivate_it(self):
+        block = {"forms": [{"form": "Pin"}, {"form": "Pin", "direction": "character_to_user"}]}
+        item = {"form": "Pin", "direction": "character_to_user", "count": 1}
+        stop = user_portrait._normalize_address_forms([dict(item, action="stop")])
+        stop[0]["observed_at"] = 10
+        user_portrait._update_addresses(block, stop, 15)
+        self.assertEqual(block["forms"], [{"form": "Pin"}])
+        user_portrait._update_addresses(block, [dict(item, observed_at=9)], 15)
+        self.assertEqual(block["forms"], [{"form": "Pin"}])
+        self.assertFalse(user_portrait.address_facts_allowed({"user_portrait": {"address_forms": block}}))
+        user_portrait._update_addresses(block, [dict(item, observed_at=16)], 17)
+        self.assertEqual(len(block["forms"]), 2)
+
+    def test_delayed_address_pages_use_the_time_of_the_quote(self):
+        stop = dict(form="Fin", direction="character_to_user", active=False, observed_at=10, count=1)
+        resume = dict(stop, active=True, observed_at=20)
+        for groups in ([[stop], [resume]], [[resume], [stop]], [[stop, resume]], [[resume, stop]]):
+            with self.subTest(groups=groups):
+                block = {}
+                for page in groups:
+                    user_portrait._update_addresses(block, page, 30)
+                self.assertEqual([f["form"] for f in block["forms"]], ["Fin"])
+                self.assertFalse(block.get("stopped"))
+                user_portrait._stop_address(block, "character_to_user", "Fin", 40)
+                user_portrait._update_addresses(block, [resume], 50)
+                self.assertFalse(block["forms"])
+
     def test_messages_are_counted_only_once(self):
         self.write_card({"display_name": "Mochi", "user_portrait": {}})
         first = [_turn("user", "小A，晚安", 100.0), _turn("assistant", "晚安", 101.0)]

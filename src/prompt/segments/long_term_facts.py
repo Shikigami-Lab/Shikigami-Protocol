@@ -135,6 +135,9 @@ class LongTermFactsSegment(PromptSegment):
             return result
 
         def select_slots(pool):
+            from src.core.user_portrait import address_facts_allowed
+            if not address_facts_allowed(getattr(ctx, "profile", None) or {}):
+                address_ids.update(f.id for f in pool.facts if f.kind == "address")
             active = [fact for fact in pool.active.values() if fact.id not in address_ids]
             pinned = [fact for fact in active if fact.pinned]
             seen = set()

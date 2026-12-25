@@ -149,6 +149,7 @@ class LinkStore:
         self._lock = threading.RLock()
         self._closed = False
         self.project_guard = None
+        self.research_guard = None
         # No URI interpretation and no parent-directory creation. IDs never form paths.
         self._db = sqlite3.connect(path, timeout=10, isolation_level=None,
                                    check_same_thread=False)
@@ -207,7 +208,9 @@ class LinkStore:
                                           ("parent_run_id", "TEXT"),
                                           ("profile_instance", "TEXT"),
                                           ("project_id", "TEXT"),
-                                          ("public_topic_id", "TEXT")):
+                                          ("public_topic_id", "TEXT"),
+                                          ("web_scope", "TEXT"),
+                                          ("discovery_id", "TEXT")):
                     if name not in columns:
                         db.execute(f"ALTER TABLE runs ADD COLUMN {name} {declaration}")
                 # Earlier installations allowed only one pending finding per profile.
@@ -281,7 +284,7 @@ class LinkStore:
                             for event in reversed(events)]
         return result
 
-    def claim_autonomy(self, admission_id, profile_id, goal, interval, hourly_limit, request_limit):
+    def claim_autonomy(self, admission_id, profile_id, goal, interval, hourly_limit, request_limit, *, discovery_id=""):
         """Atomically reserve a rolling-hour request allowance before any work.
 
         Failed/unused reservations are conservative: not refunded on crashes.
@@ -294,7 +297,11 @@ class LinkStore:
         for value, low, high in ((interval, 60, 86400), (hourly_limit, 1, 128), (request_limit, 1, 32)):
             if type(value) is not int or not low <= value <= high:
                 raise ValueError('Invalid autonomous limit')
-        digest = hashlib.sha256(' '.join(goal.casefold().split()).encode()).hexdigest()
+        intent = ' '.join(goal.casefold().split())
+        if discovery_id:
+            # Preserve exact source identity while retaining normalization for the work itself.
+            intent = json.dumps([_id(discovery_id), intent])
+        digest = hashlib.sha256(intent.encode()).hexdigest()
         now = time.time()
         with self._transaction(write=True) as db:
             if db.execute('SELECT 1 FROM autonomy_admissions WHERE admission_id=?', (admission_id,)).fetchone():
@@ -328,6 +335,20 @@ class LinkStore:
             return set(bound)
         return self.project_guard(profile, rows, bound)
 
+    @contextmanager
+    def _reuse_read(self, profile):
+        """Resolve owner grants outside the lock. Recheck source rows in the reader's snapshot."""
+        allowed = set()
+        if self.research_guard is not None:
+            with self._transaction() as db:
+                candidates = {r["run_id"] for r in self._pending_rows(db, profile, ids_only=True)}
+            if candidates and self.research_guard(profile):
+                allowed = candidates - self.hidden_project_runs(profile, sorted(candidates))
+        with self._transaction() as db:
+            if allowed:
+                allowed.intersection_update(r["run_id"] for r in self._pending_rows(db, profile, ids_only=True))
+            yield db, json.dumps(sorted(allowed))
+
     def _visible_activity(self, profile, rows):
         hidden = self.hidden_project_runs(profile, [r["run_id"] for r in rows])
         return [r for r in rows if r["run_id"] not in hidden]
@@ -340,7 +361,7 @@ class LinkStore:
         """
         _id(profile_id, "profile_id")
         limit = max(1, min(20, int(limit)))
-        with self._transaction() as db:
+        with self._reuse_read(profile_id) as (db, sources):
             rows = db.execute("""SELECT r.run_id, r.origin, r.state, r.created_at, r.updated_at,
                     CASE WHEN ? THEN e.payload END AS terminal,
                     CASE WHEN ? THEN o.payload END AS outcome
@@ -348,10 +369,11 @@ class LinkStore:
                 LEFT JOIN events e ON e.run_id=r.run_id AND e.seq=r.last_seq
                 LEFT JOIN outbox o ON o.run_id=r.run_id AND o.event_key='task-finished'
                 WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision
+                  AND (r.discovery_id IS NULL OR r.discovery_id IN (SELECT value FROM json_each(?)))
                   AND r.history_hidden=0 AND (r.origin IN ('reflection','proactive') OR (? AND r.origin='user'))
                   AND r.state IN ('completed','cancelled','failed')
                 ORDER BY r.ordinal DESC LIMIT ?""",
-                (include_outcomes, include_outcomes, profile_id, include_user, limit)).fetchall()
+                (include_outcomes, include_outcomes, profile_id, sources, include_user, limit)).fetchall()
             result = []
             for row in rows:
                 item = dict(row)
@@ -379,7 +401,7 @@ class LinkStore:
         return self._visible_activity(profile_id, result)
 
     def begin_run(self, run_id, profile_id, session_id, origin="user", *,
-                  profile_instance="", public_topic_id=""):
+                  profile_instance="", public_topic_id="", web_scope=None, discovery_id=""):
         for name, value in (("run_id", run_id), ("profile_id", profile_id), ("session_id", session_id)):
             _id(value, name)
         if origin not in ("user", "reflection", "proactive"):
@@ -398,10 +420,11 @@ class LinkStore:
             try:
                 db.execute("""INSERT INTO runs
                     (run_id,profile_id,session_id,origin,revision,state,created_at,updated_at,
-                     profile_instance,public_topic_id)
-                    VALUES (?,?,?,?,?,'running',?,?,?,?)""",
+                     profile_instance,public_topic_id,web_scope,discovery_id)
+                    VALUES (?,?,?,?,?,'running',?,?,?,?,?,?)""",
                            (run_id, profile_id, session_id, origin, revision, now, now,
-                            profile_instance, public_topic_id if origin == "proactive" else None))
+                            profile_instance, public_topic_id if origin == "proactive" else None, web_scope,
+                            discovery_id or None))
             except sqlite3.IntegrityError as error:
                 raise ValueError("duplicate run id or profile already has an active run") from error
             return self._decode_run(db, self._run(db, run_id))
@@ -573,7 +596,7 @@ class LinkStore:
     def task_search_records(self, profile_id, limit, *, exact_id=None):
         """Read task provenance and the terminal projection for keyword lookup."""
         _id(profile_id, "profile_id")
-        with self._transaction() as db:
+        with self._reuse_read(profile_id) as (db, sources):
             rows = db.execute("""
                 SELECT r.run_id, r.origin, r.state, r.created_at, r.updated_at, r.user_message_id, r.parent_run_id,
                        e.payload AS terminal_event, o.payload AS outcome
@@ -582,6 +605,7 @@ class LinkStore:
                 LEFT JOIN outbox o ON o.run_id=r.run_id AND o.event_key='task-finished'
                 WHERE r.profile_id=? AND r.stale=0 AND r.revision=p.revision
                     AND r.state IN ('completed','cancelled','failed')
+                    AND (r.discovery_id IS NULL OR r.discovery_id IN (SELECT value FROM json_each(?)))
                     AND r.history_hidden=0 AND (? IS NULL OR r.run_id=?)
                     AND (r.origin IN ('reflection','proactive') OR r.state IN ('cancelled','failed')
                         OR r.parent_run_id IS NOT NULL
@@ -589,7 +613,7 @@ class LinkStore:
                         OR EXISTS (SELECT 1 FROM events t WHERE t.run_id=r.run_id
                             AND link_is_tool_call(t.payload, 'task_search')))
                 ORDER BY r.ordinal DESC LIMIT ?
-            """, (profile_id, exact_id, exact_id, limit)).fetchall()
+            """, (profile_id, sources, exact_id, exact_id, limit)).fetchall()
         return self._visible_activity(profile_id, [dict(row) for row in rows])
 
     def list_runs(self, profile_id, limit=30):
@@ -704,13 +728,18 @@ class LinkStore:
                 (profile_id, instance, json.dumps(sorted(runs)), time.time()))
             return {r["run_id"]:dict(r) for r in rows}
 
+    @staticmethod
+    def _pending_rows(db, profile_id, *, ids_only=False):
+        columns = "d.run_id" if ids_only else "d.run_id,d.evidence"
+        return db.execute(f"""SELECT {columns} FROM discoveries d JOIN runs r ON d.run_id=r.run_id
+            JOIN profiles p ON p.profile_id=r.profile_id
+            WHERE d.profile_id=? AND r.profile_id=d.profile_id AND d.expires>?
+              AND r.stale=0 AND r.history_hidden=0 AND r.revision=p.revision AND r.assistant_message_id IS NULL
+              ORDER BY d.expires DESC""", (profile_id, time.time())).fetchall()
+
     def pending_discoveries(self, profile_id):
         with self._transaction() as db:
-            rows = db.execute("""SELECT d.evidence,d.run_id FROM discoveries d JOIN runs r ON d.run_id=r.run_id
-                JOIN profiles p ON p.profile_id=r.profile_id
-                WHERE d.profile_id=? AND r.profile_id=d.profile_id AND d.expires>?
-                  AND r.stale=0 AND r.history_hidden=0 AND r.revision=p.revision AND r.assistant_message_id IS NULL
-                  ORDER BY d.expires DESC""", (profile_id, time.time())).fetchall()
+            rows = self._pending_rows(db, profile_id)
         hidden = self.hidden_project_runs(profile_id, [r["run_id"] for r in rows]) if rows else set()
         return [json.loads(r["evidence"]) for r in rows if r["run_id"] not in hidden]
 
@@ -758,18 +787,21 @@ class LinkStore:
                               AND stale=0 AND context_closed=0""", (profile_id,))
             else:
                 # Reflection and legacy runs can summarize speech without an input
-                # binding. Do not replay these reports after a deletion. This alone
-                # does not disprove a learned method's independent source run.
+                # binding. Keep only a detached catalog discovery without a chat
+                # binding. Its private reaction has already been withdrawn above.
                 db.execute("""
                     WITH RECURSIVE unverified(id) AS (
                         SELECT run_id FROM runs WHERE profile_id=? AND stale=0 AND history_hidden=0
                             AND user_message_id IS NULL AND state<>'running'
+                            AND NOT (origin='proactive' AND COALESCE(public_topic_id,'')<>''
+                                AND parent_run_id IS NULL AND assistant_message_id IS NULL
+                                AND run_id IN (SELECT run_id FROM discoveries WHERE profile_id=?))
                         UNION
                         SELECT r.run_id FROM runs r JOIN unverified ON r.parent_run_id=unverified.id
                             WHERE r.profile_id=? AND r.stale=0 AND r.state<>'running'
                     )
                     UPDATE runs SET history_hidden=1 WHERE run_id IN unverified""",
-                    (profile_id, profile_id))
+                    (profile_id, profile_id, profile_id))
             # A suffix deletion may exceed SQLite's parameter limit. Follow explicit
             # continuation links, never a timestamp or a profile-wide revision.
             db.execute("CREATE TEMP TABLE IF NOT EXISTS removed_messages(id INTEGER PRIMARY KEY)")
@@ -967,12 +999,13 @@ class LinkStore:
         return cursor.lastrowid
 
     def pending_task_runs(self, profile_id):
-        with self._transaction() as db:
+        with self._reuse_read(profile_id) as (db, sources):
             return db.execute("""SELECT o.run_id FROM outbox o JOIN runs r USING(run_id)
                 JOIN profiles p ON p.profile_id=r.profile_id
                 WHERE o.profile_id=? AND o.acknowledged=0 AND o.event_key='task-finished'
                 AND r.state='completed' AND r.revision=p.revision AND r.stale=0 AND r.history_hidden=0
-                ORDER BY o.id LIMIT 20""", (profile_id,)).fetchall()
+                AND (r.discovery_id IS NULL OR r.discovery_id IN (SELECT value FROM json_each(?)))
+                ORDER BY o.id LIMIT 20""", (profile_id, sources)).fetchall()
 
     def peek_results(self, profile_id, limit=30, *, profile_instance=None, autonomy_access=None):
         """Pure read; the caller acknowledges only after reflection commits."""
@@ -981,11 +1014,12 @@ class LinkStore:
         # Reflection supplies an instance ('' for legacy) and live capabilities.
         # Filter before LIMIT so withdrawn results cannot starve later receipts.
         grants = [key for key, enabled in (autonomy_access or {}).items() if enabled]
-        with self._transaction() as db:
+        with self._reuse_read(profile_id) as (db, sources):
             rows = db.execute("""SELECT o.id,o.payload FROM outbox o
                 JOIN runs r ON r.run_id=o.run_id JOIN profiles p ON p.profile_id=r.profile_id
                 WHERE o.profile_id=:pid AND o.acknowledged=0 AND r.stale=0 AND r.history_hidden=0
                 AND r.revision=p.revision
+                AND (r.discovery_id IS NULL OR r.discovery_id IN (SELECT value FROM json_each(:sources)))
                 AND (:instance IS NULL OR (
                     coalesce(r.profile_instance,'')=:instance AND
                     (r.origin<>'reflection' OR (:autonomous AND NOT EXISTS (
@@ -993,7 +1027,7 @@ class LinkStore:
                         WHERE needed.value NOT IN (SELECT value FROM json_each(:grants))
                     )))
                 ))
-                ORDER BY o.id LIMIT :limit""", dict(pid=profile_id, instance=profile_instance,
+                ORDER BY o.id LIMIT :limit""", dict(pid=profile_id, instance=profile_instance, sources=sources,
                     autonomous=autonomy_access is not None, grants=json.dumps(grants), limit=limit)).fetchall()
             return [{"id": row["id"], "payload": json.loads(row["payload"])} for row in rows]
 

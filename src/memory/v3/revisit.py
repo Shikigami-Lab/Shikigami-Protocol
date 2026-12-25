@@ -47,8 +47,13 @@ def _mark(m, through, outcome):
             reviewed=excluded.reviewed""", (through, now))
 
 
-def _background(m):
+def _background(m, profile):
     facts = visibility.authorized(m, active=True)
+    if any(f.kind == "address" for f in facts):
+        from src.core.user_portrait import address_facts_allowed
+        from .cognition import effective
+        if not address_facts_allowed(effective(m, profile)):
+            facts = [f for f in facts if f.kind != "address"]
     ordered = sorted((f for f in facts if f.evidence), key=lambda f: f.weight, reverse=True)
     # These are navigation aids only. A change still requires an exact original quote.
     notes = [f.content for f in ordered[:24] if len(f.content) <= 400]
@@ -187,7 +192,7 @@ async def review(app, session, m, kind, revision, *, anchor_only=False, limit=No
     def context():
         if anchor_only:
             return {}
-        data = _background(m)
+        data = _background(m, profile)
         if kind == "evolution":
             data["prior_revisions"] = [e["reason"] for e in current()["entries"]
                                        if e.get("status") == "applied" and e.get("reason")][:5]

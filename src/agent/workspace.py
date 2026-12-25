@@ -23,6 +23,11 @@ MAX_WORKSPACE_BYTES = 50 * 1024 * 1024
 MAX_FILES = 500
 MAX_ENTRIES = 2000
 MAX_DEPTH = 16
+WORKSPACE_REPAIR = (
+    "After tasks stop, back up profiles/<id>/workspace/, then move excess ordinary files "
+    "outside it or shorten deep paths. Retry within 500 files, 2,000 entries, 16 levels, "
+    "10 MiB per file and 50 MiB total."
+)
 MAX_SNAPSHOTS = 10
 MAX_GLOBAL_SNAPSHOTS = 128
 MAX_VERSION_BYTES = 256 * 1024 * 1024
@@ -515,7 +520,14 @@ class WorkspaceStore:
         with self._lock:
             return self._inventory_at(self.directory(profile_id))
 
-    def _inventory_at(self, base):
+    def _inventory_at(self, base, *, planned=(), rollback_paths=()):
+        """Count every host entry plus missing file and directory names in the batch."""
+        additions = set()
+        for name in planned:
+            target = base
+            for part in _parts(name):
+                target = target / part
+                additions.add(target)
         with self._lock:
             protected = self.policy.protected_ids(db=getattr(self._snapshot_local, "db", None))
             rows = []
@@ -528,12 +540,17 @@ class WorkspaceStore:
                 with _directory(directory) as fd:
                     with os.scandir(directory if fd is None else fd) as scan:
                         for entry in scan:
+                            path = directory / entry.name
+                            # Exact private backups of this transaction disappear after commit.
+                            if path in rollback_paths:
+                                continue
                             entries += 1
                             if entries > MAX_ENTRIES:
                                 reasons.add("entry_limit")
                                 stop_scan = True
                                 break
-                            relative = (directory / entry.name).relative_to(base).as_posix()
+                            additions.discard(path)
+                            relative = path.relative_to(base).as_posix()
                             try:
                                 _parts(relative)
                             except WorkspaceLimitError:
@@ -564,6 +581,8 @@ class WorkspaceStore:
                                              "mime": mimetypes.guess_type(relative)[0] or "application/octet-stream",
                                              "oversized": info.st_size > MAX_FILE_BYTES,
                                              "previewable": info.st_size <= MAX_FILE_BYTES})
+            if not reasons and entries + len(additions) > MAX_ENTRIES:
+                raise WorkspaceLimitError("Workspace exceeds its budget. " + WORKSPACE_REPAIR)
             return {"files": sorted(rows, key=lambda row: row["path"]),
                     "truncated": bool(reasons), "truncation_reasons": sorted(reasons)}
 
@@ -584,7 +603,7 @@ class WorkspaceStore:
             finally:
                 del local.profile, local.base, local.db
 
-    def snapshot(self, profile_id, run_id, *, copy_file=None, before_commit=None):
+    def snapshot(self, profile_id, run_id, *, copy_file=None, before_commit=None, rollback_paths=()):
         """Save a bounded subset; inspect snapshot_manifest for explicit omissions.
 
         Scan/size limits produce explicit incomplete manifests so a worker can
@@ -595,7 +614,7 @@ class WorkspaceStore:
         # One connection, no read transaction spanning the scan. Each open
         # handle must see staging registrations committed since inventory.
         with self._lock, self._snapshot_batch(profile_id) as db:
-            inventory = self.inventory(profile_id)
+            inventory = self._inventory_at(self._snapshot_local.base, rollback_paths=rollback_paths)
             rows = inventory["files"]
             contents = []
             omitted = []
@@ -767,13 +786,13 @@ class WorkspaceStore:
             raise WorkspaceLimitError("File exceeds 10 MB workspace limit")
         with self._lock:
             target = self._path(profile_id, path)
-            inventory = self.inventory(profile_id)
+            inventory = self._inventory_at(self.directory(profile_id), planned=(path,))
             if inventory["truncated"]:
-                raise WorkspaceLimitError("Workspace inventory is incomplete; repair it with a workspace task before uploading or restoring")
+                raise WorkspaceLimitError("Workspace inventory is incomplete. " + WORKSPACE_REPAIR)
             rows = inventory["files"]
             remaining = [row for row in rows if row["path"] != path]
             if len(remaining) + 1 > MAX_FILES or sum(r["size"] for r in remaining) + len(content) > MAX_WORKSPACE_BYTES:
-                raise WorkspaceLimitError("Workspace exceeds its budget")
+                raise WorkspaceLimitError("Workspace exceeds its budget. " + WORKSPACE_REPAIR)
             with _directory(target.parent, create=True) as fd:
                 def current():
                     try:

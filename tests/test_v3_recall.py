@@ -79,10 +79,10 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         messages = pipeline.build_messages(self.session, q, self.chat, app=self.app, out_extras=extras, **kw)
         return "\n".join(m["content"] for m in messages if m["role"] == "system"), extras.get("memory_trace", {})
 
-    def reflect(self, q):
+    def reflect(self, q, *previous):
         from src.core import reflection
         from src.prompt.segments.reflection.memory_facts import ReflectionMemoryFactsSegment
-        ctx = ReflectionBuildContext("sample", self.card, [{"role": "user", "content": q}],
+        ctx = ReflectionBuildContext("sample", self.card, [{"role": "user", "content": t} for t in (*previous, q)],
             None, None, None, "Sample", "", None, None, [], None, None,
             app=self.app, memory_manager=self.m, session=self.session)
         with patch("src.prompt.registry.get_registered", return_value=[ReflectionMemoryFactsSegment]), \
@@ -90,6 +90,152 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             messages = reflection.build_reflection_messages("sample", ctx)
             self.reflection_trace = getattr(ctx, "memory_trace", {})
             return messages[0]["content"]
+
+    def test_exact_fact_survives_pin_on_same_event(self):
+        pin = self.fact("Press setup", pinned=True)
+        detail = self.fact("Pressure adjusted")
+        detail.timeline["id"] = pin.timeline["id"]
+        self.save()
+        _, trace = self.prompt(detail.id, max_facts_override=1)
+        self.assertEqual({pin.id: "pinned", detail.id: "exact"}, trace["reasons"])
+        self.assertEqual(detail.id, trace["chosen"][0]["id"])
+        SourcePolicy(self.root).restrict("single", detail.evidence[0]["id"], "deny_model")
+        self.assertEqual({pin.id: "pinned"}, self.prompt(detail.id)[1]["reasons"])
+
+    def test_exact_lookups_keep_independent_pin_without_recent_background(self):
+        pin = self.fact("Pinned reference", pinned=True)
+        target = self.fact("Archived design sketch", updated_at=1)
+        recent = self.fact("New frame")
+        for key in (target.id, target.timeline["id"]):
+            self.assertEqual({target.id: "exact", pin.id: "pinned"}, self.prompt(key)[1]["reasons"])
+        self.assertEqual({pin.id: "exact"}, self.prompt(pin.id)[1]["reasons"])
+        self.assertEqual("recent", self.prompt("unmatched")[1]["reasons"][recent.id])
+
+    def test_pin_seeds_link_without_taking_fact_or_vector_slot(self):
+        seed = self.fact("Mint pigment", pinned=True, updated_at=1)
+        peer = self.fact("Burnisher", "Tools", updated_at=1)
+        self.m._cfg.update(recent_fact_quota=0, semantic_fact_quota=1)
+        with self.m.facts.transaction() as db:
+            topics.link(db, seed.id, peer.id, "continues", evidence=["single:1#0-12"])
+        trace = self.prompt("Mint", max_facts_override=1)[1]
+        self.assertEqual(seed.id, trace["links"][peer.id]["anchor"])
+        self.assertEqual({seed.id, peer.id}, {r["id"] for r in trace["chosen"]})
+        # Exact lookups never expand links, even if the target is pinned.
+        self.assertEqual({seed.id: "exact"}, self.prompt(seed.id)[1]["reasons"])
+        self.m._cfg["vector_enabled"] = True
+        with patch("src.memory.v3.vectors.recall_hits", return_value=([seed.id], [])):
+            self.assertIn(peer.id, self.prompt("verdant", max_facts_override=1)[1]["links"])
+        self.m._cfg.update(vector_enabled=False, linked_fact_limit=0)
+        self.assertEqual({seed.id: "pinned"}, self.prompt("Mint")[1]["reasons"])
+        self.m._cfg["linked_fact_limit"] = 1
+        SourcePolicy(self.root).restrict("single", seed.evidence[0]["id"], "deny_model")
+        self.assertFalse(self.prompt("Mint")[1]["chosen"])
+
+    def test_zero_reflection_facts_preserves_authorized_directory_only(self):
+        row = self.fact("Ochre swatch", "Minerals")
+        self.fact("Draft notes", "Restricted", category="project")
+        self.m._cfg.update(reflection_fact_limit=0, topic_directory_limit=1, vector_enabled=True)
+        with patch("src.memory.v3.vectors.recall_hits") as search:
+            text = self.reflect("Ochre")
+            self.assertIn("Minerals", text)
+            self.assertNotIn("Restricted", text)
+            self.assertNotIn(row.content, text)
+            self.assertFalse(self.reflection_trace["chosen"])
+            self.m._cfg["topic_directory_limit"] = 0
+            self.assertNotIn("Minerals", self.reflect("Ochre"))
+            self.m._cfg["topic_directory_limit"] = 40
+            SourcePolicy(self.root).restrict("single", 1, "deny_model")
+            self.assertNotIn("Minerals", self.reflect("Ochre"))
+            search.assert_not_called()
+
+    def test_independent_chat_slots_and_revocation(self):
+        import time
+        pin = self.fact("Brass stencils", pinned=True, updated_at=1)
+        match = self.fact("Glazed tiles", updated_at=1)
+        recent = self.fact("Linen swatches", kind="event", event_date="2095-01-03", event_status="planned")
+        self.fact("Expired pigment", expires_at=1, pinned=True)
+        self.fact("Aged cord", updated_at=time.time()-4*86400)
+        self.m._cfg.update(recent_fact_quota=1, semantic_fact_quota=1)
+        with patch("src.memory.v3.vectors.recall_hits", return_value=([pin.id, match.id], [])) as search:
+            self.m._cfg["vector_enabled"] = True
+            text, trace = self.prompt("porcelain", max_facts_override=2)
+            search.assert_called_once()
+            self.assertEqual({pin.id:"pinned", match.id:"vector", recent.id:"recent"}, trace["reasons"])
+            self.assertIn("2095-01-03", text)
+            self.assertIn("[single:3]", text)
+            self.assertIn("仅作背景", text)
+            self.assertEqual([pin.id], [x["id"] for x in self.prompt("porcelain", max_facts_override=0)[1]["chosen"]])
+            self.m._cfg.update(recent_fact_quota=0, semantic_fact_quota=0)
+            self.assertEqual({pin.id:"pinned"}, self.prompt("porcelain")[1]["reasons"])
+            search.assert_called_once()
+        self.m._cfg["recent_fact_quota"] = 2
+        for f in (pin, recent):
+            SourcePolicy(self.root).restrict("single", f.evidence[0]["id"], "deny_model")
+        self.assertFalse(self.prompt("porcelain")[1]["chosen"])
+
+    def test_ase_private_background_no_dates_projects_or_other_speakers(self):
+        pin = self.fact("Cotton covers", pinned=True, updated_at=1)
+        stable = self.fact("Matte finish", category="preference", updated_at=1)
+        self.fact("Delivery window", kind="event", event_date="2095-01-01", pinned=True)
+        self.fact("Old appointment", occurred_from="2020-05-03", category="habit")
+        self.fact("Unverified rumor", role="assistant", pinned=True)
+        self.fact("Project notes", category="project", pinned=True)
+        self.fact("Unrelated update")
+        opts = dict(pipeline_mode="ase", extra_context={"ase_grounded_topics":True})
+        text, trace = self.prompt("", **opts)
+        self.assertEqual({pin.id:"pinned", stable.id:"stable"}, trace["reasons"])
+        self.assertIn("不得透露", text)
+        self.assertNotIn("Paper", text)
+        self.assertFalse(self.prompt("", current_group_id="room", **opts)[0])
+        SourcePolicy(self.root).restrict("single", 1, "deny_model")
+        self.m._cfg["recent_fact_quota"] = 0
+        self.assertFalse(self.prompt("", **opts)[0])
+
+    def test_pin_cannot_override_no_proactive_or_expiry(self):
+        self.fact("Restricted binding", pinned=True, category="habit")
+        self.fact("Expired binding", pinned=True, expires_at=1)
+        self.fact("Future binding", kind="event", event_status="planned", event_date="2099-06-10")
+        SourcePolicy(self.root).restrict("single", 1, "no_proactive")
+        opts = dict(pipeline_mode="ase", extra_context={"ase_grounded_topics":True})
+        self.assertFalse(self.prompt("", **opts)[0])
+        self.assertNotIn("Restricted binding", self.prompt("cover")[0])
+        reflection = self.reflect("binding")
+        self.assertNotIn("Restricted binding", reflection)
+        self.assertNotIn("Future binding", reflection)
+        self.assertIn("Future binding", self.prompt("binding")[0])
+        self.assertFalse(self.m.get_reflection_context_facts(user_life_only=True))
+
+    def test_reflection_link_limits_and_zero_facts(self):
+        seed = self.fact("Mint pigment")
+        peer = self.fact("Burnisher", "Tools")
+        with self.m.facts.transaction() as db:
+            topics.link(db, seed.id, peer.id, "continues", evidence=["single:1#0-12"])
+        self.m._cfg.update(link_seed_limit=1, linked_fact_limit=1, topic_directory_limit=0)
+        self.assertIn(peer.content, self.reflect("ok", "Mint"))
+        for key in ("link_seed_limit", "linked_fact_limit"):
+            self.m._cfg[key] = 0
+            text = self.reflect("ok", "Mint")
+            self.assertIn(seed.content, text)
+            self.assertNotIn(peer.content, text)
+            self.m._cfg[key] = 1
+        self.m._cfg["reflection_fact_limit"] = 0
+        self.assertNotIn(seed.content, self.reflect("Mint"))
+
+    def test_reflection_prior_local_fallback_and_switch(self):
+        self.fact("Compass calibration", "Navigation")
+        self.fact("Crimson glaze", "Ceramics")
+        self.m._cfg.update(context_turns=2, topic_directory_limit=0, vector_enabled=True,
+                           semantic_fact_quota=0, topic_member_limit=0)
+        with patch("src.memory.v3.vectors.recall_hits") as encode:
+            self.assertIn("calibration", self.reflect("ok", "Compass", "continue"))
+            self.assertNotIn("calibration", self.reflect("glaze", "Compass", "continue"))
+            self.assertIn("Crimson", self.reflect("glaze", "Compass", "continue"))
+            self.assertNotIn("calibration", self.reflect("ok", "Navigation"))
+            self.m._cfg["topic_member_limit"] = 1
+            self.assertIn("calibration", self.reflect("ok", "Navigation"))
+            self.m._cfg["context_turns"] = 0
+            self.assertNotIn("calibration", self.reflect("ok", "Compass"))
+            encode.assert_not_called()
 
     def test_recent_slots_and_vector_quota_only_promote_relevant_candidates(self):
         import time
@@ -115,7 +261,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
 
     async def test_tools_off_chat_transport_and_group_isolation(self):
         from src.api import chat
-        self.fact("Lattice folds use cobalt ink.")
+        self.fact("Lattice folds use cobalt ink.", updated_at=1)
         jobs = [dict(id="j", topic="Paper")]
         self.app.state.memory_commitments = NS(active=lambda *_: jobs)
         self.assertNotIn("委托", self.prompt("你好")[0])
@@ -198,7 +344,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
     def test_semantic_summary_with_unrelated_active_fact_uses_one_query_embedding(self):
         from src.memory.v3 import vectors
         tid = self._consolidate_folds()
-        self.fact("Copper rivet", "Hardware")
+        self.fact("Copper rivet", "Hardware", updated_at=1)
         self.m._cfg.update(vector_enabled=True, embedding=dict(provider="local", local_model="fixture"))
         with patch.object(vectors, "_local") as local:
             embed = local.return_value.embed
@@ -214,7 +360,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Crane fold", text)
 
             direct = self.fact("Steady acceleration", "Dynamics")
-            topical = self.fact("Glider", "Motion")
+            topical = self.fact("Glider", "Motion", updated_at=1)
             self.assertEqual(vectors.sync(self.m)["status"], "ready")
             embed.reset_mock()
             text, trace = self.prompt("momentum")
@@ -261,6 +407,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("37 mm", self.prompt(self.rows[0].id)[0])
 
     def test_context_graph_and_event_dedup(self):
+        self.m._cfg["recent_fact_quota"] = 0  # Isolate graph traversal from independent background.
         seed = self.fact("Mint pigment")
         peer = self.fact("Burnisher", "Tools")
         far = self.fact("Silk spool", "Fibres")
@@ -560,7 +707,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.fact(body, "港口维护")
         with self.m.facts._connection(write=False) as db:
             tid = topics.directory(db)[0]["id"]
-        self.fact("折叠货架", "仓储")
+        self.fact("折叠货架", "仓储", updated_at=1)
         self.m._cfg["topic_directory_limit"] = 1
         for enabled in (False, True):
             self.m._cfg["vector_enabled"] = enabled
@@ -599,8 +746,8 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("exact", trace["reasons"].values())
 
     def test_followup_and_immediate_switch(self):
-        self.fact("第一次染布用茜草", "印染")
-        self.fact("第二次染布用靛蓝", "印染")
+        self.fact("第一次染布用茜草", "印染", updated_at=1)
+        self.fact("第二次染布用靛蓝", "印染", updated_at=1)
         self.fact("第二次配餐用豆腐", "餐点")
         self.chat.append("user", "配餐")
         self.chat.append("user", "第一次染布")
@@ -685,7 +832,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
 
     def test_ordinal_body_anchor_and_related_measured_activities(self):
         early = self.fact("完成三组共14分钟", "设计课", kind="event", event_status="completed",
-                          event_date="2020-08-11", date_basis="relative")
+                          event_date="2020-08-11", date_basis="relative", updated_at=1)
         late = self.fact("外出速写用时27分钟", "设计课", kind="event", event_status="completed",
                          event_date="2020-08-17", date_basis="relative")
         early.timeline["activity"] = "绘制肖像"

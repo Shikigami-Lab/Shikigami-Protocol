@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const read=name=>fs.readFileSync(require.resolve('../static/'+name),'utf8');
 function fixture(confirmed=true){
-  const window={confirm:()=>confirmed};
+  const window={AppDialog:{ask:()=>confirmed}};
   vm.runInNewContext(read('js/memory-history.js'),{window});
   const component=window.MemoryHistory;
   const calls=[];

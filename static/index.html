@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="css/styles.css?v=command1" />
   <link rel="stylesheet" href="css/settings.css?v=workspaceClock1" />
   <link rel="stylesheet" href="css/conversation.css?v=workspaceClock1" />
-  <link rel="stylesheet" href="css/preferences.css?v=scopeNav" />
+  <link rel="stylesheet" href="css/preferences.css?v=restore1" />
   <link rel="stylesheet" href="css/memory-settings.css?v=reading1" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
   <link rel="stylesheet" href="css/memory-v3.css?v=scopeNav" />
@@ -23,7 +23,8 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=reading1"></script>
+  <script src="js/i18n.js?v=restore1"></script>
+  <link rel="stylesheet" href="css/app-dialog.css" />
 </head>
 <body>
 
@@ -359,7 +360,7 @@
             </button>
             <agent-task-card v-for="run in messageAgentRuns(msg)" :key="agentRunKey(run)"
               :run="run" :t="t" :label="agentRunLabel(run)" :state-label="agentStateLabel(run)"
-              :event-label="agentEventLabel" :event-text="agentEventText"
+              :event-label="agentEventLabel" :event-text="agentEventText" :workspace-notice="agentWorkspaceNotice"
               :terminal="agentTerminal(run.state)" :artifact-path="agentArtifactPath"
               :can-continue="agentCanContinueRun(run)"
               :can-detach="agentCanDetach && agentChatContext?.runKey === agentRunKey(run)" :has-timers="agentHasTimerEvents(run)"
@@ -1000,7 +1001,7 @@
           </div>
           <p v-if="agentOwnTaskActive" class="form-hint">{{ t('agentWorkspaceLocked') }}</p>
           <p v-else-if="!agentRunsKnown[currentSessionId] || agentRunErrors[currentSessionId]" class="form-hint">{{ t('agentWorkspaceChecking') }}</p>
-          <p v-if="agentWorkspaceError" class="agent-error" role="alert">{{ agentWorkspaceError }}</p>
+          <p v-if="agentWorkspaceError" class="agent-error" role="alert">{{ agentWorkspaceNotice(agentWorkspaceError) || agentWorkspaceError }}</p>
           <p v-if="agentWorkspaceInventoryHint" class="form-hint agent-warning" role="status">{{ agentWorkspaceInventoryHint }}</p>
           <p v-if="agentWorkspaceLoading" role="status">{{ t('loading') }}</p>
           <p v-else-if="!agentWorkspaceFiles.length && !agentWorkspaceError && !agentWorkspaceInventoryHint">{{ t('agentWorkspaceEmpty') }}</p>
@@ -1037,7 +1038,7 @@
             </button>
             <button type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="agentWorkspaceSelected.oversized === true" @click="downloadAgentWorkspaceFile">{{ t('agentWorkspaceDownload') }}</button>
           </div>
-          <p v-if="agentWorkspaceError" class="agent-error" role="alert">{{ agentWorkspaceError }}</p>
+          <p v-if="agentWorkspaceError" class="agent-error" role="alert">{{ agentWorkspaceNotice(agentWorkspaceError) || agentWorkspaceError }}</p>
           <p v-if="agentWorkspacePreviewBusy" role="status">{{ t('loading') }}</p>
           <p v-if="agentWorkspacePreviewHint" class="form-hint">{{ agentWorkspacePreviewHint }}</p>
           <img v-if="agentWorkspaceImage" :src="agentWorkspaceImage" :alt="agentWorkspaceSelected.path" />
@@ -1064,7 +1065,7 @@
           </details>
           <details class="agent-file-disclosure">
             <summary><app-icon name="chevron-right" :size="14"></app-icon> {{ t('agentWorkspaceVersions') }}<template v-if="agentWorkspaceVersions && !agentWorkspaceVersionError"> · {{ agentWorkspaceVersions.length }}</template></summary>
-            <p v-if="agentWorkspaceVersionError" class="agent-error" role="alert">{{ agentWorkspaceVersionError }}</p>
+            <p v-if="agentWorkspaceVersionError" class="agent-error" role="alert">{{ agentWorkspaceNotice(agentWorkspaceVersionError) || agentWorkspaceVersionError }}</p>
             <p v-else-if="!agentWorkspaceVersions" class="form-hint" role="status">{{ t('loading') }}</p>
             <p v-else-if="!agentWorkspaceVersions.length" class="form-hint">{{ t('agentWorkspaceNoVersions') }}</p>
             <div v-for="version in agentWorkspaceVersions" :key="version.id" class="agent-version agent-actions">
@@ -1360,7 +1361,7 @@
         <p v-else-if="!currentAgentRuns.length" class="form-hint">{{ t('agentWorkspaceTasksEmpty') }}</p>
         <agent-task-card v-for="run in (agentTaskSearchBusy || agentTaskSearchError ? [] : agentTaskSearch?.runs ?? currentAgentRuns)" :key="agentRunKey(run)"
               :run="run" :t="t" :label="run.request_excerpt || run.task_summary || agentRunLabel(run)" :state-label="agentStateLabel(run)"
-              :event-label="agentEventLabel" :event-text="agentEventText" :time-label="agentRunTime(run.created_at)"
+              :event-label="agentEventLabel" :event-text="agentEventText" :time-label="agentRunTime(run.created_at)" :workspace-notice="agentWorkspaceNotice"
               :terminal="agentTerminal(run.state)" :artifact-path="agentArtifactPath"
               :can-continue="agentCanContinueRun(run)"
               :can-detach="agentCanDetach && agentChatContext?.runKey === agentRunKey(run)" :has-timers="agentHasTimerEvents(run)"
@@ -3149,20 +3150,22 @@
                   <div v-show="userPortraitForm.enabled" style="margin-top:12px;">
                     <!-- Detected forms of address: kept apart from the portrait text; they only accumulate and are never forgotten -->
                     <div v-show="userPortraitForm.address_forms_enabled" style="margin-bottom:14px;">
-                      <div class="form-label" style="margin-bottom:6px;">{{ locale === 'en' ? 'How they address you' : '他这样称呼你' }}</div>
+                      <div class="form-label" style="margin-bottom:6px;">{{ locale === 'en' ? 'Forms of address' : '双方称呼' }}</div>
                       <p class="form-hint" style="margin:0 0 8px 0;">
                         {{ locale === 'en'
-                          ? 'Learned automatically from conversation. Only accumulates — never forgotten, even after long gaps. Remove any that were picked up by mistake.'
-                          : '从对话中自动识别，只累加、不会因为久未使用而遗忘。识别错的可以删掉。' }}
+                          ? 'Past usage depends on context. Stop an entry without changing the other direction.'
+                          : '过往用法随语境变化，停用只影响所选方向。' }}
                       </p>
                       <div v-if="userPortraitAddressForms.length" style="display:flex;flex-wrap:wrap;gap:6px;">
-                        <span v-for="f in userPortraitAddressForms" :key="f.form" class="portrait-address-chip"
+                        <span v-for="f in userPortraitAddressForms" :key="(f.direction || 'user_to_character')+f.form" style="flex-wrap:wrap;overflow-wrap:anywhere;max-width:100%" class="portrait-address-chip"
                               :title="f.evidence || ''">
-                          {{ f.form }}<span class="portrait-address-count"
+                          {{ f.direction==='character_to_user' ? (locale==='en'?'Character → you':'角色 → 你') : (locale==='en'?'You → character':'你 → 角色') }}
+                          · {{ f.form }}<span v-if="f.context"> · {{f.context}}</span><span class="portrait-address-count"
                                 :title="locale === 'en' ? 'times used' : '使用次数'">×{{ f.count }}</span>
                           <button class="portrait-address-del"
-                                  :title="locale === 'en' ? 'Remove' : '删除'"
-                                  @click="deleteUserPortraitAddressForm(f.form)"><app-icon name="x" :size="14"></app-icon></button>
+                                  type="button" :title="locale === 'en' ? 'Stop using' : '停用'"
+                                  :aria-label="(locale==='en'?'Stop using ':'停用 ')+f.form"
+                                  @click="deleteUserPortraitAddressForm(f)"><app-icon name="x" :size="14"></app-icon></button>
                         </span>
                       </div>
                       <p v-else class="form-hint" style="margin:0;">
@@ -3236,14 +3239,14 @@
                       <div v-if="userPortraitChangelog.length === 0" class="form-hint" style="padding:8px;">
                         {{ locale === 'en' ? 'No history yet.' : '暂无历史记录。' }}
                       </div>
-                      <div v-for="entry in userPortraitChangelog" :key="entry.version" style="padding:8px;border-bottom:1px solid var(--border);">
+                      <div v-for="entry in userPortraitChangelog" :key="entry.historyGeneration + '-' + entry.version" style="padding:8px;border-bottom:1px solid var(--border);">
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                           <div style="font-size:12px;">
                             <strong>v{{ entry.version }}</strong>
                             &nbsp;·&nbsp; {{ formatPortraitTime(entry.updated_at) }}
                             &nbsp;·&nbsp; <span style="color:var(--text-secondary);">{{ entry.triggered_by }}</span>
                           </div>
-                          <button class="s-btn" style="font-size:11px;" @click="rollbackUserPortrait(entry.version)">
+                          <button class="s-btn" style="font-size:11px;" @click="rollbackUserPortrait(entry)">
                             {{ locale === 'en' ? 'Rollback' : '回滚' }}
                           </button>
                         </div>
@@ -4069,7 +4072,7 @@
               ref="reflectionEditor" :pid="selectedProfileId || ''" :locale="locale"
               @saved="id => { if (id && id===selectedProfileId) loadReflectionProfileConfig(id) }"></reflection-system-editor>
             <collapsible-section v-if="profileSubTab === 'prompts'" id="memory-system-prompts" tabindex="-1"
-                                 :title="t('memoryRulesTitle')" :open="memoryRulesOpen" @update:open="v => { if (v || $refs.memoryRules?.canLeave() !== false) memoryRulesOpen = v }">
+                                 :title="t('memoryRulesTitle')" :open="memoryRulesOpen" @update:open="toggleMemoryRules">
               <p class="form-hint">{{ t(selectedProfileId ? 'memoryRulesPersonal' : 'memoryRulesShared') }}</p>
               <memory-task-prompts v-if="settingsOpen && memoryRulesOpen" ref="memoryRules"
                  :key="selectedProfileId || 'global'" :pid="selectedProfileId || ''" :locale="locale"></memory-task-prompts>
@@ -6301,29 +6304,30 @@
 
 </div><!-- end #app -->
 
+<script src="js/app-dialog.js"></script>
 <!-- CRITICAL: settings.js must load before app.js (defines SettingsMixin) -->
 <script src="js/api-paths.js?v=memoryRules1"></script>
 <script src="js/icons.js?v=globalScreen"></script>
-<script src="js/components.js?v=tools3"></script>
-<script src="js/usage.js?v=usd1"></script>
+<script src="js/components.js?v=restore1"></script>
+<script src="js/usage.js?v=restore1"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=reading1"></script>
-<script src="js/reflection-prompt.js?v=reading1"></script>
-<script src="js/settings.js?v=reading1"></script>
-<script src="js/memory-entries.js?v=v3Reasons1"></script>
-<script src="js/memory-history.js?v=chatMemory1"></script>
-<script src="js/memory-journal.js?v=episodeReview1"></script>
-<script src="js/memory-v3.js?v=return1"></script>
-<script src="js/agent-ui.js?v=workspaceClock1"></script>
+<script src="js/memory-v3-settings.js?v=restore1"></script>
+<script src="js/reflection-prompt.js?v=restore1"></script>
+<script src="js/settings.js?v=restore1"></script>
+<script src="js/memory-entries.js?v=restore1"></script>
+<script src="js/memory-history.js?v=restore1"></script>
+<script src="js/memory-journal.js?v=restore1"></script>
+<script src="js/memory-v3.js?v=restore1"></script>
+<script src="js/agent-ui.js?v=restore1"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>
 <script src="js/voice.js?v=voicechunks1"></script>
 <script src="js/pet-bridge.js?v=20261218status"></script>
-<script src="js/pet-settings.js?v=20261218appearance"></script>
+<script src="js/pet-settings.js?v=restore1"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
-<script src="js/preferences.js?v=reflection1"></script>
-<script src="js/self-evolution.js?v=reading1"></script>
-<script src="js/memory-cognition.js?v=reading1"></script>
-<script src="js/app.js?v=durableClock1"></script>
+<script src="js/preferences.js?v=restore1"></script>
+<script src="js/self-evolution.js?v=restore1"></script>
+<script src="js/memory-cognition.js?v=restore1"></script>
+<script src="js/app.js?v=restore1"></script>
 </body>
 </html>

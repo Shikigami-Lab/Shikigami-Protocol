@@ -45,9 +45,9 @@ window.MemoryEntries = {
         ['taboo',this.t('禁忌','Taboo')],['relationship',this.t('关系','Relationship')],
         ['milestone',this.t('里程碑','Milestone')],['other',this.t('其他','Other')]]).get(key) || key;
     },
-    search() {
+    async search() {
       const c = this.center;
-      if (this.locked || !c.discard()) return;
+      if (this.locked || (c.edit && !await c.discard())) return;
       const filters = Object.fromEntries(Object.entries(this.filters)
         .filter(([,v]) => v !== '' && v !== false && v != null));
       const route = {...c.route,filters,q:this.q.trim(),offset:0,snapshot:null};

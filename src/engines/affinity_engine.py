@@ -174,6 +174,9 @@ class AffinityEngine:
         def _label(m):
             s = (m.get("sender") or "").strip()
             return "用户" if (s == user_name or (not s and m.get("role") == "user")) else (s or "AI")
+        from src.usage.context import exclude_diagnostics, has_group_source
+        if has_group_source(recent_turns):
+            exclude_diagnostics()
         turns_text = "\n".join(
             f"[{_label(m)}]: {m['content']}"
             for m in recent_turns

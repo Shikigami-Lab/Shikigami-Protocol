@@ -263,6 +263,10 @@ class BudgetTransport:
         if admit_send is not None:
             self._authorize(key, admit_send)
         try:
+            if not batch:
+                secret = request.headers.get('x-goog-api-key') or request.headers.get(
+                    'authorization','').removeprefix('Bearer ')
+                meter.request(request.content, secret)
             response = http.handle_request(request)
             try:
                 if not response.is_success:
@@ -271,6 +275,7 @@ class BudgetTransport:
                 response.read()
                 failure = "invalid_response"
                 data = response.json()
+                meter.observe(data)
                 if not native and not batch:
                     shape, response_error = _response_shape(data)
                 if not isinstance(data, dict):
@@ -303,7 +308,6 @@ class BudgetTransport:
             self.ledger.settle(key, receipt, usage, elapsed_ms=elapsed(), actual_model=actual, error=error)
             recorded = True
             failure = error
-            meter.observe(data)
             if not error:
                 return Result(key, 'settled' if call.rates else 'unknown', text, vectors)
         except httpx.TimeoutException:
@@ -319,5 +323,6 @@ class BudgetTransport:
                 # Diagnostics must never undo a completed settlement or cause a retry.
                 with suppress(BudgetDenied):
                     self.ledger.record_response_shape(key, *shape)
+            meter.failure = failure
             meter.finish('error' if failure else 'ok')
         raise SendError(failure)

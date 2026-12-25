@@ -174,9 +174,9 @@ class UserTodoReviewTests(unittest.TestCase):
         self.assertIn("explicit", prompt)
         self.assertIn("cancel", prompt)
         reflection_prompt = capability_context(access, origin="reflection").lower()
-        self.assertIn("reflection actions involving recent", reflection_prompt)
-        self.assertIn("unfamiliar", reflection_prompt)
-        self.assertIn("web_search", reflection_prompt)
+        self.assertIn("recent or unfamiliar", reflection_prompt)
+        self.assertIn("separate public exploration", reflection_prompt)
+        self.assertNotIn("web_search", reflection_prompt)
 
     def test_loaded_reflection_prompt_allows_only_the_explicit_optional_action(self):
         from src.config.prompt_loader import get_prompt

@@ -311,6 +311,11 @@ class HistorySegment(PromptSegment):
             cap=None,
         )
         merged = _single_provenance(merged, ctx.session.conversation_store, ctx.n_history_turns)
+        from src.usage.context import exclude_diagnostics, has_group_source
+        if has_group_source(merged):
+            # Prompt assembly can run in a worker thread. Return provenance too.
+            ctx.extras["diagnostics_excluded"] = True
+            exclude_diagnostics()
         formatted = _format_merged_for_llm(merged)
         return _result_with_time_sources(formatted, merged, ctx.user_msg, now=now,
                                          proactive_ids=_proactive_ids(ctx.session))

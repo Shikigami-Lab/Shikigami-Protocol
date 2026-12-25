@@ -299,6 +299,50 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["results"], {"evolution": "unchanged"})
         self.assertFalse(self.sent)
 
+    def test_directional_corrections_keep_the_other_direction(self):
+        from src.core.user_portrait import format_mutual_address_facts, list_address_form_names
+        from src.memory.extraction_batches import message_hash
+        from src.memory.v3 import cognition
+        prior = {"fields": {}, "refs": []}
+        key = "single:1"
+        for quote, directions, active in [
+            ("Kite, call me Kite too during races.", ["user_to_character", "character_to_user"], True),
+            ("Don't call me Kite anymore.", ["character_to_user"], False),
+        ]:
+            row = dict(self.work["rows"][key], content=quote, content_hash=message_hash(quote),
+                       start_char=0, end_char=len(quote))
+            forms = [dict(form="Kite", direction=d, evidence=[key], context="races", active=active)
+                     for d in directions]
+            forms.append(dict(form="Kite", direction="character_to_user", evidence=["missing"], context="bad"))
+            reply = dict(self.portrait, quote=quote, address_forms=forms)
+            prior, _ = cognition._candidate(json.dumps(reply), "portrait", prior, self.profile, {key: row})
+            text = format_mutual_address_facts(portrait_block=prior["fields"], locale="en")
+            self.assertEqual(list_address_form_names(prior["fields"]), ["Kite"])
+            self.assertIn('They addressed you as "Kite" (races)', text)
+            self.assertEqual('You addressed them as "Kite"' in text, active)
+            self.assertNotIn("bad", text)
+
+    def test_conflicting_address_evidence_uses_verified_dates_not_response_order(self):
+        from src.memory.extraction_batches import message_hash
+        from src.memory.v3 import cognition
+        rows, forms = {}, []
+        for key, stamp, quote, active in [
+            ("single:1", 1700000000, "Stop calling me Mint.", False),
+            ("single:3", 1700086400, "You can call me Mint again.", True),
+        ]:
+            rows[key] = dict(self.work["rows"][key], timestamp=stamp, content=quote,
+                             content_hash=message_hash(quote), start_char=0, end_char=len(quote))
+            forms.append(dict(form="Mint", direction="character_to_user", active=active,
+                              evidence=[key], observed_at=9999999999 if not active else 1))
+        for order in (forms, forms[::-1]):
+            reply = dict(self.portrait, evidence=list(rows), quote=rows["single:1"]["content"],
+                         quotes={"single:3": rows["single:3"]["content"]}, address_forms=order)
+            draft, _ = cognition._candidate(json.dumps(reply), "portrait", {"fields": {}, "refs": []},
+                                            self.profile, rows)
+            block = draft["fields"]["address_forms"]
+            self.assertEqual(block["forms"][0]["observed_at"], 1700086400)
+            self.assertFalse(block.get("stopped"))
+
     def test_address_counts_direct_citations_not_name_occurrences(self):
         from src.memory.extraction_batches import message_hash
         from src.memory.v3 import cognition
@@ -645,3 +689,33 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(block["content"], "Prefers square tags.")
         self.assertEqual(block["recent_context"]["content"], "Checking labels.")
         self.assertGreater(block["recent_context"]["updated_at"], 0)
+
+
+class AddressRecall(unittest.IsolatedAsyncioTestCase):
+    from tests.test_v3_recall import Recall as _fixture
+    setUp = _fixture.setUp
+    fact = _fixture.fact
+    prompt = _fixture.prompt
+    reflect = _fixture.reflect
+
+    def test_stop_blocks_old_address_in_pins_reflection_and_review(self):
+        from src.memory.v3 import cognition, revisit
+        name = "Limefin"
+        self.card["user_portrait"] = {"address_forms": {"forms": [
+            {"form": name, "direction": "character_to_user"}]}}
+        old = self.fact("Previously called Limefin", kind="address", weight=.95, pinned=True)
+        other = self.fact("Keep folding paper", weight=.9, pinned=True)
+        self.assertIn(old.content, self.prompt(name)[0])
+        self.assertIn(old.content, revisit._background(self.m, self.card)["memory_facts"])
+        state = cognition.history(self.m, self.card, "portrait")
+        change = {"remove_address": {"form": name, "direction": "character_to_user"}}
+        result = cognition.manual_edit(self.m, self.card, "portrait", change, expected_revision=state["revision"])
+        self.assertEqual(result["status"], "applied")
+        text, _ = self.prompt(name)
+        self.assertNotIn(old.content, text)
+        self.assertIn(other.content, text)
+        self.assertNotIn(old.content, self.reflect(name))
+        with patch.object(self, "card", cognition.effective(self.m, self.card)):
+            self.assertNotIn(old.content, self.reflect(name))
+        self.assertNotIn(old.content, revisit._background(self.m, self.card)["memory_facts"])
+        self.assertIn(old.id, [f.id for f in self.m.get_address_facts()])

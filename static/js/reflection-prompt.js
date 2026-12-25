@@ -23,14 +23,19 @@
     },
     methods: {
       t(zh,en) { return this.locale==='en'?en:zh; },
-      canLeave() { return this.status!=='saving' && (!this.dirty || window.confirm(this.t('放弃未保存的自省正文？','Discard unsaved reflection edits?'))); },
+      async canLeave() {
+        return this.status !== 'saving' && (!this.dirty || await window.AppDialog.ask(this,
+          this.t('放弃未保存的自省正文？','Discard unsaved reflection edits?'),
+          () => [this.pid, this.seq, this.status, this.language, this.text]));
+      },
+      async reload() { if (await this.canLeave()) return this.load(); },
       reset() {
         if (!this.row) return;
         this.initial=this.text=this.row[this.personal?'personal':'shared'] || '';
         this.status='';
       },
-      select(lang) {
-        if (!this.canLeave()) return;
+      async select(lang) {
+        if (!await this.canLeave()) return;
         this.lang=lang; this.reset();
       },
       suggest(text,lang) {
@@ -89,7 +94,7 @@
           <details class="cog-fold" v-if="personal && data.previous"><summary>{{t('旧补充规则（已停用，仅供参考）','Previous guidance (inactive, reference only)')}}</summary><p style="white-space:pre-wrap;overflow-wrap:anywhere">{{data.previous}}</p></details>
         </template>
         <p role="status" class="form-hint">{{status==='failed'?t('读写失败，请重试。','Could not load or save. Retry.'):status==='conflict'?t('设置已变化，请重新加载。','Settings changed. Reload to review.'):status==='saving'?t('保存中…','Saving…'):dirty?t('草稿尚未保存','Unsaved draft'):status==='saved'?t('已保存','Saved'):status==='loading'?t('加载中…','Loading…'):''}}</p>
-        <button v-if="['conflict','failed'].includes(status)" class="s-btn s-btn-secondary" @click="canLeave() && load()">{{t('重新加载','Reload')}}</button>
+        <button v-if="['conflict','failed'].includes(status)" class="s-btn s-btn-secondary" @click="reload">{{t('重新加载','Reload')}}</button>
       </collapsible-section>`
   };
   if (typeof window!=='undefined') (window.SK_COMPONENTS ||= {})['reflection-system-editor']=editor;

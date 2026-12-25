@@ -11,7 +11,7 @@ from src.config.memory_v3 import v3_override
 from src.config.prompt_loader import get_locale, get_prompt
 from src.core.persona_evolution import (DEFAULT_BASELINE_REVIEW_INTERVAL, _is_baseline_review,
                                         _validate_evolution_output)
-from src.core.user_portrait import (_merge_address_forms, _normalize_address_forms,
+from src.core.user_portrait import (_stop_address, _update_addresses, _normalize_address_forms,
                                     _normalize_portrait_payload, _resolve_user_intro,
                                     format_mutual_address_facts,
                                     list_address_form_names,
@@ -229,6 +229,8 @@ def history(m, profile, kind):
     editable = bool(scope[2] and m._cfg.get("enabled") and _enabled(m, profile, kind))
     result = dict(revision=revision, current=_block(profile, kind, draft, scope[0]), entries=entries,
                   editable=editable)
+    if kind == "portrait" and not _address_enabled(profile):
+        result["current"].pop("address_forms", None)
     if kind == "evolution":
         from .revisit import progress
         result.update(progress=progress(m, profile), original=profile.get("base_prompt") or "",
@@ -250,7 +252,19 @@ def _change(m, profile, kind, expected, *, changes=None, target=None):
         seq, prior, current = _head(db, m, profile, kind, scope, verify)
         if current != expected or not scope[2] or not m._cfg.get("enabled") or not _enabled(m, profile, kind):
             return {"status": "conflict"}
-        if changes is not None:
+        if kind == "portrait" and isinstance(changes, dict) and set(changes) == {"remove_address"}:
+            item = changes["remove_address"]
+            if (not isinstance(item, dict) or set(item) != {"direction", "form"}
+                    or item["direction"] not in ("user_to_character", "character_to_user")
+                    or not isinstance(item["form"], str) or not item["form"].strip()):
+                raise ValueError("invalid_address")
+            draft = deepcopy(prior)
+            block = draft["fields"].get("address_forms") or {}
+            if not _address_enabled(profile) or not _stop_address(block, item["direction"], item["form"], time.time()):
+                return {"status": "conflict"}
+            draft["fields"]["updated_at"] = block["updated_at"]
+            action = "manual"
+        elif changes is not None:
             if (not isinstance(changes, dict) or not changes or not changes.keys() <= _EDIT[kind]
                     or any(not isinstance(v, str) for v in changes.values())):
                 raise ValueError("invalid_edit")
@@ -351,12 +365,12 @@ def _rules(m, profile, purpose, locale, *, review=False):
             exclusions = criteria.partition("━━ 输出" if zh else "━━ Output")[0]
             if not exclusions or "JSON" in exclusions:
                 raise ValueError("invalid_address_template")
-            text += ("\naddress_forms 仅列直接呼唤你的称呼，没有则填 []。每个称呼的 evidence 只列顶层引文中"
-                     "直接呼唤你的编号，排除同名提及。"
-                     if zh else "\naddress_forms: only direct names for you, otherwise []. For each form list in "
-                     "evidence only top-level quote IDs directly addressing you, excluding namesakes.")
+            text += ("\naddress_forms 没有更新则填 []。每项 evidence 只列支持该方向与语境的顶层用户引文编号。"
+                     if zh else "\naddress_forms: [] for no updates. Cite only top-level user quote IDs "
+                     "supporting this direction and context in each item's evidence.")
             text += "\n" + "\n".join(exclusions.splitlines()[2:])
-            schema["address_forms"] = [{"form": "...", "evidence": ["ref1"]}]
+            schema["address_forms"] = [{"form": "...", "direction": "user_to_character", "context": "...",
+                                        "active": True, "evidence": ["ref1"]}]
     else:
         text += ("\n逐字返回 core_anchor，保留风格，提交完整人格和风格稿。" if zh else
                  "\nEcho core_anchor exactly. Preserve style and return complete persona and style texts.")
@@ -398,7 +412,7 @@ def _messages(app, profile, card, work, purpose, rules, locale):
         values.update(recent_conversation="input.rows", conversation_context="input.rows")
         # Evolution receipts cannot attest to portrait-derived address forms.
         data["mutual_address"] = format_mutual_address_facts(
-            name, portrait if purpose == "portrait" else None, locale=locale)
+            name, portrait if purpose == "portrait" else None, locale=locale, max_forms=8)
         if purpose == "portrait":
             data.update(base_prompt="\n".join(persona_prompt_parts(card)), introduction=intro, user_name=name,
                         known_address_forms=list_address_form_names(portrait),
@@ -442,6 +456,10 @@ def _messages(app, profile, card, work, purpose, rules, locale):
                    '\nRebuild the full portrait from input.rows, expanding sparse drafts. Address forms are optional. '
                    'Cite row IDs. Without evidence return only {"unchanged":true}.')
     if purpose == "evolution":
+        system += ("\n沿用现稿未变的细节。原稿只作对照，不能自行恢复旧内容。根据有效对话区分双方昵称、场合与更正，称呼可变可不用。"
+                   if locale == "zh" else
+                   "\nKeep unchanged detail. Compare with the original without restoring absent material. "
+                   "Use supported dialogue to distinguish nickname directions, contexts and corrections. Usage is optional.")
         if review:
             system += ('\n本轮模式：基线复核。对照原稿检查累积偏移，保留有持续依据的成长。'
                        if locale == "zh" else
@@ -568,15 +586,17 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
                 # replies establish at most one use, regardless of name frequency.
                 keys = set(cited)
                 matches = [q for key, q in quotes.items() if key in keys and form in q]
-                if "evidence" not in item:
+                if "evidence" not in item and not {"direction", "active", "context"}.intersection(item):
                     matches = [q for q in quotes.values() if form in q][:1]
                 if matches:
-                    found.append(dict(form=form, count=len(matches), evidence=matches[0][:30]))
-            found = _normalize_address_forms(found)
+                    observed = max((rows[k].get("timestamp") or 0 for k, q in quotes.items()
+                                    if k in keys and form in q), default=0)
+                    found.append(dict(item, form=form, count=len(matches), evidence=matches[0][:30],
+                                      observed_at=observed))
+            found = _normalize_address_forms(found, verified_times=True)
             if found:
                 block = fields.setdefault("address_forms", {})
-                now = int(time.time())
-                block.update(forms=_merge_address_forms(block.get("forms") or [], found, now), updated_at=now)
+                _update_addresses(block, found, time.time())
         if "contextual_details" in data and parsed["contextual_details"] != fields.get("contextual_details", []):
             fields["contextual_details"] = parsed["contextual_details"]
         if "recent_context" in data:

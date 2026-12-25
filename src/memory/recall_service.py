@@ -112,7 +112,10 @@ def fact_context(ctx, manager, limit, emotion=""):
     ):
         vecs = search_vectors(manager.vectors, query, 20)
         pool = RecallCandidates(manager.facts)
+    from src.core.user_portrait import address_facts_allowed
     excluded = set(ctx.extras.get("current_address_fact_ids") or ())
+    if not address_facts_allowed(getattr(ctx, "profile", None) or {}):
+        excluded.update(f.id for f in pool.facts if f.kind == "address")
     pins = [f for f in pool.active.values() if f.pinned and f.id not in excluded]
     sources = pool.ranked_sources(excluded | {f.id for f in pins})
     ranked = rank_query_facts(
@@ -164,7 +167,7 @@ def _private(ctx, manager, build, *args):
     from .v3.recall import guarded
     group_keys = ("current_group_id", "current_group_gname", "group_reply_as_sender", "group_user_name")
     if (any(ctx.extras.get(k) is not None for k in group_keys)
-            or ctx.extras.get("ase_grounded_topics") or ctx.session.profile_id != manager._profile_id):
+            or ctx.session.profile_id != manager._profile_id):
         return ""
     trace = trace_for(ctx, manager)
     if trace.get("invalidated"):
@@ -195,7 +198,8 @@ def _journal(ctx, manager, trace):
     today = _local_time(time.time(), manager._cfg.get("timezone")).date()
     first = (today - timedelta(days=recent)).isoformat()
     english = get_locale() == "en"
-    days = prompt_rows(manager)
+    ase = bool(ctx.extras.get("ase_grounded_topics"))
+    days = prompt_rows(manager, single_only=True) if ase else prompt_rows(manager)
     lines = []
     excerpts_by_day = {}
     for row in days:
@@ -227,12 +231,16 @@ def _journal(ctx, manager, trace):
     if excerpts:
         header = "[Earlier diary excerpts · personal impressions]" if english else "【往日随记摘录 · 主观感受】"
         parts.append("\n".join([header, *excerpts]))
+    if ase and parts:
+        parts.insert(0, _ase_notice())
     text = "\n".join(parts)
     trace["estimated_tokens"] += estimate(text)
     return text
 
 
 def directory_context(ctx, manager):
+    if ctx.extras.get("ase_grounded_topics"):
+        return ""
     return _private(ctx, manager, _directory)
 
 
@@ -309,8 +317,25 @@ def _names(entries, trace, locale, app, session, *, limit=40):
     return text
 
 
+def _ase_notice():
+    return ("[Private background only. Do not disclose, quote, start topics or send reminders from it.]"
+            if get_locale() == "en" else "【仅供理解的私密背景，不得透露、引用、据此发起话题或提醒】")
+
+
 def _facts(ctx, manager, trace, limit):
-    from .v3.recall import _ranked
+    from .v3.recall import _ranked, prompt_slots
+    view = _chat_view(ctx, manager)
+    from src.core.user_portrait import address_facts_allowed
+    exclude = set(ctx.extras.get("current_address_fact_ids") or ())
+    if not address_facts_allowed(getattr(ctx, "profile", None) or {}):
+        exclude.update(f.id for f in view.allowed if f.kind == "address")
+    if ctx.extras.get("ase_grounded_topics"):
+        if not view.current(manager, verify=True):
+            trace["invalidated"] = True
+            return ""
+        trace.update(channels={}, summaries=[])
+        facts = prompt_slots(view, [], trace, limit, exclude, ase=True)
+        return _ase_notice() + "\n" + _render(trace, facts, [], get_locale()) if facts else ""
     store = getattr(ctx, "store", None)
     count = min(manager._cfg.get("context_turns", 2), getattr(ctx, "n_history_turns", 0) or 0)
     recent = ""
@@ -319,9 +344,13 @@ def _facts(ctx, manager, trace, limit):
         prior = [t["content"] for t in turns if t["role"] == "user" and t["content"] != ctx.user_msg]
         recent = "\n".join(prior[-count:])
     facts, summaries, info = _ranked(
-        manager, ctx.user_msg, limit=limit, context=recent, details=True, view=_chat_view(ctx, manager),
+        manager, ctx.user_msg, limit=limit, context=recent, details=True, view=view,
         allow_remote=ctx.extras.get("allow_remote_memory") is True and ctx.extras.get("agent_origin") == "user",
-        preview=ctx.extras.get("local_preview"), exclude=ctx.extras.get("current_address_fact_ids") or ())
+        preview=ctx.extras.get("local_preview"), exclude=exclude, separate_pins=True)
+    if info.get("invalidated") or (not limit and not view.current(manager, verify=True)):
+        trace["invalidated"] = True
+        return ""
+    facts = prompt_slots(view, facts, info, limit, exclude)
     ctx._memory_source_days = list(dict.fromkeys(
         ref["local_date"] for f in facts if f.id in info.get("channels", {})
         for ref in f.evidence if ref.get("local_date")))
@@ -342,7 +371,7 @@ def _render(trace, facts, summaries, locale, *, summary_limit=2):
                       else " [旧版记忆，未附原话，不可当作原话引用]")
         line = " ".join(filter(None, (f.event_date, f.contextual_content()))) + source
         reason = trace["reasons"][f.id]
-        if reason in ("related", "member", "context", "comparison"):
+        if reason in ("related", "member", "context", "comparison", "recent", "stable", "pinned"):
             if f.subject == "user":
                 line = ("[User] " if en else "【用户】") + line
             line = ("[Background only] " if en else "【仅作背景】") + line
@@ -381,12 +410,22 @@ def reflection_context(ctx, manager):
     def read():
         turns = [t["content"][:300] for t in ctx.recent_turns if t.get("role") == "user"]
         directory = []
-        facts, summaries, trace = ranked(manager, turns[-1] if turns else "", context="\n".join(turns[-3:-1]),
+        count = manager._cfg.get("context_turns", 2)
+        prior = "\n".join(turns[-count-1:-1])
+        facts, summaries, trace = ranked(manager, turns[-1] if turns else "", context=prior,
                                          limit=manager._cfg.get("reflection_fact_limit", 4),
                                          proactive=True, details=True, directory=directory)
         if trace.get("invalidated"):
             return "", trace
         trace.update(chosen=[], estimated_tokens=0)
+        from src.core.user_portrait import address_facts_allowed
+        profile = getattr(ctx, "profile", None) or {}
+        if any(f.kind == "address" for f in facts):
+            if getattr(profile, "memory_engine", None) != "v3":
+                from .v3.cognition import effective
+                profile = effective(manager, profile)
+            if not address_facts_allowed(profile):
+                facts = [f for f in facts if f.kind != "address"]
         body = _render(trace, [f for f in facts if f.weight >= .6], summaries, ctx.locale,
                        summary_limit=manager._cfg.get("topic_summary_limit", 2))
         trace["estimated_tokens"] += int(bool(body))

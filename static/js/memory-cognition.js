@@ -4,7 +4,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
   props: {pid:String, locale:String, kind:String, preview:Boolean, base:String, styleText:String, legacyPersona:Object},
   emits:['manage'],
   data() {
-    return {editingBase:false, editingPortrait:false, seq:0, legacy:false, scope:null, revision:'', form:{}, original:{}, history:[],
+    return {editingBase:false, editingPortrait:false, addresses:[], seq:0, legacy:false, scope:null, revision:'', form:{}, original:{}, history:[],
       saving:false, note:'', conflict:false, offline:false, own:null, ownDirty:false};
   },
   computed: {
@@ -67,7 +67,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
     },
     async reload() {
       const seq=++this.seq, pid=this.pid;
-      Object.assign(this,{legacy:false, own:null, ownDirty:false, scope:null, editingBase:false, editingPortrait:false, history:[],form:{},original:{},revision:'',
+      Object.assign(this,{legacy:false, own:null, ownDirty:false, scope:null, editingBase:false, editingPortrait:false, history:[],addresses:[],form:{},original:{},revision:'',
         saving:false,note:'',conflict:false,offline:false});
       if (!pid) return;
       const root = getBaseUrl() + '/memory/' + encodeURIComponent(pid);
@@ -93,20 +93,25 @@ window.SK_COMPONENTS['memory-cognition'] = {
         this.scope={url,key,pid,editable:info.editable===true,progress:info.progress,base:info.original,style:info.original_style};
         this.revision=info.revision;
         this.history=info.entries;
+        this.addresses=this.portrait ? info.current.address_forms?.forms || [] : [];
         this.original=Object.fromEntries(this.fields.map(k=>[k,info.current[k] || '']));
         this.form={...this.original};
       } catch (e) {
         if (seq===this.seq) this.failed(e);
       }
     },
-    refresh() {
-      if (this.saving || (this.dirty && !window.confirm(this.tr(
+    ask(message) {
+      return window.AppDialog.ask(this, message, () => [this.pid, this.seq, this.scope, this.revision,
+        this.saving, this.conflict, JSON.stringify(this.form)]);
+    },
+    async refresh() {
+      if (this.saving || (this.dirty && !await this.ask(this.tr(
         'Discard unsaved edits and reload?', '放弃未保存的编辑并刷新？')))) return;
       this.reload();
     },
     async review(anchor=false) {
       if (this.dirty || !this.scope?.editable || this.saving || this.conflict) return;
-      if (!window.confirm(anchor ? this.tr('Use the memory model to extract core traits from the original persona?', '调用记忆模型，从基础人设提取核心锚点？') : this.tr(
+      if (!await this.ask(anchor ? this.tr('Use the memory model to extract core traits from the original persona?', '调用记忆模型，从基础人设提取核心锚点？') : this.tr(
           'Use the memory model to review a sample of available private chat from the last 90 days? This uses your API budget. Accepted changes are saved to revision history.',
           '调用记忆模型，从近 90 天仍可用的单聊中抽样整理？会消耗 API 额度，修改会保存至历史版本。'))) return;
       const {url,key,pid}=this.scope, seq=this.seq;
@@ -133,14 +138,23 @@ window.SK_COMPONENTS['memory-cognition'] = {
         if (seq===this.seq) this.saving=false;
       }
     },
-    async commit(version=null) {
+    direction(item) {
+      return item.direction==='character_to_user' ? this.tr('Character → you','角色 → 你') : this.tr('You → character','你 → 角色');
+    },
+    async commit(version=null, address=null) {
       if (!this.scope || this.saving || this.conflict || this.pid!==this.scope.pid) return;
       const {url,key,pid}=this.scope, seq=this.seq;
-      if (version!==null && !window.confirm(this.tr(
+      if (!this.scope.editable) return;
+      if (address && (!this.portrait || this.dirty || !this.addresses.includes(address) ||
+          !await this.ask(this.direction(address)+' · '+address.form+'\n'+this.tr(
+            'Stop using this entry? The opposite direction and past messages will stay unchanged.',
+            '停用这条称呼记录？反方向的称呼和历史消息会保留。')))) return;
+      if (version!==null && !await this.ask(this.tr(
           'Restore the draft just before this revision? Unsaved changes will be lost.',
           '恢复为这次修改之前的内容？当前未保存的修改将丢失。'))) return;
       const body={expected_revision:this.revision};
-      if (version!==null) body.version=version;
+      if (address) body.changes={remove_address:{form:address.form,direction:address.direction || 'user_to_character'}};
+      else if (version!==null) body.version=version;
       else body.changes=Object.fromEntries(this.fields.filter(k=>this.form[k]!==this.original[k]).map(k=>[k,this.form[k]]));
       this.saving=true;
       this.note='';
@@ -235,6 +249,15 @@ window.SK_COMPONENTS['memory-cognition'] = {
             </div>
           </details>
         </template>
+        <section v-if="portrait && addresses.length && !conflict">
+          <h4>{{tr('Forms of address','双方称呼')}}</h4>
+          <p class="form-hint">{{tr('Past usage depends on context. Stopping an entry keeps the other direction intact.','过往用法随语境变化，停用只影响所选方向。')}}</p>
+          <div v-for="f in addresses" :key="direction(f)+f.form" class="cog-row">
+            <div class="cog-text">{{direction(f)}} · <strong>{{f.form}}</strong><span v-if="f.context"> · {{f.context}}</span></div>
+            <button type="button" class="s-btn s-btn-secondary" :disabled="!scope.editable || saving || dirty || conflict"
+              :aria-label="tr('Stop using','停用')+' '+direction(f)+' '+f.form" @click="commit(null,f)">{{tr('Stop using','停用')}}</button>
+          </div>
+        </section>
         <fieldset v-if="!own?.active" :disabled="!scope.editable || saving">
           <div class="cog-actions">
             <button v-if="portrait && !editingPortrait && scope.editable" type="button" class="s-btn s-btn-primary"

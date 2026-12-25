@@ -36,6 +36,28 @@ class WorkspaceTests(unittest.TestCase):
         path.write_bytes(content)
         return path
 
+    def test_upload_and_restore_preflight_new_entries_before_creating_directories(self):
+        target = self.write("new/nested/report.txt")
+        version = self.store.snapshot("alpha", "prior")
+        target.unlink()
+        target.parent.rmdir()
+        target.parent.parent.rmdir()
+        root = self.store.directory("alpha")
+        (root / "empty").mkdir()
+        (root / ".hidden").write_bytes(b"private")
+        with patch.object(self.module, "MAX_ENTRIES", 4):
+            for operation in (lambda: self.store.write_file("alpha", "new/nested/report.txt", b"upload"),
+                              lambda: self.store.restore("alpha", "new/nested/report.txt", version)):
+                with self.assertRaises(self.module.WorkspaceLimitError):
+                    operation()
+                self.assertFalse((root / "new").exists())
+        with patch.object(self.module, "MAX_ENTRIES", 5):
+            self.store.restore("alpha", "new/nested/report.txt", version)
+            self.assertEqual(target.read_bytes(), b"before")
+            self.store.write_file("alpha", "new/nested/report.txt", b"replace")
+            self.assertEqual(target.read_bytes(), b"replace")
+            self.assertFalse(self.store.inventory("alpha")["truncated"])
+
     def test_restart_restore_and_profile_isolation(self):
         path = self.write("artifacts/report.txt")
         version = self.store.snapshot("alpha", "before-task")
@@ -307,6 +329,30 @@ class WorkspaceAPITests(unittest.IsolatedAsyncioTestCase):
     async def upload(self, name="report.txt", content=b"hello", **kwargs):
         return await self.request("POST", "/upload", data={"profile_id": "alpha"},
                                   files={"file": (name, content)}, **kwargs)
+
+    async def test_entry_limit_api_allows_last_slot_then_rejects_upload_and_restore(self):
+        root = self.store.directory("alpha")
+        target = root / "prior.txt"
+        target.write_bytes(b"old")
+        version = self.store.snapshot("alpha", "prior")
+        target.unlink()
+        # These count toward the actual scan limit but never appear in the file list.
+        (root / "empty").mkdir()
+        for n in range(self.module.MAX_ENTRIES - 2):
+            (root / f".item{n}").touch()
+        last = await self.upload("last.txt", b"last")
+        self.assertEqual(last.status_code, 200, last.text)
+        self.assertTrue(last.json()["snapshot_complete"])
+        blocked = await self.upload("extra.txt")
+        restore = await self.request("POST", "/restore", json={
+            "profile_id": "alpha", "path": "prior.txt", "version_id": version})
+        for response in (blocked, restore):
+            self.assertEqual(response.status_code, 413, response.text)
+            self.assertIn(self.module.WORKSPACE_REPAIR, response.json()["detail"])
+        self.assertFalse(target.exists())
+        self.assertFalse((root / "extra.txt").exists())
+        self.assertEqual((root / "last.txt").read_bytes(), b"last")
+        self.assertFalse(self.store.inventory("alpha")["truncated"])
 
     async def test_upload_list_preview_download_versions_restore(self):
         response = await self.upload()

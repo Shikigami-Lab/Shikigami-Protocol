@@ -39,9 +39,16 @@ window.SK_COMPONENTS['self-evolution'] = {
       if (run.status==='running') return this.tr('Looking back…','正在回看…');
       return this.tr('Not completed','未完成');
     },
+    runDetail(run) {
+      if (run.status==='failed') return run.reason ? this.problem(run.reason) : '';
+      if (run.status!=='changed' || !run.version) return '';
+      const entry=this.own.entries.find(h=>h.version===run.version && h.status==='applied' && h.triggered_by==='self');
+      return entry?.reason || '';
+    },
     problem(reason) {
       const text = ({
         interrupted:['The app closed before it finished.','应用中途关闭。'],
+        unexplained_shortening:['The draft was over 25% shorter without identifying what to give up. The current persona was kept and the shorter draft was discarded. You can edit the text above.','新稿缩短超过 25%，且没有说明主动放弃了哪些内容。已保留现稿，未保存缩短稿。可在上方手动编辑正文。'],
         invalid_reply:['The model returned an unusable draft. Nothing was changed.','模型返回的内容不可用，没有改动。'],
         source_changed:['Settings or sources changed meanwhile. Nothing was changed.','期间设置或来源有变化，没有改动。'],
         budget:['A request or cost limit was reached.','已达到请求或费用上限。'],
@@ -50,7 +57,7 @@ window.SK_COMPONENTS['self-evolution'] = {
       })[reason];
       if (text) return this.tr(...text);
       const other = reason && window.MemoryV3?.reviewReason(reason,this.locale);
-      return other || this.tr('The request failed. Please try again.','请求失败，请稍后再试。');
+      return other && other!==String(reason).trim() ? other : this.tr('The request failed. Please try again.','请求失败，请稍后再试。');
     },
     changedLines(before,after) {
       const other=new Set((before || '').split('\n'));
@@ -69,7 +76,8 @@ window.SK_COMPONENTS['self-evolution'] = {
       this.proposal=true;
     },
     async commit(body,question) {
-      if (this.busy || (question && !window.confirm(question))) return;
+      if (this.busy || (question && !await window.AppDialog.ask(this, question,
+          () => [this.scope, this.own, this.own?.revision, this.busy, this.blocked, JSON.stringify(this.form)]))) return;
       const own=this.own;
       this.busy='save';
       try {
@@ -130,15 +138,15 @@ window.SK_COMPONENTS['self-evolution'] = {
           <button type="button" class="s-btn s-btn-secondary" @click="form={...own.current};proposal=false">{{tr('Cancel','取消')}}</button>
         </div>
       </fieldset>
+      <p v-if="own.runs[0]?.reason==='unexplained_shortening'" role="status" class="form-hint">{{problem(own.runs[0].reason)}}</p>
       <details v-if="own.runs.length" class="cog-fold">
         <summary>{{tr('Times it looked back','回看记录')}} · {{own.runs.length}}</summary>
         <div v-for="(run,i) in own.runs" :key="i" class="self-run">
           <div class="cog-row cog-progress">
-            <span>{{dateText(run.started)}} · {{run.origin==='reflection' ? tr('During reflection','自省时') : tr('While chatting','聊天时')}}</span>
+            <span>{{dateText(run.started)}}<template v-if="run.origin"> · {{run.origin==='reflection' ? tr('During reflection','自省时') : tr('While chatting','聊天时')}}</template></span>
             <span>{{outcome(run)}}</span>
           </div>
-          <div class="cog-text">{{run.about}}</div>
-          <p v-if="run.reason" class="form-hint">{{run.status==='failed' ? problem(run.reason) : run.reason}}</p>
+          <p v-if="runDetail(run)" class="form-hint">{{runDetail(run)}}</p>
         </div>
       </details>
       <details v-if="own.entries.length" class="cog-fold">
@@ -148,6 +156,10 @@ window.SK_COMPONENTS['self-evolution'] = {
           <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn. This version is no longer used.','来源已撤回，不再使用这一版。')}}</p>
           <template v-else>
             <p v-if="h.reason">{{h.reason}}</p>
+            <div v-if="h.let_go?.length" class="cog-text">
+              <strong>{{tr('Deliberately left behind','主动放弃的内容')}}</strong>
+              <ul><li v-for="(item,i) in h.let_go" :key="i">{{item}}</li></ul>
+            </div>
             <details v-if="h.account" class="cog-fold">
               <summary>{{tr('In its own words','角色的独白')}}</summary>
               <div class="cog-text">{{h.account}}</div>

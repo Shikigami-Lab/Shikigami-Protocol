@@ -238,6 +238,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
     def start(self):
         command = self.runtime._command(self.run)
         spec, = [arg for arg in command if arg.endswith(",target=/workspace")]
+        self.assertEqual("readonly" in spec.split(","), self.run.worker_mount.partial)
         view = Path(spec.split("source=")[1].split(",")[0])
         self.assertNotEqual(view, self.base)
         self.assertFalse(view.is_relative_to(self.base))
@@ -305,6 +306,8 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((view / "entry").exists())
         (view / "entry").write_bytes(b"bad")
         self.assertEqual(await self.finish(), "failed")
+        self.assertIn("choose a new filename", self.runtime.store.get_run(self.run.id)["error"])
+        self.assertFalse(self.run.artifacts)
         self.assertIn(b"sealed-marker", moved.read_bytes())
 
     async def discard(self, kind, expected):
@@ -386,15 +389,237 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(view.exists())
         self.assertTrue((sibling / "keep").exists())
 
-    async def test_changed_and_unknown_files_do_not_trigger_host_deletion(self):
+    async def start_autonomous_workspace(self):
+        await self.finish("cancelled")
+        self.options["autonomy_enabled"] = True
+        session = SimpleNamespace(id="unit", profile_id="unit")
+        self.runtime.app.state.session_manager = SimpleNamespace(get_current=lambda: session)
+        self.run = self.runtime.prepare(session, [dict(role="system", content="Fixture"),
+            dict(role="user", content="Organize")], self.runtime.tool_model_preset(), origin="reflection")
+        return self.start()
+
+    def autonomous_receipt(self):
+        results = [row["payload"]["result"] for row in self.runtime.reflection_results("unit")
+                   if "outcome" in row["payload"]["result"]]
+        self.assertEqual(len(results), 1)
+        return results[0]
+
+    async def test_reflection_rejected_move_drops_worker_success(self):
+        view = await self.start_autonomous_workspace()
+        (view / "one.txt").rename(view / "two.txt")
+        await self.runtime._publish(self.run, {"type": "reply_delta", "text": "Moved successfully"})
+        self.assertEqual(await self.finish(), "failed")
+        receipt = self.autonomous_receipt()
+        self.assertEqual(receipt["state"], "failed")
+        self.assertIn("rename", receipt["error"])
+        self.assertEqual(receipt["outcome"]["artifacts"], [])
+        self.assertFalse(receipt["outcome"].get("summary"))
+        self.assertEqual(self.file.read_bytes(), b"alpha")
+        self.assertFalse((self.base / "two.txt").exists())
+
+    async def test_reflection_failed_links_keep_published_file_only(self):
+        view = await self.start_autonomous_workspace()
+        (view / "one.txt").write_bytes(b"revised")
+        self.run.file_effects["one.txt"] = {}
+        await self.runtime._publish(self.run, {"type": "reply_delta", "text": "All links saved"})
+        with patch("src.agent.file_effects.apply", side_effect=ValueError("link failed")):
+            self.assertEqual(await self.finish(), "failed")
+        receipt = self.autonomous_receipt()
+        self.assertIn("Files published", receipt["error"])
+        self.assertEqual([a["path"] for a in receipt["outcome"]["artifacts"]], ["one.txt"])
+        self.assertEqual(self.file.read_bytes(), b"revised")
+        self.assertFalse(receipt["outcome"].get("summary"))
+
+    async def test_entry_budget_rejects_merged_tree_before_staging(self):
+        for n in range(3):
+            (self.base / f"empty{n}").mkdir()
+        with patch("src.agent.workspace.MAX_ENTRIES", 5):
+            view = self.start()
+            (view / "one.txt").write_bytes(b"edit")
+            (view / "new").mkdir()
+            (view / "new/two.txt").write_bytes(b"extra")
+            self.assertEqual(await self.finish(), "failed")
+            self.assertIn("exceeds limits", self.runtime.store.get_run(self.run.id)["error"])
+            self.assertFalse(self.run.artifacts)
+            self.assertEqual(self.file.read_bytes(), b"alpha")
+            self.assertFalse((self.base / "new").exists())
+            self.assertFalse(self.store.inventory("unit")["truncated"])
+
+    async def test_entry_added_after_preflight_rolls_back_worker_files_only(self):
+        with patch("src.agent.workspace.MAX_ENTRIES", 2):
+            view = self.start()
+            (view / "one.txt").write_bytes(b"edited")
+            (view / "two.txt").write_bytes(b"added")
+            snapshot = self.store.snapshot
+
+            def concurrent_addition(*args, **kwargs):
+                (self.base / "outside-edit").mkdir()
+                return snapshot(*args, **kwargs)
+
+            with patch.object(self.store, "snapshot", side_effect=concurrent_addition):
+                self.assertEqual(await self.finish(), "failed")
+            self.assertTrue((self.base / "outside-edit").is_dir())
+            self.assertEqual(self.file.read_bytes(), b"alpha")
+            self.assertFalse((self.base / "two.txt").exists())
+            self.assertFalse(self.store.versions("unit", "two.txt"))
+            self.assertFalse(self.run.artifacts)
+            self.assertFalse(self.store.inventory("unit")["truncated"])
+
+    async def test_exact_entry_budget_counts_shared_parent_once_and_ignores_rollback_copy(self):
+        (self.base / "empty").mkdir()
+        with patch("src.agent.workspace.MAX_ENTRIES", 5):
+            view = self.start()
+            (view / "one.txt").write_bytes(b"edit")
+            (view / "shared").mkdir()
+            for name in ("a", "b"):
+                (view / "shared" / name).write_bytes(b"result")
+            self.assertEqual(await self.finish(), "completed")
+            self.assertFalse(self.run.workspace_warning)
+            self.assertEqual({a["path"] for a in self.run.artifacts}, {"one.txt", "shared/a", "shared/b"})
+            self.assertFalse(self.store.inventory("unit")["truncated"])
+            self.assertTrue(self.store.versions("unit", "shared/a")[0]["snapshot_complete"])
+
+    async def test_delete_rejects_entire_publication(self):
         view = self.start()
         (view / "one.txt").unlink()
         (view / ".unknown").write_bytes(b"hidden")
         (view / "new.txt").write_bytes(b"ordinary")
-        self.assertEqual(await self.finish(), "completed")
+        self.assertEqual(await self.finish(), "failed")
+        self.assertIn("delete", self.runtime.store.get_run(self.run.id)["error"])
         self.assertEqual(self.file.read_bytes(), b"alpha")
-        self.assertEqual((self.base / "new.txt").read_bytes(), b"ordinary")
+        self.assertFalse((self.base / "new.txt").exists())
         self.assertFalse((self.base / ".unknown").exists())
+        self.assertFalse(self.run.artifacts)
+
+    async def test_move_cannot_publish_as_copy(self):
+        view = self.start()
+        (view / "sorted").mkdir()
+        (view / "one.txt").rename(view / "sorted/two.txt")
+        await self.runtime._publish(self.run, {"type": "reply_delta", "text": "Moved successfully"})
+        self.assertEqual(await self.finish(), "failed")
+        event = (await self.run.queue.get())["agent_event"]
+        self.assertEqual(event["type"], "failed")
+        self.assertIn("rename", event["error"])
+        from src.agent.projection import reply_evidence
+        row = self.runtime.store.get_run(self.run.id)
+        evidence = reply_evidence(self.run, row, self.runtime.store.task_context("unit", self.run.id),
+                                  screen_allowed=False)
+        self.assertEqual(evidence["error"], event["error"])
+        self.assertNotIn("worker_conclusion", evidence)
+        self.assertFalse((self.base / "sorted").exists())
+        self.assertEqual(self.file.read_bytes(), b"alpha")
+
+    async def test_501_files_allow_read_only_and_manual_recovery(self):
+        for n in range(500):
+            (self.base / f"{n}.txt").write_bytes(b"item")
+        view = self.start()
+        self.assertEqual(len(list(view.iterdir())), 500)
+        self.assertTrue(self.run.worker_mount.partial)
+        self.assertEqual(await self.finish(), "completed")
+        result = self.runtime.store.get_run(self.run.id)["events"][-1]["result"]
+        self.assertIn("500", result["workspace_warning"])
+        self.assertIn("read-only", result["workspace_warning"])
+        self.assertFalse(result["artifacts"])
+        with self.assertRaisesRegex(ValueError, "move"):
+            self.store.write_file("unit", "one.txt", b"fixed")
+        (self.base / "499.txt").rename(self.root / "archived.txt")
+        self.store.write_file("unit", "one.txt", b"fixed")
+        self.assertEqual(self.file.read_bytes(), b"fixed")
+
+    async def test_partial_view_cannot_publish_an_edit(self):
+        with patch("src.agent.workspace.MAX_FILES", 1):
+            (self.base / "two.txt").write_bytes(b"other")
+            view = self.start()
+            next(view.iterdir()).write_bytes(b"bad")
+            self.assertEqual(await self.finish(), "failed")
+            self.assertIn("move", self.runtime.store.get_run(self.run.id)["error"])
+            self.assertEqual(self.file.read_bytes(), b"alpha")
+            self.assertEqual((self.base / "two.txt").read_bytes(), b"other")
+
+    async def test_depth_limit_allows_non_file_task(self):
+        (self.base / "deep").mkdir()
+        (self.base / "deep/item").write_bytes(b"keep")
+        with patch("src.agent.workspace.MAX_DEPTH", 1):
+            view = self.start()
+            self.assertFalse((view / "deep").exists())
+            self.assertEqual(await self.finish(), "completed")
+            self.assertIn("shorten", self.run.workspace_warning)
+        self.assertEqual((self.base / "deep/item").read_bytes(), b"keep")
+
+    async def test_oversize_omission_allows_read_only(self):
+        (self.base / "large").write_bytes(b"oversize")
+        with patch("src.agent.workspace.MAX_FILE_BYTES", 5):
+            view = self.start()
+            self.assertFalse((view / "large").exists())
+            self.assertEqual((view / "one.txt").read_bytes(), b"alpha")
+            self.assertEqual(await self.finish(), "completed")
+            self.assertIn("incomplete", self.run.workspace_warning)
+        self.assertEqual((self.base / "large").read_bytes(), b"oversize")
+
+    async def test_oversized_output_cannot_publish_other_changes(self):
+        view = self.start()
+        (view / "one.txt").write_bytes(b"edit")
+        (view / "large").write_bytes(b"oversize")
+        with patch("src.agent.workspace.MAX_FILE_BYTES", 5):
+            self.assertEqual(await self.finish(), "failed")
+        self.assertIn("smaller", self.runtime.store.get_run(self.run.id)["error"])
+        self.assertEqual(self.file.read_bytes(), b"alpha")
+        self.assertFalse((self.base / "large").exists())
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node for the shipped Vue task card")
+    async def test_workspace_notices_reach_vue(self):
+        import httpx
+        from fastapi import FastAPI
+        from src.api import agent, workspace
+
+        session = SimpleNamespace(id="unit", profile_id="unit")
+        app = FastAPI()
+        app.state.agent_runtime = self.runtime
+        app.state.session_manager = SimpleNamespace(get_by_id=lambda _: session)
+        app.include_router(agent.router)
+        app.include_router(workspace.router)
+        events = []
+        view = self.start()
+        (view / "one.txt").rename(view / "two.txt")
+        self.assertEqual(await self.finish(), "failed")
+        events.append((await self.run.queue.get())["agent_event"])
+
+        def next_view():
+            self.run = self.runtime.prepare(session, [dict(role="system", content="Fixture"),
+                dict(role="user", content="Inspect")], self.runtime.tool_model_preset())
+            return self.start()
+
+        moved = self.original.rename(self.base / "protected.json")
+        (next_view() / moved.name).write_bytes(b"bad")
+        self.assertEqual(await self.finish(), "failed")
+        self.assertIn(b"sealed-marker", moved.read_bytes())
+        events.append((await self.run.queue.get())["agent_event"])
+        version = self.store.snapshot("unit", "fixture")
+        for n in range(500):
+            (self.base / f"{n}.txt").write_bytes(b"item")
+        next_view()
+        self.assertEqual(await self.finish(), "completed")
+        events.append((await self.run.queue.get())["agent_event"])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://testserver/api/agent/") as client:
+            runs = await client.get("runs", params={"profile_id": "unit"})
+            files = await client.get("workspace/files", params={"profile_id": "unit"})
+            upload = await client.post("workspace/upload", data={"profile_id": "unit"},
+                                       files={"file": ("new.txt", b"new")})
+            restore = await client.post("workspace/restore", json=dict(
+                profile_id="unit", path="one.txt", version_id=version))
+            self.assertEqual([r.status_code for r in (runs, files, upload, restore)], [200, 200, 413, 413])
+        payload = dict(events=events, runs=runs.json(), files=files.json(),
+                       upload=upload.json(), restore=restore.json())
+        fixture = self.root / "workspace-ui.json"
+        fixture.write_text(json.dumps(payload), encoding="utf-8")
+        check = subprocess.run(["node", "--test", "--test-name-pattern=workspace wire",
+                                "tests/agent-workspace-ui.test.js"],
+                               cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                               env={**os.environ, "WORKSPACE_UI_FIXTURE": str(fixture)},
+                               encoding="utf-8", timeout=30)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("workspace wire", check.stdout)
 
     async def test_reap_only_stale_verified_orphans(self):
         with patch("os.unlink", side_effect=PermissionError):
@@ -419,6 +644,15 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(os.getenv("WORKER_TEST_ROOT"), "requires disposable root and local rc2 image")
     async def test_real_offline_worker(self):
+        await self.offline_worker(partial=False)
+
+    @unittest.skipUnless(os.getenv("WORKER_TEST_ROOT"), "requires disposable root and local rc2 image")
+    async def test_real_offline_partial_mount_is_read_only(self):
+        (self.base / "deep").mkdir()
+        with patch("src.agent.workspace.MAX_DEPTH", 1):
+            await self.offline_worker(partial=True)
+
+    async def offline_worker(self, *, partial):
         runtime = self.runtime
         bundle = self.root / "bundle"
         bundle.mkdir()
@@ -448,7 +682,8 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             if len(wires) == 1:
                 args = {"description": "Inspect synthetic mount",
                         "command": "ls -A; cat one.txt; cat .hidden protected.json 2>/dev/null; "
-                                   "printf result > result.txt; printf witness"}
+                                   "if (printf result > result.txt) 2>/dev/null; then printf witness; "
+                                   "else printf blocked; fi"}
                 delta = dict(role="assistant", tool_calls=[dict(index=0, id="probe", type="function",
                     function=dict(name="bash", arguments=json.dumps(args)))])
             else:
@@ -467,7 +702,12 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             events = [e["agent_event"] async for e in runtime.stream(self.run)]
         self.assertEqual(events[-1]["type"], "completed", (events[-1], self.run.diagnostics))
         self.assertEqual(len(wires), 2)
-        self.assertIn("alphawitness", wires[-1])
+        self.assertIn("alphablocked" if partial else "alphawitness", wires[-1])
         self.assertNotIn("sealed-marker", "".join(wires))
         self.assertIn(b"sealed-marker", moved.read_bytes())
-        self.assertEqual((self.base / "result.txt").read_bytes(), b"result")
+        if partial:
+            self.assertIn("partial, read-only view", wires[0])
+            self.assertIn("read-only", events[-1]["workspace_warning"])
+            self.assertFalse((self.base / "result.txt").exists())
+        else:
+            self.assertEqual((self.base / "result.txt").read_bytes(), b"result")

@@ -224,11 +224,11 @@
             }
             if (ev.op === 'apply-stt') {
               this.miscErrorText = this.tw('setupWizardApplySttFailed');
-              window.alert(this.miscErrorText);
+              window.AppDialog.error(this, this.miscErrorText);
             }
             if (ev.op === 'launch-gptsovits') {
               this.miscErrorText = this.tw('setupWizardGptsovitsLaunchFailed');
-              window.alert(this.miscErrorText);
+              window.AppDialog.error(this, this.miscErrorText);
             }
           } else {
             if (ev.op === 'pip-install') this.pipErrorText = '';
@@ -296,10 +296,11 @@
         this.startOp({ op: 'pip-install', packages, target, index_url: index_url || '' });
       },
       /** @param {string[]} packages @param {string[]} [dirs] @param {boolean} [skipConfirm] */
-      pipUninstall(packages, dirs, skipConfirm) {
+      async pipUninstall(packages, dirs, skipConfirm) {
         const pkgs = packages || [];
         if (!pkgs.length) return;
-        if (!skipConfirm && !window.confirm(this.tw('confirmUninstallPackage'))) return;
+        if (!skipConfirm && !await window.AppDialog.ask(this, this.tw('confirmUninstallPackage'),
+            () => [this.g, this.busy, this.statusRefreshing])) return;
         // 勿在「先卸 torch 再装 CUDA」链式流程里清空：skipConfirm=true 时由 pipTorchCuda 预设 pending。
         if (!skipConfirm) this.pendingAfterPipUninstall = null;
         this.startOp({ op: 'pip-uninstall', packages: pkgs, dirs: dirs || [] });
@@ -337,11 +338,12 @@
           this.busy = false;
         }
       },
-      pipTorchCuda() {
+      async pipTorchCuda() {
         const url = (this.g && this.g.cuda_info && this.g.cuda_info.recommended_url)
           || 'https://download.pytorch.org/whl/cu124';
         if (this.g && this.g.torch_installed) {
-          if (!window.confirm(this.tw('confirmUninstallTorchForCuda'))) return;
+          if (!await window.AppDialog.ask(this, this.tw('confirmUninstallTorchForCuda'),
+            () => [this.g, this.busy, this.statusRefreshing])) return;
           this.pendingAfterPipUninstall = { type: 'torch-cuda', index_url: url };
           this.pipUninstall(['torch', 'torchvision', 'torchaudio'], [], true);
           return;

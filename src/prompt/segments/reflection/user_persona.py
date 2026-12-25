@@ -5,6 +5,7 @@
 
 新 schema：name + introduction + portrait（来自 ReflectionBuildContext.user_persona/profile）
 """
+from src.core.user_portrait import address_facts_allowed, format_mutual_address_facts
 from src.prompt.base import PromptSegment, ReflectionBuildContext, SegmentResult
 from src.prompt.registry import register
 from src.utils.memory_time import read_time_notice
@@ -29,17 +30,24 @@ class ReflectionUserPersonaSegment(PromptSegment):
         introduction = (up.get("introduction") or "").strip()
 
         profile = getattr(ctx, "profile", None) or {}
+        manager = ctx.memory_manager
+        from src.memory.v3.host import is_v3
+        if is_v3(manager) and getattr(profile, "memory_engine", None) != "v3":
+            from src.memory.v3.cognition import effective
+            profile = effective(manager, profile)
         portrait_block = profile.get("user_portrait") or {}
         portrait_cfg = profile.get("user_portrait_config") or {}
         portrait_enabled = portrait_cfg.get("enabled", True)
         portrait_text = (portrait_block.get("content") or "").strip() if portrait_enabled else ""
 
-        manager = ctx.memory_manager
         addresses = []
-        if portrait_enabled and portrait_cfg.get("address_forms_enabled", True) and manager and manager._cfg.get("enabled"):
+        if address_facts_allowed(profile) and manager and manager._cfg.get("enabled"):
             addresses = manager.get_address_facts()
 
-        if not any([name, introduction, portrait_text, addresses]):
+        usage = ""
+        if portrait_enabled and portrait_cfg.get("address_forms_enabled", True):
+            usage = format_mutual_address_facts(portrait_block=portrait_block, locale=ctx.locale)
+        if not any([name, introduction, portrait_text, addresses, usage]):
             return SegmentResult(messages=[])
 
         lines = ["【你所认识的人】"]
@@ -48,8 +56,10 @@ class ReflectionUserPersonaSegment(PromptSegment):
         if introduction:
             lines.append(introduction)
 
+        if usage:
+            lines.append(usage)
         if addresses:
-            lines.append("当前称呼偏好")
+            lines.append("Address preferences and context" if ctx.locale == "en" else "称呼偏好与适用情境")
             lines.extend(fact.contextual_content() for fact in addresses)
 
         if portrait_text:

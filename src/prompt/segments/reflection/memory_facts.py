@@ -42,7 +42,9 @@ class ReflectionMemoryFactsSegment(PromptSegment):
         try:
             recent_user_text = [turn.get("content", "")[:300] for turn in ctx.recent_turns
                                 if turn.get("role") == "user"]
+            from src.core.user_portrait import address_facts_allowed
             facts = mm.get_reflection_context_facts(
+                include_address=address_facts_allowed(ctx.profile or {}),
                 max_count=4, min_weight=0.6, query="\n".join(recent_user_text[-3:]),
             )
         except Exception:

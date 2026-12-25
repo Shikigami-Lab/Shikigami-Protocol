@@ -18,6 +18,7 @@ from typing import Any, Dict
 from src.config.prompt_loader import get_locale
 from src.utils.memory_time import read_time_notice
 from src.core.user_portrait import (
+    address_facts_allowed,
     extract_style_address_form,
     format_mutual_address_facts,
     recent_context_status,
@@ -120,18 +121,19 @@ class UserPersonaSegment(PromptSegment):
         # Mutual address goes on its own lines, not inside the portrait prose: the address
         # table is kept exact, while the portrait is rewritten on every refresh.
         address_line = ""
+        addresses = manager.get_address_facts() if manager and manager._cfg.get("enabled") else []
+        if addresses:
+            ctx.extras["current_address_fact_ids"] = [fact.id for fact in addresses]
         if portrait_enabled and portrait_cfg.get("address_forms_enabled", True):
-            addresses = manager.get_address_facts() if manager and manager._cfg.get("enabled") else []
             address_line = format_mutual_address_facts(
                 name,
-                portrait_block,
+                portrait_block=portrait_block,
                 locale=get_locale(),
                 style_address_form=style_address_form,
             )
-            if addresses:
-                ctx.extras["current_address_fact_ids"] = [fact.id for fact in addresses]
+            if addresses and address_facts_allowed(ctx.profile):
                 current = "\n".join(fact.contextual_content() for fact in addresses)
-                label = "Current forms of address" if get_locale() == "en" else "当前称呼偏好"
+                label = "Address preferences and context" if get_locale() == "en" else "称呼偏好与适用情境"
                 address_line = "\n".join(filter(None, (address_line, label, current)))
         elif name or style_address_form:
             # With the portrait off, still state how the character addresses the user.

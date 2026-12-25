@@ -34,6 +34,7 @@ class Channels(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(target.id, trace["reasons"])
 
     def test_topic_can_add_background_alongside_body_hit(self):
+        self.m._cfg["recent_fact_quota"] = 0  # Count topic additions separately.
         direct = self.fact("复查釉色", "工艺")
         self.fact("窑门密封完成", "陶艺")
         self.fact("挑选坯料", "陶艺")
@@ -68,7 +69,7 @@ class Channels(unittest.IsolatedAsyncioTestCase):
 
     def test_independent_topic(self):
         f = self.fact("阀芯换成陶瓷件", "水路修复")
-        self.fact("裁剪防尘罩", "器材保养")
+        self.fact("裁剪防尘罩", "器材保养", updated_at=1)
         with self.m.facts.transaction() as db:
             topics.assign(db, f, "水路修复", [], aliases=["管网维护"], scope="供水故障排查")
         self.m._cfg["topic_directory_limit"] = 0

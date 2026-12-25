@@ -195,7 +195,7 @@ def memory_read(manager, session, request, *, work=None):
 
 
 async def process(app, session, *, reason="auto", work=None, decide=None, now=None, ledger=None,
-                  transport=None, expected_job=None, maintenance=True):
+                  transport=None, expected_job=None, maintenance=True, defer_revision=None):
     """Process a sealed page. A minute tick can pick up the next page after restart."""
     from . import runner, scheduler
     m = current_manager(app, session)
@@ -274,7 +274,8 @@ async def process(app, session, *, reason="auto", work=None, decide=None, now=No
         result = await runner.run(m, work, decide=decide, read=lambda q: memory_read(m, session, q, work=work),
                                   validate=valid, allow_forget=config["allow_forget"], specialize=specialize,
                                   commitments=getattr(app.state, "memory_commitments", None) if tracking else None,
-                                  max_requests=config["max_requests"], automatic=reason != "manual")
+                                  max_requests=config["max_requests"], automatic=reason != "manual",
+                                  defer_revision=defer_revision)
         result["page_status"] = result["status"]
         if result["status"] not in ("cancelled", "conflict"):
             with m.facts.transaction() as db:

@@ -379,11 +379,148 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Full proactive context",calls[0][0]["content"])
         self.assertIn("https://example.test/a",calls[1][0]["content"])
         runtime.autonomy.research.assert_awaited_once()
-        self.assertEqual(runtime.autonomy.research.call_args.args[1],"new public aquarium exhibits")
+        from src.agent.public_topics import public_catalog
+        self.assertEqual(public_catalog()[runtime.autonomy.research.call_args.args[1]], "Public aquarium exhibits")
         self.assertEqual(self.stored,[("assistant",spoken)])
         self.assertEqual(self._streamed_text(),spoken)
         runtime.store.bind_messages.assert_called_once_with("web-run",assistant_message_id=41)
         self.assertEqual(self.engine._state["p1"]["proactive_log"][-1]["source"],"web_research")
+
+    async def test_unmapped_question_allows_ordinary_speech_without_egress(self):
+        research = mock.AsyncMock()
+        self.engine._app.state.agent_runtime = SimpleNamespace(
+            autonomy=SimpleNamespace(research_enabled=lambda _: True, research=research))
+        calls = []
+
+        class Provider:
+            async def stream_chat(self, messages):
+                calls.append(messages)
+                if len(calls) == 1:
+                    yield '<shikigami-task>{"goal":"候鸟为什么夜间迁徙"}</shikigami-task>'
+                else:
+                    yield '{"kind":"personal","claims_research":false,"text":"我想安静坐 5 分钟，陪陪你。"}'
+
+        await self._speak(provider=Provider())
+        self.assertEqual(len(calls), 2)
+        self.assertIn("动物行为", str(calls[0]))
+        self.assertNotIn("候鸟", str(calls[1]))
+        self.assertIn("claims_research", str(calls[1]))
+        self.assertEqual(self.stored, [("assistant", "我想安静坐 5 分钟，陪陪你。")])
+        research.assert_not_awaited()
+
+    async def test_no_evidence_accepts_only_declared_personal_chat_or_silence(self):
+        import json
+        from src.core.proactive_research import stream_reply
+
+        frame = '<shikigami-task>{"goal":"public aquarium exhibits"}</shikigami-task>'
+
+        def personal(text, **extra):
+            return json.dumps({"kind":"personal", "claims_research":False, "text":text, **extra})
+
+        claim = "我刚刚查过了，展馆周二闭馆。"
+        invalid = [claim, "[Source](//example.invalid/demo)", "null", '{"kind":"silence"}',
+                   personal(claim, claims_research=True), personal(claim, kind="report"),
+                   personal("Ready?", source="unverified"), personal("Hello", claims_research=0),
+                   personal("[Source](//example.invalid/demo)"), personal("https://example.invalid"),
+                   personal(frame), personal("  "), personal(None), '{"kind":"personal","text":"missing"}',
+                   '{"kind":"personal","claims_research":true,"claims_research":false,"text":"conflict"}']
+        texts = ["我想喝杯茶，听听歌…… ☕", "It\u2019s 9:30 — I\u2019d love 2 more minutes!",
+                 "想一起坐坐吗？", "我还在想 6//2 = 3… [A][B] 都挺好！", "One, two... 3!\n" + "今天慢慢来。" * 40]
+        cases = [(raw, []) for raw in invalid] + [(personal(text), [text]) for text in texts]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                calls = []
+
+                class Provider:
+                    async def stream_chat(self, messages):
+                        calls.append(messages)
+                        if len(calls) == 1:
+                            yield frame
+                        else:
+                            yield raw[:8]
+                            yield raw[8:]
+
+                outcome = {}
+                research = mock.AsyncMock(return_value=None)
+                tokens = stream_reply(Provider(), [], research, lambda: True, set(), outcome)
+                self.assertEqual([token async for token in tokens], expected)
+                self.assertEqual(outcome, {})
+                self.assertEqual(len(calls), 2)
+                self.assertNotIn("public aquarium exhibits", str(calls[1]))
+                research.assert_awaited_once()
+
+    async def test_offered_id_without_evidence_cannot_publish_an_invented_link(self):
+        from src.agent.public_topics import approved_subjects
+        catalog = approved_subjects(["Optics"])
+        topic = next(iter(catalog))
+        research = mock.AsyncMock(return_value=None)
+        self.engine._app.state.agent_runtime = SimpleNamespace(
+            autonomy=SimpleNamespace(research_enabled=lambda _: True, research=research, public_topics=catalog))
+        calls = []
+
+        class Provider:
+            async def stream_chat(self, messages):
+                calls.append(messages)
+                if len(calls) == 1:
+                    yield '<shikigami-task>{"goal":"' + topic + '"}</shikigami-task>'
+                else:
+                    yield "Source: https://example.test/invented"
+
+        await self._speak(provider=Provider())
+        self.assertIn(topic + " Optics", str(calls[0]))
+        research.assert_awaited_once()
+        self.assertEqual(research.call_args.args[1], topic)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.stored, [])
+        self.assertEqual(self._streamed_text(), "")
+
+    async def test_no_sources_fallback_cannot_dispatch_or_rearm_the_same_turn(self):
+        frame = '<shikigami-task>{"goal":"public aquarium exhibits"}</shikigami-task>'
+        for result, fallback in ((None, frame), ({"sources": []}, frame[:-5])):
+            with self.subTest(fallback=fallback):
+                self.session.reflection_state["urgency"] = 0.9
+                calls = []
+                research = mock.AsyncMock(return_value=result)
+                self.engine._app.state.agent_runtime = SimpleNamespace(
+                    autonomy=SimpleNamespace(research_enabled=lambda _: True, research=research))
+
+                class Provider:
+                    async def stream_chat(self, messages):
+                        calls.append(messages)
+                        yield frame if len(calls) == 1 else fallback
+
+                await self._speak(provider=Provider())
+                self.assertEqual(len(calls), 2)
+                research.assert_awaited_once()
+                self.assertEqual(self.session.reflection_state["urgency"], 0)
+                self.assertEqual(self.stored, [])
+                self.assertEqual(self._streamed_text(), "")
+
+    async def test_revoke_during_selection_or_research_stops_further_calls(self):
+        for revoke_in_selector in (True, False):
+            with self.subTest(selector=revoke_in_selector):
+                calls = []
+                enabled = True
+
+                async def revoke(*args):
+                    nonlocal enabled
+                    enabled = False
+
+                research = mock.AsyncMock(side_effect=revoke)
+                self.engine._app.state.agent_runtime = SimpleNamespace(
+                    autonomy=SimpleNamespace(research_enabled=lambda _: enabled, research=research))
+
+                class Provider:
+                    async def stream_chat(self, messages):
+                        calls.append(messages)
+                        yield '<shikigami-task>{"goal":"public aquarium exhibits"}</shikigami-task>'
+                        if revoke_in_selector:
+                            await revoke()
+
+                await self._speak(provider=Provider())
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(research.await_count, 0 if revoke_in_selector else 1)
+                self.assertEqual(self.stored, [])
 
     async def test_proactive_web_search_failure_does_not_turn_into_a_fabricated_topic(self):
         self.engine._app.state.agent_runtime = SimpleNamespace(
@@ -410,9 +547,10 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
             count = 0
             async def stream_chat(inner, messages):
                 inner.count += 1
-                yield ('<shikigami-task>{"goal":"new aquarium exhibits"}</shikigami-task>' if inner.count==1
+                yield ('<shikigami-task>{"goal":"new public aquarium exhibits"}</shikigami-task>' if inner.count==1
                        else "票价30元。[展览](https://example.test/a)")
         await self._speak(provider=Provider())
+        self.engine._app.state.agent_runtime.autonomy.research.assert_awaited_once()
         self.assertEqual(self.stored,[])
         self.assertEqual(self._streamed_text(),"")
 

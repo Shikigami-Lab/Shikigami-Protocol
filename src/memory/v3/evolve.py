@@ -70,7 +70,7 @@ def _enabled(m, profile):
 def _versions(db, allowed, verify):
     """Newest first, with the versions whose sources can still be used."""
     rows = [dict(version=r["version"], draft=json.loads(r["draft"]), prior=json.loads(r["prior"]),
-                 action=r["action"], reason=r["reason"], created=r["created"])
+                 action=r["action"], reason=r["reason"], created=r["created"], job=r["job_id"])
             for r in db.execute("SELECT * FROM v3_cognition WHERE kind=? ORDER BY version DESC", (KIND,))]
     cited = {r["version"]: r["draft"]["refs"] for r in rows if r["draft"]["refs"]}
     valid = verify(cited) if cited and allowed and verify else set()
@@ -148,6 +148,31 @@ def _tasks(app):
     return app.state.self_evolution_tasks
 
 
+def _run_history(db, rows):
+    # A trigger question has no independent source receipt. Never expose it
+    # through this ledger. Only a verified result can supply free-form prose.
+    versions = {row["version"]: row for row in rows if row["usable"] and row["action"] == KIND
+                and row["draft"]["refs"]}
+    runs = []
+    for r in db.execute("""SELECT id,started,finished,origin,status,version,reason
+                           FROM v3_self_runs ORDER BY id DESC LIMIT 50"""):
+        item = dict(started=r["started"], finished=r["finished"], status=r["status"])
+        version = versions.get(r["version"])
+        if (r["status"] == "changed" and version
+                and (version["job"] or "").startswith(f"self-{r['id']}-")):
+            item.update(version=r["version"], reason=version["reason"], origin=r["origin"])
+        elif r["status"] == "failed" and r["reason"] in {
+            "interrupted", "invalid_reply", "unexplained_shortening", "source_changed", "budget",
+            "no_history", "disabled", "missing_template", "unavailable", "invalid_usage", "model_mismatch",
+            "invalid_response", "settlement_failed", "content_filter", "empty_response", "response_truncated",
+            "provider_interrupted", "timeout", "network_error",
+        }:
+            # Public status codes only, never a model-written reason.
+            item["reason"] = r["reason"]
+        runs.append(item)
+    return runs
+
+
 def state(app, m, profile):
     """Everything the editor shows. Reading never starts a model request."""
     if not host.is_v3(m):
@@ -160,8 +185,7 @@ def state(app, m, profile):
         if not running:
             db.execute("UPDATE v3_self_runs SET status='failed',reason='interrupted',finished=? "
                        "WHERE status='running'", (time.time(),))
-        runs = [dict(r) for r in db.execute("""SELECT started,finished,origin,about,status,version,reason
-                                               FROM v3_self_runs ORDER BY id DESC LIMIT 50""")]
+        runs = _run_history(db, rows)
         used = _used(m, db)
         usable = {r["version"]: r["usable"] for r in rows}
         entries = []
@@ -175,7 +199,9 @@ def state(app, m, profile):
             source = next((r["version"] for r in rows[i + 1:] if r["draft"] == row["prior"]), None)
             open_ = source is None and not before or bool(source and usable[source])
             entry.update(status="applied", reason=row["reason"],
-                         account=row["draft"].get("account", "") if row["action"] == KIND else "", sources=row["draft"]["refs"],
+                         account=row["draft"].get("account", "") if row["action"] == KIND else "",
+                         let_go=row["draft"].get("let_go", []) if row["action"] == KIND else [],
+                         sources=row["draft"]["refs"],
                          can_rollback=bool(open_ and before))
             for name in FIELDS:
                 entry[name + "_before"] = before.get(name, "") if open_ else ""
@@ -487,7 +513,12 @@ class _Review:
             return False
         with m.facts.transaction() as db:
             head = db.execute("SELECT max(version) FROM v3_cognition WHERE kind=?", (KIND,)).fetchone()[0] or 0
-        return head == self.head and (not self.supplied or 0 in cognition._verify(m)({0: self.supplied}))
+        # Retained provenance can attest to an existing draft, never to raw
+        # messages read for this run. Explicit withdrawal invalidates both.
+        stored = self.current["draft"]["refs"]
+        return (head == self.head
+                and (not stored or 0 in cognition._verify(m, stored=True)({0: stored}))
+                and (not self.supplied or 0 in cognition._verify(m)({0: self.supplied})))
 
     async def ask(self, system, data, *, own_voice=False):
         if self.run_id:
@@ -556,10 +587,17 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         card = cognition.effective(m, review.profile)
         macros = review.macros(card)
         persona = expand_macros(self_persona(card), macros)
+        if not persona or not review.valid():
+            return dict(status="failed", reason="source_changed")
+        # Never read a historical draft or the legacy evolved projection as the original.
+        original = {}
+        if review.scope[1] and review.current["draft"]["authored"] == review.authored:
+            original = {k: expand_macros(review.profile.get(k) or "", macros)
+                        for k in ("base_prompt", "style_constraint")}
         task = rule("write", about=about)
         output = rule("write_output")
         thoughts = _thoughts(m)
-        data = dict(thoughts=[r["content"][:300] for r in thoughts])
+        data = dict(original=original, thoughts=[r["content"][:300] for r in thoughts])
         for look in (True, False):
             system = "\n\n".join([persona, task, *([rule("write_look")] if look else []), output])
             review.supplied = _refs([*rows.values(), *thoughts])
@@ -576,23 +614,32 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         if change is None:
             return dict(status="unchanged", reason=reason)
         # The monologue is the decision. The character then turns it into a text to be played from.
-        settled = await review.ask("\n\n".join([persona, rule("settle")]), dict(account=change["account"]), own_voice=True)
+        cited = {k: rows[k] for k in change["evidence"]}
+        material = dict(original=original, account=change["account"], rows=_show(cited))
+        settled = await review.ask("\n\n".join([persona, rule("settle")]), material, own_voice=True)
         text = settled.get("self").strip() if isinstance(settled.get("self"), str) else ""
-        if not len(fields["self"]) * _MIN_KEPT <= len(text) <= _longest(locale):
+        let_go = settled.get("let_go", [])
+        if not isinstance(let_go, list) or any(not isinstance(s, str) or not s.strip() for s in let_go):
             raise _Stop("invalid_reply")
+        # A large unexplained contraction is unsafe even when generation finished normally.
+        if not len(fields["self"]) * _MIN_KEPT <= len(text) <= _LIMITS["self"]:
+            raise _Stop("invalid_reply")
+        if not let_go and len(text) < len(fields["self"]) * 0.75:
+            raise _Stop("unexplained_shortening")
         if text == fields["self"]:
             return dict(status="unchanged", reason=reason)
         if not review.valid():
             return dict(status="failed", reason="source_changed")
-        refs = _refs([rows[k] for k in change["evidence"]])
+        refs = _refs([*cited.values(), *thoughts])
         with m.facts.transaction() as db:
             saved, current, _ = _read(m, db)
-            if ((saved[0]["version"] if saved else 0) != review.head or not current
+            if ((saved[0]["version"] if saved else 0) != review.head or current != review.current
                     or 0 not in cognition._verify(m)({0: refs})):
                 return dict(status="failed", reason="source_changed")
             draft = deepcopy(current["draft"])
             draft["fields"]["self"] = text
             draft["account"] = change["account"]
+            draft["let_go"] = let_go
             # The new text grew out of the old one, so it also rests on the earlier sources.
             draft["refs"].extend(r for r in refs if r not in draft["refs"])
             version = _append(db, saved, current, draft, KIND, reason,

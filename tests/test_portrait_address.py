@@ -118,6 +118,22 @@ def _segment_text(profile, locale="zh", global_persona=None):
 
 
 class UserPersonaSegmentAddressTests(unittest.TestCase):
+    def test_chat_and_reflection_share_context_and_switch(self):
+        from src.prompt.base import ReflectionBuildContext
+        from src.prompt.segments.reflection.user_persona import ReflectionUserPersonaSegment
+        profile = {"user_portrait": {"address_forms": {"forms": [
+            {"form": "Prism"}, {"form": "Jet", "direction": "character_to_user", "context": "on stage"},
+        ]}}}
+        ctx = ReflectionBuildContext("unit", profile, [], None, None, None, "Unit", "", None, None,
+                                     [], None, None, locale="en")
+        for enabled in (True, False):
+            profile["user_portrait_config"] = {"address_forms_enabled": enabled}
+            reflection = ReflectionUserPersonaSegment().build(ctx)
+            for text in (_segment_text(profile, "en"), str(reflection.messages)):
+                self.assertEqual('They addressed you as "Prism"' in text, enabled)
+                self.assertEqual('You addressed them as "Jet" (on stage)' in text, enabled)
+                self.assertNotIn('They addressed you as "Jet"', text)
+
     def test_pronoun_rule_does_not_become_a_name(self):
         text = _segment_text(_card(PRONOUN_RULE_STYLE))
         self.assertNotIn("他叫", text)

@@ -89,9 +89,31 @@ test('image and todo failures log fixed actions and preserve fallback behavior',
 });
 
 test('group, portrait, evolution and TTS failures never print errors or server text', async () => {
-  const { model, debug, output, check } = harness();
+  const { model, sandbox, debug, output, check } = harness();
+  const fetch = sandbox.fetch;
+  const historyRequests = [];
+  sandbox.fetch = async (url, options) => {
+    const route = new URL(url).pathname;
+    if (route === '/profiles/p1/user_portrait') {
+      return Response.json({ ok: true }, { headers: { 'X-Memory-Version': 'fixture-version' } });
+    }
+    if (route === '/profiles/p1/user_portrait/changelog') {
+      historyRequests.push(options?.headers?.['X-Memory-Version']);
+    }
+    return fetch(url, options);
+  };
+  const notifications = [];
+  Object.assign(model, {
+    selectedProfileId: 'p1', userPortraitHistoryGeneration: 0, userPortraitShowChangelog: false,
+    showToastKey: (...args) => notifications.push(args),
+  });
   await model.loadGroups();
-  await model.loadUserPortraitChangelog('p1');
+  await model.loadUserPortrait('p1');
+  await model.toggleUserPortraitChangelog();
+  assert.deepEqual(historyRequests, ['fixture-version']);
+  assert.deepEqual(notifications, [['uiPortraitFailed', 'error']]);
+  assert.ok(output.some(([level, message]) =>
+    level === 'error' && message === '[settings] loadUserPortraitChangelog failed'));
   await model.loadPersonaEvolution('p1');
   await model.loadTTSConfig();
   assert.equal(output.length, 4);

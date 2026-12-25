@@ -150,6 +150,21 @@ async def delete_group_messages_from(
     return {"ok": True}
 
 
+@router.delete("/groups/{group_id}/messages/clear")
+async def clear_group_messages(request: Request, group_id: str):
+    """清空本群全部聊天记录，群组保留。"""
+    mgr = _get_group_manager(request)
+    if mgr.get_group(group_id) is None:
+        raise HTTPException(status_code=404, detail=f"Group '{group_id}' not found")
+    store = mgr.get_conversation_store(group_id)
+    if store is None:
+        raise HTTPException(status_code=404, detail=f"Group store '{group_id}' not available")
+    mgr.source_policy.revoke_group(group_id, store.message_ids_at(0, through_end=True))
+    store.save_all([])
+    mgr.source_policy.resume_cleanup(f"group:{group_id}")
+    return {"ok": True, "group_id": group_id}
+
+
 @router.delete("/groups/{group_id}/messages/{msg_idx}")
 async def delete_group_message(
     request: Request, group_id: str, msg_idx: int
@@ -191,21 +206,6 @@ async def delete_group_message_by_id(
         "message_id": msg_id,
     })
     return {"ok": True}
-
-
-@router.delete("/groups/{group_id}/messages/clear")
-async def clear_group_messages(request: Request, group_id: str):
-    """清空本群全部聊天记录，群组保留。"""
-    mgr = _get_group_manager(request)
-    if mgr.get_group(group_id) is None:
-        raise HTTPException(status_code=404, detail=f"Group '{group_id}' not found")
-    store = mgr.get_conversation_store(group_id)
-    if store is None:
-        raise HTTPException(status_code=404, detail=f"Group store '{group_id}' not available")
-    mgr.source_policy.revoke_group(group_id, store.message_ids_at(0, through_end=True))
-    store.save_all([])
-    mgr.source_policy.resume_cleanup(f"group:{group_id}")
-    return {"ok": True, "group_id": group_id}
 
 
 @router.get("/groups/{group_id}/messages/search")
@@ -572,7 +572,9 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                     # 群聊也触发记忆提取：该人格的 fact/向量写入（recent_turns 来自本群 store）
                     try:
                         from src.api.chat import _fire_memory_tasks
-                        _fire_memory_tasks(session, store, request.app, group_id=group_id, user_message_id=user_message_id)
+                        from src.usage.context import diagnostic_scope
+                        with diagnostic_scope(exclude=True):
+                            _fire_memory_tasks(session, store, request.app, group_id=group_id, user_message_id=user_message_id)
                     except Exception as mem_err:
                         logger.warning("[group_chat] _fire_memory_tasks 失败: %s", mem_err)
                     prev_sender = display_name
@@ -627,9 +629,11 @@ async def _fire_task(fn, name: str = "task", retries: int = 1, retry_delay: floa
     """Fire-and-forget with retry (group chat affinity/emotion). fn() may return a coroutine."""
     for attempt in range(1 + retries):
         try:
-            result = fn()
-            if asyncio.iscoroutine(result):
-                await result
+            from src.usage.context import diagnostic_scope
+            with diagnostic_scope(exclude=True):
+                result = fn()
+                if asyncio.iscoroutine(result):
+                    await result
             return
         except Exception as e:
             if attempt < retries:

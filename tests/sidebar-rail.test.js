@@ -31,11 +31,12 @@ test('the compact sidebar owns both columns and only collapsed headers offer sho
   assert.match(header, /v-if="!sidebarOpen" ref="settingsTrigger"/);
 });
 
-test('current-character Memory opens content for the chat character after another profile was viewed', () => {
+test('current-character Memory opens content for the chat character after another profile was viewed', async () => {
   const state = Object.assign(settings.data(), {
     currentSessionId: 'chat-role', selectedProfileId: 'settings-role', memoryProfileId: 'previous-role',
     activeTab: 'memory', memoryActiveSubTab: 'maintenance',
     selectMemoryProfile: settings.methods.selectMemoryProfile,
+    hasMemoryEdits: settings.methods.hasMemoryEdits,
     canLeaveMemory: settings.methods.canLeaveMemory,
     replaceMemoryFacts: settings.methods.replaceMemoryFacts,
     clearMemoryCurationPreview: settings.methods.clearMemoryCurationPreview,
@@ -48,7 +49,7 @@ test('current-character Memory opens content for the chat character after anothe
     },
     $nextTick: callback => callback(),
   });
-  settings.methods.openMemoryPanel.call(state);
+  await settings.methods.openMemoryPanel.call(state);
 });
 
 test('avatars have native keyboard activation and retain drag and keyboard reorder', async () => {

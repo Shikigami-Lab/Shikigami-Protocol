@@ -114,7 +114,7 @@ def _directory(m, db, stamp, day):
     return token, legacy, native, unchanged, blocked
 
 
-def _read(m, *, day=None, offset=0, limit=None, snapshot=""):
+def _read(m, *, day=None, offset=0, limit=None, snapshot="", single_only=False):
     if not host.is_v3(m) or not m._cfg.get("enabled"):
         if snapshot:
             raise StaleEngine("Day projection changed")
@@ -142,6 +142,8 @@ def _read(m, *, day=None, offset=0, limit=None, snapshot=""):
         item = dict(date=key, status=r["status"], summary="", diary=None, sources=[])
         if key not in allowed or any(ref.get("prior_day") in blocked for ref in evidence.get(key, [])):
             item["status"] = "withdrawn"
+        elif single_only and any(ref["source"] != "single" for ref in evidence[key]):
+            continue
         elif r["status"] == "completed":
             parts = json.loads(r["parts"])
             item["summary"] = "\n".join(p["summary"] for p in parts if p.get("summary"))
@@ -152,7 +154,7 @@ def _read(m, *, day=None, offset=0, limit=None, snapshot=""):
         items.append(item)
     # Legacy drafts without citations inherit only the clean migration boundary.
     # Never revive one behind a withdrawn or deleted native entry.
-    old = [key for key in keys if key not in native]
+    old = [] if single_only else [key for key in keys if key not in native]
     active = {f.id for f in visibility.authorized(m, active=True)} if any(
         legacy[k].get("experience_ids") for k in old) else set()
     for key in old:
@@ -193,10 +195,10 @@ def get_day(m, date_str):
     return items[0] if items else None
 
 
-def prompt_rows(m):
+def prompt_rows(m, *, single_only=False):
     if not m._cfg.get("day_summary_enabled"):
         return []
-    rows, _, _ = _read(m)
+    rows, _, _ = _read(m, single_only=single_only)
     return [dict(date=r["date"], summary=r["summary"], diary=r["diary"])
             for r in reversed(rows) if r["status"] == "completed"
             and (r["summary"] or r["diary"])]
@@ -340,9 +342,36 @@ def _thoughts(m, day):
     return items, refs
 
 
-def _instructions(m, app, profile, day, macro_now):
+def _message_count(refs):
+    return len({(r["source"], r["id"]) for r in refs
+                if not r.get("prior_day") and r["source"] != "reflection"})
+
+
+def _activity(m, day):
+    """Compare only authorized earlier days. Never feed their prose to the model."""
+    with m.facts._connection(write=False) as db:
+        prior = {key: json.loads(raw) for key, raw in db.execute(
+            "SELECT date,refs FROM v3_days WHERE date<? AND status='completed' ORDER BY date DESC LIMIT 7",
+            (day,))}
+    blocked = _blocked_days(m)
+    allowed = _verified(m, prior, stored=True)
+    zone = m._cfg.get("timezone")
+    counts, sources = [], []
+    for key, refs in prior.items():
+        if key not in allowed or key in blocked or any(r.get("prior_day") in blocked for r in refs):
+            continue
+        # Persona evidence can refer to messages from another day.
+        counted = [r for r in refs if not r.get("prior_day") and r["source"] != "reflection"
+                   and r.get("timestamp") is not None
+                   and _local_time(r["timestamp"], zone).date().isoformat() == key]
+        counts.append(_message_count(counted))
+        sources.extend(dict(r, prior_day=key) for r in counted)
+    return counts, sources
+
+
+def _instructions(m, app, profile, day, macro_now, count, activity):
     system = m._memory_system_prompt("day_summary_prompt", profile, app, macro_now=macro_now)
-    context = m._build_day_summary_context(day, 0, profile, app)
+    context = m._build_day_summary_context(day, count, profile, app, activity_counts=activity)
     return system, get_prompt("memory.day_summary_input"), context
 
 
@@ -530,6 +559,8 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
         refs = [ref for p in pages for ref in p["refs"]]
         if not refs or day not in _verified(m, {day: refs}):
             return {"status": "conflict"}
+        count = _message_count(refs)
+        activity, activity_refs = _activity(m, day)
         card, dependencies = cognition.effective_with_evolution_refs(m, profile)
         refs.extend(dependencies)
         recent, prior_refs = _continuity(m, day)
@@ -555,13 +586,21 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
                 return {"status": "conflict"}
             # Freeze only the macro clock across validation and paid page resumes.
             macro_now = datetime.fromisoformat(row["macro_at"]) if row and row["macro_at"] else local
-            instructions = _instructions(m, app, card, day, macro_now)
+            instructions = _instructions(m, app, card, day, macro_now, count, activity)
             system, pattern, context = instructions
             context = dict(context)
             if recent:
                 context["recent_summaries"] = recent
             # Equal prose can come from different evidence. Never reuse those pages.
-            template = _hash(["private-entry-v2", instructions, dependencies, recent, prior_refs, thought_refs])
+            inputs = ["private-entry-v2", instructions, dependencies, recent, prior_refs, thought_refs]
+            saved_refs = list(refs)
+            if context.get("activity_note"):
+                # Counts depend on stored sources, not fresh transcript reads.
+                # Do not recursively copy a previous day's own comparison.
+                inputs.append(activity_refs)
+                known = {_hash(r) for r in prior_refs}
+                saved_refs.extend(r for r in activity_refs if _hash(r) not in known)
+            template = _hash(inputs)
             fingerprint = _hash([template, starts, layout])
             parts = json.loads(row["parts"]) if row else []
             db.execute("INSERT OR IGNORE INTO v3_day_usage VALUES(?,?)", (day, len(parts)))
@@ -571,7 +610,7 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
             db.execute(f"""INSERT OR REPLACE INTO {table}
                        (date,status,owner,updated,fingerprint,template,refs,parts,macro_at)
                        VALUES(?,'running',?,?,?,?,?,?,?)""",
-                       (day, owner, time.time(), fingerprint, template, json.dumps(refs), json.dumps(parts),
+                       (day, owner, time.time(), fingerprint, template, json.dumps(saved_refs), json.dumps(parts),
                         macro_now.isoformat()))
     except (StaleEngine, PermissionError):
         return {"status": "conflict"}
@@ -581,7 +620,7 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
             if (not bound() or not host._enabled(m, session)
                     or not m._cfg.get("day_summary_enabled")
                     or m._cfg.get("extraction_llm_preset") != preset
-                    or _scope(m) != stamp or not memory_group_sources_allowed(app, session.profile_id, refs)
+                    or _scope(m) != stamp or not memory_group_sources_allowed(app, session.profile_id, saved_refs)
                     or day in _blocked_days(m) or day not in _verified(m, {day: refs})
                     or (not manual and m.day_store.has_summary_for(day))):
                 return False
@@ -590,9 +629,12 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
                     or _thoughts(m, day) != (thoughts, thought_refs) or current_refs != dependencies):
                 return False
             if (live.get("memory_config") or {}).get("group_chat_merge_into_history") is False and any(
-                    r["source"].startswith("group:") for r in refs):
+                    r["source"].startswith("group:") for r in saved_refs):
                 return False
-            if _instructions(m, app, live, day, macro_now) != instructions:
+            live_counts, live_sources = _activity(m, day)
+            if context.get("activity_note") and live_sources != activity_refs:
+                return False
+            if _instructions(m, app, live, day, macro_now, count, live_counts) != instructions:
                 return False
             with m.facts._connection(write=False) as db:
                 return _settings(db) == starts and bool(db.execute(
@@ -662,8 +704,10 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
                        "\n\n[End of records] Write privately, after the conversation. Do not reply, address anyone, "
                        "stage actions or imagine what happened next. Let one detail lead into an unspoken thought. "
                        "Keep your experience distinct from theirs.")
-            raw = await generate(app, m, purpose="diary", job_id=job_id, system=system, prompt=prompt,
-                                 valid=valid, ledger=ledger, transport=transport)
+            from src.usage.context import diagnostic_scope, has_group_source
+            with diagnostic_scope(has_group_source(saved_refs)):
+                raw = await generate(app, m, purpose="diary", job_id=job_id, system=system, prompt=prompt,
+                                     valid=valid, ledger=ledger, transport=transport)
             calls += 1
             if not valid():
                 return conflict()

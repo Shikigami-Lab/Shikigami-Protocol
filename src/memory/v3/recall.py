@@ -53,12 +53,12 @@ def _personal(f):
     return (f.subject == "user" and f.source == "auto" and f.evidence
             and normalize(f.category) not in ("project", "personal_project", "ai_insight")
             and not f.timeline.get("project_id") and not f.timeline.get("hidden")
-            and f.status_on() not in ("cancelled", "postponed", "unconfirmed")
+            and f.status_on() not in ("planned", "cancelled", "postponed", "unconfirmed")
             and all(r["source"] == "single" and r.get("speaker_role", r.get("role")) == "user"
                     for r in f.evidence))
 
 
-def _neighbors(db, facts, seeds, trace, verify=None, *, seed_limit=3, link_limit=2):
+def _neighbors(db, facts, seeds, trace, verify=None, *, seed_limit=3, link_limit=2, pins=()):
     if not seed_limit or not link_limit:
         return
     matched = set(seeds)
@@ -66,7 +66,7 @@ def _neighbors(db, facts, seeds, trace, verify=None, *, seed_limit=3, link_limit
         "SELECT src,dst,relation,version,evidence FROM topic_edge WHERE src=? AND active", (src,)))
     for key, other, relation, _ in topics.supported_edges(db, facts, rows, verify):
         seed, f = facts[key], facts[other]
-        if (other in matched or f.archived or f.subject != seed.subject or seed.archived
+        if (other in matched or other in pins or f.archived or f.subject != seed.subject or seed.archived
                 or relation not in ("related_to", "continues", "caused_by")
                 or f.status_on() in ("unconfirmed", "postponed", "cancelled")
                 or f.character_only != seed.character_only):
@@ -89,6 +89,55 @@ def _select_events(facts, scores, exact, limit, trace):
         seen.add(identity)
         chosen.append(f)
     return chosen
+
+
+def prompt_slots(view, matches, trace, limit, excluded, *, ase=False):
+    """Supplement search results only for the prompt, never for search tools."""
+    active = [f for f in view.allowed if not f.archived and f.id not in excluded]
+    if ase:
+        # Pinning does not turn a plan, third-party statement or project into
+        # a safe conversation starter. Only use enduring first-party context.
+        active = [f for f in active if f.kind in ("", "stable")
+                  and not (f.event_date or f.occurred_from or f.occurred_to or f.event_status
+                           or f.expires_at or f.timeline.get("project_id"))
+                  and (_personal(f) or (f.pinned and f.is_manual and f.source == "manual"
+                       and not f.evidence and f.subject == "user"
+                       and normalize(f.category) not in ("project", "personal_project", "ai_insight")))]
+    seen = set()
+
+    def unique(rows):
+        for f in rows:
+            key = (f.subject, topics._event(f) or f.id)
+            if key not in seen or trace["reasons"].get(f.id) == "exact":
+                seen.add(key)
+                yield f
+
+    pins = [f for f in active if f.pinned]
+    seen.update((f.subject, topics._event(f) or f.id) for f in pins)
+    matched = list(unique(matches))
+    now = time.time()
+    window = view.settings.get("recent_days", 3) * 86400
+    # Keep the strongest current hit even under a one-row override.
+    available = max(0, limit - int(bool(matched)))
+    # An explicit fact/event lookup gets only the selected record and independent pins.
+    quota = 0 if "exact" in trace["reasons"].values() else min(
+        available, view.settings.get("recent_fact_quota", 3))
+    candidates = (f for f in active if not f.pinned and (
+        f.category in ("habit", "preference", "taboo") if ase else 0 <= now - f.updated_at < window))
+    recent = []
+    if quota:
+        for f in unique(sorted(candidates, key=lambda f: (-f.weight, -f.updated_at, f.id))):
+            recent.append(f)
+            if len(recent) == quota:
+                break
+    selected = pins + matched[:limit - len(recent)] + recent
+    for f in pins + recent:
+        reason = "pinned" if f.pinned else "stable" if ase else "recent"
+        trace["reasons"].setdefault(f.id, reason)
+    keys = {f.id for f in selected}
+    for name in ("reasons", "channels"):
+        trace[name] = {k: v for k, v in trace[name].items() if k in keys}
+    return selected
 
 
 class RecallView:
@@ -141,13 +190,20 @@ def ranked(manager, query, *, limit, context="", proactive=False, details=False,
 
 
 def _ranked(manager, query, *, limit, context="", proactive=False, details=False, preview=False,
-            allow_remote=False, exclude=(), directory=None, view=None):
+            allow_remote=False, exclude=(), directory=None, view=None, separate_pins=False):
     """Return facts, related digest paragraphs and body-free diagnostics."""
     trace = dict(links={}, skipped=[], reasons={}, summaries=[], channels={})
     if view is not None:
         view.topic_hits = []
     query = query.strip()
-    if limit <= 0 or (not query and not context and not proactive):
+    if limit <= 0:
+        if proactive and directory is not None and manager._cfg.get("topic_directory_limit", 40):
+            catalog = RecallView(manager, details=details, proactive=True)
+            if not catalog.current(manager, verify=True):
+                return [], [], dict(trace, invalidated=True)
+            directory.extend((tid, e["name"]) for tid, e in catalog.entries.items())
+        return [], [], trace
+    if not query and not context and not proactive:
         return [], [], trace
     if view is None:
         view = RecallView(manager, details=details, proactive=proactive)
@@ -156,45 +212,65 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
     allowed = view.allowed
     active = [f for f in allowed if not f.archived and f.id not in exclude]
     chat = details and not proactive
+    pins = {f.id for f in active if f.pinned} if separate_pins and chat else set()
     facts = {f.id: f for f in active}
     exact = set()
     for f in allowed:
         if query and query in (f.id, f.timeline.get("id"), f.timeline.get("event_id")) and f.id not in exclude:
             facts[f.id] = f
             exact.add(f.id)
-    topic = view.roots.get(query)
+    topic = None if exact else view.roots.get(query)
     direct, semantic, topic_vectors = [], [], []
     lexical_topics = set()
     if not exact and topic is None:
         direct = lexical.fact_hits(active, query)
         semantic, topic_vectors = _semantic(
-            manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace)
+            manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace, pins)
         if view.settings.get("vector_enabled") and not preview and not view.current(manager, verify=True):
             return [], [], dict(trace, invalidated=True)
         topic_vectors = lexical.topic_hits(view.entries.values(), query, topic_vectors, matched=lexical_topics)
-    settings = view.settings if chat else {}
+    settings = view.settings if chat or proactive else {}
+    # Reflection can end with a content-free acknowledgement. Fall back to
+    # local evidence only; never embed prior messages or displace a new topic.
+    if proactive and context and settings.get("context_turns", 2) and not (
+            exact or topic or direct or semantic or topic_vectors):
+        previous = lexical.fact_hits(active, context)
+        earlier_topics = lexical.topic_hits(view.entries.values(), context, [], matched=lexical_topics)
+        if previous or earlier_topics:
+            direct, topic_vectors = previous, earlier_topics
     seeds = _rrf_merge(direct, semantic)
     current_topics = [topic] if topic else topic_vectors
-    prior = _context_scores(context, seeds, current_topics[:limit], view, facts) if chat and not exact else {}
+    prior = _context_scores(context, seeds, current_topics[:limit], view, facts) if (chat or proactive) and not exact else {}
     if seeds and settings.get("linked_fact_limit", 2) and settings.get("link_seed_limit", 3):
         with manager.facts._connection(write=False) as db:
             _neighbors(db, facts, seeds, trace, getattr(view.original, "verify", None),
-                       seed_limit=settings.get("link_seed_limit", 3), link_limit=settings.get("linked_fact_limit", 2))
+                       seed_limit=settings.get("link_seed_limit", 3), link_limit=settings.get("linked_fact_limit", 2),
+                       pins=pins)
+    # Pins can find neighbors, but prompt_slots already supplies them. Reserve
+    # the topic, event and output slots for additional facts.
+    exact_pins = exact & pins
+    if pins:
+        for key in pins:
+            facts.pop(key)
+        exact -= pins
+        direct = [k for k in direct if k not in pins]
+        semantic = [k for k in semantic if k not in pins]
     history = activation.history(manager) if chat or proactive else {}
     result = _rank_channels(facts, exact, direct, semantic, current_topics, view,
                             not query and not context,
                             limit, details, proactive, trace, history, view.settings, time.time(), prior, lexical_topics)
     if not view.current(manager, verify=bool(trace["links"])):
         return [], [], dict(invalidated=True)
+    result[2]["reasons"].update(dict.fromkeys(exact_pins, "exact"))
     view.topic_hits = topic_vectors
     if directory is not None:
         directory.extend((tid, e["name"]) for tid, e in view.entries.items())
     return result
 
 
-def _semantic(manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace):
+def _semantic(manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace, pins):
     vectors, topic_vectors = [], []
-    vector_slots = max(0, int(manager._cfg.get("semantic_fact_quota", 2))) if chat else limit
+    vector_slots = max(0, int(manager._cfg.get("semantic_fact_quota", 2))) if chat or proactive else limit
     if query and view.allowed and not preview and vector_slots and manager._cfg.get("vector_enabled"):
         try:
             from .vectors import RecallInput
@@ -214,7 +290,16 @@ def _semantic(manager, view, active, query, chat, proactive, limit, preview, all
             trace["vector_error"] = True
             return [], []
     permitted = {f.id for f in active}
-    return list(dict.fromkeys(k for k in vectors if k in permitted))[:vector_slots], topic_vectors
+    hits = []
+    for key in dict.fromkeys(vectors):
+        if key not in permitted:
+            continue
+        if key not in pins:
+            if not vector_slots:
+                continue
+            vector_slots -= 1
+        hits.append(key)
+    return hits, topic_vectors
 
 
 def _context_scores(context, seeds, topics_hit, view, facts):
@@ -262,7 +347,7 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
         if key in body:
             scores[key] += .15 * strength / (rrf_offset + 1)
             channels[key]["context"] = rank
-    member_limit = min(limit, settings.get("topic_member_limit", 3) if chat else 3)
+    member_limit = min(limit, settings.get("topic_member_limit", 3) if chat or proactive else 3)
     def member_order(key):
         return -prior.get(key, 0), -facts[key].updated_at, key
 
@@ -276,7 +361,7 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
         if not body:
             representatives = sorted(pool, key=member_order)
             fuse(representatives[:member_limit], "member", 1 / rank)
-        elif chat and member_limit:
+        elif (chat or proactive) and member_limit:
             # A topic embedding alone can be broad. Require corroboration from
             # the conversation before adding non-matching members as background.
             extra = pool - scores.keys()
@@ -289,14 +374,15 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
         if k not in scores:
             scores[k], reasons[k] = .009, "linked"
     if chat and not exact:
-        # Recency is an additional ranking channel for matching facts only.
+        # Rank matching facts here. Independent background is added by prompt_slots.
         quota = min(limit, max(0, int(settings.get("recent_fact_quota", 3))))
         cutoff = now - 86400 * int(settings.get("recent_days", 3))
         recent = [k for k in scores if k in channels and facts[k].updated_at >= cutoff and not facts[k].archived]
         recent.sort(key=lambda k: (-scores[k], -facts[k].updated_at, k))
         fuse(recent[:quota], "recent", .25)
     if proactive and unprompted:
-        fuse(sorted(facts, key=lambda k: (-facts[k].weight, -facts[k].updated_at, k)), "recent")
+        quota = settings.get("recent_fact_quota", 3) if details else limit
+        fuse(sorted(facts, key=lambda k: (-facts[k].weight, -facts[k].updated_at, k))[:quota], "recent")
     if scores and (chat or proactive):
         # Feedback's inferred "used" flag is not confirmation. Only cool recent exposures.
         exposures = {key: [(samples[0][0], False)] for key, samples in history.items()

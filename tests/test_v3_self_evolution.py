@@ -44,7 +44,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
     async def look(self, *replies, about="Do I always list colors first?"):
         self.replies = list(replies)
         if replies[-1].get("changed"):
-            self.replies.append({"self": replies[-1].get("becomes", LATER), "let_go": []})
+            self.replies.append({"self": replies[-1].get("becomes", LATER), "let_go": replies[-1].get("let_go", [])})
         return await evolve.run(self.app, self.session, self.m, about, ledger=self.ledger,
                                 transport=httpx.MockTransport(self.capture))
 
@@ -111,7 +111,11 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual(self.state()["entries"][0]["account"], TALE)
         system, user = [m["content"] for m in self.sent[-1]["messages"]]
         self.assertIn(NOW, system)
-        self.assertEqual(json.loads(user)["input"], {"account": TALE})
+        data = json.loads(user)["input"]
+        self.assertEqual(data["account"], TALE)
+        self.assertEqual(data["original"]["base_prompt"], self.profile["base_prompt"])
+        self.assertEqual(set(data["rows"]), {"r1", "r2"})
+        self.assertIn(ANCHOR, system)
         self.confirm(self="I wait.")
         self.assertEqual(self.state()["entries"][0]["account"], "")
 
@@ -138,6 +142,28 @@ class SelfEvolution(IsolatedAsyncioTestCase):
             self.assertEqual(result, dict(status="failed", reason="invalid_reply"))
         self.assertIn(NOW, self.persona())
 
+    async def test_long_current_body_can_survive_a_local_change(self):
+        body = "".join(f"【展区{i}】开门时先检查模型底座。\n" for i in range(450))
+        self.confirm(self=body + "先说颜色。")
+        later = body + "先问想看哪个模型。"
+        with patch.object(evolve, "get_locale", return_value="zh"):
+            result = await self.look(self.find, dict(self.write, becomes=later))
+        self.assertEqual(result["status"], "changed", result)
+        self.assertEqual(self.state()["current"], {"anchor": ANCHOR, "self": later})
+        self.assertNotIn("不超过 3000 字", self.sent[-1]["messages"][0]["content"])
+
+    async def test_large_omissions_need_an_explicit_decision(self):
+        body = "细节" * 1587
+        self.confirm(self=body)
+        short = dict(self.write, becomes="片段" * 720)
+        self.assertEqual(await self.look(self.find, short),
+                         {"status": "failed", "reason": "unexplained_shortening"})
+        self.assertIn(body, self.persona())
+        change = dict(short, let_go=["展厅沿革"])
+        self.assertEqual((await self.look(self.find, change))["status"], "changed")
+        self.assertEqual(self.state()["entries"][0]["let_go"], change["let_go"])
+        self.assertIn(ANCHOR, self.persona())
+
     async def test_a_competing_edit_wins(self):
         self.confirm()
 
@@ -155,7 +181,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         middle = "I ask first, and then I show off anyway."
         # Only this later version rests on the second reply.
         with patch.object(evolve, "_search", return_value={3: 0}):
-            await self.look(self.find, dict(self.write, becomes=middle, evidence=["r1"]))
+            await self.look(self.find, dict(self.write, becomes=middle, let_go=["color routine"], evidence=["r1"]))
         self.assertIn(middle, self.persona())
         self.policy.restrict("single", 4, "no_record")
         self.assertIn(LATER, self.persona())
@@ -166,6 +192,82 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.policy.restrict("single", 2, "no_record")
         self.assertIn(NOW, self.persona())
         self.assertTrue(self.state()["active"])
+        self.sent.clear()
+        await self.look(self.find, {"changed": False})
+        self.assertNotIn(LATER, str(self.sent))
+        self.assertNotIn(middle, str(self.sent))
+        self.assertNotIn(TALE, str(self.sent))
+        self.assertEqual(json.loads(self.sent[-1]["messages"][1]["content"])["input"]["original"], {})
+
+    async def test_retained_persona_can_evolve_without_rereading_deleted_chat(self):
+        self.confirm()
+        # One independently retained citation. A deleted parent can invalidate
+        # the audience proof of a second, surviving reply in the same turn.
+        first = dict(self.write, evidence=["r1"])
+        self.assertEqual((await self.look(self.find, first))["status"], "changed")
+        self.assertTrue(self.chat.delete_by_id(1))
+        self.assertIn(LATER, self.persona())
+        self.sent.clear()
+        newer = LATER + " I pause before the next exhibit."
+        result = await self.look(self.find, dict(self.write, becomes=newer))
+        self.assertEqual(result["status"], "changed", result)
+        self.assertNotIn("prefer square tags", str(self.sent))
+        self.assertIn(newer, self.persona())
+        self.policy.restrict("single", 1, "deny_model")
+        self.assertIn(NOW, self.persona())
+        self.assertNotIn(newer, str(self.state()))
+
+    async def test_retained_persona_can_evolve_after_ordinary_chat_edit(self):
+        self.confirm()
+        self.assertEqual((await self.look(self.find, self.write))["status"], "changed")
+        messages = self.chat.get_all()
+        messages[0].content = "Please sort labels."
+        self.chat.save_all(messages)
+        self.assertIn(LATER, self.persona())
+        self.sent.clear()
+        newer = LATER + " I will arrange a second tray."
+        result = await self.look(self.find, dict(self.write, becomes=newer))
+        self.assertEqual(result["status"], "changed", result)
+        self.assertNotIn("prefer square tags", str(self.sent))
+        self.assertIn(newer, self.persona())
+
+    async def test_live_evidence_deleted_during_settlement_is_not_retained(self):
+        self.confirm()
+        def remove():
+            if len(self.sent) == 3:
+                self.chat.delete_by_id(1)
+        self.during_send = remove
+        self.assertEqual((await self.look(self.find, self.write))["status"], "failed")
+        self.assertIn(NOW, self.persona())
+
+    async def test_run_text_is_gated_by_the_actual_result_version(self):
+        self.confirm()
+        real_run = evolve.run
+        async def local(*args, **kwargs):
+            return await real_run(*args, **kwargs, ledger=self.ledger, transport=httpx.MockTransport(self.capture))
+        self.replies = [self.find, self.write, {"self": LATER, "let_go": []}]
+        with patch.object(evolve, "run", local):
+            self.assertTrue(evolve.start(self.app, self.session, "Review the blue arch.", "chat"))
+            await asyncio.gather(*evolve._tasks(self.app).values())
+        before = self.state()["runs"][0]
+        self.assertEqual(before["status"], "changed")
+        self.assertEqual(before["reason"], self.write["reason"])
+        self.policy.restrict("single", 1, "no_record")
+        after = self.state()
+        self.assertNotIn("blue arch", str(after))
+        self.assertNotIn(self.write["reason"], str(after))
+        self.assertEqual(after["runs"][0]["status"], "changed")
+
+    async def test_withdrawal_during_settlement_never_saves_a_new_body(self):
+        self.confirm()
+        def withdraw():
+            if len(self.sent) == 3:
+                self.policy.restrict("single", 1, "no_record")
+        self.during_send = withdraw
+        result = await self.look(self.find, self.write)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn(NOW, self.persona())
+        self.assertNotIn(TALE, str(self.state()))
 
     async def test_editing_the_original_card_keeps_the_present_self(self):
         self.confirm()
@@ -233,8 +335,8 @@ class SelfEvolution(IsolatedAsyncioTestCase):
             gate.set()
             await asyncio.gather(*evolve._tasks(self.app).values())
             view = self.state()
-            self.assertEqual([(r["about"], r["origin"], r["status"], r["reason"]) for r in view["runs"]],
-                             [("Am I loud?", "chat", "unchanged", "Fine.")])
+            self.assertEqual([r["status"] for r in view["runs"]], ["unchanged"])
+            self.assertEqual(set(view["runs"][0]), {"started", "finished", "status"})
             self.assertEqual((view["used"], view["running"]), (1, False))
             self.assertFalse(evolve.worth_another_look(self.m, self.session))
             self.session.last_user_message_time = 9e9
@@ -260,7 +362,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         rows = json.loads(self.sent[1]["messages"][1]["content"])["input"]["rows"]
         self.assertTrue(any("turquoise" in r["text"] for r in rows.values()))
 
-    async def test_kept_reflections_are_read_but_never_cited(self):
+    async def test_reflections_stay_out_of_dialogue_and_withdraw_dependent_drafts(self):
         from src.memory.reflection_history import ReflectionHistory
         self.confirm()
         self.m.reflections = ReflectionHistory(self.m._storage_root)
@@ -272,6 +374,11 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         data = json.loads(self.sent[-1]["messages"][1]["content"])["input"]
         self.assertEqual(data["thoughts"], ["Maybe I talk over them."])
         self.assertNotIn("talk over", str(data["rows"]))
+        self.assertEqual((await self.look(self.find, self.write))["status"], "changed")
+        self.assertIn(LATER, self.persona())
+        self.m._cfg["reflection_history_enabled"] = False
+        self.assertIn(NOW, self.persona())
+        self.assertNotIn(TALE, str(self.state()))
 
     async def test_own_model_uses_the_same_proxy_as_chat(self):
         self.confirm()

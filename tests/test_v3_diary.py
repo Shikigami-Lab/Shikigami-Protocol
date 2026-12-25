@@ -427,6 +427,24 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.tick(at(4)), "completed")
         self.assertEqual(diary.get_day(self.m, "2092-02-03")["diary"], "I saw Triangle.")
 
+    async def test_activity_counts_unique_messages_and_ase_diary(self):
+        from src.memory.recall_service import journal_context
+        for d in (2, 3):
+            self.turn("Paper", at(d))
+            self.assertEqual(await self.tick(at(d+1)), "completed")
+        self.turn("Pigment", at(4), at(4, 2))
+        self.assertEqual(await self.tick(at(5)), "completed")
+        self.assertIn("今天聊了 2 条", self.fake.await_args.kwargs["prompt"])
+        self.assertEqual(1, diary._message_count([dict(source="single", id=7, start_char=i) for i in (0, 42)]))
+        ctx = NS(session=self.session, extras={"app": self.app, "ase_grounded_topics": True})
+        with patch("time.time", return_value=at(5)):
+            text = journal_context(ctx, self.m)
+            self.assertIn("Blue circle", text)
+            self.assertNotIn("Blue circle", journal_context(
+                NS(session=self.session, extras={**ctx.extras, "current_group_id":"room"}), self.m))
+            self.policy.restrict("single", 1, "deny_model")
+            self.assertNotIn("2092-02-02", journal_context(ctx, self.m))
+
     async def test_daily_prompt_editor_reaches_generation(self):
         self.app.state.config.memory = {"task_prompts": {"day_summary_prompt": "Prior global"}}
         self.card["memory_config"]["v3_prompts"] = {"daily_summary": {"zh":"Local diary", "en":"Local diary"}}
@@ -742,6 +760,36 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.tick(), "completed")
         self.assertIn("Use concise labels.", self.fake.await_args.kwargs["system"])
         self.assertNotIn("Stale", str(diary.prompt_rows(self.m)))
+
+    async def test_activity_only_group_dependency_is_not_ase_context(self):
+        from src.core.group_manager import GroupManager
+        groups = GroupManager(storage_root=Path(self.session.storage_root).parents[1])
+        self.app.state.group_manager = groups
+        gid = groups.create_group("print", [dict(profile_id=k, name=k)
+                                             for k in ("fixture", "second")])["group_id"]
+        store = groups.get_conversation_store(gid)
+        self.addCleanup(store.close)
+        turn = TurnLedger(store).accept("group:" + gid, [self.turns.instance], "ink", {"text": "ink"})
+        with patch("time.time", return_value=at(2)):
+            store.append("user", "ink", turn=turn)
+            turn.finish("completed")
+        # Too long for continuity. Only the activity comparison uses this day.
+        self.fake.return_value = "x" * 2401
+        self.assertEqual(await self.tick(at(3)), "completed")
+        self.fake.return_value = "Fresh paper"
+        self.turn("Roll", at(3))
+        self.assertEqual(await self.tick(at(4)), "completed")
+        self.turn("Press", at(4), at(4, 2))
+        self.fake.return_value = "Busy press"
+        self.assertEqual(await self.tick(at(5)), "completed")
+        self.assertIn("今天聊了 2 条", self.fake.await_args.kwargs["prompt"])
+        self.assertIn("Busy press", str(diary.prompt_rows(self.m)))
+        private = diary.prompt_rows(self.m, single_only=True)
+        self.assertIn("Fresh paper", str(private))
+        self.assertNotIn("Busy press", str(private))
+        self.m._cfg["group_chat_merge_into_history"] = False
+        self.assertEqual("withdrawn", diary.get_day(self.m, "2092-02-04")["status"])
+        self.assertEqual("completed", diary.get_day(self.m, "2092-02-03")["status"])
 
     async def test_group_requires_original_audience_and_live_membership(self):
         from src.core.group_manager import GroupManager

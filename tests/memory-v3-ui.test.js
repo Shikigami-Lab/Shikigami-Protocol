@@ -197,6 +197,15 @@ test('merge preview captures both revisions, then the undo action uses the merge
   assert.equal(JSON.parse(calls.at(-1).body).expected_revision,'change');
 });
 
+test('partial results separate saved actions from rejected proposals and actual pauses',()=>{
+  const {view}=harness();
+  assert.match(view.jobCounts({status:'partial',applied_count:8,review_count:5}),/Applied 8.*For review 5/);
+  assert.match(view.label('items_for_review'),/Later runs can proceed/);
+  assert.match(view.label('missing_target_or_revision'),/not applied/);
+  assert.match(view.label('paused_no_progress'),/Paused/);
+  assert.doesNotMatch(view.jobCounts({status:'paused_no_progress',applied_count:1}),/For review/);
+});
+
 test('logs show verified timing and token counts, never arbitrary bodies or hidden fields',()=>{
   const {view}=harness();
   const line=view.logLine({purpose:'day',state:'settled',cost:1,elapsed_ms:128,input_tokens:444,

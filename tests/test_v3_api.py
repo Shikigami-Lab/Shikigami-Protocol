@@ -678,6 +678,139 @@ class CenterTests(IsolatedAsyncioTestCase):
             await self.call("jobs/timeout/resume", self.write(job), 409)
             run.assert_not_awaited()
 
+    async def test_stalled_proposals_are_kept_separately(self):
+        await self.check_partial_page(legacy=False)
+
+    async def test_resume_old_stall_without_replaying_the_page(self):
+        await self.check_partial_page(legacy=True)
+
+    async def test_resume_old_stall_runs_reads_and_keeps_specialist_manual(self):
+        await self.check_partial_page(legacy=True, pending=True)
+
+    async def test_repeated_remaining_work_needs_explicit_disposition(self):
+        await self.check_partial_page(legacy=True, pending=True, repeat=True)
+
+    async def test_new_stall_repeats_only_two_tasks_after_manual_reads(self):
+        await self.check_partial_page(legacy=False, pending=True, repeat=True)
+
+    async def check_partial_page(self, legacy, pending=False, repeat=False):
+        from contextlib import nullcontext
+        from src.memory.long_term_store import fact_action_revision
+        from src.memory.v3.turns import TurnLedger
+        from src.memory.v3 import runner
+        target = self.seed("Samples", "Basalt")
+        other = self.seed("Samples", "Clay")
+        chat = self.session.conversation_store
+        turns = TurnLedger(chat)
+        names = "Amber Opal Jade Garnet Quartz Beryl Onyx".split()
+        text = " ".join(names) + " Clay"
+        self.m._cfg.update(v3_page_chars=len(text), v3_max_requests=4)
+        attempt = turns.accept("single", [turns.instance], None, {"message": text})
+        chat.append("user", text, turn=attempt)
+        chat.append("assistant", "OK", turn=attempt, speaker="fixture", final_status="completed")
+        sends = []
+        extra = dict(reads=[dict(name="memory_search", query=n) for n in names[:5]],
+                     remaining=["compare", "catalog"], cognition=["portrait"]) if pending else {}
+
+        async def decide(work, context):
+            sends.append(work["key"])
+            if pending and len(sends) == 4:
+                self.assertEqual(len(context["reads"]), 5)
+                self.assertEqual(context["remaining"], extra["remaining"])
+                self.assertFalse(context["unresolved"])
+                self.assertEqual(len(context["review"]), 5)
+                if repeat and not legacy:
+                    return dict(operations=[], remaining=extra["remaining"])
+                return dict(operations=[], **(extra if repeat else {}))
+            if len(sends) > 1:
+                return dict(operations=[], **(extra if len(sends) <= 3 else {}))
+            ref = next(k for k, row in work["rows"].items() if row["content"] == text)
+            adds = [dict(op="add", content=name, topic="Samples", evidence=[ref], quote=name)
+                    for name in names]
+            edit = dict(op="update", id=target.id, content="Revised", quote=names[0], evidence=[ref])
+            return {"operations": [*adds, dict(op="reinforce", id=other.id, quote="Clay",
+                evidence=[ref], expected_revision=fact_action_revision(other)),
+                edit, dict(edit, quote="absent"), dict(edit, expected_revision=fact_action_revision(target)),
+                dict(adds[0], content="Variant"), dict(adds[1], content="Another variant")], **extra}
+
+        with patch.object(host, "_profile", return_value={}), patch.object(host, "_ledger", return_value=None), \
+                patch("src.memory.v3.decision.make_decider", return_value=decide):
+            with patch.object(runner, "_can_set_aside", return_value=False) if legacy else nullcontext():
+                result = await self.call("manual", self.write(await self.call("overview")))
+            self.assertEqual(len(sends), 3, result)
+            path = "jobs/" + sends[0]
+            job = await self.call(path)
+            self.assertEqual(job["applied_count"], 8, job)
+            if legacy:
+                self.assertEqual(job["status"], "paused_no_progress")
+                with self.m.facts.transaction() as db:
+                    state = json.loads(db.execute("SELECT checkpoint FROM runner_jobs WHERE page=?",
+                                                  (sends[0],)).fetchone()[0])
+                    state.pop("more")
+                    self.assertEqual(state["no_progress_count"], 2)
+                    db.execute("UPDATE runner_jobs SET checkpoint=? WHERE page=?", (json.dumps(state), sends[0]))
+            if legacy or pending:
+                self.assertEqual(job["status"], "paused_no_progress")
+                self.assertIsNone(host.capture(self.m, self.session, self.app, {}, reason="daily"))
+                body = self.write(await self.call(path))
+                if pending:
+                    self.m._cfg["v3_max_requests"] = 1
+                    before = await self.call(path)
+                    self.assertEqual((before["read_count"], before["remaining_count"], before["cognition_count"]), (5, 2, 1))
+                    self.assertFalse(before["can_defer"])
+                    await self.call(path + "/resume", self.write(before, defer_remaining=True), 409)
+                    with patch.object(host, "memory_read", wraps=host.memory_read) as reader:
+                        result = await self.call(path + "/resume", body)
+                        self.assertEqual(reader.call_count, 5)
+                    self.assertEqual(result["requests"], 1)
+                    self.assertEqual(result["status"], "paused_no_progress" if repeat else "paused_budget", result)
+                    self.assertIsNone(host.capture(self.m, self.session, self.app, {}, reason="daily"))
+                    again = await self.call(path)
+                    self.assertEqual(again["can_defer"], repeat)
+                    if repeat:
+                        await self.call(path + "/resume", self.write(before, defer_remaining=True), 409)
+                        self.assertEqual(again["remaining_count"], 2)
+                        self.assertEqual(again["read_count"], 5 if legacy else 0)
+                    body = self.write(again, defer_remaining=repeat)
+                    with patch("src.memory.v3.cognition.process", return_value=dict(
+                            status="completed", results={"portrait":"unchanged"}, requests=1)) as specialist:
+                        result = await self.call(path + "/resume", body)
+                        self.assertEqual(result["requests"], 0 if repeat else 1, result)
+                        self.assertEqual(result, await self.call(path + "/resume", body))
+                        if repeat:
+                            specialist.assert_not_awaited()
+                        else:
+                            specialist.assert_awaited_once()
+                            self.assertEqual(specialist.await_args.args[4], ["portrait"])
+                else:
+                    result = await self.call(path + "/resume", body)
+                    self.assertEqual(result["requests"], 1)
+                    self.assertEqual(sends[-1], sends[0])
+                    self.assertEqual(result, await self.call(path + "/resume", body))
+                await self.call(path + "/resume", self.write(job), 409)
+            self.assertEqual(result["status"], "partial", result)
+            job = await self.call(path)
+            self.assertFalse(job["can_resume"])
+            self.assertEqual((job["status"], job["review_count"]), ("partial", 5))
+            self.assertEqual(job["deferred"], repeat)
+            self.assertEqual(job["remaining_count"], 2 if repeat else 0)
+            self.assertEqual(job["cognition_count"], int(repeat))
+            self.assertEqual(len({r["id"] for r in job["rejections"]}), 5)
+            self.assertCountEqual([r["reason"] for r in job["rejections"]],
+                ["missing_exact_quote", "missing_target_or_revision", "Source already belongs to another event",
+                 "operation_conflict", "operation_conflict"])
+            self.assertFalse((await self.call("overview"))["pause_reason"])
+            self.assertEqual(len(sends), 3 + int(legacy or pending))
+            following = await host.process(self.app, self.session, reason="daily", decide=decide)
+            self.assertEqual(following["status"], "completed", following)
+            self.assertNotEqual(sends[-1], sends[0])
+            self.assertEqual(len(sends), 4 + int(legacy or pending))
+            with self.m.facts.transaction() as db:
+                facts = load_facts(db)
+                self.assertCountEqual([f.content for f in facts], [*names, "Basalt", "Clay"])
+                self.assertEqual(len(next(f for f in facts if f.id == other.id).versions), 1)
+                self.assertEqual(db.execute("SELECT count(*) FROM v3_windows").fetchone()[0], 0)
+
     async def test_manual_to_paused_resume_to_undo_with_real_scheduler(self):
         from src.memory.v3.turns import TurnLedger
         text = "Slate specimen"

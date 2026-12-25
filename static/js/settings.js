@@ -231,7 +231,8 @@ const SettingsMixin = {
       userPortraitShowAdvanced: false,
       userPortraitShowChangelog: false,
       userPortraitChangelog: [],
-      userPortraitAddressForms: [],   // forms the user uses to address this character; they only accumulate, never decay
+      userPortraitHistoryGeneration: 0,
+      userPortraitAddressForms: [],   // directional usage from the legacy portrait
       // Read-only portrait layers shown in the panel (loaded together with the portrait)
       userPortraitRecentContext: { content: '', updated_at: 0, expires_at: 0, expired: false },
       userPortraitContextualDetails: [],
@@ -305,7 +306,7 @@ const SettingsMixin = {
       _specialDatesLoaded: false,
       _specialDatesSaveTimer: null,
 
-      // ── Inline action confirmation (replaces window.confirm to avoid Electron focus-loss) ──
+      // ── Inline action confirmation (avoids Electron focus loss) ──
       confirmingAction: null,  // { key, label, data }
       contextResetPending: {},
       contextResetProgress: {},
@@ -1318,8 +1319,9 @@ const SettingsMixin = {
       });
     },
 
-    openSettingsSection(tab, target, subtab) {
+    async openSettingsSection(tab, target, subtab) {
       if (this.waitMemorySave?.(() => this.openSettingsSection(tab, target, subtab))) return;
+      if ((this.$refs?.reflectionEditor || this.$refs?.memoryRules) && !await this.canLeavePrompts()) return false;
       if (tab === 'behavior' && subtab) this.behaviorSubTab = subtab;
       if (tab === 'profiles' && subtab) {
         if (subtab === 'behavior') this.behaviorSubTab = 'reflection';
@@ -1462,9 +1464,23 @@ const SettingsMixin = {
       this.loadReflectionConfig();
     },
 
-    closeSettings() {
+    async toggleMemoryRules(open) {
+      const editor = this.$refs?.memoryRules;
+      if (!open && editor && !await editor.canLeave()) return;
+      this.memoryRulesOpen = open;
+    },
+
+    async canLeavePrompts() {
+      const {reflectionEditor, memoryRules} = this.$refs || {};
+      if (reflectionEditor && !await reflectionEditor.canLeave()) return false;
+      if (memoryRules && !await memoryRules.canLeave()) return false;
+      return reflectionEditor === this.$refs?.reflectionEditor && memoryRules === this.$refs?.memoryRules;
+    },
+
+    async closeSettings() {
       if (this.waitMemorySave?.(() => this.closeSettings())) return;
-      if (this.$refs?.reflectionEditor?.canLeave() === false || this.$refs?.memoryRules?.canLeave() === false) return;
+      if ((this.$refs?.reflectionEditor || this.$refs?.memoryRules) && !await this.canLeavePrompts()) return;
+      if (this.isMemoryBrowser && !await this.canLeaveMemory()) return;
       this.memoryRulesOpen = false;
       if (this.setupDownloadPollId) {
         clearInterval(this.setupDownloadPollId);
@@ -1611,9 +1627,11 @@ const SettingsMixin = {
       }
     },
 
-    openMemoryPanel() {
-      if (!this.currentSessionId || this.currentGroupId) return;
-      this.selectMemoryProfile(this.currentSessionId);
+    async openMemoryPanel() {
+      const id = this.currentSessionId;
+      if (!id || this.currentGroupId) return false;
+      if (await this.selectMemoryProfile(id) === false || this.currentSessionId !== id ||
+          this.currentGroupId || this.memoryProfileId !== id) return false;
       this.memoryStart = '';
       this.memoryActiveSubTab = 'facts';
       if (!this.isMemoryBrowser) this.settingsTabBeforeMemory = this.activeTab;
@@ -2386,10 +2404,11 @@ const SettingsMixin = {
       document.addEventListener('pointerup', onUp);
       document.addEventListener('pointercancel', onUp);
     },
-    selectProfile(profileId) {
-      if (profileId !== this.selectedProfileId && (this.$refs?.reflectionEditor?.canLeave() === false ||
-          this.$refs?.memoryRules?.canLeave() === false)) return;
+    async selectProfile(profileId) {
+      if (profileId !== this.selectedProfileId && (this.$refs?.reflectionEditor || this.$refs?.memoryRules) &&
+          !await this.canLeavePrompts()) return false;
       if (profileId !== this.selectedProfileId) {
+        this.clearPortraitHistory();
         // Invalidate immediately, including a switch away and back before Vue's watchers run.
         this.profilesLoadSequence++;
         this.toolsLoadSequence++;
@@ -3142,7 +3161,7 @@ const SettingsMixin = {
                 { name: data.display_name, count: data.lorebook_count }, data.message);
             } else this.showToastKey('uiCardImported', 'success');
             await this.loadProfiles();
-            this.selectProfile(data.profile_id);
+            if (await this.selectProfile(data.profile_id) === false) return;
             // 有世界书条目时自动切到 Prompt 子标签并展开世界书区块
             if ((data.lorebook_count || 0) > 0) {
               this.profileSubTab = 'lorebook';
@@ -3192,6 +3211,7 @@ const SettingsMixin = {
           if (this.memoryProfileId === profileId) this.selectMemoryProfile('');
           await this.loadProfiles();
           if (this.selectedProfileId === profileId) {
+            this.clearPortraitHistory();
             this.selectedProfileId = '';
             this.profileForm = { profile_id: '', display_name: '', base_prompt: '', style_constraint: '', avatar: '', lorebook_ref: '', user_persona: { name: '', introduction: '' } };
           }
@@ -3886,7 +3906,7 @@ const SettingsMixin = {
         const pid = data.profile_id || profileId;
         await this._saveWizardToProfile(pid);
         await this.loadProfiles();
-        this.selectProfile(pid);
+        if (await this.selectProfile(pid) === false) return;
         this.profileWizardOpen = false;
         this.profileSubTab = 'prompts';
         this.showToastKey('uiProfileCreated', 'success');
@@ -4210,20 +4230,27 @@ const SettingsMixin = {
 
     // ── User Portrait (AI-maintained) ────────────────────────────────────
     /** Delete a misdetected form of address. Forms only accumulate, so this is the only way to remove one. */
-    async deleteUserPortraitAddressForm(form) {
-      const pid = this.selectedProfileId;
-      if (!pid || !form) return;
+    async deleteUserPortraitAddressForm(item) {
+      const pid = this.selectedProfileId, scope=this._legacy_portrait;
+      if (!pid || scope?.pid!==pid || !scope.key || !this.userPortraitAddressForms.includes(item)) return;
+      const {form,direction='user_to_character'}=item;
+      const label=direction==='character_to_user' ? (this.locale==='en'?'Character → you':'角色 → 你')
+        : (this.locale==='en'?'You → character':'你 → 角色');
+      if (!await window.AppDialog.ask(this, label+' · '+form+'\n'+(this.locale==='en'
+          ? 'Stop using this entry? The opposite direction stays unchanged.' : '停用这条称呼记录？反方向的称呼会保留。'),
+          () => [this._legacy_portrait,this.userPortraitAddressForms])) return;
       try {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/address_forms/delete`, {
           method: 'POST',
           headers: this.legacyDraftHeaders('portrait', pid),
-          body: JSON.stringify({ form }),
+          body: JSON.stringify({ form, direction }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         // HTTP 200 with ok:false means the form was not found
         const data = await res.json();
         if (!data || data.ok !== true) throw new Error(this.locale === 'en' ? 'not found' : '未找到');
-        this.userPortraitAddressForms = this.userPortraitAddressForms.filter(f => f.form !== form);
+        if (pid!==this.selectedProfileId || scope!==this._legacy_portrait) return;
+        this.userPortraitAddressForms = this.userPortraitAddressForms.filter(f => f!==item);
       } catch (e) {
         this.showToastKey('uiDeleteFailed', 'error', ': ' + (e.message || ''));
         // Show what the server actually stores instead of guessing
@@ -4276,9 +4303,17 @@ const SettingsMixin = {
       if (scope?.key && scope.pid === pid) headers['X-Memory-Version'] = scope.key;
       return headers;
     },
+    clearPortraitHistory(keepOpen = false) {
+      this.userPortraitHistoryGeneration++;
+      if (!keepOpen) this.userPortraitShowChangelog = false;
+      this.userPortraitChangelog = [];
+    },
+
     async loadUserPortrait(profileId) {
-      if (!profileId) return;
-      const scope = this._legacy_portrait = {pid:profileId};
+      if (!profileId || profileId !== this.selectedProfileId) return;
+      this.clearPortraitHistory(this._legacy_portrait?.pid === profileId);
+      this._legacy_portrait = {pid:profileId};
+      const scope = this._legacy_portrait;
       this._userPortraitFormLoaded = false;
       let data = null;
       try {
@@ -4290,7 +4325,7 @@ const SettingsMixin = {
       } catch (e) {
         console.error('[settings] loadUserPortrait failed');
       }
-      if (scope !== this._legacy_portrait || this.selectedProfileId && profileId !== this.selectedProfileId) return;
+      if (scope !== this._legacy_portrait || profileId !== this.selectedProfileId) return;
       const loaded = !!data && data.ok !== false;
       // A failed load maps an empty payload, so every field below gets its default and nothing from
       // the previously selected profile stays on screen. Auto-save stays off until a load succeeds.
@@ -4322,7 +4357,13 @@ const SettingsMixin = {
       this.userPortraitContextualDetails = (Array.isArray(data.contextual_details) ? data.contextual_details : [])
         .filter(d => d && d.summary)
         .map(d => ({ summary: String(d.summary), keywords: Array.isArray(d.keywords) ? d.keywords.map(String) : [] }));
-      if (loaded) this.$nextTick(() => { this._userPortraitFormLoaded = true; });
+      if (loaded) {
+        scope.loaded = true;
+        this.$nextTick(() => {
+          if (scope === this._legacy_portrait && profileId === this.selectedProfileId) this._userPortraitFormLoaded = true;
+        });
+        if (this.userPortraitShowChangelog) await this.loadUserPortraitChangelog(profileId);
+      }
     },
 
     async saveUserPortraitContent(silent = true) {
@@ -4399,10 +4440,11 @@ const SettingsMixin = {
     async resetUserPortrait() {
       const pid = this.selectedProfileId;
       if (!pid || this.userPortraitResetting) return;
-      const ok = window.confirm(this.locale === 'en'
+      const ok = await window.AppDialog.ask(this, this.locale === 'en'
         ? 'Clear current portrait content? (the seed introduction is kept; refresh_count is preserved)'
-        : '确认清空当前画像？（self-introduction 种子保留，refresh_count 也保留）');
-      if (!ok) return;
+        : '确认清空当前画像？（self-introduction 种子保留，refresh_count 也保留）',
+        () => [this._legacy_portrait, this.userPortraitResetting]);
+      if (!ok || pid !== this.selectedProfileId) return;
       this.userPortraitResetting = true;
       try {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/reset`, {
@@ -4410,6 +4452,7 @@ const SettingsMixin = {
           headers: this.legacyDraftHeaders('portrait', pid),
         });
         const data = await res.json();
+        if (pid !== this.selectedProfileId) return;
         if (data.ok) {
           await this.loadUserPortrait(pid);
           this.showToastKey('noticePortraitCleared', 'success');
@@ -4422,44 +4465,69 @@ const SettingsMixin = {
     },
 
     async toggleUserPortraitChangelog() {
-      this.userPortraitShowChangelog = !this.userPortraitShowChangelog;
-      if (this.userPortraitShowChangelog) {
-        await this.loadUserPortraitChangelog(this.selectedProfileId);
-      }
+      if (this.userPortraitShowChangelog) return this.clearPortraitHistory();
+      this.userPortraitShowChangelog = true;
+      if (this._legacy_portrait?.loaded) await this.loadUserPortraitChangelog(this.selectedProfileId);
     },
 
     async loadUserPortraitChangelog(profileId) {
-      if (!profileId) return;
+      const scope = this._legacy_portrait;
+      if (!scope?.loaded || !scope.key) {
+        console.error('[settings] loadUserPortraitChangelog unavailable without a loaded portrait');
+        return;
+      }
+      if (scope.pid !== profileId || profileId !== this.selectedProfileId || !this.userPortraitShowChangelog) return;
+      const generation = ++this.userPortraitHistoryGeneration;
+      this.userPortraitChangelog = [];
+      const current = () => scope === this._legacy_portrait && profileId === this.selectedProfileId &&
+        generation === this.userPortraitHistoryGeneration && this.userPortraitShowChangelog;
       try {
-        const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(profileId)}/user_portrait/changelog`);
+        const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(profileId)}/user_portrait/changelog`, {
+          headers: {'X-Memory-Version': scope.key},
+        });
+        if (!current()) return;
+        if (!res.ok || res.headers.get('X-Memory-Version') !== scope.key) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        this.userPortraitChangelog = data.entries || [];
+        if (current()) this.userPortraitChangelog = (data.entries || []).map(entry => ({
+          ...entry, historyOwner: profileId, historyGeneration: generation,
+        }));
       } catch (e) {
-        console.error('[settings] loadUserPortraitChangelog failed');
+        if (current()) {
+          console.error('[settings] loadUserPortraitChangelog failed');
+          this.showToastKey('uiPortraitFailed', 'error');
+        }
       }
     },
 
-    async rollbackUserPortrait(version) {
-      const pid = this.selectedProfileId;
-      if (!pid) return;
-      const ok = window.confirm(this.locale === 'en'
+    async rollbackUserPortrait(entry) {
+      const scope = this._legacy_portrait;
+      const {historyOwner: pid, historyGeneration, version} = entry || {};
+      const current = () => !!pid && pid === this.selectedProfileId && scope?.pid === pid &&
+        scope === this._legacy_portrait && scope.key && this.userPortraitShowChangelog &&
+        historyGeneration === this.userPortraitHistoryGeneration && this.userPortraitChangelog.includes(entry);
+      if (!current() || scope.rollingBack || !Number.isInteger(version)) return;
+      const ok = await window.AppDialog.ask(this, this.locale === 'en'
         ? `Rollback portrait to version ${version}?`
-        : `回滚画像到版本 ${version}？`);
-      if (!ok) return;
+        : `回滚画像到版本 ${version}？`,
+        () => [this._legacy_portrait, this.userPortraitResetting, this.userPortraitHistoryGeneration,
+          this.userPortraitChangelog, this.userPortraitShowChangelog]);
+      if (!ok || !current() || scope.rollingBack) return;
+      scope.rollingBack = true;
       try {
         const res = await fetch(getBaseUrl() + `/profiles/${encodeURIComponent(pid)}/user_portrait/rollback`, {
           method: 'POST',
           headers: this.legacyDraftHeaders('portrait', pid),
           body: JSON.stringify({ version }),
         });
-        const data = await res.json();
-        if (data.ok) {
-          await this.loadUserPortrait(pid);
-          await this.loadUserPortraitChangelog(pid);
-          this.showToastKey('uiRolledBack', 'success');
-        }
+        if (!res.ok || !(await res.json()).ok) throw new Error(`HTTP ${res.status}`);
+        if (scope !== this._legacy_portrait || pid !== this.selectedProfileId) return;
+        this.showToastKey('uiRolledBack', 'success');
+        await this.loadUserPortrait(pid);
       } catch (e) {
-        this.showToastKey('uiRollbackFailed', 'error', `: ${e.message}`);
+        if (scope === this._legacy_portrait && pid === this.selectedProfileId)
+          this.showToastKey('uiRollbackFailed', 'error', `: ${e.message}`);
+      } finally {
+        scope.rollingBack = false;
       }
     },
 
@@ -4509,9 +4577,9 @@ const SettingsMixin = {
       form[key] = input.value === '' ? null : input.valueAsNumber;
     },
 
-    openMemoryV3Settings(profileId) {
-      if (!profileId || this.selectMemoryProfile(profileId) === false) return;
-      this.openSettingsSection('memory', 'memory-extraction-settings', 'settings');
+    async openMemoryV3Settings(profileId) {
+      if (!profileId || await this.selectMemoryProfile(profileId) === false) return;
+      if (await this.openSettingsSection('memory', 'memory-extraction-settings', 'settings') === false) return;
       return this.loadMemoryTabProfileConfig(profileId);
     },
 
@@ -4561,11 +4629,14 @@ const SettingsMixin = {
       if (!editor) return false;
       const key = editor.pid ? 'memory-tab:' + editor.pid : 'memory-global';
       const legacy = this.settingsWriteTimers?.has(key) || this.settingsWrites?.has(key);
-      if (!legacy && !editor.writing && !editor.queued) return editor.canLeave?.() === false;
+      if (!legacy && !editor.writing && !editor.queued && (editor.leaving || !editor.dirty))
+        return editor.status === 'saving';
       // Flush the outgoing scope before replacing its component or version key.
       const ticket = ++this.memoryLeaveTicket;
+      const {pid, generation} = editor;
       const done = () => {
-        if (ticket === this.memoryLeaveTicket && this.$refs?.v3Settings === editor) resume();
+        if (ticket === this.memoryLeaveTicket && this.$refs?.v3Settings === editor &&
+            pid === editor.pid && generation === editor.generation) return resume();
       };
       if (legacy) this.flushSettingsWrite(key).then(ok => { if (ok !== false) done(); });
       else editor.leaveWith(done);
@@ -4992,13 +5063,14 @@ const SettingsMixin = {
       const hasProfile = id => this.profiles.some(profile => profile.profile_id === id);
       const profileId = hasProfile(this.memoryProfileId) ? this.memoryProfileId
         : hasProfile(this.currentSessionId) ? this.currentSessionId : this.profiles[0]?.profile_id || '';
-      if (this.selectMemoryProfile(profileId) === false) return;
+      if (await this.selectMemoryProfile(profileId) === false) return;
       if (this.activeTab === 'memory') return this.loadMemoryTabProfileConfig(profileId);
       return this.loadMemoryData(profileId);
     },
 
-    selectMemoryProfile(profileId, reset = false) {
-      if (!reset && this.memoryContentProfileId !== profileId && !this.canLeaveMemory()) return false;
+    async selectMemoryProfile(profileId, reset = false) {
+      if (!reset && this.memoryContentProfileId !== profileId && this.hasMemoryEdits() &&
+          !await this.canLeaveMemory()) return false;
       this.memoryProfileId = profileId;
       if (!reset && this.memoryContentProfileId === profileId) return;
       this.memoryProbe?.abort();
@@ -5059,17 +5131,24 @@ const SettingsMixin = {
       }
     },
 
-    canLeaveMemory() {
+    hasMemoryEdits() {
       const center = this.$refs?.memoryCenter;
-      const dirty = (!center?.scope?.signal?.aborted && center?.edit) || this.memoryEditingFact ||
+      return (!center?.scope?.signal?.aborted && center?.edit) || this.memoryEditingFact ||
         this.memoryFactForm?.content?.trim() || this.topicEditing;
-      return !dirty || typeof window === 'undefined' || window.confirm(this.locale === 'en'
-        ? 'Discard unsaved memory edits?' : '放弃尚未保存的记忆修改？');
     },
 
-    openMemoryAdvanced(profileId, start = 'advanced') {
+    canLeaveMemory() {
+      if (!this.hasMemoryEdits()) return true;
+      const center = this.$refs?.memoryCenter;
+      return window.AppDialog.ask(this, this.locale === 'en'
+        ? 'Discard unsaved memory edits?' : '放弃尚未保存的记忆修改？',
+        () => [this.memoryScope, center?.controller, center?.edit, JSON.stringify(center?.edit),
+          this.memoryEditingFact, this.memoryFactForm?.content, this.topicEditing, this.topicDraft]);
+    },
+
+    async openMemoryAdvanced(profileId, start = 'advanced') {
       if (this.waitMemorySave?.(() => this.openMemoryAdvanced(profileId, start))) return;
-      if (!profileId || this.selectMemoryProfile(profileId) === false) return;
+      if (!profileId || await this.selectMemoryProfile(profileId) === false) return;
       this.memoryStart = start;
       if (!this.isMemoryBrowser) this.settingsTabBeforeMemory = this.activeTab;
       this.activeTab = 'memory-content';
@@ -5080,10 +5159,10 @@ const SettingsMixin = {
       this.openMemoryAdvanced(profileId, 'migration');
     },
 
-    openMemoryIdentity(kind) {
-      if (!['portrait','evolution'].includes(kind) || !this.canLeaveMemory()) return;
+    async openMemoryIdentity(kind) {
+      if (!['portrait','evolution'].includes(kind) || !await this.canLeaveMemory()) return;
       const profileId = this.memoryProfileId;
-      if (this.selectedProfileId !== profileId) this.selectProfile(profileId);
+      if (this.selectedProfileId !== profileId && await this.selectProfile(profileId) === false) return;
       if (kind === 'portrait') this.behaviorSubTab = 'portrait';
       this.profileSubTab = kind === 'portrait' ? 'behavior' : 'evolution';
       this.activeTab = 'profiles';
@@ -5182,7 +5261,7 @@ const SettingsMixin = {
     async loadMemoryData(profileId = this.memoryProfileId) {
       if (!profileId || profileId !== this.memoryProfileId) return;
       if (typeof MemoryV3 !== 'undefined') {
-        if (!this.canLeaveMemory()) return;
+        if (this.hasMemoryEdits() && !await this.canLeaveMemory()) return;
         const center = this.$refs?.memoryCenter;
         const start = center?.scope === this.memoryScope && this.memoryScope?.version.engine === 'v3'
           ? center.route.page : this.memoryStart;
@@ -5203,8 +5282,9 @@ const SettingsMixin = {
         } finally {
           if (!probe.signal.aborted) this.memoryPanelLoading = false;
         }
-      } else this.selectMemoryProfile(profileId);
+      } else if (await this.selectMemoryProfile(profileId) === false) return;
       const current = this.beginMemoryRequest(profileId, 'panel');
+      if (!current) return;
       this.memoryPanelLoading = true;
       try {
         await Promise.all([
@@ -6075,7 +6155,7 @@ const SettingsMixin = {
       if (!runId || this.memoryRollbackLoading) return;
       const current = this.beginMemoryRequest(profileId, 'rollback');
       if (!current) return;
-      if (!confirm(this.t('confirmMemoryRollback'))) return;
+      if (!await window.AppDialog.ask(this, this.t('confirmMemoryRollback'), () => [this.memoryChangelog]) || !current()) return;
       this.memoryRollbackLoading = true;
       try {
         const res = await this.memoryContentFetch(profileId, getBaseUrl() + API_PATHS.memoryChangelogRollback(profileId), {
@@ -6084,6 +6164,7 @@ const SettingsMixin = {
           body: JSON.stringify({ run_id: runId }),
         });
         const data = await res.json();
+        if (!current()) return;
         if (res.ok && data.ok) {
           this.showToastKey('toastMemoryRollbackDone', 'success', '', { r: data.restored, s: data.skipped });
           await this.loadMemoryChangelog(profileId);
@@ -6093,7 +6174,7 @@ const SettingsMixin = {
           this.showToastKey('toastMemoryRollbackFail', 'error', `: ${data.detail || data.error || ''}`);
         }
       } catch (e) {
-        this.showToastKey('toastMemoryRollbackFail', 'error', `: ${e.message}`);
+        if (current()) this.showToastKey('toastMemoryRollbackFail', 'error', `: ${e.message}`);
       } finally {
         if (current()) this.memoryRollbackLoading = false;
       }
@@ -6219,22 +6300,23 @@ const SettingsMixin = {
       }
     },
 
-    onReflectionProfileChange(profileId) {
-      if (profileId && this.profiles.some(p => p.profile_id === profileId)) this.selectProfile(profileId);
+    async onReflectionProfileChange(profileId) {
+      if (profileId && this.profiles.some(p => p.profile_id === profileId) &&
+          await this.selectProfile(profileId) === false) return;
       this.loadReflectionProfileConfig(profileId);
       this.loadPersonaEvolution(profileId);
       this.loadUserPortrait(profileId);
     },
-    onMemoryContentProfileChange(profileId) {
-      if (this.selectMemoryProfile(profileId) === false) return;
+    async onMemoryContentProfileChange(profileId) {
+      if (await this.selectMemoryProfile(profileId) === false) return;
       return this.loadMemoryData(profileId);
     },
-    onMemorySettingsProfileChange(profileId, input) {
+    async onMemorySettingsProfileChange(profileId, input) {
       if (this.waitMemorySave?.(() => this.onMemorySettingsProfileChange(profileId, input))) {
         if (input) input.value = this.memoryProfileId;
         return;
       }
-      if (this.selectMemoryProfile(profileId) === false) {
+      if (await this.selectMemoryProfile(profileId) === false) {
         if (input) input.value = this.memoryProfileId;
         return;
       }
@@ -6535,7 +6617,8 @@ const SettingsMixin = {
     async rollbackPersonaEvolution(version) {
       const profileId = this.selectedProfileId;
       if (!profileId) return;
-      if (!confirm(this.t('confirmRevertEvolution').replace('{version}', () => version))) return;
+      if (!await window.AppDialog.ask(this, this.t('confirmRevertEvolution').replace('{version}', () => version),
+        () => [this._legacy_evolution]) || profileId !== this.selectedProfileId) return;
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.profilePersonaEvolutionRollback(profileId), {
           method: 'POST',
@@ -6543,6 +6626,7 @@ const SettingsMixin = {
           body: JSON.stringify({ version }),
         });
         const data = res.ok ? await res.json().catch(() => null) : null;
+        if (profileId !== this.selectedProfileId) return;
         if (data && data.ok) {
           this.showToastKey('uiRolledBack', 'success');
           await this.loadPersonaEvolution(profileId);

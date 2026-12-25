@@ -8,6 +8,8 @@ from threading import RLock, Timer
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional
 
+from src.config.emotion_keys import BASE_EMOTION_KEYS_SET
+
 _LOG_DIR = "data/logs"
 
 _LLM_CALLS_LOG   = f"{_LOG_DIR}/llm_calls.log"
@@ -68,6 +70,8 @@ class _DiagnosticBatch:
         self._purpose = purpose
         self._sources = sources
         self._fragments = {}
+        self.calls_enabled = False
+        self.calls = {}  # sanitized temporary traces, owned by this exact grant
         self._expires_at = time.time() + ttl
         self._deadline = time.monotonic() + ttl
         self._timer = Timer(ttl, self.close)
@@ -116,6 +120,7 @@ class _DiagnosticBatch:
         with _lock:
             self._timer.cancel()
             self._fragments.clear()
+            self.calls.clear()
             self._sources.clear()
             if _batches.get(self._profile) is self:
                 del _batches[self._profile]
@@ -151,7 +156,7 @@ def withdraw_stream_diagnostics(stream: str) -> None:
     """Discard temporary batches that depend on a removed shared stream."""
     with _lock:
         for batch in list(_batches.values()):
-            if any(source.startswith(stream + ":") for source in batch._sources):
+            if batch.calls_enabled or any(source.startswith(stream + ":") for source in batch._sources):
                 batch.close()
 
 
@@ -161,7 +166,7 @@ def withdraw_diagnostics(profile_id: str, source_id: Optional[str] = None) -> No
         batch = _batches.get(profile_id)
         if not batch or not batch._active():
             return
-        if type(source_id) is not str or source_id not in batch._sources:
+        if batch.calls_enabled or type(source_id) is not str or source_id not in batch._sources:
             batch.close()
             return
         batch._fragments.pop(source_id, None)
@@ -235,6 +240,27 @@ _IDENTIFIERS = frozenset("""
 _LOG_KEY = os.urandom(32)
 
 
+_DECISIONS = {
+    "category": {"TimeoutError", "ConnectionError", "PermissionError", "FileNotFoundError",
+                 "OSError", "ValueError", "KeyError", "TypeError", "RuntimeError", "Error",
+                 "TimeoutException", "ReadTimeout", "ConnectTimeout", "APITimeoutError",
+                 "ConnectError", "APIConnectionError", "ValidationError", "OperationalError",
+                 "IntegrityError", "CancelledError", "BudgetDenied"},
+    "reason": {"no_recent_turns", "model_disabled", "exception", "empty_response", "orphan_cleanup",
+               "consolidation", "api_clear_all"},
+    "decision": {"skip", "speak"},
+    "skip_reason": {"low_urgency", "not_silent", "cooldown", "24h_limit", "max_consecutive",
+                    "chat_streaming", "silence_reply", "empty_response", "empty_reply", "llm_error"},
+    "action": {"start", "stop", "expire", "list", "add", "delete", "update", "clear",
+               "toggle", "clear_done", "fetch", "complete", "restore", "cancel"},
+    "engine": {"serper", "ddg", "emotion", "affinity", "energy"},
+    "mode": {"low", "medium", "high", "game", "focus"},
+    "component": {"llm", "emotion", "affinity", "memory", "ase", "tts", "vlm", "reflection", "timer", "todo", "websearch"},
+}
+_TIMING_FIELDS = _TIMINGS | {"urgency", "threshold", "silent_seconds", "cooldown_required",
+                            "cooldown_elapsed", "next_reflection_in"}
+
+
 def _metadata(data: Dict[str, Any]) -> Dict[str, Any]:
     result = {}
     for key, value in data.items():
@@ -242,7 +268,14 @@ def _metadata(data: Dict[str, Any]) -> Dict[str, Any]:
             continue
         if key in _COUNTS and type(value) is int and 0 <= value < 2**63:
             result[key] = value
-        elif key in _TIMINGS and type(value) in (int, float) and 0 <= value < 2**63:
+        elif key in _DECISIONS and type(value) is str and value in _DECISIONS[key]:
+            result[key] = value
+        elif key in _TIMING_FIELDS and type(value) in (int, float) and 0 <= value < 2**63:
+            result[key] = value
+        elif key in {"delta", "old_affinity", "new_affinity", "result_affinity"} and type(value) in (int, float) and abs(value) < 2**31:
+            result[key] = value
+        elif (key in {"old_primary", "new_primary", "result_emotion", "added_emotion", "removed_emotion"}
+              and type(value) is str and value in BASE_EMOTION_KEYS_SET):
             result[key] = value
         elif key in _FLAGS and type(value) is bool:
             result[key] = value
@@ -384,7 +417,15 @@ def log_session_create(session_id: str, profile_id: str, display_name: str) -> N
 
 def log_error(context: str, error: str, extra: Dict[str, Any] = None, traceback_str: Optional[str] = None) -> None:
     """Keep only safe metadata from extra, never the exception or trace."""
-    _write(_APP_LOG, "error", extra or {})
+    import sys
+    cause = sys.exc_info()[1]
+    data = dict(extra or {}, component=context)
+    if cause is not None:
+        from src.utils.logging_config import error_category
+        data["category"] = error_category(cause)
+    if cause is not None and data["category"].startswith("HTTP "):
+        data["error_code"] = int(data["category"][5:])
+    _write(_APP_LOG, "error", data)
 
 
 def log_app_event(event: str, **data: Any) -> None:

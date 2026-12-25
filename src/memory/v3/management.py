@@ -216,19 +216,36 @@ def job_item(m, session, db, row, *, detail=False, allowed=None):
     result = dict(id=key, revision=digest(m.engine_version.token(), dict(row)), status=row["status"],
                   reason=row["reason"], started_at=row["started_at"], finished_at=row["finished_at"],
                   can_resume=resumable, calls=usage["calls"], cost=usage["cost"])
+    state = json.loads(row["checkpoint"])
+    from .runner import can_defer
+    pending = state.get("deferred") or state
+    remaining = pending.get("remaining", [])
+    result.update(can_defer=resumable and can_defer(row, state),
+                  read_count=len(pending.get("reads", [])),
+                  remaining_count=len(remaining) if isinstance(remaining, list) else int(bool(remaining)),
+                  cognition_count=0 if state.get("cognition_completed") else len(pending.get("cognition", [])),
+                  continued=pending.get("more") is True,
+                  deferred=bool(state.get("deferred")))
+    review = state.get("review", [])
+    result.update(review_count=len(review), applied_count=sum(
+        r.get("status") == "applied" for r in state.get("results", [])))
     if not detail:
         return result
     from . import undo
-    state = json.loads(row["checkpoint"])
     result.update(decisions=[], receipts=[], rejections=[], changes=[], usage=usage["usage"])
     # Model-provided payloads and query text must not escape through history.
-    for column, records in (("decisions", state.get("results", [])), ("rejections", state.get("unresolved", []))):
+    for column, records in (("decisions", state.get("results", [])),
+                            ("rejections", [*review, *state.get("unresolved", [])])):
         for r in records:
             op = r.get("op")
             if op not in (*outbox.ACTIONS, "skip_tracking", "check_mandate", "add", "update",
                           "link", "keep", "merge", "consolidate", "archive", "forget", "reinforce"):
                 op = "unknown"
-            result[column].append(dict(op=op, status=r.get("status"), reason=r.get("reason", "")))
+            entry = dict(op=op, status=r.get("status"), reason=r.get("reason", ""))
+            if column == "rejections" and r.get("operation_id"):
+                # Distinguish repeated reasons without exposing target IDs or evidence.
+                entry["id"] = digest(key, r["operation_id"])[:12]
+            result[column].append(entry)
             if column != "decisions":
                 continue
             if op in outbox.ACTIONS:
@@ -266,7 +283,7 @@ def overview(m, session, db, allowed, *, organization, fingerprint):
     if not budget.get("pricing_configured"):
         budget.update(spent_cost=None, pending_cost=None, remaining_cost=None)
     can_manual = _can_run(m, session)
-    pause = job["reason"] if job and job["status"] not in ("completed", "running") else ""
+    pause = job["reason"] if job and job["status"] not in ("completed", "partial", "running") else ""
     version = digest(m.engine_version.token(), counts, pending, job, can_manual, budget, organization, fingerprint,
                      getattr(getattr(session, "conversation_store", None), "source_revision", None))
     return dict(engine="v3", enabled=bool(m._cfg.get("enabled")), revision=version, counts=counts, organization=organization,

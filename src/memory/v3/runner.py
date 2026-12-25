@@ -189,6 +189,34 @@ def _only_optional(issues):
     return bool(issues) and all(map(_optional, issues))
 
 
+def _can_set_aside(issues):
+    # These standalone proposals failed before writing. Keep each rejection
+    # intact, including its operation ID. Never invent a citation or version.
+    return bool(issues) and all(
+        not r.get('grouped') and r.get('status') in ('invalid', 'blocked') and (
+            _optional(r) or (
+                r.get('op') == 'update' and r.get('reason') in (
+                    'missing_target_or_revision', 'missing_exact_quote',
+                    'Source already belongs to another event', 'operation_conflict')))
+        for r in issues)
+
+
+def _park_rejections(state):
+    review = {r['operation_id']: r for r in state.get('review', [])}
+    review.update((r['operation_id'], r) for r in state['unresolved'])
+    state.update(review=list(review.values()), unresolved=[])
+
+
+def can_defer(job, state):
+    # Only a further stall after a manual pass. Never dismiss a delivery,
+    # a missing mandate disposition, an atomic group or an authorization error.
+    return bool(job['status'] == 'paused_no_progress' and job['pending'] is None
+                and state.get('manual_only') and not state.get('has_mandates') and not state.get('specializing')
+                and state.get('no_progress_count', 0) >= _STALL_LIMIT
+                and (state.get('remaining') or state.get('reads') or state.get('more') is True)
+                and (not state.get('unresolved') or _can_set_aside(state['unresolved'])))
+
+
 def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     from . import operations
     results = {r['operation_id']: r for r in state['results']}
@@ -356,6 +384,7 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     pages = set(state.get('visited_pages', ()))
     new_pages = set(batch.get('next_pages', ())) - pages
     updated = dict(results=list(results.values()), unresolved=list(issues.values()),
+                   **{k: state[k] for k in ('manual_only', 'has_mandates', 'review') if k in state},
                    cognition=sorted(set(state.get('cognition', [])) | set(batch.get('cognition', []))),
                    visited_pages=sorted(pages | new_pages),
                    reads=batch['reads'], remaining=batch['remaining'],
@@ -387,7 +416,7 @@ class _StalePage(Exception):
 
 
 async def run(m, work, *, decide, read, validate, allow_forget=False, max_requests=1,
-              automatic=False, commitments=None, specialize=None):
+              automatic=False, commitments=None, specialize=None, defer_revision=None):
     """Resume a frozen page. requests counts decide calls in this invocation."""
     store, version = m.facts, m.engine_version
     key = work['key']
@@ -412,6 +441,8 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
 
     def report(status, reason=''):
         nonlocal outcome, detail
+        if status == 'paused_budget' and reason == 'request_limit' and state.get('manual_only'):
+            reason = 'manual_limit'
         outcome, detail = status, reason or status
         return dict(state, status=status, reason=detail, requests=requests,
                     changed_this_run=sorted(changed_ids),
@@ -431,6 +462,18 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
             raise _Revoked()
         if binding != fingerprint():
             raise StaleEngine()
+
+    def finish(db, checkpoint):
+        from . import scheduler
+        if scheduler.ack(db, work) is False:
+            raise _StalePage()
+        verify(db)
+        status, reason = ('partial', 'items_for_review') if checkpoint.get('review') else ('completed', 'completed')
+        if checkpoint.get('deferred'):
+            status, reason = 'partial', 'work_deferred'
+        db.execute("""UPDATE runner_jobs SET checkpoint=?,status=?,reason=?,pending=NULL,
+                      finished_at=? WHERE page=?""", (_json(checkpoint), status, reason, time(), key))
+        return status, reason
 
     def admit_send():
         """Run on the original host loop, after queueing and just before egress."""
@@ -466,8 +509,24 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
         with store.transaction() as db:
             verify(db)
             state = json.loads(job['checkpoint'])
-            if job['status'] == 'completed':
-                return report('completed')
+            if job['status'] in ('completed', 'partial'):
+                return report(job['status'], job['reason'])
+            if defer_revision is not None:
+                from .management import digest
+                if (automatic or not can_defer(job, state) or mandates
+                        or defer_revision != digest(version.token(), dict(job))):
+                    # A stale owner action must not replace the live job status.
+                    outcome = None
+                    return dict(status='conflict', reason='stale_revision', requests=0)
+                # Explicit owner disposition is local, even with no request
+                # budget. Keep all outstanding work on the partial receipt.
+                _park_rejections(state)
+                state['deferred'] = {k: state.get(k, []) for k in ('reads', 'remaining', 'cognition')}
+                state['deferred']['more'] = state.get('more')
+                state.update(reads=[], remaining=[], cognition=[], more=False)
+                return report(*finish(db, state))
+            if automatic and state.get('manual_only'):
+                return report(job['status'], job['reason'])
             # Another entry point may have sealed this page before the last
             # worker failed. Only the lease holder knows the final outcome.
             if automatic and job['status'] in ('failed', 'interrupted', 'paused_no_progress'):
@@ -495,10 +554,26 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 return report('interrupted', 'unknown_outcome')
             manual_review = (not automatic and job['status'] in (
                 'paused_no_progress', 'failed', 'paused_budget'))
+            issues = state['unresolved']
+            if manual_review and job['status'] == 'paused_no_progress':
+                # Resuming a stall grants this invocation only, even when
+                # the sole outstanding instruction is "continue".
+                state['manual_only'] = True
+                state['has_mandates'] = bool(mandates)
+                if (job['pending'] is None and not state.get('specializing') and _can_set_aside(issues)
+                        and all(any(r['op'] in ('record', 'skip_tracking') and r['id'] == task['id']
+                                    for r in state['results']) for task in mandates)):
+                    _park_rejections(state)
+                    # Missing on legacy pages means unknown. Require a fresh
+                    # decision before advancing, never infer completion.
+                    if state.get('more') is False and not state['reads'] and not state['remaining']:
+                        if not state.get('cognition'):
+                            return report(*finish(db, state))
+                        state['specializing'] = True
+                db.execute("UPDATE runner_jobs SET checkpoint=? WHERE page=?", (_json(state), key))
             # An old rejected ADD was keyed by its proposed date and text. A new
             # undated proposal cannot match that key. On explicit resume only,
             # re-evaluate the same frozen sources if no write ever succeeded.
-            issues = state['unresolved']
             date_retry = []
             if (not automatic and pending is None and max_requests
                     and job['status'] in ('paused_no_progress', 'failed')
@@ -533,12 +608,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                     if k in ('portrait','evolution','anchor') and v in ('applied','unchanged','disabled')}
                 with store.transaction() as db:
                     verify(db)
-                    from . import scheduler
-                    if scheduler.ack(db, work) is False:
-                        raise _StalePage()
-                    db.execute("""UPDATE runner_jobs SET checkpoint=?,status='completed',
-                               reason='completed',finished_at=? WHERE page=?""", (_json(state),time(),key))
-                return report('completed')
+                    return report(*finish(db, state))
             if pending is None:
                 if requests >= max_requests:
                     return report('paused_budget', 'request_limit')
@@ -564,12 +634,16 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 except (TypeError, ValueError):
                     if not _only_optional(state['unresolved']) or state['reads'] or state['remaining']:
                         return report('failed', 'invalid_decision')
+                    if state.get('more') is not False:
+                        return report('paused_no_progress', 'invalid_decision')
                     # An unreadable correction leaves only optional items open.
                     reply, settle = dict(operations=[]), True
                 try:
                     pending = _json(dict(_decision(reply, page, reads), recheck=recheck, settle=settle,
                                          date_retry=date_retry, authorization=authorization))
                 except (TypeError, ValueError):
+                    if state.get('more') is True and _only_optional(state['unresolved']):
+                        return report('paused_no_progress', 'invalid_decision')
                     # Only a returned decision failed local validation. Never
                     # retry a transport exception or borrow from the next tick.
                     if automatic and not corrected and requests < max_requests:
@@ -625,29 +699,33 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                         if not (issue['operation_id'] in (oid, op.get('resolves'))
                                 and issue.get('target') == _target(op, work['rows']))]
                     status = 'delivering' if deliveries else 'running'
+                updated['more'] = batch['more']
+                if (status == 'paused_no_progress' and not batch['more']
+                        and not updated['reads'] and not updated['remaining']
+                        and _can_set_aside(updated['unresolved'])):
+                    _park_rejections(updated)
                 if not (deliveries or batch['more'] or updated['unresolved']
                         or updated['reads'] or updated['remaining']):
                     if updated.get('cognition'):
                         updated['specializing'] = True
                         status = 'running'
                     else:
-                        from . import scheduler
-                        if scheduler.ack(db, work) is False:
-                            raise _StalePage()
                         status = 'completed'
                 pending = _json(dict(deliveries=deliveries, more=batch['more'],
                                      entry_targets=batch.get('entry_targets'),
                                      authorization=authorization)) if deliveries else None
                 reason = status
                 if status == 'running' and requests >= max_requests:
-                    status, reason = 'paused_budget', 'request_limit'
+                    status, reason = 'paused_budget', 'manual_limit' if updated.get('manual_only') else 'request_limit'
                 elif status == 'paused_no_progress':
                     issues = updated['unresolved']
                     reason = issues[0]['reason'] if issues else 'no_progress'
-                verify(db)
-                db.execute('UPDATE runner_jobs SET checkpoint=?,status=?,reason=?,pending=?,'
-                           'finished_at=? WHERE page=?',
-                           (_json(updated), status, reason, pending, time() if status == "completed" else None, key))
+                if status == 'completed':
+                    status, reason = finish(db, updated)
+                else:
+                    verify(db)
+                    db.execute('UPDATE runner_jobs SET checkpoint=?,status=?,reason=?,pending=? WHERE page=?',
+                               (_json(updated), status, reason, pending, key))
             earlier = {r["operation_id"] for r in state["results"]}
             for r in updated["results"]:
                 if r["status"] == "applied" and r["operation_id"] not in earlier:
@@ -689,10 +767,10 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
             try:
                 with store.transaction() as db:
                     released = db.execute('DELETE FROM runner_lease WHERE owner=?', (owner,))
-                    if released.rowcount and outcome != 'completed':
+                    if released.rowcount and outcome not in (None, 'completed', 'partial'):
                         db.execute("""UPDATE runner_jobs SET status=?,reason=?,
                                       pending=CASE WHEN ? THEN NULL ELSE pending END
-                                      WHERE page=? AND binding=? AND status NOT IN ('completed','cancelled')""",
+                                      WHERE page=? AND binding=? AND status NOT IN ('completed','partial','cancelled')""",
                                    (outcome, detail, outcome == 'cancelled' or detail == 'scope_changed',
                                     key, binding))
             except StaleEngine:

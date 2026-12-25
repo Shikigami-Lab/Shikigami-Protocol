@@ -28,13 +28,44 @@ class Editor(IsolatedAsyncioTestCase):
         app.include_router(cognition.router)
         old = APIRouter()
         old.post("/profiles/{profile_id}/user_portrait/edit")(lambda profile_id: {"status":"unexpected"})
+        from src.api.settings_ext import delete_user_portrait_address_form
+        old.post("/profiles/{profile_id}/user_portrait/address_forms/delete")(delete_user_portrait_address_form)
         app.include_router(old, dependencies=[Depends(cognition.legacy_access)])
         app.state.session_manager = NS(get_by_id=lambda pid:self.session,get_current=lambda:self.session)
         app.state.memory_managers = {"demo":m}
-        self.enterContext(patch("src.memory.v3.host._profile",return_value=dict(profile_id="demo",base_prompt="Guest")))
+        self.card = dict(profile_id="demo", base_prompt="Guest")
+        self.enterContext(patch("src.memory.v3.host._profile", return_value=self.card))
         self.http = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test"))
         version = await self.http.get("/memory/demo/version")
         self.token = version.headers["X-Memory-Version"]
+
+    async def test_directional_stop_requires_bound_revision_and_cannot_cross_engines(self):
+        path = "/memory/demo/v3/cognition/portrait"
+        legacy = "/profiles/demo/user_portrait/address_forms/delete"
+        self.card["user_portrait"] = {"content": "Keeps a kite.", "address_forms": {"forms": [
+            {"form": "Fin"}, {"form": "Fin", "direction": "character_to_user", "context": "racing"}]}}
+        item = {"form": "Fin", "direction": "character_to_user"}
+        self.assertEqual((await self.http.post(legacy, json=item)).status_code, 409)
+        self.http.headers["X-Memory-Version"] = self.token
+        self.assertEqual((await self.http.post(legacy, json=item)).status_code, 409)
+        before = (await self.http.get(path)).json()
+        request = dict(expected_revision=before["revision"], changes={"remove_address": item})
+        for bad in ({"form": "Fin"}, dict(item, direction="both"), dict(item, extra=True)):
+            result = await self.http.post(path, json=dict(request, changes={"remove_address": bad}))
+            self.assertEqual(result.status_code, 422)
+        self.card["user_portrait_config"] = {"address_forms_enabled": False}
+        self.assertNotIn("address_forms", (await self.http.get(path)).json()["current"])
+        self.assertEqual((await self.http.post(path, json=request)).status_code, 409)
+        self.card["user_portrait_config"] = {}
+        self.assertEqual((await self.http.post(path, json=request)).status_code, 200)
+        self.assertEqual((await self.http.post(path, json=request)).status_code, 409)
+        after = (await self.http.get(path)).json()
+        self.assertEqual(after["current"]["address_forms"]["forms"], [{"form": "Fin"}])
+        self.assertEqual(after["current"]["content"], "Keeps a kite.")
+        self.assertEqual(len(self.card["user_portrait"]["address_forms"]["forms"]), 2)
+        undo = dict(expected_revision=after["revision"], version=after["entries"][0]["version"])
+        self.assertEqual((await self.http.post(path, json=undo)).status_code, 200)
+        self.assertEqual((await self.http.get(path)).json()["current"], before["current"])
 
     async def test_memory_off_preserves_existing_draft(self):
         path = "/memory/demo/v3/cognition/portrait"

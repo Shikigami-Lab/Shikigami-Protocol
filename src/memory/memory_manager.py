@@ -268,6 +268,7 @@ class MemoryManager:
         min_weight: float = 0.6,
         query: str = "",
         user_life_only: bool = False,
+        include_address: bool = True,
     ) -> List[Dict[str, Any]]:
         """返回适合注入 Reflection 的高权重长期事实，供记忆引用话题。
 
@@ -282,7 +283,7 @@ class MemoryManager:
             if max_count <= 0:
                 return []
             candidates = select(self, query, limit=max(12, max_count), proactive=True)
-            visible = [f for f in candidates if f.weight >= min_weight
+            visible = [f for f in candidates if f.weight >= min_weight and (include_address or f.kind != "address")
                        and (not user_life_only or (f.subject == "user" and not f.character_only))]
             return [{"content": f.contextual_content(), "weight": round(f.weight, 2),
                      "date": f.event_date or datetime.fromtimestamp(f.updated_at).strftime("%Y-%m-%d")}
@@ -295,6 +296,9 @@ class MemoryManager:
         else:
             all_facts = self.facts.get_recallable()
             related_cold = []
+        if not include_address:
+            related_cold = [f for f in related_cold if f.kind != "address"]
+            all_facts = [f for f in all_facts if f.kind != "address"]
         filtered = [f for f in all_facts if f.kind != "experience" and f.weight >= min_weight
                     and not (user_life_only and f.subject == "self")]
         from src.memory.timeline_query import enabled
@@ -712,7 +716,8 @@ class MemoryManager:
         return "\n\n".join(part for part in (persona, get_prompt("memory.task_boundary"), instruction, protocol)
                            if part)
 
-    def _build_day_summary_context(self, date_str: str, msg_count: int, profile: Dict, app) -> Dict[str, str]:
+    def _build_day_summary_context(self, date_str: str, msg_count: int, profile: Dict, app, *,
+                                   activity_counts=None) -> Dict[str, str]:
         """Collect existing diary continuity and relationship context."""
         from src.config.app_config import AppConfig
         from src.config.prompt_loader import get_locale
@@ -763,9 +768,11 @@ class MemoryManager:
         # 活跃度对比：与近 7 天平均消息数对比，仅在显著差异时备注
         activity_note = ""
         if msg_count > 0:
-            active_days = [entry for entry in prior[-7:] if entry.get("message_count", 0) > 0]
+            counts = activity_counts if activity_counts is not None else [
+                entry.get("message_count", 0) for entry in prior[-7:]]
+            active_days = [n for n in counts if n > 0]
             if len(active_days) >= 2:
-                avg = sum(s["message_count"] for s in active_days) / len(active_days)
+                avg = sum(active_days) / len(active_days)
                 if avg > 0:
                     ratio = msg_count / avg
                     if ratio >= 1.6:
@@ -826,6 +833,9 @@ class MemoryManager:
 
         if not day_msgs and not quiet:
             return None
+        from src.usage.context import exclude_diagnostics, has_group_source
+        if has_group_source(day_msgs):
+            exclude_diagnostics()
 
         from src.memory.day_store import diary_batches
         lines = (f"{_msg_sender(m) or ('用户' if _is_human(m) else 'AI')}: {_msg_content(m)}"
@@ -1345,6 +1355,9 @@ class MemoryManager:
     @attributed("extraction", lambda self, *a, **kw: self._profile_id)
     async def _extract_facts_llm(self, recent_turns: List[Dict], profile: Dict, app,
                                  *, candidates=(), review=None) -> List[Dict]:
+        from src.usage.context import exclude_diagnostics, has_group_source
+        if has_group_source(recent_turns) or (review and has_group_source(review.rows)):
+            exclude_diagnostics()
         messages = self._extraction_messages(recent_turns, profile, app, candidates, review=review)
         if not messages:
             return []

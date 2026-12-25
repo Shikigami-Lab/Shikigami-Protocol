@@ -4052,16 +4052,17 @@ async def get_user_portrait(profile_id: str):
 
 class UserPortraitAddressDeleteBody(BaseModel):
     form: str = ""
+    direction: Literal["user_to_character", "character_to_user"] = "user_to_character"
 
 
 @router.post("/profiles/{profile_id}/user_portrait/address_forms/delete")
 async def delete_user_portrait_address_form(profile_id: str, body: UserPortraitAddressDeleteBody):
-    """Delete one detected form of address (corrects a misdetection; the only way to remove one)."""
+    """Stop one directional form in a legacy profile under legacy_access."""
     path, _ = _portrait_paths(profile_id)
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
     from src.core.user_portrait import delete_address_form
-    return {"ok": delete_address_form(profile_id, body.form)}
+    return {"ok": delete_address_form(profile_id, body.form, body.direction)}
 
 
 @router.post("/profiles/{profile_id}/user_portrait/recent_context/clear")

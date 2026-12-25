@@ -30,7 +30,7 @@
     link_seed_limit: ['从排名前几条事实查找关联（0–50）', 'Top matches to follow for links (0–50)'],
     linked_fact_limit: ['最多补充的关联事实数（0–50）', 'Additional linked facts (0–50)'],
     topic_member_limit: ['每个命中主题最多补充的事实数（0–50）', 'Additional facts per matching topic (0–50)'],
-    rankHint: ['近期加权只提高已匹配事实的排名。主题和关联补充的事实共用每次的事实总数。', 'Recency boosts existing matches only. Topic and linked facts share the per-reply fact limit.'],
+    rankHint: ['置顶不占条数。近期事实即使未匹配也可作为背景，与检索、主题和关联事实共用上限。', 'Pins are extra. Recent facts can provide background without a match and share the limit with search, topic and linked facts.'],
     topicHint: ['目录只列主题名称。归纳提供相关主题的摘要内容，两者另计。', 'The directory lists names only. Summaries provide details from matching topics. Both are counted separately.'],
     topic_summary_limit: ['主题摘要数（0–50）', 'Topic summaries (0–50)'],
     topic_directory_limit: ['主题目录条数（0–500）', 'Topic directory entries (0–500)'],
@@ -41,21 +41,21 @@
     singleProfile: ['手动重建请进入单个人格的记忆设置确认。', 'To rebuild manually, review one profile at a time in its memory settings.'],
     max_facts_in_prompt: ['每次最多引用的事实条数', 'Maximum facts per reply'],
     recent_days: ['近期天数（1–30）', 'Recent days (1–30)'],
-    recent_fact_quota: ['近期匹配事实加权条数（0–20）', 'Recent matches to boost (0–20)'],
+    recent_fact_quota: ['近期事实条数（0–20）', 'Recent facts (0–20)'],
     semantic_fact_quota: ['按含义匹配的条数（0–20）', 'Matches by meaning (0–20)'],
     semantic_distance: ['语义距离上限（0–1）', 'Maximum semantic distance (0–1)'],
     history: ['历史与滚动摘要', 'History and rolling summary'],
     max_history_turns: ['历史对话轮数（1–200）', 'History turns (1–200)'],
     reflection_history_enabled: ['记忆提取参考自省', 'Include reflections in memory extraction'],
     reflectionHint: ['开启后在本地保存自省原文，提取时可发送给记忆模型。关闭后保留已有记录。', 'Stores reflections locally and allows the memory model to receive them during extraction. Switching off keeps existing records.'],
-    groupHint: ['开启或留空时，单聊历史会合并近期群聊。', 'On or default includes recent group messages in individual chat history.'],
+    groupHint: ['开启或留空时，近期群聊会并入单聊历史。群聊不会因此读取单聊记忆。', 'On or default adds recent group messages to individual chat history. Group chats do not gain access to private memories.'],
     rolling_summary_enabled: ['滚动摘要', 'Rolling summary'],
     rolling_summary_interval_turns: ['滚动摘要间隔（5–200 轮）', 'Rolling interval (5–200 turns)'],
     rolling_summary_keep_turns: ['保留原文（10–200 轮）', 'Keep original turns (10–200)'],
     rolling_summary_max_chars: ['滚动摘要字符数（200–4000）', 'Rolling summary characters (200–4000)'],
     day_summary_max_messages: ['日摘要每批消息（10–500）', 'Daily messages per batch (10–500)'],
     day_summary_max_conv_chars: ['日摘要对话字符数（2000–100000）', 'Daily input characters (2000–100000)'],
-    group_chat_merge_into_history: ['合并群聊历史', 'Merge group chat history'],
+    group_chat_merge_into_history: ['将群聊历史并入单聊', 'Include group history in individual chats'],
     group_chat_self_recap_max_groups: ['群聊回顾群数（1–20）', 'Groups to recap (1–20)'],
     technical: ['高级参数', 'Advanced parameters'],
     vectorOff: ['需开启按含义查找记忆', 'Requires search by meaning'],
@@ -212,7 +212,7 @@
   const component = {
     props: {evolutionOnly:Boolean, anchored:Boolean, pid: String, legacyChoice: Function, locale: String, generation: Number, expectedKey: String, refreshLegacy: Function},
     emits: ['advanced','preview','rebuild','saved','invalidated'],
-    data: () => ({saveTimer:null, writing:null, queued:false, snapshot:null, draft:{}, prompts:{}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
+    data: () => ({saveTimer:null, writing:null, queued:false, leaving:false, snapshot:null, draft:{}, prompts:{}, promptLang:null, status:'', serial:0, key:'', controller:null, legacyMode:false, switching:false}),
     computed: {
       l() { return strings[this.locale === 'en' ? 'en' : 'zh']; },
       url() {
@@ -335,9 +335,18 @@
           await this.flushAuto();
           if (this.dirty || this.status!=='saved' && this.status!=='') return;
         }
-        if (this.pid===pid && this.generation===generation && this.key===key && this.canLeave()) return action();
+        const current = () => !this.$?.isUnmounted && this.pid===pid && this.generation===generation && this.key===key;
+        if (!current() || !await this.canLeave() || !current()) return;
+        // A synchronous parent navigation can re-enter waitMemorySave via an emitted event.
+        this.leaving = true;
+        try { return action(); }
+        finally { this.leaving = false; }
       },
-      canLeave() { return this.status!=='saving' && (!this.dirty || window.confirm(this.l.discard)); },
+      async canLeave() {
+        return this.status !== 'saving' && (!this.dirty || await window.AppDialog.ask(this, this.l.discard,
+          () => [this.pid, this.generation, this.serial, this.key, this.status,
+            JSON.stringify(this.draft), JSON.stringify(this.prompts)]));
+      },
       async switchEditor() {
         if (this.switching) return;
         this.switching = true;

@@ -179,8 +179,14 @@ def extract_style_address_form(card: Optional[Dict[str, Any]]) -> str:
     return forms[0] if len(forms) == 1 else ""
 
 
+def _direction(item):
+    # Pre-direction records only tracked what the user called the character.
+    value = item.get("direction", "user_to_character")
+    return value if isinstance(value, str) else ""
+
+
 def list_address_form_names(portrait_block: Optional[Dict[str, Any]], max_forms: int = 8) -> List[str]:
-    """Return known user→character address forms, highest count first."""
+    """Return only names used by the user for the character."""
     block = (portrait_block or {}).get("address_forms") or {}
     forms = [
         f for f in (block.get("forms") or [])
@@ -191,7 +197,7 @@ def list_address_form_names(portrait_block: Optional[Dict[str, Any]], max_forms:
     for item in forms:
         name = str(item.get("form") or "").strip()
         key = name.casefold()
-        if not name or key in seen:
+        if _direction(item) != "user_to_character" or not name or key in seen:
             continue
         seen.add(key)
         names.append(name)
@@ -214,28 +220,34 @@ def format_mutual_address_facts(
     """
     name = (user_name or "").strip()
     style_form = "" if name else (style_address_form or "").strip()
-    forms = list_address_form_names(portrait_block, max_forms=max_forms)
+    forms = ((portrait_block or {}).get("address_forms") or {}).get("forms") or []
     lines: List[str] = []
     if locale == "en":
         if name:
             lines.append(f"You address them as \"{name}\".")
         elif style_form:
             lines.append(f"You usually address them as \"{style_form}\".")
-        if len(forms) == 1:
-            lines.append(f"They address you as \"{forms[0]}\".")
-        elif len(forms) > 1:
-            others = "\", \"".join(forms[1:])
-            lines.append(f"They address you as \"{forms[0]}\", and sometimes \"{others}\".")
     else:
         if name:
             lines.append(f"你称呼对方为「{name}」。")
         elif style_form:
             lines.append(f"你通常称呼对方为「{style_form}」。")
-        if len(forms) == 1:
-            lines.append(f"对方称呼你为「{forms[0]}」。")
-        elif len(forms) > 1:
-            others = "」「".join(forms[1:])
-            lines.append(f"对方称呼你为「{forms[0]}」，有时也叫「{others}」。")
+    counts = {"user_to_character": 0, "character_to_user": 0}
+    for item in forms:
+        if not isinstance(item, dict):
+            continue
+        direction = _direction(item)
+        form = str(item.get("form") or "").strip()
+        if not form or direction not in counts or counts[direction] >= max_forms:
+            continue
+        counts[direction] += 1
+        context = str(item.get("context") or "").strip()
+        if locale == "en":
+            who = "They addressed you as" if direction == "user_to_character" else "You addressed them as"
+            lines.append(f'Past usage: {who} "{form}"' + (f" ({context})" if context else "") + ".")
+        else:
+            who = "对方称呼你为" if direction == "user_to_character" else "你对对方的称呼为"
+            lines.append(f"过往用法：{who}「{form}」" + (f"（{context}）" if context else "") + "。")
     return "\n".join(lines)
 
 
@@ -617,14 +629,14 @@ def _get_recent_day_summaries_text(storage_root: str, n_days: int = 7) -> str:
         return ""
 
 
-def _get_facts_text(storage_root: str, max_facts: int = 30) -> str:
+def _get_facts_text(storage_root: str, max_facts: int = 30, *, include_address=True) -> str:
     """从 LongTermStore 取高权重 facts。"""
     try:
         from src.memory.long_term_store import LongTermStore
         from src.memory.engine import selected_legacy
         store = LongTermStore(selected_legacy(storage_root))
         facts = [fact for fact in store.get_recallable()
-                 if fact.subject == "user" and not fact.character_only and fact.kind in ("", "stable", "address")
+                 if fact.subject == "user" and not fact.character_only and (fact.kind in ("", "stable") or (include_address and fact.kind == "address"))
                  and fact.category != "ai_insight" and fact.source != "reflection"]
         facts = sorted(facts, key=lambda f: getattr(f, "weight", 0), reverse=True)
         facts = [f for f in facts if getattr(f, "weight", 0) > 0.3][:max_facts]
@@ -717,7 +729,8 @@ async def trigger_portrait_refresh(
     max_conv_turns = int(cfg.get("max_input_conv_turns", 60))
     conversation = _get_recent_conversation_text(storage_root, max_conv_turns, _human_label(app))
     day_summaries = _get_recent_day_summaries_text(storage_root, 7) if cfg.get("use_day_summary_as_input", True) else ""
-    facts = _get_facts_text(storage_root, 30) if cfg.get("use_facts_as_input", True) else ""
+    facts = (_get_facts_text(storage_root, 30, include_address=address_facts_allowed(card))
+             if cfg.get("use_facts_as_input", True) else "")
     current_portrait = (portrait.get("content") or "").strip()
     recent = recent_context_status(portrait, recent_context_ttl_hours(cfg), time.time())
     current_recent_context = "" if recent["expired"] else recent["content"]
@@ -1025,22 +1038,9 @@ def delete_contextual_detail(profile_id: str, summary: str) -> bool:
 
 # ── Address forms (user_portrait.address_forms) ─────────────────────────────
 #
-# Why this is kept apart from the portrait text:
-#   The portrait is 600-3000 characters of prose that an LLM rewrites on every refresh,
-#   so details can get lost, while how the user addresses the character has to stay
-#   exact. The portrait prompt's anti-contamination rule (rule 5) also tends to drop
-#   unusual forms of address, so a one-letter nickname such as "a" would almost always
-#   be lost. A separate short task keeps the prompt focused, its short JSON reply
-#   cannot be truncated, and a failure never affects the portrait itself.
-#
-# Accumulation (the key property of this feature):
-#   Forms only accumulate. They do not decay and are not removed for going unused, so
-#   a form the user has not used for months is still recognized when it comes back,
-#   which recency-weighted facts cannot guarantee. The only way to remove one is a
-#   manual delete_address_form(). Each refresh counts only messages newer than the
-#   scan watermark (address_forms.scanned_until), so no message is counted twice.
-
-MAX_ADDRESS_FORMS = 8          # max forms kept; beyond this the lowest counts are dropped
+# Keep exact spellings apart from rewritten prose. Updates and retirements
+# are directional. Classic scans only messages beyond the saved watermark.
+MAX_ADDRESS_FORMS = 8
 MAX_ADDRESS_FORM_LEN = 20      # longer values are treated as malformed model output
 
 
@@ -1064,73 +1064,111 @@ def _parse_address_forms_or_none(raw: str) -> Optional[List[Dict[str, Any]]]:
     return [] if decoded_any else None
 
 
-def _normalize_address_forms(data: List[Any]) -> List[Dict[str, Any]]:
+def _normalize_address_forms(data: List[Any], *, verified_times=False) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
-    seen = set()
     for item in data:
         if not isinstance(item, dict):
             continue
         form = str(item.get("form") or "").strip()
         if not form or len(form) > MAX_ADDRESS_FORM_LEN:
             continue
-        key = form.lower()
-        if key in seen:
+        direction = _direction(item)
+        context = item.get("context", "")
+        action = item.get("action")
+        if action not in (None, "stop", "use"):
             continue
-        seen.add(key)
+        active = item.get("active", action != "stop")
+        if action is not None and (active != (action == "use") or "direction" not in item):
+            continue
+        if (direction not in ("user_to_character", "character_to_user")
+                or not isinstance(context, str) or not isinstance(active, bool)):
+            continue
+        if "direction" not in item and ("active" in item or "context" in item):
+            continue
         try:
             count = max(1, int(item.get("count") or 1))
         except (TypeError, ValueError):
             count = 1
         out.append({
             "form": form,
+            **({"observed_at": item["observed_at"]} if verified_times else {}),
+            **({"direction": direction, "context": context.strip()[:120], "active": active}
+               if "direction" in item else {}),
             "count": count,
             "evidence": str(item.get("evidence") or "").strip()[:40],
         })
     return out
 
 
+def _address_key(direction, form):
+    return hashlib.sha256((direction + ":" + form.strip().casefold()).encode()).hexdigest()
+
+
+def _stop_address(block, direction, form, now, *, observed_at=None):
+    """Keep a directional cutoff without keeping deleted text in the current table."""
+    key = _address_key(direction, form)
+    forms = block.get("forms") or []
+    kept = [f for f in forms if _address_key(_direction(f), str(f.get("form", ""))) != key]
+    block.update(forms=kept, updated_at=int(now))
+    block.setdefault("stopped", {})[key] = now if observed_at is None else observed_at
+    return len(kept) != len(forms)
+
+
+def _update_addresses(block, found, now):
+    # Resolve contradictions only after attaching trusted quote times. A tie
+    # goes to withdrawal. Never compare a quote with a batch processing date.
+    latest = {}
+    for item in found:
+        key = _address_key(_direction(item), item["form"])
+        order = (_as_float(item.get("observed_at")), not item.get("active", True))
+        if key not in latest or order > latest[key][0]:
+            latest[key] = (order, item)
+    active = {_address_key(_direction(f), f["form"]): _as_float(f.get("observed_at"))
+              for f in block.get("forms") or [] if isinstance(f, dict) and isinstance(f.get("form"), str)}
+    accepted = []
+    for key, ((stamp, stop), item) in latest.items():
+        stopped = block.get("stopped") or {}
+        if key in stopped and stamp <= stopped[key]:
+            continue
+        if key in active and (stamp < active[key] or (stamp and stamp == active[key] and not stop)):
+            continue
+        if stop:
+            _stop_address(block, _direction(item), item["form"], now, observed_at=stamp)
+        else:
+            stopped.pop(key, None)
+            accepted.append(item)
+    if accepted:
+        block.update(forms=_merge_address_forms(block.get("forms") or [], accepted, int(now)),
+                     updated_at=int(now))
+
+
+def address_facts_allowed(profile):
+    """Old address facts have no reliable direction or form ID. Never guess from prose."""
+    portrait = profile.get("user_portrait") or {}
+    return _address_forms_enabled(profile) and not (portrait.get("address_forms") or {}).get("stopped")
+
+
 def _merge_address_forms(existing: List[Dict[str, Any]],
                          found: List[Dict[str, Any]],
                          now_ts: int) -> List[Dict[str, Any]]:
-    """Merge this round's results into the table: add to existing counts, append new forms, never drop old ones."""
+    """Merge sightings and explicit corrections without confusing opposite directions."""
     by_key = {}
-    merged: List[Dict[str, Any]] = []
-    for e in existing:
-        if not isinstance(e, dict):
+    for item in existing:
+        if isinstance(item, dict) and str(item.get("form") or "").strip():
+            by_key[(_direction(item), str(item["form"]).strip().casefold())] = dict(item)
+    for item in found:
+        key = (_direction(item), item["form"].casefold())
+        if not item.get("active", True):
+            by_key.pop(key, None)
             continue
-        form = str(e.get("form") or "").strip()
-        if not form:
-            continue
-        rec = {
-            "form": form,
-            "count": int(e.get("count") or 1),
-            "evidence": str(e.get("evidence") or ""),
-            "first_seen": int(e.get("first_seen") or now_ts),
-            "last_seen": int(e.get("last_seen") or now_ts),
-        }
-        by_key[form.lower()] = rec
-        merged.append(rec)
-
-    for f in found:
-        key = f["form"].lower()
-        if key in by_key:
-            rec = by_key[key]
-            rec["count"] += f["count"]
-            rec["last_seen"] = now_ts
-            if f.get("evidence"):
-                rec["evidence"] = f["evidence"]
-        else:
-            rec = {
-                "form": f["form"],
-                "count": f["count"],
-                "evidence": f.get("evidence", ""),
-                "first_seen": now_ts,
-                "last_seen": now_ts,
-            }
-            by_key[key] = rec
-            merged.append(rec)
-
-    merged.sort(key=lambda r: (-r["count"], -r["last_seen"]))
+        rec = by_key.setdefault(key, dict(form=item["form"], first_seen=now_ts))
+        rec.update(direction=key[0], count=int(rec.get("count") or 0) + item["count"],
+                   last_seen=now_ts, evidence=item.get("evidence") or rec.get("evidence", ""))
+        if item.get("observed_at"):
+            rec["observed_at"] = item["observed_at"]
+        if "context" in item:
+            rec["context"] = item["context"]
+    merged = sorted(by_key.values(), key=lambda r: (-int(r.get("last_seen") or 0), -int(r.get("count") or 1)))
     return merged[:MAX_ADDRESS_FORMS]
 
 
@@ -1153,7 +1191,7 @@ def _address_scan_watermark(block: Dict[str, Any]) -> float:
 
 
 async def refresh_address_forms(profile_id: str, storage_root: str, app) -> Optional[List[Dict[str, Any]]]:
-    """Detect and accumulate how the user addresses this character.
+    """Update mutual forms of address from user evidence.
 
     Only messages newer than the scan watermark are sent, so messages counted by an
     earlier refresh are not counted again. Returns the updated table, or None when
@@ -1185,11 +1223,8 @@ async def refresh_address_forms(profile_id: str, storage_root: str, app) -> Opti
 
     persona_name = card.get("display_name") or card.get("name") or profile_id
 
-    existing_names = list_address_form_names(card.get("user_portrait") or {})
-    if locale == "zh":
-        known_forms_text = "、".join(f"「{n}」" for n in existing_names) or "（尚无）"
-    else:
-        known_forms_text = ", ".join(f'"{n}"' for n in existing_names) or "(none yet)"
+    known_forms_text = format_mutual_address_facts(
+        portrait_block=card.get("user_portrait"), locale=locale, max_forms=MAX_ADDRESS_FORMS)
 
     system_text = Template(tmpl).safe_substitute(
         persona_name=persona_name,
@@ -1214,6 +1249,11 @@ async def refresh_address_forms(profile_id: str, storage_root: str, app) -> Opti
         logger.warning("[UserPortrait] Address-form reply has no JSON array, will rescan profile=%s", profile_id)
         return None
 
+    # Directional updates require an actual user quotation, including retirements.
+    user_lines = [turn.get("content") or "" for turn in turns if turn.get("role") == "user"]
+    found = [item for item in found if "direction" not in item or (
+        item["form"] in item["evidence"] and any(item["evidence"] in line for line in user_lines))]
+
     # Reload the card right before writing (see trigger_portrait_refresh); only
     # user_portrait.address_forms is replaced.
     latest = _load_profile_card(profile_id)
@@ -1226,10 +1266,12 @@ async def refresh_address_forms(profile_id: str, storage_root: str, app) -> Opti
         logger.debug("[UserPortrait] Another refresh already counted these messages profile=%s", profile_id)
         return None
 
-    now_ts = int(time.time())
-    if found:
-        latest_block["forms"] = _merge_address_forms(latest_block.get("forms") or [], found, now_ts)
-        latest_block["updated_at"] = now_ts
+    for item in found:
+        if item.get("evidence"):
+            item["observed_at"] = max((_as_float(t.get("timestamp")) for t in turns
+                                       if t.get("role") == "user" and item["evidence"] in (t.get("content") or "")),
+                                      default=0)
+    _update_addresses(latest_block, found, time.time())
     latest_block["scanned_until"] = newest_ts
     latest_portrait["address_forms"] = latest_block
     latest["user_portrait"] = latest_portrait
@@ -1238,41 +1280,36 @@ async def refresh_address_forms(profile_id: str, storage_root: str, app) -> Opti
     if not found:
         logger.debug("[UserPortrait] 本轮未识别到称呼 profile=%s", profile_id)
         return None
-    merged = latest_block["forms"]
-    logger.info("[UserPortrait] 称呼表更新 profile=%s: %s",
-                profile_id, ", ".join(f'{r["form"]}×{r["count"]}' for r in merged))
+    merged = latest_block.get("forms", [])
+    logger.info("[UserPortrait] 称呼表更新 profile=%s count=%s", profile_id, len(merged))
     return merged
 
 
 def get_address_forms(profile_id: str) -> List[Dict[str, Any]]:
-    """Read the current address-form table (highest count first)."""
+    """Read the current address-form table in display order."""
     card = _load_profile_card(profile_id)
     block = ((card.get("user_portrait") or {}).get("address_forms") or {})
     forms = block.get("forms") or []
     return [f for f in forms if isinstance(f, dict) and f.get("form")]
 
 
-def delete_address_form(profile_id: str, form: str) -> bool:
-    """Delete one form of address (the only way to remove one, for correcting misdetections)."""
-    target = (form or "").strip().lower()
-    if not target:
+def delete_address_form(profile_id: str, form: str, direction: str = "user_to_character") -> bool:
+    """Old callers could only delete user-to-character forms."""
+    target = (form or "").strip().casefold()
+    if not target or direction not in ("user_to_character", "character_to_user"):
         return False
     card = _load_profile_card(profile_id)
     if not card:
         return False
     portrait = card.get("user_portrait") or {}
     block = portrait.get("address_forms") or {}
-    forms = block.get("forms") or []
-    kept = [f for f in forms if str(f.get("form", "")).strip().lower() != target]
-    if len(kept) == len(forms):
-        return False
     if "scanned_until" not in block and block.get("updated_at"):
         # Freeze the pre-watermark fallback (see _address_scan_watermark) before
         # updated_at changes, so unscanned messages are not skipped later.
         block["scanned_until"] = _as_float(block.get("updated_at"))
-    block["forms"] = kept
-    block["updated_at"] = int(time.time())
+    if not _stop_address(block, direction, target, time.time()):
+        return False
     card.setdefault("user_portrait", {})["address_forms"] = block
     _save_profile_card(profile_id, card)
-    logger.info("[UserPortrait] 已删除称呼 profile=%s form=%s", profile_id, form)
+    logger.info("[UserPortrait] 已停用称呼 profile=%s direction=%s", profile_id, direction)
     return True

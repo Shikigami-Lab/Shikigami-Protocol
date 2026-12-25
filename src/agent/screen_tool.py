@@ -29,6 +29,8 @@ async def execute_bound(runtime, run, name, value, request_id):
 
     observation = await observer(runtime.app).observe(run.session, valid=permitted)
     runtime._authorize(run)
+    if observation:
+        run.exclude_diagnostics = True
     if run.origin == "user":
         run.screen_result = observation
     return {"ok": True, "observation": observation, "available": bool(observation)}

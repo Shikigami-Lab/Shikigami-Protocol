@@ -1,4 +1,4 @@
-// Standalone settings view. Aggregates only, never prompts or keys.
+// Aggregate usage and local diagnostics use separate endpoints.
 window.SK_COMPONENTS['usage-panel'] = {
   props: ['locale','profiles'],
   data: () => ({days:7, expanded:false, rows:[], profile:'', feature:'', model:'', prices:{}, editing:null, dropped:0, busy:false, error:false, seq:0}),
@@ -66,6 +66,7 @@ window.SK_COMPONENTS['usage-panel'] = {
   mounted() { this.load(); },
   template: `
   <div class="settings-tab-content usage-view">
+    <model-inspector :locale="locale" :profiles="profiles" :label="label"></model-inspector>
     <div class="usage-controls">
       <select class="form-select" :aria-label="l('日期','Period')" v-model.number="days" @change="load">
         <option :value="1">{{l('今天','Today')}}</option><option v-for="n in [7,30,90]" :key="n" :value="n">{{l('近 '+n+' 天','Last '+n+' days')}}</option>
@@ -115,4 +116,124 @@ window.SK_COMPONENTS['usage-panel'] = {
       </template>
     </template>
   </div>`
+};
+
+// A separate, explicit local grant. Selecting a usage filter never enables capture.
+window.SK_COMPONENTS['model-inspector'] = {
+  props:['locale','profiles','label'],
+  data:()=>({pid:'',ttl:1800,grant:null,selected:'',detail:null,busy:false,error:'',filter:'',seq:0,
+    local:['localhost','127.0.0.1','[::1]'].includes(location.hostname)}),
+  computed:{
+    visibleCalls(){return (this.grant?.calls || []).filter(c=>!this.filter || c.feature===this.filter);},
+    features(){return [...new Set((this.grant?.calls || []).map(c=>c.feature))];}
+  },
+  watch:{
+    pid(){this.clear();this.filter='';if(this.pid)this.update();},
+    profiles(){if(!this.profiles?.some(p=>p.profile_id===this.pid))this.pid='';},
+    filter(){this.selected='';this.detail=null;},
+  },
+  mounted(){
+    if(this.local){
+      const saved=sessionStorage.getItem('lastInspectionProfile');
+      if(this.profiles?.some(p=>p.profile_id===saved))this.pid=saved;
+    }
+  },
+  beforeUnmount(){this.clear();},
+  methods:{
+    t(zh,en){return this.locale==='en'?en:zh;},
+    clear(){
+      clearInterval(this.timer);clearTimeout(this.expiry);
+      this.grant=this.detail=null;this.selected=this.error='';this.busy=false;this.seq++;
+    },
+    when(t){return new Date(t*1000).toLocaleTimeString(this.locale==='en'?'en-GB':'zh-CN',{hour12:false});},
+    async update(action='status',id=this.selected,poll=false){
+      if(!this.local || !this.pid || this.busy)return;
+      const seq=++this.seq,pid=this.pid;
+      const reuse=!!(poll && id && this.detail?.response);
+      this.busy=true;this.error='';
+      if(action!=='status' || id!==this.selected)this.detail=null;
+      try{
+        const res=await fetch(getBaseUrl()+'/api/settings/usage/diagnostics',{method:'POST',cache:'no-store',
+          headers:{'Content-Type':'application/json','X-Shikigami-Local':'diagnostics'},
+          body:JSON.stringify({profile:pid,ttl:this.ttl,action,call_id:reuse?null:(id||null)})});
+        if(seq!==this.seq)return;
+        if(!res.ok)throw new Error();
+        const state=await res.json();
+        if(seq!==this.seq)return;
+        clearInterval(this.timer);clearTimeout(this.expiry);
+        this.grant=state;
+        if(state.active)sessionStorage.setItem('lastInspectionProfile',pid);
+        else if(sessionStorage.getItem('lastInspectionProfile')===pid)sessionStorage.removeItem('lastInspectionProfile');
+        if(!reuse || !state.calls.some(c=>c.id===id)){
+          this.selected=state.detail?id:'';
+          this.detail=state.detail || null;
+        }
+        if(!this.features.includes(this.filter))this.filter='';
+        if(state.active){
+          this.expiry=setTimeout(()=>this.clear(),Math.max(0,state.expires*1000-Date.now()));
+          this.timer=setInterval(()=>{if(!this.busy)this.update('status',this.selected,true);},5000);
+        }
+      }catch{
+        if(seq===this.seq){
+          clearInterval(this.timer);this.detail=null;
+          this.error=this.t('未能核对记录状态。请刷新确认是否已停止。','Could not verify recording status. Refresh to check whether it stopped.');
+        }
+      }finally{if(seq===this.seq)this.busy=false;}
+    },
+    async copy(){
+      try{await navigator.clipboard.writeText(JSON.stringify(this.detail,null,2));}
+      catch{this.error=this.t('复制失败，请手动选择文字。','Copy failed. Select the text manually.');}
+    }
+  },
+  template:`
+  <details class="call-inspector" :open="!!grant?.active">
+    <summary>{{t('模型调用记录','Model calls')}}<span v-if="grant?.active"> · {{t('正在记录至','Recording until')}} {{when(grant.expires)}}</span></summary>
+    <p v-if="!local" class="form-hint">{{t('请在运行后端的电脑上用本机地址查看。','Open the app on the server computer using its loopback address.')}}</p>
+    <template v-else>
+      <p class="form-hint">{{t('只记录所选角色接下来的调用，可能含私人对话与记忆。仅本机可查看，关闭设置后继续记录。最近 30 次保留在内存中，到期、停止或重启后清空。','Future calls for the selected character may include private chats and memories. Visible locally only. Recording continues after closing settings. The last 30 calls stay in memory until stopped, expired or restarted.')}}</p>
+      <div class="usage-controls">
+        <select class="form-select" :aria-label="t('记录角色','Record character')" v-model="pid" :disabled="busy || !!grant?.active">
+          <option value="">{{t('选择角色','Choose character')}}</option>
+          <option v-for="p in profiles" :key="p.profile_id" :value="p.profile_id">{{p.display_name || p.profile_id}}</option>
+        </select>
+        <select class="form-select" v-if="!grant?.active" :aria-label="t('记录时长','Duration')" v-model.number="ttl">
+          <option v-for="s in [900,1800,3600]" :value="s">{{s/60}} {{t('分钟','min')}}</option>
+        </select>
+        <select class="form-select" v-else v-model="filter" :aria-label="t('筛选功能','Filter feature')">
+          <option value="">{{t('全部功能','All features')}}</option>
+          <option v-for="k in features" :value="k">{{label(k)}}</option>
+        </select>
+        <button type="button" class="s-btn s-btn-secondary" :disabled="!pid || busy" @click="update()">{{t('刷新','Refresh')}}</button>
+        <button v-if="grant?.active" type="button" class="s-btn s-btn-danger" :disabled="busy" @click="update('stop','')">{{t('停止并清空','Stop and clear')}}</button>
+        <button v-else type="button" class="s-btn s-btn-primary" :disabled="busy || !grant || !!error" @click="update('start','')">{{t('开始记录正文','Start recording text')}}</button>
+      </div>
+      <p v-if="error" role="alert">{{error}}</p>
+      <p v-if="grant?.active" class="form-hint">{{t('跳过带群聊或自动屏幕来源标记的调用及向量请求，隐藏图片与内部推理。旧摘要、记忆仍可能含私人内容，复制前请检查。','Calls marked as using group messages or automatic screen observations, plus embeddings, are skipped. Images and internal reasoning are hidden. Older summaries and memories may contain private details. Check before copying.')}}</p>
+      <p v-if="grant?.active && !visibleCalls.length">{{t('等待新的调用…','Waiting for calls…')}}</p>
+      <div v-for="c in visibleCalls" :key="c.id" class="call-entry">
+        <button type="button" class="call-summary" :disabled="busy" :aria-expanded="selected===c.id" @click="update('status',selected===c.id?'':c.id)">
+          <span>{{when(c.started)}} · {{label(c.feature)}}</span><span>{{c.model}}</span>
+          <small>{{c.error || c.finish_reason || c.state}} · {{c.duration_ms ?? '…'}} ms</small>
+        </button>
+        <div v-if="selected===c.id && detail">
+          <div class="cog-row"><span>{{t('输入','Input')}} {{c.input ?? '—'}} · {{t('输出','Output')}} {{c.output ?? '—'}} tokens</span>
+            <button type="button" class="s-btn s-btn-small s-btn-secondary" @click="copy">{{t('复制脱敏 JSON','Copy redacted JSON')}}</button></div>
+          <p class="form-hint">{{t('同轮标识','Operation')}} · {{c.operation?.slice(0,12)}} · {{t('重试次数','Retries')}} {{c.retry}}</p>
+          <p v-if="c.incomplete" role="alert">{{t('记录不完整，部分内容超限或无法解析。请勿据此判断模型没有回复。','Capture incomplete. Some data was oversized or unreadable. This does not imply an empty reply.')}}</p>
+          <p v-if="c.excluded_count" class="form-hint">{{t('已省略参数','Omitted parameters')}} · {{c.excluded_count}} {{c.excluded_fields.join(', ')}}</p>
+          <h4>{{t('请求（脱敏）','Redacted request')}}</h4>
+          <template v-if="detail.request.messages">
+            <div v-for="(m,i) in detail.request.messages" :key="i">
+              <strong>{{m.role}}</strong>
+              <pre>{{typeof m.content==='string'&&!m.tool_calls ? m.content : JSON.stringify(m,null,2)}}</pre>
+            </div>
+          </template>
+          <details :open="!detail.request.messages"><summary>{{t('请求 JSON 与工具定义','Request JSON and tools')}}</summary><pre>{{JSON.stringify(detail.request,null,2)}}</pre></details>
+          <h4>{{t('回复','Response')}}</h4>
+          <pre>{{detail.response ? (detail.response.content || (detail.response.omitted ? t('本次正文未完整记录','Incomplete capture') : t('没有正文','No text'))) : t('等待回复…','Waiting for reply…')}}</pre>
+          <pre v-if="detail.response?.tool_calls?.length">{{JSON.stringify(detail.response.tool_calls,null,2)}}</pre>
+        </div>
+      </div>
+    </template>
+  </details>`
 };

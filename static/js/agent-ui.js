@@ -49,6 +49,23 @@
   const maxWorkspaceWidth = 720;
   const minWorkspaceChatWidth = 520;
   const fileCategories = ['note', 'work', 'material', 'other'];
+  // Existing task records and HTTP errors carry English text. Match only known
+  // host messages, leaving tool output and unrelated errors untouched.
+  const workspaceRepair = 'After tasks stop, back up profiles/<id>/workspace/, then move excess ordinary files outside it or shorten deep paths. Retry within 500 files, 2,000 entries, 16 levels, 10 MiB per file and 50 MiB total.';
+  const workspaceNotices = new Map([
+    ['Tasks cannot delete, move or rename original files. No workspace edits were saved. Request a copy under a new name, or manage ordinary files manually after tasks stop.', 'agentWorkspaceRemovalDenied'],
+    ['A target is unavailable or already exists. No files saved. Refresh the workspace and choose a new filename.', 'agentWorkspaceTargetConflict'],
+    ['Workspace changed or output could not be published. Review files before retrying.', 'agentWorkspacePublishFailed'],
+    ['Workspace view incomplete and read-only. ' + workspaceRepair, 'agentWorkspaceReadOnly'],
+    ['Saved workspace version incomplete. ' + workspaceRepair, 'agentWorkspaceSnapshotPartial'],
+    ['Partial workspace is read-only. No files saved. ' + workspaceRepair, 'agentWorkspaceWriteDenied'],
+    ['Workspace output exceeds limits. No files saved. Retry with smaller or fewer outputs. ' + workspaceRepair, 'agentWorkspaceOutputLimit'],
+    ['Workspace inventory is incomplete. ' + workspaceRepair, 'agentWorkspaceWriteDenied'],
+    ['Workspace exceeds its budget. ' + workspaceRepair, 'agentWorkspaceOutputLimit'],
+    ['Upload exceeds the workspace request limit', 'agentWorkspaceFileLimit'],
+    ['File exceeds 10 MB workspace limit', 'agentWorkspaceFileLimit'],
+    ['Some workspace files exceeded version limits and were not included in this snapshot.', 'agentWorkspaceSnapshotPartial'],
+  ]);
   const textOf = value => typeof value === 'string' ? value : (value == null ? '' : JSON.stringify(value, null, 2));
   const keyOf = run => JSON.stringify([run.profile_id, run.session_id, run.run_id || run.id]);
   const visibleRuns = (runs, profile, session) => Object.values(runs)
@@ -65,6 +82,7 @@
       state: 'running', events: [], approval: null, ...old, sequence: event.sequence,
       request_id: old?.request_id || event.request_id };
     if (['reflection', 'proactive', 'user'].includes(event.origin)) run.origin = event.origin;
+    if (event.web_scope != null) run.web_scope = event.web_scope;
     run.events = [...run.events, event];
     if (typeof event.workspace_warning === 'string') run.workspace_warning = event.workspace_warning;
     if (Array.isArray(event.artifacts)) run.artifacts = event.artifacts;
@@ -118,6 +136,12 @@
         const hints = [];
         if (this.agentWorkspaceInventory.truncated === true) hints.push(this.t('agentWorkspaceListPartial'));
         if (this.agentWorkspaceInventory.over_byte_limit === true) hints.push(this.t('agentWorkspaceOverLimit'));
+        if (hints.length || this.agentWorkspaceFiles.some(file => file.oversized === true)) {
+          // A rejected upload already shows the recovery steps in its alert.
+          if (!workspaceNotices.has(this.agentWorkspaceError) || !this.agentWorkspaceError.endsWith(workspaceRepair)) {
+            hints.push(this.t('agentWorkspaceReadOnly'), this.t('agentWorkspaceRepair'));
+          }
+        }
         return hints.join(' ');
       },
       agentWorkspaceMarkdown() {
@@ -508,6 +532,11 @@
         if (event.type === 'tool_result') return this.t(event.is_error === true ? 'agentToolError' : (event.is_error === false ? 'agentToolSuccess' : 'agentToolResult'));
         return this.agentStateLabel({ state: event.type === 'status' ? event.status : event.type });
       },
+      agentWorkspaceNotice(message) {
+        const key = workspaceNotices.get(message);
+        if (!key) return '';
+        return this.t(key) + (message.endsWith(workspaceRepair) ? ' ' + this.t('agentWorkspaceRepair') : '');
+      },
       agentEventText(event) {
         if (event.type === 'tool_call') return textOf(event.arguments);
         if (event.type === 'tool_result') {
@@ -520,7 +549,7 @@
           return text;
         }
         if (event.type === 'completed' && event.reason?.kind === 'completed' && !event.error && !event.detail && !event.message) return '';
-        return textOf(event.error || event.detail || event.reason || event.message);
+        return this.agentWorkspaceNotice(event.error) || textOf(event.error || event.detail || event.reason || event.message);
       },
       updateAgentRun(key, patch) {
         const run = this.agentRuns[key];
@@ -531,7 +560,7 @@
         const context = this.agentChatContext;
         if (context && context.runKey === key && this.agentChatIsVisible(context) && this.agentRuns[key]) {
           const run = this.agentRuns[key];
-          this.setAgentStatus(run, run.error ? `: ${run.error}` : '');
+          this.setAgentStatus(run, run.error ? `: ${this.agentWorkspaceNotice(run.error) || run.error}` : '');
         }
       },
       async agentFetch(path, options) {
@@ -589,7 +618,7 @@
                 const key = keyOf(snapshot);
                 if (!this.agentRuns[key]) continue;
                 const metadata = {};
-                for (const field of ['origin', 'user_message_id', 'assistant_message_id', 'parent_run_id', 'artifacts', 'request_id', 'workspace_warning', 'error']) {
+                for (const field of ['origin', 'web_scope', 'user_message_id', 'assistant_message_id', 'parent_run_id', 'artifacts', 'request_id', 'workspace_warning', 'error']) {
                   if (snapshot[field] != null) metadata[field] = snapshot[field];
                 }
                 this.updateAgentRun(key, metadata);
@@ -946,14 +975,16 @@
           suffix = '/' + encodeURIComponent(task.id) + '/' + action;
           if (!reading) body = { version: task.version };
         }
+        const approvalContext = () => [this.commitmentsCurrent(view), view.key, view.busy, view.blocked,
+          creating ? view.draft : view.tasks.includes(task), creating ? JSON.stringify(view.draft) : task.version];
         if (creating || action === 'approve') {
           const scope = creating ? body : task;
-          if (!root.confirm([this.t('commitmentScope'), scope.title, scope.topic,
-            this.t('commitmentColumns') + ' · ' + scope.fields.join(', '), scope.instruction].join('\n'))) return;
+          if (!await root.AppDialog.ask(this, [this.t('commitmentScope'), scope.title, scope.topic,
+            this.t('commitmentColumns') + ' · ' + scope.fields.join(', '), scope.instruction].join('\n'), approvalContext)) return;
         }
-        if (action === 'revoke' && !root.confirm(this.t(task.status === 'proposed'
-          ? 'commitmentReject' : 'commitmentEnd') + '\n' + task.title)) return;
-        if (!this.commitmentsCurrent(view)) return;
+        if (action === 'revoke' && !await root.AppDialog.ask(this, this.t(task.status === 'proposed'
+          ? 'commitmentReject' : 'commitmentEnd') + '\n' + task.title, approvalContext)) return;
+        if (!this.commitmentsCurrent(view) || view.busy || view.blocked) return;
         view.busy = true;
         view.error = '';
         if (action !== 'export' && action !== 'original') view.preview = null;
@@ -1052,7 +1083,9 @@
         const view = this.dailyReport;
         if (!this.agentRemindersVisible || !view?.loaded || !this.dailyReportIsCurrent(view) ||
             view.loading || view.saving || this.dailyReportWrites.has(view.profile)) return;
-        if (action === 'delete' && !window.confirm(this.t('scheduleConfirm'))) return;
+        if (action === 'delete' && !await window.AppDialog.ask(this, this.t('scheduleConfirm'),
+          () => [this.agentRemindersVisible, this.dailyReportIsCurrent(view), view.loading, view.saving,
+            this.dailyReportWrites.has(view.profile), item.id])) return;
         const { id, name, instructions, time, kind, days } = item;
         const payload = action === 'toggle' ? { action: 'update', task_id: id, enabled: !item.enabled } :
           action === 'delete' ? { action, task_id: id } :
@@ -1176,7 +1209,7 @@
           await this.selectAgentWorkspaceFile(file, { invalidateArtifact: false, focus });
         } else {
           this.clearAgentWorkspaceSelection();
-          if (!this.agentWorkspaceError) this.agentWorkspaceError = this.t('agentWorkspaceFileGone');
+          if (!this.agentWorkspaceError && !this.agentWorkspaceInventory.truncated) this.agentWorkspaceError = this.t('agentWorkspaceFileGone');
         }
       },
       clearAgentWorkspaceSelection() {
@@ -1212,7 +1245,7 @@
             const refreshed = this.agentWorkspaceFiles.find(file => file.path === selected.path);
             if (!refreshed) {
               this.clearAgentWorkspaceSelection();
-              this.agentWorkspaceError = this.t('agentWorkspaceFileGone');
+              if (!this.agentWorkspaceInventory.truncated) this.agentWorkspaceError = this.t('agentWorkspaceFileGone');
             } else if (['oversized', 'previewable', 'size', 'modified', 'mime'].some(key => refreshed[key] !== selected[key])) {
               // A smaller replacement must clear the old read-limit state.
               await this.selectAgentWorkspaceFile(refreshed, { invalidateArtifact: false });

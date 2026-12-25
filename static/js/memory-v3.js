@@ -51,7 +51,6 @@ const MemoryV3 = window.MemoryV3 = (() => {
     watch: {
       settingsOpen(open) {
         if (open || !this.isMemoryBrowser) return;
-        if (!this.canLeaveMemory()) { this.settingsOpen=true; return; }
         this.releaseMemoryBrowser();
       },
       isMemoryBrowser(open) { if (!open) this.releaseMemoryBrowser(); },
@@ -167,7 +166,11 @@ const MemoryV3 = window.MemoryV3 = (() => {
     invalid_cognition:['认知更新内容无效','Invalid cognitive update'],
     profile_changed:['人格已更改，请刷新。','Profile changed. Please refresh.'],
     budget:['预算限制','Budget limit'],search:['搜索','Search'],
-    missing_target_or_revision:["缺少目标记忆或版本信息，请刷新后重新选择记忆。", "The memory or its version is missing. Refresh and select the memory again."],
+    missing_target_or_revision:["整理提议缺少目标记忆或版本，未写入。", "The target memory or its version is missing. The proposal was not applied."],
+    'Source already belongs to another event':['该来源已归属其他事件','Source already belongs to another event'],
+    items_for_review:['未写入的提议已留在任务详情中供复核，后续整理照常进行。','Rejected proposals are in the job details for review. Later runs can proceed.'],
+    manual_limit:['本次预算已用完，需手动继续，不会自动重试。','This run reached its limit. Resume manually. No automatic retries.'],
+    work_deferred:['已按你的选择搁置本页剩余工作，保留已写入的记忆。本次搁置未调用模型。','Remaining work on this page was set aside. Saved memories are retained. No model was called to set it aside.'],
     ineligible_review:["该记忆不符合本次审阅条件，请检查是否仍有效、可见且有必要的来源依据。", "This memory cannot be reviewed. Check that it is active, visible and has the required sources."],
     outside_review:["目标不在本次审阅范围内", "Memory outside this review"],
     forget_disabled:["未开启自主遗忘", "Autonomous forgetting is off"],
@@ -381,6 +384,16 @@ const MemoryV3 = window.MemoryV3 = (() => {
       ...localized,
       enc,
       rows(value) { return Array.isArray(value)?value:value?[value]:[]; },
+      jobCounts(job) {
+        const counts=[];
+        if (job.review_count || job.status==='paused_no_progress') counts.push(this.lang('已应用','Applied')+' '+(job.applied_count??0));
+        if (job.review_count) counts.push(this.lang('待复核','For review')+' '+job.review_count);
+        if (job.read_count) counts.push(this.lang(job.deferred?'已搁置补查':'待补查',job.deferred?'Reads set aside':'Pending reads')+' '+job.read_count);
+        if (job.remaining_count) counts.push(this.lang(job.deferred?'已搁置待办':'待办',job.deferred?'Tasks set aside':'Pending tasks')+' '+job.remaining_count);
+        if (job.cognition_count) counts.push(this.lang(job.deferred?'已搁置认知任务':'待处理认知任务',job.deferred?'Cognition tasks set aside':'Pending cognition tasks')+' '+job.cognition_count);
+        if (job.continued) counts.push(this.lang(job.deferred?'已搁置继续请求':'模型请求继续',job.deferred?'Continuation set aside':'Model requested another step'));
+        return counts.length?' · '+counts.join(' · '):'';
+      },
       logLine(row) {
         if (!row || typeof row!=='object') return '—';
         const fields=[row.op,row.status,row.reason,row.purpose,row.state].filter(Boolean).map(v=>this.label(v));
@@ -396,8 +409,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
       },
       relatedText(items) { return items.map(v=>v.name||v.id||v).join(' · '); },
       amount(budget,key) { return this.money(budget.pricing_configured ? budget[key] : null); },
-      showFacts(state) {
-        if(this.saving || this.busy || !this.discard())return;
+      async showFacts(state) {
+        if(this.saving || this.busy || (this.edit && !await this.discard()))return;
         this.backstack=[];
         this.mergeSource=null;
         return this.load({page:'facts',kind:'facts',path:'facts',state});
@@ -451,6 +464,9 @@ const MemoryV3 = window.MemoryV3 = (() => {
           return this.write('organize',item.revision);
       },
       resume(job) { if (job.can_resume) return this.write('jobs/'+enc(job.id)+'/resume',job.revision); },
+      deferRemaining(job) {
+        if (job.can_defer) return this.write('jobs/'+enc(job.id)+'/resume',job.revision,{defer_remaining:true});
+      },
       undo(item) { return this.preview('undo','changes/'+enc(item.id)+'/undo',item.revision); },
       expire() {
         this.controller?.abort();
@@ -458,7 +474,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
         this.backstack=[];
       },
       discard() {
-        return !this.edit || window.confirm(this.lang('放弃尚未保存的纠正？','Discard this correction?'));
+        return window.AppDialog.ask(this, this.lang('放弃尚未保存的纠正？','Discard this correction?'),
+          () => [this.scope, this.controller, this.route, this.saving, this.busy, this.edit, JSON.stringify(this.edit)]);
       },
       focus(ref) {
         this.$nextTick(()=>this.$refs[ref]?.focus?.());
@@ -497,28 +514,28 @@ const MemoryV3 = window.MemoryV3 = (() => {
         if (res.headers.get(header)!==key) throw Error('stale');
         return res.json();
       },
-      go(page,kind=page,path=kind,subject=null) {
-        if (this.saving || !this.discard()) return;
+      async go(page,kind=page,path=kind,subject=null) {
+        if (this.saving || (this.edit && !await this.discard())) return;
         this.backstack=[];
         this.mergeSource=null;
         this.query=this.date='';
         this.state='all';
         return this.load({page,kind,path,subject});
       },
-      drill(kind,path,subject) {
-        if (this.saving || !this.discard()) return;
+      async drill(kind,path,subject) {
+        if (this.saving || (this.edit && !await this.discard())) return;
         this.backstack.push({...this.route,snapshot:this.result?.snapshot});
         return this.load({page:this.route.page,kind,path,subject});
       },
-      back() {
-        if (this.backstack.length && !this.saving && this.discard()) return this.load(this.backstack.pop());
+      async back() {
+        if (this.backstack.length && !this.saving && (!this.edit || await this.discard())) return this.load(this.backstack.pop());
       },
-      search() {
-        if (this.saving || !this.discard()) return;
+      async search() {
+        if (this.saving || (this.edit && !await this.discard())) return;
         return this.load({...this.route,q:this.query.trim(),state:this.state,offset:0,snapshot:null});
       },
-      paginate(offset) {
-        if (!this.result || this.saving || !this.discard()) return;
+      async paginate(offset) {
+        if (!this.result || this.saving || (this.edit && !await this.discard())) return;
         if (!this.result.snapshot) {this.error='stale';return;}
         return this.load({...this.route,offset,snapshot:this.result.snapshot});
       },
@@ -568,7 +585,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         finally {if (this.current(signal)) this.busy=false;}
       },
       async preview(action,path,revision,params={}) {
-        if (!revision || this.saving || this.scope.signal.aborted || !this.discard()) return;
+        if (!revision || this.saving || this.scope.signal.aborted || (this.edit && !await this.discard())) return;
         this.edit=null;
         this.focusOrigin=typeof document!=='undefined'?document.activeElement:null;
         const signal=this.begin();
@@ -755,7 +772,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         return data;
       },
       async migrate(mode,receipt=null,vectors=this.migration?.vectors ?? false) {
-        if (this.saving || this.scope.signal.aborted || !this.discard()) return;
+        if (this.saving || this.scope.signal.aborted || (this.edit && !await this.discard())) return;
         if (!this.migration) this.focusOrigin=typeof document!=='undefined'?document.activeElement:null;
         const signal=this.begin();
         this.migration={mode,loading:true,receipt,vectors};
@@ -1049,7 +1066,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
         <template v-if="route.kind==='overview'">
           <article>
             <h3>{{ lang('最近整理','Latest run') }} <small>{{ result.engine }} · {{ label(result.enabled?'enabled':'disabled') }}</small></h3>
-            <p v-if="result.latest_job">{{ when(result.latest_job.started_at) }} · {{ label(result.latest_job.status) }}
+            <p v-if="result.latest_job">{{ when(result.latest_job.started_at) }} · {{ label(result.latest_job.status) }}{{ jobCounts(result.latest_job) }}
               <span v-if="result.latest_job.reason"> · {{ label(result.latest_job.reason) }}</span>
             </p>
             <p v-else>{{ label('pending') }}</p>
@@ -1057,7 +1074,8 @@ const MemoryV3 = window.MemoryV3 = (() => {
             <p v-for="r in result.pending?.ranges">{{ label(r.source) }} · {{ lang('已处理至','Processed through') }} {{ r.committed }} · {{ lang('待处理至','Pending through') }} {{ r.sealed }}</p>
             <p class="mv3-warn" v-if="result.pause_reason">{{ label(result.pause_reason) }}</p>
             <div class="mv3-row">
-              <button data-v3-action="resume" type="button" v-if="result.latest_job?.can_resume" class="mv3-primary" @click="resume(result.latest_job)">{{ label('resume') }}</button>
+              <button data-v3-action="resume" type="button" v-if="result.latest_job?.can_resume" class="mv3-primary" @click="resume(result.latest_job)">{{ label('resume') }} · {{ lang('可能计费','Charges may apply') }}</button>
+              <button type="button" v-if="result.latest_job?.can_defer" @click="drill('job','jobs/'+enc(result.latest_job.id),result.latest_job)">{{ lang('处理停滞项','Review stalled work') }}</button>
               <button data-v3-action="manual" type="button" :disabled="!result.can_manual" @click="write('manual',result.revision)">{{ label('manual') }}</button>
               <button type="button" @click="go('jobs')">{{ label('jobs') }}</button>
             </div>
@@ -1123,15 +1141,20 @@ const MemoryV3 = window.MemoryV3 = (() => {
         <memory-review v-if="['old','audits','audit'].includes(route.kind)" :center="center" :locale="locale"></memory-review>
         <template v-if="route.page==='jobs'">
           <article v-for="job in route.kind==='job'?[result]:result.items" :key="job.id">
-            <h3>{{ label(job.status) }} <small>{{ when(job.started_at) }} – {{ when(job.finished_at) }}</small></h3>
+            <h3>{{ label(job.status) }}{{ jobCounts(job) }} <small>{{ when(job.started_at) }} – {{ when(job.finished_at) }}</small></h3>
             <p v-if="job.reason">{{ label(job.reason) }}</p>
             <p>{{ lang('调用','Calls') }} · {{ job.calls ?? '—' }}　{{ lang('费用','Cost') }} · {{ money(job.cost) }}</p>
             <div class="mv3-row">
-              <button data-v3-action="resume" type="button" v-if="job.can_resume" @click="resume(job)">{{ label('resume') }}</button>
+              <button data-v3-action="resume" type="button" v-if="job.can_resume" @click="resume(job)">{{ label('resume') }} · {{ lang('可能计费','Charges may apply') }}</button>
               <button data-v3-action="job" type="button" v-if="route.kind==='jobs'" @click="drill('job','jobs/'+enc(job.id),job)">{{ lang('详情','Details') }}</button>
               <button data-v3-action="undo-run" type="button" v-else :disabled="!job.revision || !job.changes?.length" @click="preview('undoRun','jobs/'+enc(job.id)+'/undo',job.revision)">{{ label('undoRun') }}</button>
             </div>
             <template v-if="route.kind==='job'">
+              <details v-if="job.can_defer">
+                <summary>{{ lang('仍无进展？处理停滞项','Still stalled? Review remaining work') }}</summary>
+                <p>{{ lang('继续整理会按预算重试，可能计费。搁置会结束本页，保留记录，不再执行剩余补查、待办和认知任务。','Resuming within budget may incur charges. Setting this page aside keeps the record and ends all remaining reads, tasks and cognition work.') }}</p>
+                <button type="button" data-v3-action="defer" @click="deferRemaining(job)">{{ lang('搁置全部剩余工作（不调用模型）','Set aside all remaining work without calling the model') }}</button>
+              </details>
               <section v-for="k in ['decisions','rejections','changes','receipts','usage']" class="mv3-log">
                 <h4>{{ label(k) }}</h4>
                 <p v-if="!rows(job[k]).length">—</p>

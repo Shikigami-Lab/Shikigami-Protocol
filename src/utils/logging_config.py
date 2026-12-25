@@ -1,6 +1,7 @@
 """Configure application outputs without formatting untrusted log messages."""
 import logging
 import os
+import sys
 from typing import Any
 
 _DEBUG_LOG = "data/logs/debug.log"
@@ -27,7 +28,16 @@ class _MetadataFormatter(logging.Formatter):
             if (module.isascii() and all(part.isidentifier() for part in record.name.split("."))
                     and os.path.isfile(os.path.join(os.path.dirname(__file__), "../..", module))):
                 component = record.name
-        return f"{self.formatTime(record)} [{_LEVELS.get(record.levelno, 'LOG')}] {component}:{line}"
+        # Never render dynamic messages or tracebacks. Keep a useful symbolic
+        # location and exception category even for logs with no structured event.
+        detail = ""
+        if component.startswith("src.") and type(record.funcName) is str and record.funcName.isidentifier():
+            detail += " " + record.funcName
+        exc = (record.exc_info[1] if isinstance(record.exc_info, tuple) and len(record.exc_info) == 3
+               else sys.exc_info()[1] if record.levelno >= logging.WARNING else None)
+        if exc is not None:
+            detail += " " + error_category(exc)
+        return f"{self.formatTime(record)} [{_LEVELS.get(record.levelno, 'LOG')}] {component}:{line}{detail}"
 
 
 def setup_app_logging(config: Any) -> None:
@@ -57,3 +67,23 @@ def setup_app_logging(config: Any) -> None:
             root.addHandler(file_handler)
     except OSError:
         pass
+
+
+def error_category(exc):
+    # Only stable classes and numeric statuses leave the process.
+    try:
+        code = getattr(exc, 'status_code', None)
+        if type(code) is int and 100 <= code < 600:
+            return f'HTTP {code}'
+        for kind in (TimeoutError, ConnectionError, PermissionError, FileNotFoundError,
+                     OSError, ValueError, KeyError, TypeError, RuntimeError):
+            if isinstance(exc, kind):
+                return kind.__name__
+        name = type(exc).__name__
+        if name in {'TimeoutException', 'ReadTimeout', 'ConnectTimeout', 'APITimeoutError',
+                    'ConnectError', 'APIConnectionError', 'ValidationError', 'OperationalError',
+                    'IntegrityError', 'CancelledError', 'BudgetDenied'}:
+            return name
+    except Exception:
+        pass
+    return "Error"

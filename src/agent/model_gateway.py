@@ -112,11 +112,13 @@ class ModelGateway:
         started = False
         try:
             with attempt(self.route["model"]) as meter:
+                meter.request(payload, self._key)
                 async with client.stream("POST", self.route["target"], headers=headers, json=payload) as response:
                     await respond("start", status=response.status_code, content_type=response.headers.get("content-type", "application/json"))
                     started = True
                     if not 200 <= response.status_code < 300:
                         meter.failed = True
+                        meter.failure = f"http_{response.status_code}"
                         # Error bodies may echo Authorization or query credentials.
                         await respond("chunk", data=json.dumps({"error": {"message": f"Model provider returned HTTP {response.status_code}"}}).encode())
                         await respond("end")
@@ -125,16 +127,17 @@ class ModelGateway:
                     secret = self._key.encode() if self._key else b''
                     async for chunk in response.aiter_bytes():
                         self.authorize()
-                        meter.feed(chunk)
                         pending += chunk
                         if secret:
                             pending = pending.replace(secret, b'[redacted]')
                         keep = len(secret) - 1 if secret else 0
                         if len(pending) > keep:
                             count = len(pending) - keep
+                            meter.feed(pending[:count])
                             await respond("chunk", data=pending[:count])
                             pending = pending[count:]
                     if pending:
+                        meter.feed(pending)
                         await respond("chunk", data=pending)
                     await respond("end")
         except Exception:

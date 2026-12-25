@@ -13,6 +13,7 @@ POST /sessions/{session_id}/screenshot
 """
 import base64
 import binascii
+from src.usage.context import attributed
 import logging
 import time
 import traceback
@@ -106,7 +107,9 @@ async def describe_image(body: VlmRequest, request: Request):
     image_type = body.image_type if body.source == "chat" else "screenshot"
     t0 = time.time()
     try:
-        description = await _call_vlm(preset, body.image_b64, session_id=body.session_id, image_type=image_type)
+        from src.usage.context import diagnostic_scope
+        with diagnostic_scope(body.source == "ase"):
+            description = await _call_vlm(preset, body.image_b64, session_id=body.session_id, image_type=image_type)
         duration_ms = int((time.time() - t0) * 1000)
         log_vlm_result(
             session_id=body.session_id,
@@ -174,6 +177,7 @@ def _upload_image_prompt() -> str:
     return get_prompt("vlm.upload_image")
 
 
+@attributed("vision", lambda preset, image_b64, session_id="", *a, **kw: session_id)
 async def _call_vlm(
     preset: dict,
     image_b64: str,
@@ -187,6 +191,9 @@ async def _call_vlm(
     image_type: "screenshot" = 屏幕截图（应用/窗口/用户活动/文字谨慎）；"upload" = 用户上传的任意图片（通用描述）。
     The provider is selected explicitly. A failed request never switches gateways.
     """
+    if automatic:
+        from src.usage.context import exclude_diagnostics
+        exclude_diagnostics()
     ptype = (preset.get("type") or "openai_compat").strip()
     model = preset.get("model", "gemini-2.5-flash")
     try:
@@ -236,8 +243,11 @@ async def _call_vlm(
         description = await provider.describe_image(image, mime, _text_prompt, **token_options)
     else:
         from openai import AsyncOpenAI
+        from src.llm.openai_compat import _HttpClient
+        from src.usage.recorder import observe_retry, send
 
         client = AsyncOpenAI(
+            http_client=_HttpClient(event_hooks={"request":[observe_retry]}),
             api_key=preset.get("api_key", "sk-placeholder"),
             base_url=_normalize_base_url(preset.get("base_url")) or None,
             **({"max_retries": 0} if automatic else {}),
@@ -249,9 +259,9 @@ async def _call_vlm(
         try:
             from src.usage.recorder import attempt
             with attempt(model, "vision") as meter:
-                result = await client.chat.completions.create(
+                result = await send(meter, client.chat.completions.create(
                     model=model, messages=messages, stream=False, **token_options,
-                )
+                ))
                 meter.observe(result)
                 description = result.choices[0].message.content.strip()
         finally:

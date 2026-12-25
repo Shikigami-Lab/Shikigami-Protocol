@@ -76,6 +76,11 @@ class CapabilityTests(unittest.TestCase):
         self.assertIn("If only communication remains, use no tools",
                       capability_context(access, origin="reflection"))
         self.assertNotIn("If only communication remains", capability_context(access))
+        access["web_enabled"] = True
+        private = capability_context(access, origin="reflection")
+        self.assertNotIn("web_search", private)
+        self.assertNotIn("web_fetch", private)
+        self.assertTrue(access["web_enabled"])
 
     def test_new_access_is_opt_in_and_code_requires_workspace(self):
         settings = normalize_settings({'enabled': True})

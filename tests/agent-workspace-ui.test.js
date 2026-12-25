@@ -1130,6 +1130,29 @@ test('unpreviewable metadata is respected independently of file size', async () 
   assert.match(model.agentWorkspacePreviewHint, /preview unavailable/i);
 });
 
+test('an oversized file limits tasks even with a complete list, and unknown errors remain intact', async () => {
+  const { model } = harness();
+  model.agentWorkspaceOpen = true;
+  model.agentFetch = async () => ({ files: [{ path: 'large.bin', oversized: true }], truncated: false });
+  await model.refreshAgentWorkspace();
+  assert.match(model.agentWorkspaceInventoryHint, /read-only.*10 MiB/);
+  model.locale = 'zh';
+  assert.match(model.agentWorkspaceInventoryHint, /只能读取.*10 MiB/);
+  const error = 'File exceeds 10 MB workspace limit';
+  assert.match(model.agentWorkspaceNotice(error), /不超过 10 MiB/);
+  assert.equal(model.agentEventText({ type: 'tool_result', content: error }), error);
+  assert.equal(model.agentEventText({ type: 'failed', error: 'Unknown error' }), 'Unknown error');
+});
+
+test('an incomplete list cannot prove that a previously selected file is gone', async () => {
+  const { model } = metadataHarness();
+  model.agentFetch = async () => ({ files: [], truncated: true });
+  await model.refreshAgentWorkspace();
+  assert.equal(model.agentWorkspaceSelected, null);
+  assert.equal(model.agentWorkspaceError, '');
+  assert.match(model.agentWorkspaceInventoryHint, /only part.*back up/);
+});
+
 test('bounded and over-limit inventories have readable hints and cannot masquerade as an empty workspace', async () => {
   const { model } = harness();
   model.agentWorkspaceOpen = true;
@@ -1142,6 +1165,119 @@ test('bounded and over-limit inventories have readable hints and cannot masquera
   const html = fs.readFileSync(path.join(__dirname, '../static/index.html'), 'utf8');
   const empty = html.split('\n').find(line => line.includes("{{ t('agentWorkspaceEmpty') }}"));
   assert.ok(empty.includes('!agentWorkspaceInventoryHint'));
+});
+
+test('expanded task details render the recorded web scope in both languages', () => {
+  const { model } = harness();
+  const details = taskCard.template.split('v-show="expanded"')[1];
+  const paragraph = details.match(/<p class="form-hint agent-web-scope">.*?<\/p>/)[0];
+  const render = realVue.compile(paragraph, { decodeEntities: value => value });
+  for (const [scope, zh, en] of [
+    ['isolated_public', /隔离检索.*公开主题.*不接收私聊/, /Isolated.*approved public topic.*without private chat/],
+    ['disabled', /未开放联网工具.*授权复用/, /disabled.*with permission/],
+    ['direct', /允许使用联网工具.*实际调用/, /allowed.*actual calls/],
+    [null, /未记录/, /not recorded/],
+    ['unexpected', /未记录/, /not recorded/],
+  ]) {
+    for (const locale of ['zh', 'en']) {
+      model.locale = locale;
+      const webScopeLabel = taskCard.computed.webScopeLabel.call({ run: { web_scope: scope }, t: model.t });
+      assert.match(render({ webScopeLabel }, []).children, locale === 'zh' ? zh : en);
+    }
+  }
+});
+
+test('live events and poll metadata preserve web scope alongside workspace warnings', async () => {
+  const { model, sandbox } = harness();
+  model.receiveAgentEvent(event(1, 'started', { web_scope: 'isolated_public', origin: 'proactive' }));
+  model.receiveAgentEvent(event(2, 'completed', { workspace_warning: 'Partial snapshot' }));
+  const run = () => Object.values(model.agentRuns)[0];
+  assert.equal(run().web_scope, 'isolated_public');
+  const snapshot = { id: 'r1', profile_id: 'p1', session_id: 'p1', state: 'completed' };
+  model.agentFetch = async () => ({ runs: [snapshot] });
+  await sandbox.AgentUIMixin.methods.refreshAgentRuns.call(model);
+  assert.equal(run().web_scope, 'isolated_public');
+  delete run().web_scope;
+  snapshot.web_scope = 'isolated_public';
+  await sandbox.AgentUIMixin.methods.refreshAgentRuns.call(model);
+  assert.equal(run().web_scope, 'isolated_public');
+  assert.equal(run().workspace_warning, 'Partial snapshot');
+});
+
+// WorkerTests supplies actual terminal events, persisted /runs and workspace HTTP responses.
+if (process.env.WORKSPACE_UI_FIXTURE) test('workspace wire reaches visible bilingual task and file notices', async () => {
+  const fixture = JSON.parse(fs.readFileSync(process.env.WORKSPACE_UI_FIXTURE, 'utf8'));
+  const compile = template => realVue.compile(template, { decodeEntities: text => text });
+  const html = fs.readFileSync(path.join(__dirname, '../static/index.html'), 'utf8');
+  const cards = html.match(/<agent-task-card [\s\S]*?<\/agent-task-card>/g);
+  assert.equal(cards.length, 2);
+  const node = type => ({ type, style: {}, children: [], props: {} });
+  const renderer = realVue.createRenderer({
+    createElement: node, createText: node, createComment: node,
+    setText(el, text) { el.text = text; }, setElementText(el, text) { el.text = text; },
+    insert(el, parent) { parent.children.push(el); }, remove() {}, parentNode() {}, nextSibling() {},
+    patchProp(el, key, old, value) { el.props[key] = value; },
+  });
+  function renderCard(model, run, template) {
+    const root = node('root');
+    const app = renderer.createApp({
+      render: compile(template.replace(/v-for="[^"]+"/, '')),
+      setup: () => ({ ...model, run, agentCanDetach: false, agentRunTime: () => '' }),
+    });
+    app.component('agent-task-card', { ...taskCard, render: compile(taskCard.template) });
+    app.component('app-icon', { render: () => null });
+    app.mount(root);
+    const article = root.children.find(el => el.type === 'article');
+    assert.equal(article.children.find(el => el.type === 'button').props['aria-expanded'], false);
+    const notice = article.children.find(el => el.props.role === (run.error ? 'alert' : 'status'));
+    assert.ok(notice && notice.style.display !== 'none');
+    app.unmount();
+    return notice.text;
+  }
+  for (const live of [true, false]) {
+    const { model, sandbox } = harness(async url => {
+      const key = new URL(url).pathname.split('/').pop();
+      return { ok: ['runs', 'files'].includes(key), json: async () => fixture[key] };
+    });
+    model.currentSessionId = 'unit';
+    if (live) fixture.events.forEach(e => model.receiveAgentEvent(e));
+    else await sandbox.AgentUIMixin.methods.refreshAgentRuns.call(model);
+    assert.equal(model.currentAgentRuns.length, 3);
+    for (const locale of ['zh', 'en']) {
+      model.locale = locale;
+      const zh = locale === 'zh';
+      for (const run of model.currentAgentRuns) {
+        const message = renderCard(model, run, cards[Number(!live)]);
+        if (run.state === 'failed') {
+          if (run.run_id === fixture.events[0].run_id) {
+            assert.match(message, zh ? /重命名.*未保存.*副本/ : /rename.*saved.*copy/);
+          } else {
+            assert.match(message, zh ? /目标文件.*刷新.*新文件名/ : /target.*Refresh.*filename/);
+          }
+          assert.equal(model.agentEventText(run.events.at(-1)), message);
+        } else {
+          assert.equal(run.state, 'completed');
+          assert.match(message, zh ? /只.*读取.*备份.*500/ : /read-only.*back up.*500/);
+        }
+      }
+      model.agentWorkspaceOpen = true;
+      await model.refreshAgentWorkspace();
+      assert.equal(model.agentWorkspaceFiles.length, 500);
+      const hint = compile(html.match(/<p v-if="agentWorkspaceInventoryHint".*?<\/p>/)[0])(model, []);
+      assert.equal(hint.props.role, 'status');
+      assert.match(hint.children, zh ? /部分.*备份/ : /only part.*back up/);
+      const alerts = html.match(/<p v-if="agentWorkspaceError".*?<\/p>/g);
+      assert.equal(alerts.length, 2);
+      for (const kind of ['upload', 'restore']) {
+        model.agentWorkspaceSelected = kind === 'restore' ? { path: 'one.txt' } : null;
+        await model.mutateAgentWorkspace(kind, kind === 'restore' ? { id: 'fixture' } : new Blob(['data']));
+        assert.equal(model.agentWorkspaceError, fixture[kind].detail);
+        const alert = compile(alerts[Number(kind === 'restore')])(model, []);
+        assert.equal(alert.props.role, 'alert');
+        assert.match(alert.children, zh ? /未保存.*备份/ : /No files were saved.*back up/);
+      }
+    }
+  }
 });
 
 test('snapshot warning stays a warning on a completed task and survives run polling', async () => {
@@ -1171,7 +1307,11 @@ test('web settings disclose hostname-only Google DNS fallback in both languages'
   }
   const html = fs.readFileSync(path.join(__dirname, '../static/index.html'), 'utf8');
   assert.ok(html.includes("{{ t('agentWebDnsHint') }}"));
-  assert.ok(taskCard.template.includes('{{ run.workspace_warning }}'));
+  const warning = taskCard.template.match(/<p v-if="run.workspace_warning".*?<\/p>/)[0];
+  const render = realVue.compile(warning, { decodeEntities: value => value });
+  const run = { workspace_warning: 'Snapshot incomplete' };
+  assert.equal(render({ run, workspaceNotice: () => '' }, []).children, run.workspace_warning);
+  assert.equal(render({ run, workspaceNotice: () => '快照不完整' }, []).children, '快照不完整');
 });
 
 test('refresh after replacing an oversized file updates its selected preview and download eligibility', async () => {

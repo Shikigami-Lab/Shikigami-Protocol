@@ -115,6 +115,9 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(self.runtime, "_drive", side_effect=drive) as worker:
                 evidence = await self.runner.research(self.session, PRIVATE + " Mineralogy", "cycle-private")
                 await worker.await_args.args[0].task  # Surface assertions in the background worker.
+        from src.api.agent import _public_run
+        row = self.runtime.store.get_run(evidence["run_id"], self.session.profile_id)
+        self.assertEqual(_public_run(self.runtime, row)["web_scope"], "isolated_public")
         self.assertEqual(len(evidence["sources"]), 6)
         self.assertEqual([row[0] for row in searches], [FOCUSED, REFINED])
         self.assertEqual(len(sent), 3)
@@ -240,6 +243,127 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
         store.forget_discovery(owner, "document")
         self.assertFalse(store.note_discovery(owner, "document", PRIVATE))
 
+    async def test_independent_finding_survives_deletion_and_is_reused_privately(self):
+        store = self.runtime.store
+        owner = self.session.profile_id
+        store.begin_run("prism", owner, "prism", origin="proactive", public_topic_id=self.topic)
+        store.finish_run("prism", "completed")
+        evidence = dict(run_id="prism", sources=[
+            dict(title="Spectrum", url="https://example.org/prism", snippet="Dispersion.")])
+        self.assertTrue(store.remember_discovery(owner, evidence))
+        self.assertTrue(store.note_discovery(owner, "prism", PRIVATE))
+        await self.runtime.invalidate(owner, removed=[812])
+        self.assertEqual(store.pending_discovery(owner), evidence)
+        self.assertIn(self.topic, store.recent_public_topics(owner))
+        self.assertTrue(store.note_discovery(owner, "prism", PRIVATE))
+        self.assertFalse(await self.runner.start(self.session, "reuse:missing Make a chart", "missing"))
+        messages = [dict(role="system", content="role"), dict(role="user", content="Make a chart")]
+        observed = []
+
+        async def drive(run):
+            observed.append((run.envelope["messages"], run.access["web_enabled"],
+                             self.runtime.permissions_valid(run)))
+            store.forget_discovery(owner, "prism")
+            observed.append(self.runtime.permissions_valid(run))
+            await run.queue.put(None)
+
+        with patch.object(self.runner, "_build_messages", return_value=messages), patch.object(
+                self.runtime, "_drive", side_effect=drive):
+            self.assertTrue(await self.runner.start(self.session, "reuse:prism Make a chart", "reuse"))
+            await asyncio.gather(*self.runner.tasks)
+        turns, web, granted = observed[0]
+        self.assertIn("https://example.org/prism", str(turns))
+        self.assertNotIn(PRIVATE, str(turns))
+        self.assertFalse(web)
+        self.assertEqual(store.list_runs(owner)[0]["web_scope"], "disabled")
+        self.assertTrue(granted)
+        self.assertFalse(observed[1])
+        self.assertIsNone(store.pending_discovery(owner))
+
+    def save_finding(self, key, subject):
+        store, pid = self.runtime.store, self.session.profile_id
+        store.begin_run(key, pid, key, origin="proactive", public_topic_id=subject)
+        store.finish_run(key, "completed")
+        self.assertTrue(store.remember_discovery(pid, dict(run_id=key, sources=[
+            dict(title="Spectrum", url="https://example.invalid/prism", snippet="Dispersion.")])))
+
+    async def test_reuse_survives_switch_but_revocation_hides_completed_summary(self):
+        self.save_finding("prism", self.topic)
+        rt, session = self.runtime, self.session
+        pid = session.profile_id
+        messages = [dict(role="system", content="role"), dict(role="user", content="Compare")]
+        with patch.object(self.runner, "_build_messages", return_value=messages):
+            run = await self.runner._admit(session, "Compare", "compare", "reflection", discovery_id="prism")
+        self.assertEqual(rt.store.get_run(run.id)["discovery_id"], "prism")
+        rt.app.state.session_manager.get_current = lambda: SimpleNamespace(profile_id="other")
+        self.assertFalse(self.runner.research_enabled(session))
+        self.assertTrue(rt.permissions_valid(run))
+        self.assertFalse(run.access["web_enabled"])
+        self.config.agent["web_enabled"] = False
+        self.assertFalse(rt.permissions_valid(run))
+        self.config.agent["web_enabled"] = True
+        await rt._publish(run, {"type":"reply_delta", "text":"Saved spectrum comparison"})
+        await rt._publish(run, {"type":"completed"})
+        self.assertEqual(rt.store.get_run(run.id)["state"], "completed")
+
+        def check(visible):
+            for result in (rt.reflection_results(pid),
+                           rt.store.recent_autonomous_activity(pid, include_outcomes=True),
+                           rt.store.task_search_records(pid, 10)):
+                self.assertEqual("Saved spectrum comparison" in str(result), visible)
+            self.assertEqual(run.id in {row["run_id"] for row in rt.store.pending_task_runs(pid)}, visible)
+
+        check(True)
+        self.config.agent["web_enabled"] = False
+        check(False)
+        self.config.agent["web_enabled"] = True
+        with patch.object(self.config, "get_topic_discovery_config", return_value={"enabled":False}):
+            check(False)
+        with patch("src.agent.link_store.time.time", return_value=10**10):
+            check(False)
+        check(True)
+        saved = rt.workspaces.directory(pid) / "independent.txt"
+        saved.write_text("Keep this file", encoding="utf-8")
+
+        def withdraw_during_read(profile):
+            rt.store.forget_discovery(profile, "prism")
+            return True
+
+        with patch.object(rt.store, "research_guard", side_effect=withdraw_during_read):
+            self.assertEqual(rt.reflection_results(pid), [])
+        check(False)
+        self.assertEqual(saved.read_text(encoding="utf-8"), "Keep this file")
+        self.assertEqual(rt.store.get_run(run.id)["state"], "completed")
+
+    async def test_reuse_deduplicates_by_exact_finding_and_normalized_goal(self):
+        for key, subject in zip(("first", "second"), self.runner.public_topics):
+            self.save_finding(key, subject)
+        self.config.agent.update(autonomy_interval_seconds=60, max_model_requests=4,
+                                 autonomy_max_requests_per_hour=20)
+        messages = [dict(role="system", content="role"), dict(role="user", content="Compare")]
+        with patch.object(self.runner, "_build_messages", return_value=messages), patch.object(
+                self.runtime, "_drive", side_effect=self.finish), patch("src.agent.link_store.time.time") as now:
+            for at, action, expected in [(10, "reuse:first Compare", True), (20, "reuse:second Compare", False),
+                                         (100, "reuse:second Compare", True), (190, "reuse:first   COMPARE", False)]:
+                now.return_value = at
+                self.assertEqual(await self.runner.start(self.session, action, str(at)), expected)
+                await asyncio.gather(*self.runner.tasks)
+
+    async def test_linked_and_unverified_sources_are_withdrawn(self):
+        store = self.runtime.store
+        owner = self.session.profile_id
+        for key, topic in (("legacy", ""), ("shared", self.topic), ("independent", self.topic)):
+            store.begin_run(key, owner, key, origin="proactive", public_topic_id=topic)
+            store.finish_run(key, "completed")
+            self.assertTrue(store.remember_discovery(owner, dict(run_id=key, sources=[])))
+        store.bind_messages("shared", assistant_message_id=91)
+        store.close_context(owner, [91])
+        self.assertTrue(store.get_run("shared")["stale"])
+        self.assertTrue(store.get_run("legacy")["stale"])
+        self.assertEqual([d["run_id"] for d in store.pending_discoveries(owner)], ["independent"])
+        store.invalidate(owner)
+        self.assertEqual(store.pending_discoveries(owner), [])
+
     async def test_reflection_short_menu_and_selection(self):
         self.runner.public_topics = approved_subjects(f"Public subject {i}" for i in range(50))
         messages = [{"content": ""}]
@@ -254,6 +378,14 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
     async def finish(self, run):
         await self.runtime._publish(run, {"type": "completed"})
         await run.queue.put(None)
+
+    async def test_live_event_reports_host_scope_even_if_worker_claims_direct_access(self):
+        run = self.runtime.prepare(self.session, None, self.runtime.tool_model_preset(),
+                                   origin="proactive", public_topic_id=self.topic)
+        await self.runtime._publish(run, {"type": "started", "web_scope": "direct"})
+        event = run.queue.get_nowait()["agent_event"]
+        self.assertEqual(event["web_scope"], "isolated_public")
+        self.assertEqual(event["web_scope"], self.runtime.store.get_run(run.id)["web_scope"])
 
     async def test_recheck_source_and_permissions_at_gateway(self):
         preset = self.runtime.tool_model_preset()

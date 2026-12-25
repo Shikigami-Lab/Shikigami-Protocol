@@ -173,10 +173,12 @@ async def compose_assist(request: Request, body: ComposeAssistRequest):
         (group_options.get("extra_system") or "")
         + "\n\n" + writing_role
     ).strip()
+    provenance = {}
     messages = build_messages(
         session,
         prompt,
         store,
+        out_extras=provenance,
         n_history_turns=get_effective_max_history_turns(request.app, session.profile_id),
         preset=preset,
         app=request.app,
@@ -186,7 +188,7 @@ async def compose_assist(request: Request, body: ComposeAssistRequest):
 
     try:
         from src.usage.context import scope
-        with scope(session.profile_id, "compose"):
+        with scope(session.profile_id, "compose", exclude=body.group_id or provenance.get("diagnostics_excluded")):
             result = (await get_provider(preset).chat(messages)).strip()
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Writing assistance could not reach the configured model") from exc

@@ -124,8 +124,11 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_scheduled_goal_does_not_inherit_self_authorship(self):
         self.app.state.session_manager.list_sessions = lambda: [self.current]
+        self.config.agent["web_enabled"] = True
         run = await self.runner._admit(self.current, "My request", "planned", "reflection", scheduled=True)
         self.assertEqual(run.envelope["messages"], self.messages)
+        self.assertTrue(run.access["web_enabled"])
+        self.assertEqual(run.web_scope, "direct")
         await self.runtime.cancel(run.id, run.profile_id)
 
     async def test_selected_tool_model_is_used_for_autonomy_prompt_and_gateway(self):

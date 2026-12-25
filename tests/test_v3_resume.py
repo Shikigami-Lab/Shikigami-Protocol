@@ -280,6 +280,40 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
                           ('link', 'skipped', 'Invalid record pair'), ('keep', 'skipped', 'unexpected_fields')})
         self.assertEqual(self.effects(), ['red', 'ack:page'])
 
+    async def test_rejected_edit_does_not_waive_other_obligations(self):
+        self.refusing({'edit': 'missing_exact_quote', 'blue': 'source_denied'})
+        edit = dict(op='update', id='f', content='edit', evidence=['r'])
+        for ops, extra in (([edit], {'continue': True}), ([edit], {'reads': [QUERY]}),
+                           ([edit], {'remaining': ['later']}), ([edit, B], {}),
+                           ([dict(edit, group='pair')], {}), ([edit], {'mandate': True})):
+            self.work['key'] += 'x'
+            if extra.pop('mandate', False):
+                self.work['mandates'] = [dict(id='log', version=1)]
+            decide = AsyncMock(return_value=dict(operations=ops, **extra))
+            paused = await self.execute(decide, 5, automatic=True)
+            self.assertEqual((paused['status'], decide.await_count), ('paused_no_progress', 2))
+            again = await self.execute(decide, 5, automatic=True)
+            self.assertEqual(again['requests'], 0)
+            resumed = await self.execute(decide, 1)
+            self.assertEqual(resumed['status'], 'paused_no_progress')
+            self.assertTrue(resumed['unresolved'])
+        self.assertEqual(self.effects(), [])
+
+    async def test_review_survives_specialist_budget_and_stale_invocation(self):
+        self.refusing({'edit': 'missing_exact_quote'})
+        edit = dict(op='update', id='f', content='edit', evidence=['r'])
+        decide = AsyncMock(return_value=dict(operations=[A, edit], cognition=['portrait']))
+        paused = await self.execute(decide, 2, automatic=True)
+        self.assertEqual(paused['status'], 'paused_budget')
+        specialize = AsyncMock(return_value=dict(status='completed', requests=1))
+        for calls in (1, 0):
+            result = await self.execute(decide, 2, automatic=True, specialize=specialize)
+            self.assertEqual((result['status'], result['requests']), ('partial', calls))
+            self.assertEqual(result['review'][0]['reason'], 'missing_exact_quote')
+        self.assertEqual(decide.await_count, 2)
+        specialize.assert_awaited_once()
+        self.assertEqual(self.effects(), ['red', 'ack:page'])
+
     async def test_other_problems_still_stop_a_page_with_optional_ones(self):
         self.refusing({'blue': 'inactive_target'})
         bad = dict(A, evidence=['missing'])
@@ -296,6 +330,40 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             decide = AsyncMock(side_effect=[{'operations': first}, ValueError()])
             result = await self.execute(decide, 6)
             self.assertEqual(result['status'], status)
+
+    async def test_unreadable_correction_never_clears_continue(self):
+        self.refusing({'blue': 'operation_conflict'})
+        for i, bad in enumerate((ValueError(), {'operations': None}), 1):
+            self.work['key'] += 'x'
+            decide = AsyncMock(side_effect=[{'operations': [A, B], 'continue': True}, bad])
+            paused = await self.execute(decide, 4, automatic=True)
+            self.assertEqual((paused['status'], paused['reason']), ('paused_no_progress', 'invalid_decision'))
+            self.assertTrue(paused['more'])
+            self.assertEqual(len(paused['unresolved']), 1)
+            self.assertEqual(self.effects(), ['red'] * i)
+            self.assertEqual((await self.execute(decide, automatic=True))['requests'], 0)
+            self.assertEqual(decide.await_count, 2)
+
+    async def test_continue_only_stall_remains_manual_after_progress_and_can_be_deferred(self):
+        from src.memory.v3.management import digest
+        waiting = {'operations': [], 'continue': True}
+        decide = AsyncMock(return_value=waiting)
+        self.assertEqual((await self.execute(decide, 3, automatic=True))['status'], 'paused_no_progress')
+        write = AsyncMock(return_value=dict(waiting, operations=[A]))
+        limited = await self.execute(write)
+        self.assertEqual((limited['status'], limited['reason']), ('paused_budget', 'manual_limit'))
+        self.m.facts = Store(self.store.path)
+        self.assertEqual((await self.execute(decide, automatic=True))['requests'], 0)
+        paused = await self.execute(decide, 3)
+        self.assertEqual(paused['status'], 'paused_no_progress')
+        with self.store.transaction() as db:
+            job = db.execute('SELECT * FROM runner_jobs').fetchone()
+            self.assertTrue(runner.can_defer(job, json.loads(job['checkpoint'])))
+            revision = digest(self.m.engine_version.token(), dict(job))
+        result = await self.execute(decide, 0, defer_revision=revision)
+        self.assertEqual((result['status'], result['requests']), ('partial', 0))
+        self.assertTrue(result['deferred']['more'])
+        self.assertEqual(self.effects(), ['red', 'ack:page'])
 
     async def test_announced_work_gets_one_more_round_after_skipping(self):
         self.refusing({'blue': 'operation_conflict'})

@@ -44,8 +44,9 @@ window.MemoryHistory = {
         'Permanent. Dates with drafts are skipped. Usage records stay. Rollback hides legacy summaries for cleared dates.');
       if (action==='vectors') return this.tr('保留事实和主题。后续可能重新生成，远程重建可能收费。',
         'Facts and topics stay. Indexing can resume later. Remote rebuilding may cost money.');
-      if (action==='reset') return this.tr('针对全部当前上下文，忽略搜索条件。保留聊天原文。启用压缩时可能调用付费模型。',
-        'Applies to the entire current context regardless of filters. Keeps raw messages. Compression may use a paid model.');
+      if (action==='reset') return this.tr('将重置当前角色的全部对话上下文，聊天原文会保留。搜索筛选不会改变重置范围。',
+        'Reset the entire current context for this character. Messages are kept. Search filters do not limit the reset.')
+        + (this.center.result?.compact ? this.tr('\n\n压缩可能产生模型调用费用。','\n\nCompression may incur model charges.') : '');
       return this.tr('永久删除单聊原文。已形成的记忆和随记仍可被引用。如需一并遗忘，请另行删除相应记忆。群聊不受影响。',
         'Direct messages will be deleted permanently. Saved memories and diaries remain available until removed separately. Group chats stay.');
     },
@@ -54,8 +55,18 @@ window.MemoryHistory = {
       const page=cleanup?this.inventory:c.result;
       if (c.busy || c.saving || c.scope.signal.aborted || !page) return;
       const count=cleanup?' · '+page[action]:'';
-      if (!window.confirm(this.title(action)+count+'?\n'+this.warning(action))) return;
-      const body={action,expected_revision:action==='clear'?page.chat_revision:page.revision};
+      const signalBefore = c.controller?.signal;
+      const revision = action==='clear' ? page.chat_revision : page.revision;
+      if (!await window.AppDialog.ask(this, this.warning(action),
+        () => [this.center, this.mode, c.controller, c.scope, c.result, this.inventory, c.busy, c.saving,
+          page.chat_revision, page.revision, page.compact], {
+            title:this.title(action)+count, danger:action!=='reset',
+            action:action==='reset' ? (page.compact ? this.tr('压缩并重置','Compress and reset') : this.tr('重置','Reset'))
+              : action==='delete' ? this.tr('删除','Delete') : action==='facts' ? this.tr('移入恢复区','Move to Recovery') : this.tr('清空','Clear')
+          })) return;
+      if (c.scope.signal.aborted || signalBefore?.aborted || c.saving || c.busy ||
+          page !== (cleanup ? this.inventory : c.result)) return;
+      const body={action,expected_revision:revision};
       if (action==='delete') body.message_id=id;
       const signal=c.begin();
       c.saving=true;

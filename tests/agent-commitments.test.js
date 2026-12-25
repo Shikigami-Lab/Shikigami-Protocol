@@ -28,7 +28,8 @@ function harness(...responses) {
     document: { body: { appendChild() {} }, createElement: () => ({
       click() { downloads.push(this.href); }, remove() {},
     }) },
-    confirm(text) { confirmations.push(text); return true; },
+    AppDialog: { ask: (_, text) => context.ask(text) },
+    ask(text) { confirmations.push(text); return true; },
     async fetch(url, options = {}) {
       calls.push({ url, ...options });
       return responses.shift();
@@ -85,11 +86,11 @@ test('new protected log requires explicit approval of its scope, and sends only 
   await openPlans(model);
   const view = model.commitments;
   view.draft = { ...task, fields: 'shade， count', path: 'ignored' };
-  const confirm = context.confirm;
-  context.confirm = () => false;
+  const confirm = context.ask;
+  context.ask = () => false;
   await model.commitmentAction(view, 'create');
   assert.equal(calls.length, 2);
-  context.confirm = confirm;
+  context.ask = confirm;
   await model.commitmentAction(view, 'create');
   assert.match(confirmations[0], /JSON/);
   assert.match(confirmations[0], /shade.*count/);
@@ -170,7 +171,7 @@ test('a stale approval dialog cannot apply to the next generation of the same pr
     version('a', 'v3', 'generation-B'), reply({ tasks: [task] }, 200, 'generation-B'));
   await openPlans(model);
   const view = model.commitments;
-  context.confirm = () => { model.refreshCommitments(); return true; };
+  context.ask = () => { model.refreshCommitments(); return true; };
   await model.commitmentAction(view, 'approve', view.tasks[0]);
   await settle();
   assert.equal(model.commitments.key, 'generation-B');

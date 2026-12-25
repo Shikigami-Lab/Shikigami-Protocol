@@ -100,6 +100,27 @@ class MemoryLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("小雪", text)
             self.assertNotIn("小雨", text)
 
+    async def test_stopped_form_is_not_reinjected_by_unstructured_address_facts(self):
+        from src.prompt.base import BuildContext, ReflectionBuildContext
+        from src.prompt.segments.reflection.user_persona import ReflectionUserPersonaSegment
+        from src.prompt.segments.reflection.memory_facts import ReflectionMemoryFactsSegment
+        from src.prompt.segments.user_persona import UserPersonaSegment
+        from src.prompt.segments.long_term_facts import LongTermFactsSegment
+        from src.core.user_portrait import _stop_address
+        await self.turn("Call me Thimble.", {"op": "add", "kind": "address", "content": "Call them Thimble."})
+        block = {"forms": [{"form": "Thimble", "direction": "character_to_user"}, {"form": "Flint"}]}
+        _stop_address(block, "character_to_user", "Thimble", 10)
+        profile = {"user_portrait": {"address_forms": block}}
+        self.app.state.memory_managers = {"fixture": self.manager}
+        chat = BuildContext(SimpleNamespace(profile_id="fixture"), profile, self.chat, "Thimble", extras={"app": self.app})
+        reflection = ReflectionBuildContext("fixture", profile, [], None, None, 0, "", "", None,
+                                            None, [], None, None, memory_manager=self.manager)
+        for segment, ctx in ((UserPersonaSegment(), chat), (ReflectionUserPersonaSegment(), reflection),
+                             (LongTermFactsSegment(), chat), (ReflectionMemoryFactsSegment(), reflection)):
+            self.assertNotIn("Thimble", str(segment.build(ctx).messages))
+        self.assertIn("Flint", str(UserPersonaSegment().build(chat).messages))
+        self.assertEqual(len(self.manager.get_address_facts()), 1)
+
     async def test_model_cannot_use_assistant_evidence_or_overwrite_a_manual_edit(self):
         user_id = self.chat.append("user", "我喜欢泡茶")
         assistant_id = self.chat.append("assistant", "你每天喝两升茶")

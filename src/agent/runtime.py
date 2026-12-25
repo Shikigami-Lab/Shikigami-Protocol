@@ -1,5 +1,5 @@
 """Host-owned Harness runs, bounded egress and existing timer service binding."""
-from src.usage.context import scope, current
+from src.usage.context import scope, current, diagnostic_scope, diagnostics_excluded
 import asyncio
 from copy import copy
 import base64
@@ -23,8 +23,8 @@ from src.agent.model_gateway import ModelGateway, ModelRequestLimitReached, mode
 from src.agent.settings import normalize_settings
 from src.agent.capabilities import (capabilities, native_tools, business_tools, resolve_setting,
                                     autonomy_allowed, autonomy_dormant, profile_instance)
-from src.agent.workspace import WorkspaceStore
-from src.agent.worker_mount import WorkerMount
+from src.agent.workspace import WORKSPACE_REPAIR, WorkspaceLimitError, WorkspaceStore
+from src.agent.worker_mount import PublicationDenied, WorkerMount
 from src.agent.projection import project_arguments, safe_text, artifact_preview
 
 HARNESS_IMAGE = "shikigami-harness:workspace-0.2.1rc2"
@@ -71,6 +71,7 @@ class _Run:
     task_search_calls: set = field(default_factory=set, repr=False)
     screen_calls: set = field(default_factory=set, repr=False)
     screen_result: dict | None = field(default=None, repr=False)
+    exclude_diagnostics: bool = False
     cleanup_failed: bool = False
     worker_mount: WorkerMount | None = None
     todo_draft: object = field(default=None, repr=False)
@@ -81,6 +82,8 @@ class _Run:
     skill_calls: set = field(default_factory=set)
     skill_reads: dict = field(default_factory=dict)
     public_topic_id: str = ""
+    discovery_id: str = ""
+    web_scope: str = ""
     model_queries: set = field(default_factory=set, repr=False)
     research_queries: set = field(default_factory=set, repr=False)
     research_batches: list = field(default_factory=list, repr=False)
@@ -125,6 +128,7 @@ class AgentRuntime:
         self._closed = False
         from src.agent.autonomy import AutonomyRunner
         self.autonomy = AutonomyRunner(self)
+        self.store.research_guard = lambda pid: self.autonomy.research_allowed(pid)
         from src.agent.skills.service import Skills
         from src.agent.projects.service import Projects
         self.skills = Skills(self)
@@ -175,6 +179,9 @@ class AgentRuntime:
             if (not run.access.get('projects_enabled') or row['state'] != 'active'
                     or row['version'] != version or not self.projects._current(run.profile_id, row)):
                 return False
+        if run.discovery_id and (not self.autonomy.research_allowed(run.profile_id)
+                                 or not self.store.pending_discovery(run.profile_id, run.discovery_id)):
+            return False
         if run.origin == 'proactive':
             subject = self.autonomy.public_topics.get(run.public_topic_id)
             if (not is_public_query(subject)
@@ -258,7 +265,7 @@ class AgentRuntime:
         return bool(request_id and self.store.get_run(self._run_id_for_request(profile_id, request_id), profile_id))
 
     def prepare(self, session, messages, preset, *, client_id="", request_id="", continue_run_id="",
-                origin="user", scheduled=False, public_topic_id=""):
+                origin="user", scheduled=False, public_topic_id="", discovery_id=""):
         """Reserve authority before task execution; never infer identity from model text."""
         limits = self.settings
         if getattr(session, "retired", False) or self.history_changing(session.profile_id):
@@ -273,6 +280,9 @@ class AgentRuntime:
             raise ValueError('Invalid task origin')
         if origin == 'reflection' and not (self.autonomy.schedule_enabled(session) if scheduled else self.autonomy.enabled(session)):
             raise ValueError('Autonomous activity is not enabled for this character')
+        if discovery_id and (origin != "reflection" or scheduled or not self.autonomy.research_enabled(session)
+                             or not self.store.pending_discovery(session.profile_id, discovery_id)):
+            raise ValueError("Research source unavailable")
         if origin == 'proactive':
             subject = self.autonomy.public_topics.get(public_topic_id)
             if (messages is not None or continue_run_id or scheduled or not is_public_query(subject)
@@ -326,18 +336,24 @@ class AgentRuntime:
                                    authorize=lambda: self._authorize(self._runs[run_id]), client=self.model_client)
             # Store native Harness identity separately from the stable app
             # session carried by _Run and UI events. Each context gets a new ID.
+            web_scope = ("isolated_public" if origin == "proactive" else
+                         "direct" if access.get("web_enabled") else "disabled")
             self.store.begin_run(run_id, session.profile_id, run_id, origin=origin,
                                  profile_instance=profile_instance(self.app.state, session.profile_id),
-                                 public_topic_id=public_topic_id)
+                                 public_topic_id=public_topic_id,
+                                 web_scope=web_scope, discovery_id=discovery_id)
             if continue_run_id:
                 self.store.set_parent(run_id, continue_run_id)
             run = _Run(run_id, session.profile_id, session.id, revision, envelope, gateway, limits,
                        origin == 'user' and self.timer_allowed(session.profile_id), client_id)
             run.profile_instance = profile_instance(self.app.state, session.profile_id)
+            run.exclude_diagnostics = diagnostics_excluded()
             run.origin = origin  # Retain the grant boundary after the envelope is cleared.
             run.model_preset = {key: preset.get(key) for key in ('base_url', 'model')}
             self._runs[run_id] = run
             run.access = access
+            run.web_scope = web_scope
+            run.discovery_id = discovery_id
             if origin == "proactive":
                 run.public_topic_id = public_topic_id
             run.session = session
@@ -483,8 +499,10 @@ class AgentRuntime:
                         manifest = await asyncio.to_thread(self.workspaces.snapshot_manifest, run.profile_id, snapshot_id)
                         # No worker copy means no verified diff. Never claim existing files.
                         changed = []
-                    if not manifest['complete']:
-                        run.workspace_warning = 'Some workspace files exceeded version limits and were not included in this snapshot.'
+                    if run.worker_mount and run.worker_mount.partial:
+                        run.workspace_warning = 'Workspace view incomplete and read-only. ' + WORKSPACE_REPAIR
+                    elif not manifest['complete']:
+                        run.workspace_warning = 'Saved workspace version incomplete. ' + WORKSPACE_REPAIR
                     # Settlement uses the full publication, never the bounded UI event.
                     run.published_paths = {item["path"] for item in changed}
                     run.artifacts, truncated = artifact_preview(changed)
@@ -503,6 +521,12 @@ class AgentRuntime:
                 except PermissionError:
                     kind = 'cancelled'
                     event = {'type': kind}
+                except (PublicationDenied, WorkspaceLimitError) as error:
+                    kind = 'failed'
+                    projected['error'] = (str(error) if isinstance(error, PublicationDenied) else
+                                          'Workspace output exceeds limits. No files saved. '
+                                          'Retry with smaller or fewer outputs. ' + WORKSPACE_REPAIR)
+                    event = {'type': kind, 'error': projected['error']}
                 except Exception:
                     kind = 'failed'
                     event = {'type': 'failed', 'error': 'Workspace changed or output could not be published. Review files before retrying.'}
@@ -531,9 +555,13 @@ class AgentRuntime:
         saved = self.store.append_event(run.id, projected)
         if terminal:
             autonomous = run.envelope.get('origin') == 'reflection'
+            if autonomous and kind != 'completed':
+                # The worker narrated its own copy before host publication and link settlement.
+                # Keep confirmed artifacts and the terminal error, never that provisional claim.
+                run.autonomy_summary = ''
             outcome = ({'summary': safe_text(run.autonomy_summary),
                         'profile_instance': run.profile_instance,
-                        'required': [k for k, v in run.access.items() if v],
+                        'required': [k for k, v in run.access.items() if v] + (['web_enabled'] if run.discovery_id else []),
                         'artifacts': run.artifacts, 'artifacts_truncated': event.get('artifacts_truncated', False)}
                        if autonomous else None)
             publish_result = valid and run.origin != 'proactive' and (autonomous or run.used_tools or kind != 'completed')
@@ -560,7 +588,8 @@ class AgentRuntime:
             from src.agent.projection import result_fields
             visible = {**projected, **result_fields(projected)}
         payload = {**visible, "run_id": run.id, "request_id": run.id, "profile_id": run.profile_id,
-                   "session_id": run.session_id, "sequence": saved["seq"], 'origin': run.envelope['origin']}
+                   "session_id": run.session_id, "sequence": saved["seq"], 'origin': run.envelope['origin'],
+                   "web_scope": run.web_scope}
         await run.queue.put({"agent_event": payload})
         from src.core.broadcast import broadcast
         await broadcast.push(run.session_id, {"type": "agent_event", "agent_event": payload, "client_id": run.client_id})
@@ -594,7 +623,8 @@ class AgentRuntime:
                 run.worker_mount = WorkerMount(self.workspaces, run.profile_id, run.id)
             run.worker_mount.verify()
             self.workspaces.policy.check_mount(run.worker_mount.path)
-            workspace = ["--mount", f"type=bind,source={run.worker_mount.path},target=/workspace"]
+            mode = "readonly," if run.worker_mount.partial else ""
+            workspace = ["--mount", f"type=bind,{mode}source={run.worker_mount.path},target=/workspace"]
         else:
             workspace = ["--tmpfs", f"/workspace:rw,nosuid,nodev,uid={uid},gid={gid}"]
         marker = self.data_root / 'cleanup' / (run.id + '.json')
@@ -616,7 +646,9 @@ class AgentRuntime:
 
     async def _relay_model(self, run, message, respond):
         if run.envelope.get("origin") != "proactive":
-            return await run.gateway.relay(message, respond)
+            # Tool dispatch and subsequent model requests use sibling bridge tasks.
+            with diagnostic_scope(getattr(run, "exclude_diagnostics", False)):
+                return await run.gateway.relay(message, respond)
 
         body = research_body(run.envelope["messages"], message["body"],
                              google=run.gateway.route["native_google"], followup=bool(run.gateway.requests),
@@ -684,6 +716,14 @@ class AgentRuntime:
             if run.access.get('workspace_enabled'):
                 self._check_workspace(run)
                 run.worker_mount = await self._workspace_io(run, WorkerMount, self.workspaces, run.profile_id, run.id)
+                system = run.envelope["messages"][0]
+                system["content"] += (
+                    "\n[Workspace] This is a filtered copy. Only new or edited ordinary files can be saved. "
+                    "Never delete, move or rename originals. Offer a copy instead. "
+                    "Local tool success does not confirm publication.")
+                if run.worker_mount.partial:
+                    system["content"] += (" This run has a partial, read-only view. No files can be saved. "
+                                          "Do not infer missing files are absent. " + WORKSPACE_REPAIR)
             from src.agent.mcp_server import create_timer_mcp_app
             adapter = create_timer_mcp_app(lambda name, args, rid: self.execute_tool(run.id, name, args, rid),
                                            business_tools=tuple(self._business_tools(run)))
