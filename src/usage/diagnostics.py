@@ -1,5 +1,7 @@
-"""Local per-character inspection and separately enabled rotating provider logs."""
+"""Read local rotated JSONL records. Never persist headers, media or reasoning."""
+import hashlib
 import json
+from pathlib import Path
 import time
 import re
 from uuid import uuid4
@@ -7,25 +9,6 @@ from uuid import uuid4
 from src.utils import debug_logger as log
 from src.utils.logging_config import error_category
 
-_PURPOSE = 'model-inspection'
-_MAX_CHARS = 1024 * 1024
-
-
-class _DiskCall:
-    """One provider attempt without any temporary inspection grant."""
-    def __init__(self):
-        self.calls = {}
-
-    def _active(self):
-        return log.detailed_logs()
-
-
-def _trim(batch):
-    # Match the existing file family retention budget, independent of call count.
-    limit = log._MAX_BYTES * (1 + log._BACKUP_COUNT)
-    while batch.calls and batch.retained > limit:
-        key = next(iter(batch.calls))
-        batch.retained -= batch.calls.pop(key)["retained"]
 
 _HIDDEN = '[redacted]'
 _CREDENTIAL_LINE = re.compile(
@@ -72,31 +55,62 @@ def _clean(value, secret=""):
     return value if type(value) in (bool,int,float,type(None)) else None
 
 
-def _active(profile):
-    batch = log._batches.get(profile)
-    return batch if batch and batch.calls_enabled and batch._active() else None
+def _records(stem, profile):
+    folder = Path(log._LOG_DIR)
+    for index in range(log._BACKUP_COUNT + 1):
+        path = folder / (stem + ".log" + (f".{index}" if index else ""))
+        if path.is_symlink():
+            continue
+        try:
+            with path.open("rb") as stream:
+                for raw in stream:
+                    if profile.encode() not in raw and json.dumps(profile)[1:-1].encode() not in raw:
+                        continue
+                    try:
+                        row = json.loads(raw)
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(row, dict) and row.get("session_id") == profile:
+                        yield row, hashlib.sha256(raw).hexdigest()[:32]
+        except FileNotFoundError:
+            continue
 
 
-def manage(profile, action, ttl=1800, call_id=None):
-    with log._lock:
-        batch = _active(profile)
-        if action == 'start':
-            if not batch:
-                if log.diagnostic_status(profile):
-                    raise ValueError('Another diagnostic in progress')
-                batch = log.begin_diagnostics(profile, _PURPOSE, {'model-call'}, ttl_seconds=ttl)
-                batch.calls_enabled = True
-                batch.retained = 0
-        elif action == 'stop' and batch:
-            batch.close()
-            batch = None
-        result = dict(active=bool(batch), expires=batch.expires_at if batch else None, calls=[])
-        if batch:
-            result['calls'] = [dict(item['meta']) for item in reversed(batch.calls.values())]
-            if call_id in batch.calls:
-                entry = batch.calls[call_id]
-                result['detail'] = dict(request=entry['request'], response=entry.get('response'))
-        return result
+def manage(profile, action="status", call_id=None):
+    if action in ("disk_on", "disk_off"):
+        log.set_detailed_logs(action == "disk_on")
+    result = dict(detailed_logs=log.detailed_logs(), calls=[])
+    records = {}
+    # Older request/reply lines have no common ID. Never guess pairing by time.
+    for stem in ("provider", "llm", "secondary_llm"):
+        for side in ("calls", "responses"):
+            for row, identity in _records(stem + "_" + side, profile):
+                feature = row.get("feature") or row.get("role") or "chat"
+                if feature == "memory_rolling":
+                    feature = "rolling_summary"
+                if stem == "provider" and feature == "rolling_summary":
+                    continue
+                key = row.get("id") or identity
+                if not isinstance(key, str) or not isinstance(feature, str):
+                    continue
+                meta = records.setdefault(key, dict(id=key,feature=feature,started=row.get("started") or row.get("ts",0),
+                    model=row.get("model",""), state="request"))
+                if side == "responses":
+                    meta.update(state=row.get("state","response"))
+                for field in ("input","output","duration_ms","finish_reason","error","operation","retry","incomplete","excluded_fields","excluded_count"):
+                    if field in row:
+                        meta[field] = row[field]
+                if key == call_id:
+                    detail = result.setdefault("detail",dict(request={},response=None))
+                    if side == "calls":
+                        detail["request"] = _clean(row.get("request") or dict(messages=row.get("messages",[]),
+                            gen_kwargs=row.get("gen_kwargs",{})))
+                    else:
+                        reply = row.get("response")
+                        detail["response"] = _clean(reply if isinstance(reply,dict) else
+                            dict(content=reply) if isinstance(reply,str) else dict(omitted="metadata"))
+    result["calls"] = sorted(records.values(),key=lambda r:r["started"],reverse=True)
+    return result
 
 
 def _shared_source(value):
@@ -126,16 +140,9 @@ def begin(meter, payload, secret=""):
     from .context import diagnostics_excluded
     if diagnostics_excluded():
         return None
-    disk = log.detailed_logs()
-    if (not log._batches and not disk) or meter.profile in ('', 'unknown') or meter.feature in ('group','embedding','vector_index','vector_query'):
+    if not log.detailed_logs() or meter.profile in ('', 'unknown') or meter.feature in ('group','embedding','vector_index','vector_query'):
         return None
     try:
-        with log._lock:
-            batch = _active(meter.profile)
-        if not batch:
-            if not disk:
-                return None
-            batch = _DiskCall()
         if isinstance(payload,(bytes,bytearray)):
             payload = json.loads(payload)
         clean = _clean({key: v for key,v in payload.items() if key in _FIELDS}, secret)
@@ -145,38 +152,25 @@ def begin(meter, payload, secret=""):
             clean['generation_config'].pop('system_instruction',None)
         if not any(clean.get(k) for k in ('messages','contents')):
             return None
-        size = len(json.dumps(clean,ensure_ascii=False,allow_nan=False))
-        if size > _MAX_CHARS and not disk:
-            clean = {'omitted':'request_size_limit'}
         trace_id = uuid4().hex
         operation = log._metadata({'request_id':meter.operation or meter.id}).get('request_id','')
         omitted = [k for k in payload if k not in _FIELDS and isinstance(k,str)]
         # Parameter names themselves can be user-defined. Only expose conventional labels.
         labels = [k for k in omitted if re.fullmatch('[a-zA-Z][a-zA-Z0-9_]{0,48}',k)
                   and not log._SENSITIVE.search(k)]
-        meta = dict(id=trace_id, feature=meter.feature, model=_clean(meter.model,secret),
+        meta = dict(id=trace_id, session_id=meter.profile, feature=meter.feature, model=_clean(meter.model,secret),
                     started=meter.start, state='running', operation=operation,
                     retry=meter.retry, excluded_fields=labels[:24], excluded_count=len(omitted))
-        with log._lock:
-            if not isinstance(batch, _DiskCall) and _active(meter.profile) is not batch:
-                return None
-            retained = len(json.dumps(clean,ensure_ascii=False).encode())
-            batch.calls[trace_id] = dict(meta=meta, request=clean, text=[], calls={}, size=0,
-                                         retained=retained, disk=disk)
-            if disk:
-                log._write(log._LOG_DIR + "/provider_calls.log", "request", dict(**meta, request=clean))
-            if not isinstance(batch, _DiskCall):
-                batch.retained += retained
-                _trim(batch)
-        return Trace(batch, trace_id, secret)
+        log._write(log._LOG_DIR + "/provider_calls.log", "request", dict(**meta, request=clean))
+        return Trace(meta, secret)
     except Exception:
         return None
 
 
 class Trace:
     """Reassemble visible stream chunks before masking, including split credentials."""
-    def __init__(self, batch, key, secret):
-        self.batch, self.key = batch, key
+    def __init__(self, meta, secret):
+        self.row = dict(meta=meta, text=[], calls={})
         self.secret = secret
         self.incomplete = False
 
@@ -187,9 +181,7 @@ class Trace:
                 self.incomplete = True
                 return
             with log._lock:
-                row = self.batch.calls.get(self.key)
-                if not row or not self.batch._active() or row.get('omitted'):
-                    return
+                row = self.row
                 for choice in (data.get('choices') or data.get('candidates') or [])[:1]:
                     message = choice.get('delta') or choice.get('message') or choice.get('content') or {}
                     finish = choice.get('finish_reason') or choice.get('finishReason')
@@ -205,48 +197,35 @@ class Trace:
                             continue
                         text = part.get('text')
                         if isinstance(text,str) and text:
-                            row['size'] += len(text)
                             row['text'].append(text)
                         tool = part.get('functionCall') or part.get('function_call')
                         if tool:
-                            row['size'] += len(str(tool))
                             row['calls'][len(row['calls'])] = tool
                     for n,tool in enumerate(message.get('tool_calls') or []):
                         call = row['calls'].setdefault(tool.get('index',n), {})
                         for k,val in (tool.get('function') or {}).items():
                             if k in ('name','arguments') and isinstance(val,str):
-                                row['size'] += len(val)
                                 call[k] = call.get(k,'') + val
-                    if row['size'] > _MAX_CHARS and not row['disk']:
-                        row.update(text=[], calls={}, omitted=True)
         except Exception:
             self.incomplete = True
 
     def finish(self, meter, state, error):
         try:
             with log._lock:
-                row = self.batch.calls.get(self.key)
-                if not row or not self.batch._active():
+                if not log.detailed_logs():
                     return
+                row = self.row
                 row['meta'].update(state=state, duration_ms=int(1000*(time.monotonic()-meter.clock)),
                                    model=_clean(meter.model,self.secret), input=meter.counts[0], output=meter.counts[1])
-                row['meta']['incomplete'] = self.incomplete or bool(row.get('omitted') or row['request'].get('omitted'))
+                row['meta']['incomplete'] = self.incomplete
                 if error:
                     row['meta']['error'] = error_category(error)
                 elif meter.failure and re.fullmatch('[a-z0-9_]{1,60}',meter.failure):
                     row['meta']['error'] = meter.failure
                 content = ''.join(row.pop('text'))
                 calls = list(row.pop('calls').values())
-                row['response'] = ({'omitted':'incomplete_stream'} if self.incomplete else
-                                   {'omitted':'response_size_limit'} if row.get('omitted') else
-                                   _clean(dict(content=content, tool_calls=calls), self.secret))
-                if row["disk"] and log.detailed_logs():
-                    log._write(log._LOG_DIR + "/provider_responses.log", "response",
-                               dict(**row["meta"], response=row["response"]))
-                if not isinstance(self.batch, _DiskCall):
-                    size = len(json.dumps(row["response"], ensure_ascii=False).encode())
-                    row["retained"] += size
-                    self.batch.retained += size
-                    _trim(self.batch)
+                reply = ({"omitted":"incomplete_stream"} if self.incomplete else
+                         _clean(dict(content=content, tool_calls=calls), self.secret))
+                log._write(log._LOG_DIR + "/provider_responses.log", "response", dict(**row["meta"],response=reply))
         except Exception:
             pass

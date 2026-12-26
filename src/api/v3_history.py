@@ -58,8 +58,10 @@ async def history(request: Request, q: str = Query("", max_length=500),
     rows = db.execute("SELECT id,role,content,timestamp FROM messages" + where +
                       " ORDER BY timestamp DESC,id DESC LIMIT ? OFFSET ?", (*args, limit, offset))
     items = [dict(id=i, role=r, content=c, timestamp=t) for i, r, c, t in rows]
+    rolling = request.state.manager.rolling.get() or {}
+    summary = rolling.get("summary") if rolling.get("source_revision", 0) == store.source_revision else None
     mg.expect(_revision(request, store), revision)
-    return dict(items=items, total=total, limit=limit, offset=offset, snapshot=token,
+    return dict(rolling_summary=summary or "", items=items, total=total, limit=limit, offset=offset, snapshot=token,
                 has_history=bool(store.memory_tail_id()),
                 revision=revision, context_since_ts=store.context_since_ts,
                 compact=request.state.manager.rolling_compaction_enabled())

@@ -970,7 +970,7 @@ class MemoryManager:
         task = Template(get_prompt("memory.rolling_summary_task")).safe_substitute(max_chars=max_chars)
         messages = [{"role": "system", "content": task},
                     {"role": "user", "content": prompt}]
-        log_secondary_llm_call(role="memory_rolling", messages=messages, model=model,
+        call_id = log_secondary_llm_call(role="memory_rolling", messages=messages, model=model,
                                gen_kwargs={}, session_id=self._profile_id)
         started = time.time()
         result = ""
@@ -978,7 +978,7 @@ class MemoryManager:
             if token.startswith("[LLM Error:"):
                 raise ValueError("Invalid rolling summary model response")
             result += token
-        log_secondary_llm_response(role="memory_rolling", response=result, model=model,
+        log_secondary_llm_response(role="memory_rolling", response=result, model=model, call_id=call_id,
                                    session_id=self._profile_id, duration_ms=int((time.time() - started) * 1000))
         result = result.strip()
         if not result or "[LLM Error:" in result:

@@ -2,8 +2,9 @@ window.MemoryHistory = {
   props: {center: {type:Object, required:true}, locale:String, mode:String},
   data() {
     const {q='',from='',until=''}=this.center.route;
-    return {query:q,from,until,inventory:null,invalid:false,loading:false,failed:false};
+    return {resetting:false,query:q,from,until,inventory:null,invalid:false,loading:false,failed:false};
   },
+  computed: { resetSteps(){return this.center.notice?.resetSteps ?? null;} },
   mounted() {
     if (this.mode==='cleanup') this.refresh();
   },
@@ -57,7 +58,7 @@ window.MemoryHistory = {
       const count=cleanup?' · '+page[action]:'';
       const signalBefore = c.controller?.signal;
       const revision = action==='clear' ? page.chat_revision : page.revision;
-      if (!await window.AppDialog.ask(this, this.warning(action),
+      if (action!=='reset' && !await window.AppDialog.ask(this, this.warning(action),
         () => [this.center, this.mode, c.controller, c.scope, c.result, this.inventory, c.busy, c.saving,
           page.chat_revision, page.revision, page.compact], {
             title:this.title(action)+count, danger:action!=='reset',
@@ -69,11 +70,13 @@ window.MemoryHistory = {
       const body={action,expected_revision:revision};
       if (action==='delete') body.message_id=id;
       const signal=c.begin();
+      this.resetting=action==='reset';
       c.saving=true;
       c.notice=null;
       try {
-        await c.request('history',signal,body);
+        const result=await c.request('history',signal,body);
         if (!c.current(signal)) return;
+        const resetSteps=action==='reset' && result?.compacted ? result.steps : null;
         if (action==='clear' || action==='delete') {
           const root=this.$root, pid=c.scope.version?.profile_id;
           if (root && pid && root.currentSessionId===pid && !root.currentGroupId) {
@@ -85,12 +88,13 @@ window.MemoryHistory = {
           }
         }
         c.stats=null;
-        c.notice={status:'completed',success:true};
+        c.notice={status:'completed',success:true,resetSteps};
         c.saving=false;
         return c.load({...c.route,offset:0,snapshot:null},true);
       } catch(e) {
         if (c.current(signal)) c.fail(e,signal);
       } finally {
+        this.resetting=false;
         if (c.current(signal)) c.busy=c.saving=false;
       }
     }
@@ -107,9 +111,19 @@ window.MemoryHistory = {
     </form>
     <p role="alert" v-if="invalid">{{ tr('结束时间须晚于开始时间。','End must follow start.') }}</p>
     <div class="mv3-row">
-      <button type="button" :disabled="center.busy || !center.result.has_history" @click="change('reset')">{{ title('reset') }}</button>
+      <button type="button" :disabled="center.busy || !center.result.has_history" @click="change('reset')">{{ resetting ? tr('正在重置…','Resetting…') : title('reset') }}</button>
       <small v-if="center.result.context_since_ts">{{ tr('上次重置','Last reset') }} · {{ center.when(center.result.context_since_ts) }}</small>
     </div>
+    <small class="form-hint">{{warning('reset')}}</small>
+    <article v-if="center.result.rolling_summary || resetSteps!==null" aria-live="polite">
+      <strong v-if="resetSteps!==null">{{ tr('上下文已重置','Context reset') }} · {{resetSteps
+        ? tr('已完成压缩，处理批次','Compression complete, batches')+' '+resetSteps
+        : center.result.rolling_summary ? tr('已由现有摘要覆盖','Existing summary reused') : tr('没有待压缩的消息','No messages to compress')}}</strong>
+      <details v-if="center.result.rolling_summary" :open="resetSteps!==null">
+        <summary>{{tr('当前滚动摘要','Current rolling summary')}} · {{center.result.rolling_summary.length}} {{tr('字','characters')}}</summary>
+        <p style="white-space:pre-wrap;overflow-wrap:anywhere">{{center.result.rolling_summary}}</p>
+      </details>
+    </article>
     <article v-for="row in center.result.items" :key="row.id">
       <div class="mv3-row">
         <small>{{ center.when(row.timestamp) }} · {{ center.label(row.role) }}</small>

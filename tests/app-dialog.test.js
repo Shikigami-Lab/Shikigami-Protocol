@@ -53,19 +53,19 @@ function fixture() {
     accept:()=>dialog.lastChild.lastChild.onclick(), cancel:()=>dialog.lastChild.firstChild.onclick()};
 }
 
-test('reset is modal, defaults to cancel and expires even on a same-tick round trip', async () => {
+test('message deletion is modal, defaults to cancel and expires even on a same-tick round trip', async () => {
   const {window, host, document, dialog, origin, accept} = fixture();
   const calls = [];
   const center = {scope:{signal:{aborted:false}}, result:{compact:true,revision:'shown'},
     begin:()=>({}), current:()=>true, load() {}, request:async(p,s,b)=>calls.push(b)};
   const view = {...window.MemoryHistory.methods, $root:host, $watch:host.$watch, mode:'history', locale:'zh', center};
-  const start = () => view.change('reset');
+  const start = () => view.change('delete',7);
   const canceled = start();
-  assert.match(dialog().children[0].textContent,/压缩并重置上下文/);
+  assert.match(dialog().children[0].textContent,/删除这条消息/);
   assert.equal(document.activeElement.textContent,'取消');
   const press = key => dialog().onkeydown({key,stopPropagation(){},preventDefault(){}});
   press('Tab');
-  assert.equal(document.activeElement.textContent,'压缩并重置');
+  assert.equal(document.activeElement.textContent,'删除');
   press('Escape');
   await canceled;
   assert.equal(document.activeElement,origin);
@@ -82,7 +82,7 @@ test('reset is modal, defaults to cancel and expires even on a same-tick round t
   accept();
   await valid;
   assert.equal(calls.length,1);
-  assert.deepEqual({...calls[0]},{action:'reset',expected_revision:'shown'});
+  assert.deepEqual({...calls[0]},{action:'delete',message_id:7,expected_revision:'shown'});
 });
 
 test('cancel stops profile and tab changes, rule collapse, reload and closing settings', async () => {

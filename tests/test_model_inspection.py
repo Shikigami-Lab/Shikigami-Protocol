@@ -16,6 +16,9 @@ from src.utils import debug_logger as log
 
 class Inspection(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        import tempfile
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(log, "_LOG_DIR", directory))
         self.app = FastAPI()
         self.app.include_router(router)
         self.app.state.session_manager = NS(list_sessions=lambda:[NS(profile_id="sample")])
@@ -30,24 +33,22 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
             return await api.post('/api/settings/usage/diagnostics',headers=headers,
                                   json=dict(profile='sample',action=action,**values))
 
-    async def test_rotating_files_and_temporary_inspection_have_separate_lifetimes(self):
+    async def test_rotating_files_need_no_recording_session(self):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as directory, patch.object(log, "_LOG_DIR", directory):
             self.assertEqual((await self.request("disk_on", client="192.0.2.4")).status_code, 403)
-            self.assertFalse(log.detailed_logs())
+            self.assertTrue(log.detailed_logs())
             self.assertTrue((await self.request("disk_on")).json()["detailed_logs"])
             def call(i):
                 with scope("sample", "chat"), recorder.attempt("local") as meter:
                     meter.request({"messages":[{"role":"user", "content":"Question " + str(i)}]}, "private-value")
                     meter.observe({"choices":[{"message":{"content":"Reply private-value"}}]})
             call(0)
-            self.assertFalse(manage("sample", "status")["active"])
-            manage("sample", "start")
+            self.assertEqual(len(manage("sample", "status")["calls"]), 1)
             for i in range(1, 36):
                 call(i)
-            self.assertEqual(len(manage("sample", "status")["calls"]), 35)
-            manage("sample", "stop")
+            self.assertEqual(len(manage("sample", "status")["calls"]), 36)
             saved = Path(directory, "provider_responses.log").read_text("utf8")
             self.assertEqual(len(saved.splitlines()), 36)
             self.assertIn("Reply [redacted]", saved)
@@ -66,8 +67,8 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
                    dict(headers={'Cf-Connecting-IP':'192.0.2.1'}),
                    dict(headers={'X-Forwarded-For':'127.0.0.1'}),
                    dict(headers={'X-Shikigami-Local':''})]:
-            self.assertEqual((await self.request('start',**kw)).status_code,403)
-        self.assertFalse((await self.request('status')).json()['active'])
+            self.assertEqual((await self.request('status',**kw)).status_code,403)
+        self.assertTrue((await self.request('status')).json()['detailed_logs'])
         self.assertEqual((await self.request('start',ttl=999999)).status_code,422)
 
     async def test_real_sdk_call_and_response_are_local_and_sanitized(self):
@@ -82,8 +83,6 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
                 choices=[dict(index=0,finish_reason='stop',
                     message=dict(role='assistant',content='visible answer',reasoning_content='hidden note'))]))
         transport = httpx.MockTransport(reply)
-        response=await self.request('start')
-        self.assertTrue(response.json()['active'])
         messages=[dict(role='system',content='sample system'),dict(role='user',content='test password=private-value')]
         with patch.object(provider.client._client,'_transport_for_url',return_value=transport):
             with scope('sample','reflection'):
@@ -102,23 +101,25 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((meta['input'], meta['output']), (12,3))
         for hidden in ['private-value','fixture-private-header','hidden note']:
             self.assertNotIn(hidden,str(detail))
-        self.assertFalse((await self.request('stop')).json()['active'])
-        self.assertNotIn('detail',(await self.request('status',call_id=meta['id'])).json())
+        self.assertFalse((await self.request("disk_off")).json()["detailed_logs"])
+        self.assertEqual((await self.request("status",call_id=meta["id"])).json()["detail"],detail)
 
-    async def test_withdrawal_and_late_stream(self):
-        for close in (lambda:log.withdraw_stream_diagnostics('group:a'),
-                      lambda:log.withdraw_diagnostics('sample','single:4'),
-                      lambda:manage('sample','stop')):
-            manage('sample','start')
-            with scope('sample','chat'), recorder.attempt('offline') as meter:
-                meter.request({'messages':[dict(role='user',content='text')]})
-                close()
-                manage('sample','start')
-                meter.observe(dict(choices=[dict(delta=dict(content='late'))]))
-            self.assertEqual(manage('sample','status')['calls'],[])
+    async def test_old_files_and_rolling_calls_read_after_restart(self):
+        from pathlib import Path
+        calls=Path(log._LOG_DIR)/"secondary_llm_calls.log"
+        replies=Path(log._LOG_DIR)/"secondary_llm_responses.log"
+        with patch.object(log,"_SECONDARY_LLM_CALLS_LOG",str(calls)), patch.object(log,"_SECONDARY_LLM_RESPONSES_LOG",str(replies)):
+            key=log.log_secondary_llm_call("memory_rolling",[{"role":"user","content":"original"}],"mock",{},"sample")
+            log.log_secondary_llm_response("memory_rolling","summary","mock","sample",call_id=key)
+        calls.rename(str(calls)+".1")
+        with replies.open("a") as stream:
+            stream.write("partial line\\n")
+        record=(await self.request("status",call_id=key)).json()
+        self.assertEqual(record["calls"][0]["feature"],"rolling_summary")
+        self.assertEqual(record["detail"]["response"]["content"],"summary")
+        self.assertEqual(record["detail"]["request"]["messages"][0]["content"],"original")
 
     async def test_streaming_tools_thoughts_and_native_vision(self):
-        manage('sample','start')
         with scope('sample','tools_user'),recorder.attempt('worker') as m:
             m.request(dict(messages=[dict(role='user',content='brief')],tools=[dict(name='check')]))
             for token in ['<thi','nk>concealed</think>ok sk-','abcdefghijk']:
@@ -137,7 +138,7 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('image-data',str(result))
         self.assertNotIn('hidden',str(result))
         with patch('src.utils.debug_logger.time.monotonic',return_value=10**12):
-            self.assertFalse(manage('sample','status')['active'])
+            self.assertEqual(len(manage('sample','status')['calls']),2)
 
     def test_decision_diagnostics_keep_reason_not_free_text(self):
         data=log._metadata(dict(skip_reason='low_urgency',threshold=.4,urgency=.1,thought='private'))
@@ -156,7 +157,6 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(clean['plain'],data['plain'])
 
     async def test_shared_sources_excluded_and_unload_retires_grant(self):
-        await self.request('start')
         for feature,message in [
             ('memory_v3',json.dumps({'input':{'rows':{'a':{'source':'group:example','content':'private'}}}})),
             ('group','private')]:
@@ -168,7 +168,6 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(log.diagnostic_status('sample'))
 
     async def test_split_and_incomplete_frames_are_reported_without_partial_secrets(self):
-        manage('sample','start')
         with scope('sample','tools_user'), recorder.attempt('offline') as m:
             m.request(dict(messages=[{'role':'user','content':'hello'}],
                            custom_option='untrusted', headers={'X-Token':'not-in-view'}))
@@ -183,7 +182,6 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['response'],{'omitted':'incomplete_stream'})
 
     async def test_retries_do_not_merge_attempts(self):
-        manage('sample','start')
         async def request(retry):
             await recorder.observe_retry(httpx.Request('POST','https://unit.invalid',
                 headers={'x-stainless-retry-count':str(retry)},

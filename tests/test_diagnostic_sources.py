@@ -24,8 +24,9 @@ class DiagnosticSources(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.sink = Mock()
         self.enterContext(patch.object(recorder, "sink", self.sink))
-        manage("fixture", "start")
-        self.addCleanup(manage, "fixture", "stop")
+        import tempfile
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("src.utils.debug_logger._LOG_DIR",directory))
 
     def inspected(self):
         return manage("fixture", "status")["calls"]

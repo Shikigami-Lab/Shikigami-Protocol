@@ -56,6 +56,17 @@ test('cleanup separates chat and projection revisions',async()=>{
   assert.ok(calls.includes('fixture'));
 });
 
+test('reset result remains open when the history component remounts after reload',async()=>{
+  const {view,component}=fixture(false);
+  view.center.result.compact=true;
+  view.center.request=async()=>({compacted:true,steps:2});
+  await view.change('reset');
+  const reloaded={center:view.center};
+  assert.equal(component.computed.resetSteps.call(reloaded),2);
+  view.center.notice=null;
+  assert.equal(component.computed.resetSteps.call(reloaded),null);
+});
+
 test('failed reset never retries or reports success',async()=>{
   const {view,calls}=fixture();
   view.center.request=async()=>{throw Error('unavailable');};

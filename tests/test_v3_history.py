@@ -128,8 +128,12 @@ class HistoryTests(IsolatedAsyncioTestCase):
             await self.act("reset", await self.call("history"))
         self.assertEqual(self.chat.get_recent(), [])
         self.assertEqual(self.m.rolling_data_for(self.chat)["summary"], "shape")
+        page = await self.call("history")
+        self.assertEqual(page["rolling_summary"], "shape")
+        self.assertTrue(page["context_since_ts"])
         await self.act("delete", await self.call("history"), message_id=1)
         self.assertNotIn("shape", str(self.m.rolling_data_for(self.chat)))
+        self.assertFalse((await self.call("history"))["rolling_summary"])
 
     async def test_reset_disabled_and_empty_reset(self):
         with patch.object(self.m, "rolling_compaction_enabled", return_value=False):

@@ -1,4 +1,4 @@
-"""Rotating metadata logs with explicit local opt-in for detailed records."""
+"""Local rotating logs with credential and media filtering."""
 import hashlib
 import json
 import os
@@ -70,8 +70,6 @@ class _DiagnosticBatch:
         self._purpose = purpose
         self._sources = sources
         self._fragments = {}
-        self.calls_enabled = False
-        self.calls = {}  # sanitized temporary traces, owned by this exact grant
         self._expires_at = time.time() + ttl
         self._deadline = time.monotonic() + ttl
         self._timer = Timer(ttl, self.close)
@@ -120,7 +118,6 @@ class _DiagnosticBatch:
         with _lock:
             self._timer.cancel()
             self._fragments.clear()
-            self.calls.clear()
             self._sources.clear()
             if _batches.get(self._profile) is self:
                 del _batches[self._profile]
@@ -156,7 +153,7 @@ def withdraw_stream_diagnostics(stream: str) -> None:
     """Discard temporary batches that depend on a removed shared stream."""
     with _lock:
         for batch in list(_batches.values()):
-            if batch.calls_enabled or any(source.startswith(stream + ":") for source in batch._sources):
+            if any(source.startswith(stream + ":") for source in batch._sources):
                 batch.close()
 
 
@@ -166,7 +163,7 @@ def withdraw_diagnostics(profile_id: str, source_id: Optional[str] = None) -> No
         batch = _batches.get(profile_id)
         if not batch or not batch._active():
             return
-        if batch.calls_enabled or type(source_id) is not str or source_id not in batch._sources:
+        if type(source_id) is not str or source_id not in batch._sources:
             batch.close()
             return
         batch._fragments.pop(source_id, None)
@@ -295,14 +292,14 @@ def _metadata(data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def detailed_logs():
-    """Machine-local opt-in, separate from temporary per-character inspection."""
-    return os.path.isfile(os.path.join(_LOG_DIR, ".detailed"))
+    """Local rotating logs are enabled unless explicitly disabled."""
+    return not os.path.isfile(os.path.join(_LOG_DIR, ".metadata-only"))
 
 
 def set_detailed_logs(enabled):
     with _lock:
-        path = os.path.join(_LOG_DIR, ".detailed")
-        if enabled:
+        path = os.path.join(_LOG_DIR, ".metadata-only")
+        if not enabled:
             _ensure_dir(path)
             with open(path, "a", encoding="utf-8"):
                 pass
@@ -877,14 +874,18 @@ def log_secondary_llm_call(
     model: str,
     gen_kwargs: Dict[str, Any],
     session_id: str = "",
-) -> None:
+) -> str:
+    from uuid import uuid4
+    call_id = uuid4().hex
     _write(_SECONDARY_LLM_CALLS_LOG, "secondary_llm_call", {
+        "id": call_id,
         "role": role,
         "session_id": session_id,
         "model": model,
         "message_count": len(messages),
         "messages": messages, "gen_kwargs": gen_kwargs,
     })
+    return call_id
 
 
 def log_secondary_llm_response(
@@ -893,8 +894,10 @@ def log_secondary_llm_response(
     model: str,
     session_id: str = "",
     duration_ms: int = 0,
+    call_id: str = "",
 ) -> None:
     _write(_SECONDARY_LLM_RESPONSES_LOG, "secondary_llm_response", {
+        "id": call_id,
         "role": role,
         "session_id": session_id,
         "model": model,

@@ -118,67 +118,46 @@ window.SK_COMPONENTS['usage-panel'] = {
   </div>`
 };
 
-// A separate, explicit local grant. Selecting a usage filter never enables capture.
+// Read the same rotated files used by the desktop logger.
 window.SK_COMPONENTS['model-inspector'] = {
   props:['locale','profiles','label'],
-  data:()=>({pid:'',ttl:1800,grant:null,selected:'',detail:null,busy:false,error:'',filter:'',seq:0,
+  data:()=>({pid:'',open:false,logs:null,selected:'',detail:null,busy:false,error:'',filter:'',seq:0,
     local:['localhost','127.0.0.1','[::1]'].includes(location.hostname)}),
   computed:{
-    visibleCalls(){return (this.grant?.calls || []).filter(c=>!this.filter || c.feature===this.filter);},
-    features(){return [...new Set((this.grant?.calls || []).map(c=>c.feature))];}
+    visibleCalls(){return (this.logs?.calls || []).filter(c=>!this.filter || c.feature===this.filter);},
+    features(){return [...new Set((this.logs?.calls || []).map(c=>c.feature))];}
   },
   watch:{
-    pid(){this.clear();this.filter='';if(this.pid)this.update();},
-    profiles(){if(!this.profiles?.some(p=>p.profile_id===this.pid))this.pid='';},
+    profiles:{immediate:true, handler(list){
+      if(!list?.some(p=>p.profile_id===this.pid)) this.pid=list?.[0]?.profile_id || '';
+    }},
+    pid(){this.seq++;this.logs=this.detail=null;this.filter=this.selected='';this.busy=false;if(this.open)this.update();},
     filter(){this.selected='';this.detail=null;},
   },
-  mounted(){
-    if(this.local){
-      const saved=sessionStorage.getItem('lastInspectionProfile');
-      if(this.profiles?.some(p=>p.profile_id===saved))this.pid=saved;
-    }
-  },
-  beforeUnmount(){this.clear();},
+  beforeUnmount(){this.seq++;},
   methods:{
     t(zh,en){return this.locale==='en'?en:zh;},
-    clear(){
-      clearInterval(this.timer);clearTimeout(this.expiry);
-      this.grant=this.detail=null;this.selected=this.error='';this.busy=false;this.seq++;
+    when(t){return new Date(t*1000).toLocaleString(this.locale==='en'?'en-GB':'zh-CN',{hour12:false});},
+    toggle(event){
+      this.open=event.target.open;
+      if(this.open)this.update();
+      else{this.seq++;this.busy=false;this.logs=this.detail=null;this.selected='';}
     },
-    when(t){return new Date(t*1000).toLocaleTimeString(this.locale==='en'?'en-GB':'zh-CN',{hour12:false});},
-    async update(action='status',id=this.selected,poll=false){
+    async update(action='status',id=this.selected){
       if(!this.local || !this.pid || this.busy)return;
-      const seq=++this.seq,pid=this.pid;
-      const reuse=!!(poll && id && this.detail?.response);
+      const seq=++this.seq;
       this.busy=true;this.error='';
-      if(action!=='status' || id!==this.selected)this.detail=null;
       try{
         const res=await fetch(getBaseUrl()+'/api/settings/usage/diagnostics',{method:'POST',cache:'no-store',
           headers:{'Content-Type':'application/json','X-Shikigami-Local':'diagnostics'},
-          body:JSON.stringify({profile:pid,ttl:this.ttl,action,call_id:reuse?null:(id||null)})});
-        if(seq!==this.seq)return;
-        if(!res.ok)throw new Error();
-        const state=await res.json();
-        if(seq!==this.seq)return;
-        clearInterval(this.timer);clearTimeout(this.expiry);
-        this.grant=state;
-        if(state.active)sessionStorage.setItem('lastInspectionProfile',pid);
-        else if(sessionStorage.getItem('lastInspectionProfile')===pid)sessionStorage.removeItem('lastInspectionProfile');
-        if(!reuse || !state.calls.some(c=>c.id===id)){
-          this.selected=state.detail?id:'';
-          this.detail=state.detail || null;
-        }
-        if(!this.features.includes(this.filter))this.filter='';
-        if(state.active){
-          this.expiry=setTimeout(()=>this.clear(),Math.max(0,state.expires*1000-Date.now()));
-          this.timer=setInterval(()=>{if(!this.busy)this.update('status',this.selected,true);},5000);
-        }
+          body:JSON.stringify({profile:this.pid,action,call_id:id||null})});
+        if(!res.ok) throw Error();
+        const data=await res.json();
+        if(this.seq!==seq)return;
+        this.logs=data;this.detail=data.detail||null;this.selected=data.detail?id:'';
       }catch{
-        if(seq===this.seq){
-          clearInterval(this.timer);this.detail=null;
-          this.error=this.t('未能核对记录状态。请刷新确认是否已停止。','Could not verify recording status. Refresh to check whether it stopped.');
-        }
-      }finally{if(seq===this.seq)this.busy=false;}
+        if(this.seq===seq){this.logs=this.detail=null;this.error=this.t('无法读取本机日志。','Cannot read local logs.');}
+      }finally{if(this.seq===seq)this.busy=false;}
     },
     async copy(){
       try{await navigator.clipboard.writeText(JSON.stringify(this.detail,null,2));}
@@ -186,44 +165,33 @@ window.SK_COMPONENTS['model-inspector'] = {
     }
   },
   template:`
-  <details class="call-inspector" :open="!!grant?.active">
-    <summary>{{t('模型调用记录','Model calls')}}<span v-if="grant?.active"> · {{t('正在记录至','Recording until')}} {{when(grant.expires)}}</span></summary>
-    <p v-if="!local" class="form-hint">{{t('请在运行后端的电脑上用本机地址查看。','Open the app on the server computer using its loopback address.')}}</p>
+  <details class="call-inspector" @toggle="toggle">
+    <summary>{{t('模型调用记录','Model calls')}}</summary>
+    <p v-if="!local" class="form-hint">{{t('请在后端所在电脑上查看日志。','Open on the backend computer to view local logs.')}}</p>
     <template v-else>
-      <label v-if="grant" class="form-hint">
-        <input type="checkbox" :checked="grant.detailed_logs" :disabled="busy" @change="update($event.target.checked?'disk_on':'disk_off')">
-        {{t('本机详细日志（所有角色，重启后保持）','Detailed logs on this device (all characters, persists across restarts)')}}
-      </label>
-      <p v-if="grant" class="form-hint">{{t('data/logs 可包含私人对话、提示词、回复和工具内容。每个文件 10 MB，保留 3 份备份。关闭后旧文件仍保留。','Files in data/logs may contain private chats, prompts, replies and tool data. Each file rotates at 10 MB with 3 backups. Turning this off leaves existing files intact.')}}</p>
-      <p class="form-hint">{{t('临时查看只记录所选角色接下来的调用，可能含私人对话与记忆。仅本机可查看，关闭设置后继续记录。临时记录按容量轮换，到期、停止或重启后清空。','Future calls for the selected character may include private chats and memories. Visible locally only. Recording continues after closing settings. Temporary records rotate by size and clear on stop, expiry or restart.')}}</p>
+      <p class="form-hint">{{t('读取 data/logs 和轮换备份。旧记录可能只有统计信息，请求与回复没有共同编号时分开列出。','Reads data/logs and rotated backups. Older records may contain only metadata. Unlinked requests and responses appear separately.')}}</p>
+      <label v-if="logs"><input type="checkbox" :checked="logs.detailed_logs" :disabled="busy" @change="update($event.target.checked?'disk_on':'disk_off')"> {{t('保存所有角色的详细日志（可能包含私人对话，关闭后保留已有文件）','Save detailed logs for all characters. May include private chats. Existing files remain when disabled.')}}</label>
       <div class="usage-controls">
-        <select class="form-select" :aria-label="t('记录角色','Record character')" v-model="pid" :disabled="busy || !!grant?.active">
-          <option value="">{{t('选择角色','Choose character')}}</option>
+        <select class="form-select" v-model="pid" :aria-label="t('角色','Character')">
           <option v-for="p in profiles" :key="p.profile_id" :value="p.profile_id">{{p.display_name || p.profile_id}}</option>
         </select>
-        <select class="form-select" v-if="!grant?.active" :aria-label="t('记录时长','Duration')" v-model.number="ttl">
-          <option v-for="s in [900,1800,3600]" :value="s">{{s/60}} {{t('分钟','min')}}</option>
-        </select>
-        <select class="form-select" v-else v-model="filter" :aria-label="t('筛选功能','Filter feature')">
+        <select class="form-select" v-model="filter" :aria-label="t('功能','Feature')">
           <option value="">{{t('全部功能','All features')}}</option>
-          <option v-for="k in features" :value="k">{{label(k)}}</option>
+          <option v-for="k in features" :key="k" :value="k">{{label(k)}}</option>
         </select>
-        <button type="button" class="s-btn s-btn-secondary" :disabled="!pid || busy" @click="update()">{{t('刷新','Refresh')}}</button>
-        <button v-if="grant?.active" type="button" class="s-btn s-btn-danger" :disabled="busy" @click="update('stop','')">{{t('停止并清空','Stop and clear')}}</button>
-        <button v-else type="button" class="s-btn s-btn-primary" :disabled="busy || !grant || !!error" @click="update('start','')">{{t('开始记录正文','Start recording text')}}</button>
+        <button class="s-btn s-btn-secondary" :disabled="!pid || busy" @click="update()">{{t('刷新','Refresh')}}</button>
       </div>
       <p v-if="error" role="alert">{{error}}</p>
-      <p v-if="grant?.active" class="form-hint">{{t('跳过带群聊或自动屏幕来源标记的调用及向量请求，隐藏图片与内部推理。旧摘要、记忆仍可能含私人内容，复制前请检查。','Calls marked as using group messages or automatic screen observations, plus embeddings, are skipped. Images and internal reasoning are hidden. Older summaries and memories may contain private details. Check before copying.')}}</p>
-      <p v-if="grant?.active && !visibleCalls.length">{{t('等待新的调用…','Waiting for calls…')}}</p>
+      <p v-if="logs && !visibleCalls.length">{{t('暂无记录','No records yet')}}</p>
       <div v-for="c in visibleCalls" :key="c.id" class="call-entry">
         <button type="button" class="call-summary" :disabled="busy" :aria-expanded="selected===c.id" @click="update('status',selected===c.id?'':c.id)">
           <span>{{when(c.started)}} · {{label(c.feature)}}</span><span>{{c.model}}</span>
-          <small>{{c.error || c.finish_reason || c.state}} · {{c.duration_ms ?? '…'}} ms</small>
+          <small>{{c.error || c.finish_reason || (c.state==='request'?t('请求','Request'):c.state==='response'?t('回复','Response'):c.state)}} · {{c.duration_ms ?? '…'}} ms</small>
         </button>
         <div v-if="selected===c.id && detail">
           <div class="cog-row"><span>{{t('输入','Input')}} {{c.input ?? '—'}} · {{t('输出','Output')}} {{c.output ?? '—'}} tokens</span>
             <button type="button" class="s-btn s-btn-small s-btn-secondary" @click="copy">{{t('复制脱敏 JSON','Copy redacted JSON')}}</button></div>
-          <p class="form-hint">{{t('同轮标识','Operation')}} · {{c.operation?.slice(0,12)}} · {{t('重试次数','Retries')}} {{c.retry}}</p>
+          <p v-if="c.operation" class="form-hint">{{t('同轮标识','Operation')}} · {{c.operation?.slice(0,12)}} · {{t('重试次数','Retries')}} {{c.retry}}</p>
           <p v-if="c.incomplete" role="alert">{{t('记录不完整，部分内容超限或无法解析。请勿据此判断模型没有回复。','Capture incomplete. Some data was oversized or unreadable. This does not imply an empty reply.')}}</p>
           <p v-if="c.excluded_count" class="form-hint">{{t('已省略参数','Omitted parameters')}} · {{c.excluded_count}} {{c.excluded_fields.join(', ')}}</p>
           <h4>{{t('请求（脱敏）','Redacted request')}}</h4>
@@ -235,7 +203,7 @@ window.SK_COMPONENTS['model-inspector'] = {
           </template>
           <details :open="!detail.request.messages"><summary>{{t('请求 JSON 与工具定义','Request JSON and tools')}}</summary><pre>{{JSON.stringify(detail.request,null,2)}}</pre></details>
           <h4>{{t('回复','Response')}}</h4>
-          <pre>{{detail.response ? (detail.response.content || (detail.response.omitted ? t('本次正文未完整记录','Incomplete capture') : t('没有正文','No text'))) : t('等待回复…','Waiting for reply…')}}</pre>
+          <pre>{{detail.response ? (detail.response.content || (detail.response.omitted ? t('本次正文未完整记录','Incomplete capture') : t('没有正文','No text'))) : t('暂无关联回复','No linked response yet')}}</pre>
           <pre v-if="detail.response?.tool_calls?.length">{{JSON.stringify(detail.response.tool_calls,null,2)}}</pre>
         </div>
       </div>

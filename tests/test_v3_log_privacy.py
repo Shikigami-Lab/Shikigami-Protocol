@@ -20,6 +20,8 @@ from src.utils.logging_config import setup_app_logging
 
 class LogPrivacyTests(unittest.TestCase):
     def setUp(self):
+        # Metadata-only remains available on machines that disable detailed logging.
+        self.enterContext(patch.object(log, "detailed_logs", return_value=False))
         directory = tempfile.TemporaryDirectory(dir=Path.cwd())
         self.addCleanup(directory.cleanup)
         self.addCleanup(os.chdir, Path.cwd())

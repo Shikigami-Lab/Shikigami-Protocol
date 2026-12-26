@@ -46,8 +46,7 @@ def usage(request: Request, days: int = Query(7, ge=1, le=90)):
 class DiagnosticControl(BaseModel):
     model_config = ConfigDict(extra="forbid")
     profile: str = Field(min_length=1, max_length=128)
-    action: Literal["start", "status", "stop", "disk_on", "disk_off"]
-    ttl: Literal[900, 1800, 3600] = 1800
+    action: Literal["status", "disk_on", "disk_off"]
     call_id: str | None = Field(default=None, max_length=32)
 
 
@@ -62,17 +61,8 @@ def model_diagnostics(body: DiagnosticControl, request: Request, response: Respo
             or any(h.startswith(("forwarded", "x-forwarded-", "cf-")) for h in request.headers)):
         raise HTTPException(403, "Direct local access required")
     response.headers["Cache-Control"] = "no-store"
-    if body.action != "stop":
-        manager = request.app.state.session_manager
-        if (body.profile in getattr(request.app.state,"deleting_profiles", ())
-                or body.profile not in {s.profile_id for s in manager.list_sessions()}):
-            manage(body.profile,"stop")
-            raise HTTPException(404, "Character unavailable")
-    try:
-        from src.utils import debug_logger
-        if body.action in ("disk_on", "disk_off"):
-            debug_logger.set_detailed_logs(body.action == "disk_on")
-        result = manage(body.profile, body.action, body.ttl, body.call_id)
-        return dict(result, detailed_logs=debug_logger.detailed_logs())
-    except ValueError:
-        raise HTTPException(409, "Cannot start diagnostics") from None
+    manager = request.app.state.session_manager
+    if (body.profile in getattr(request.app.state, "deleting_profiles", ())
+            or body.profile not in {s.profile_id for s in manager.list_sessions()}):
+        raise HTTPException(404, "Character unavailable")
+    return manage(body.profile, body.action, body.call_id)
