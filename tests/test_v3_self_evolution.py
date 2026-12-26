@@ -137,7 +137,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
     async def test_unsupported_or_malformed_drafts_change_nothing(self):
         self.confirm()
         for bad in (dict(self.write, evidence=["r99"]), dict(self.write, evidence=[]),
-                    dict(self.write, account=""), dict(self.write, account="x" * 21000), dict(self.write, becomes="No."), dict(self.write, reason=None)):
+                    dict(self.write, account=""), dict(self.write, account="x" * 21000), dict(self.write, reason=None)):
             result = await self.look(self.find, bad)
             self.assertEqual(result, dict(status="failed", reason="invalid_reply"))
         self.assertIn(NOW, self.persona())
@@ -152,17 +152,32 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual(self.state()["current"], {"anchor": ANCHOR, "self": later})
         self.assertNotIn("不超过 3000 字", self.sent[-1]["messages"][0]["content"])
 
-    async def test_large_omissions_need_an_explicit_decision(self):
+    async def test_shorter_draft_without_let_go_is_applied_and_reversible(self):
         body = "细节" * 1587
         self.confirm(self=body)
         short = dict(self.write, becomes="片段" * 720)
-        self.assertEqual(await self.look(self.find, short),
-                         {"status": "failed", "reason": "unexplained_shortening"})
+        self.assertEqual((await self.look(self.find, short))["status"], "changed")
+        view = self.state()
+        entry = view["entries"][0]
+        self.assertEqual(entry["self_before"], body)
+        self.assertEqual(entry["self_after"], short["becomes"])
+        self.assertTrue(entry["can_rollback"])
+        evolve.rollback(self.m, self.profile, entry["version"], expected_revision=view["revision"])
         self.assertIn(body, self.persona())
-        change = dict(short, let_go=["展厅沿革"])
+
+    async def test_explicit_let_go_is_preserved(self):
+        self.confirm()
+        change = dict(self.write, let_go=["展厅沿革"])
         self.assertEqual((await self.look(self.find, change))["status"], "changed")
         self.assertEqual(self.state()["entries"][0]["let_go"], change["let_go"])
         self.assertIn(ANCHOR, self.persona())
+
+    async def test_short_draft_repaired_by_local_edit(self):
+        self.confirm(self="First line.\nOld habit.\nLast line.")
+        result = await self.look(self.find, self.write, {"self": "Tiny."},
+                                 {"edits": [{"before": "Old habit.", "after": "New habit."}]})
+        self.assertEqual(result["status"], "changed", result)
+        self.assertEqual(self.state()["current"]["self"], "First line.\nNew habit.\nLast line.")
 
     async def test_a_competing_edit_wins(self):
         self.confirm()
@@ -268,6 +283,15 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn(NOW, self.persona())
         self.assertNotIn(TALE, str(self.state()))
+
+    async def test_edited_base_reaches_settlement_without_manual_confirmation(self):
+        self.confirm()
+        self.profile["base_prompt"] = "A garden guide."
+        result = await self.look(self.find, self.write)
+        self.assertEqual(result["status"], "changed")
+        material = json.loads(self.sent[-1]["messages"][1]["content"])["input"]
+        self.assertEqual(material["original"]["base_prompt"], "A garden guide.")
+        self.assertFalse(self.state()["authored_changed"])
 
     async def test_editing_the_original_card_keeps_the_present_self(self):
         self.confirm()

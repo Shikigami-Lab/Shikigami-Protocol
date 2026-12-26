@@ -106,13 +106,9 @@ async def run_daily_report(runtime, profile_id, instructions, still_current):
 
     provider = get_provider(preset)
     parts = []
-    characters = 0
     from src.usage.context import attributed_stream
     async with aclosing(attributed_stream(provider.stream_chat(messages), profile_id, "daily_report")) as tokens:
         async for token in speech_only(tokens):
-            characters += len(token)
-            if characters > 6000:
-                raise RuntimeError("The report exceeded the output limit")
             parts.append(token)
     content = "".join(parts).strip()
     if not content:

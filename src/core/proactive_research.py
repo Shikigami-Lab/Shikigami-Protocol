@@ -32,9 +32,7 @@ There is no research evidence for this turn. Choose freely between silence and o
 personal conversation in your own voice. A feeling, thought or question is fine.
 Never report a lookup, suggest that you verified anything, present findings, provide links
 or request tools. If your reply depends on research or implies a search, choose silence.
-Return exactly one JSON object, with no other output:
-{"kind":"silence"} or {"kind":"personal","claims_research":false,"text":"your own plain text"}.
-Only use the personal form after checking that your text makes no research claims."""
+Write only your natural reply, or return an empty reply for silence."""
 
 # Structural link and tag syntax only. Do not infer the intent of conversational prose.
 _LINK_OR_TAG = re.compile(
@@ -43,21 +41,27 @@ _LINK_OR_TAG = re.compile(
 )
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous envelope")
+    return fields
+
+
 def _personal_text(raw):
     """The model attests to intent. Host checks the envelope, not the truth of free text."""
+    text = raw.strip()
+    if not text or _LINK_OR_TAG.search(text):
+        return None
+    # Also accept older model envelopes, but never display a control object.
     try:
-        fields = json.loads(raw, object_pairs_hook=tuple)
-    except (ValueError, RecursionError):
+        value = json.loads(text, object_pairs_hook=_unique_fields)
+    except ValueError:
+        return None if text.startswith(("{", "```json")) else text
+    if not isinstance(value, dict) or value.get("kind") != "personal" or value.get("claims_research") is not False:
         return None
-    if not isinstance(fields, tuple) or len(fields) != 3:
-        return None
-    value = dict(fields)
-    if set(value) != {"kind", "claims_research", "text"} or value["kind"] != "personal":
-        return None
-    text = value["text"]
-    if value["claims_research"] is not False or not isinstance(text, str) or not text.strip():
-        return None
-    return None if _LINK_OR_TAG.search(text) else text
+    body = value.get("text")
+    return body if isinstance(body, str) and body.strip() and not _LINK_OR_TAG.search(body) else None
 
 
 def _event_years(text):
@@ -83,14 +87,20 @@ def _source_id(url):
     return sha256(url.encode("utf-8")).hexdigest()[:24]
 
 
-async def stream_reply(llm, messages, research, still_valid, recent, outcome, *, catalog=None):
+async def stream_reply(llm, messages, research, still_valid, recent, outcome, *, catalog=None, fallback="personal", deferred=None):
     """Keep ordinary speech on its first call and expose only final grounded speech after tools."""
     if not still_valid():
         return
     catalog = public_catalog() if catalog is None else catalog
+    menu = exploration_choices(catalog)
+    if deferred is not None:
+        prior = deferred.pop("topic", None)
+        if fallback == "defer" and prior in catalog:
+            menu += ("\nAn earlier lookup found no evidence. Reconsider only if still interesting: "
+                     + prior + " " + catalog[prior])
     query = None
     async with aclosing(without_time_labels(
-            llm.stream_chat(_with_context(messages, _DISPATCH + exploration_choices(catalog))))) as tokens:
+            llm.stream_chat(_with_context(messages, _DISPATCH + menu)))) as tokens:
         async for token, query in route_chat_reply(tokens):
             if not still_valid():
                 return
@@ -103,6 +113,10 @@ async def stream_reply(llm, messages, research, still_valid, recent, outcome, *,
     if not still_valid():
         return
     if not evidence or not evidence.get("sources"):
+        if fallback == "defer" and topic and deferred is not None:
+            deferred["topic"] = topic
+        if fallback != "personal":
+            return
         # One private fallback, without replaying the rejected selector or permitting tools.
         reply = ""
         request = _with_context(messages, _PERSONAL_CHAT)

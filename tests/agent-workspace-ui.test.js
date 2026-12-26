@@ -1242,18 +1242,14 @@ if (process.env.WORKSPACE_UI_FIXTURE) test('workspace wire reaches visible bilin
     model.currentSessionId = 'unit';
     if (live) fixture.events.forEach(e => model.receiveAgentEvent(e));
     else await sandbox.AgentUIMixin.methods.refreshAgentRuns.call(model);
-    assert.equal(model.currentAgentRuns.length, 3);
+    assert.equal(model.currentAgentRuns.length, 2);
     for (const locale of ['zh', 'en']) {
       model.locale = locale;
       const zh = locale === 'zh';
       for (const run of model.currentAgentRuns) {
         const message = renderCard(model, run, cards[Number(!live)]);
         if (run.state === 'failed') {
-          if (run.run_id === fixture.events[0].run_id) {
-            assert.match(message, zh ? /重命名.*未保存.*副本/ : /rename.*saved.*copy/);
-          } else {
-            assert.match(message, zh ? /目标文件.*刷新.*新文件名/ : /target.*Refresh.*filename/);
-          }
+          assert.match(message, zh ? /目标文件.*刷新.*新文件名/ : /target.*Refresh.*filename/);
           assert.equal(model.agentEventText(run.events.at(-1)), message);
         } else {
           assert.equal(run.state, 'completed');

@@ -18,6 +18,10 @@ window.SK_COMPONENTS['self-evolution'] = {
     dirty(value) { this.$emit('dirty',value); }
   },
   methods: {
+    sizeChange({self_before: before, self_after: after}) {
+      if (!before || !after || before === after) return '';
+      return Array.from(before).length + ' → ' + Array.from(after).length + this.tr(' characters',' 字');
+    },
     tr(en,zh) { return this.locale === 'en' ? en : zh; },
     dateText(value) {
       return value ? new Date(value*1000).toLocaleString(this.locale==='en'?'en-GB':'zh-CN',
@@ -116,10 +120,10 @@ window.SK_COMPONENTS['self-evolution'] = {
              '角色会在后台回顾对话。说话风格随正文变化，固定要求由你掌握。')
         : tr('Check the anchor, then confirm. Everything else starts as the current persona, and the character may change it from there.',
              '请先核对锚点，再确认。其余内容从现在的人设开始，之后由角色自己改。')}}</p>
-      <div v-if="own.active && own.authored_changed" class="cog-actions" role="alert">
-        <span class="form-hint">{{tr('The original persona was edited after the character took over.','角色接手之后，基础人设又有改动。')}}</span>
-        <button type="button" class="s-btn s-btn-secondary" :disabled="!!busy || blocked" @click="commit({keep:true})">{{tr('Keep what the character wrote','保留角色现在的样子')}}</button>
-      </div>
+      <p v-if="own.active && own.authored_changed" class="form-hint">
+        {{tr('Your current version stays active. Reviews automatically use the edited original when its sources are available.',
+             '现稿继续生效。来源可用时，演化会自动参考修改后的基础人设。')}}
+      </p>
       <div v-if="!proposal && (!own.active || own.authored_changed)" class="cog-actions">
         <button type="button" class="s-btn" :class="own.active ? 's-btn-secondary' : 's-btn-primary'"
           :disabled="!!busy || blocked" @click="prepare">{{own.active ? tr('Start over from the new original','从新的基础人设重新开始') : tr('Check the anchor','核对锚点')}}</button>
@@ -155,6 +159,7 @@ window.SK_COMPONENTS['self-evolution'] = {
           <summary>#{{h.version}} · {{dateText(h.updated_at)}} · {{h.triggered_by==='self' ? tr('By the character','角色自己') : tr('By you','你')}}</summary>
           <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn. This version is no longer used.','来源已撤回，不再使用这一版。')}}</p>
           <template v-else>
+            <p v-if="h.self_before && h.self_after && h.self_before !== h.self_after" class="form-hint">{{sizeChange(h)}}</p>
             <p v-if="h.reason">{{h.reason}}</p>
             <div v-if="h.let_go?.length" class="cog-text">
               <strong>{{tr('Deliberately left behind','主动放弃的内容')}}</strong>

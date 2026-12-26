@@ -248,6 +248,8 @@ const App = {
       // Chat state
       messages: [],
       inputText: '',
+      pendingEdit: null,
+      committingEdit: false,
       isStreaming: false,
       streamingText: '',
 
@@ -1642,10 +1644,11 @@ const App = {
       const attachment = quick ? options.petImage : this.pendingScreenshot;
       const hasImage = !!attachment;
       const continueRunId = quick ? undefined : this.agentContinueRunId || undefined;
-      if ((!text && !hasImage) || this.isStreaming) return;
+      if ((!text && !hasImage) || this.isStreaming || this.committingEdit) return;
       const backgroundReply = this.agentOwnTaskActive || this.agentChatReplyPending;
       if (this._speechTurn) this.stopTTSPlayback();
       if (continueRunId && (backgroundReply || text.startsWith('/'))) { this.setStatus('agentContinueBlocked'); return; }
+      if (!quick && this.pendingEdit && !await this.commitEdit()) return;
       if (text.startsWith('/')) this._recordRecentCommand(text);
 
       if (this.currentGroupId) {
@@ -3333,42 +3336,63 @@ const App = {
     },
 
     editMessage(displayIdx) {
-      const absIdx = this._absoluteIdx(displayIdx);
-      const msg = this.messages[absIdx];
-      if (!msg) return;
-      this.inputText = msg.content;
-      const storeIdx = this._storeIdx(absIdx);
-      this.messages.splice(absIdx);
-      if (this.currentGroupId) {
-        fetch(getBaseUrl() + API_PATHS.groupMessagesFrom(this.currentGroupId, storeIdx), { method: 'DELETE' }).catch(() => {});
-      } else if (this.currentSessionId) {
-        fetch(getBaseUrl() + API_PATHS.sessionMessagesFrom(this.currentSessionId, storeIdx), { method: 'DELETE' }).catch(() => {});
-      }
+      this.stageEdit(this._absoluteIdx(displayIdx));
+    },
+
+    stageEdit(index) {
+      const message = this.messages[index];
+      if (!message || this.committingEdit || this.isStreaming) return false;
+      this.pendingEdit = {
+        index, message, group: this.currentGroupId, session: this.currentSessionId,
+        draft: this.pendingEdit?.draft ?? this.inputText,
+      };
+      this.inputText = message.content;
       this.$nextTick(() => this.$refs.chatTextarea?.focus());
+      return true;
+    },
+
+    cancelEdit() {
+      if (!this.pendingEdit) return;
+      this.inputText = this.pendingEdit.draft;
+      this.pendingEdit = null;
+    },
+
+    async commitEdit() {
+      const edit = this.pendingEdit;
+      const current = () => this.pendingEdit === edit && this.currentGroupId === edit.group
+        && this.currentSessionId === edit.session && this.messages[edit.index] === edit.message;
+      if (!current() || (!edit.group && !edit.session)) {
+        this.showToastKey('uiDeleteFailed', 'error');
+        return false;
+      }
+      const index = this._storeIdx(edit.index);
+      const path = edit.group ? API_PATHS.groupMessagesFrom(edit.group, index)
+                              : API_PATHS.sessionMessagesFrom(edit.session, index);
+      const id = edit.message.id;
+      const guard = id == null ? '' : '?expected_id=' + encodeURIComponent(id);
+      this.committingEdit = true;
+      try {
+        const response = await fetch(getBaseUrl() + path + guard, {method: 'DELETE'});
+        if (!response.ok || !(await response.json()).ok) throw new Error();
+        if (!current()) return false;
+        this.messages.splice(edit.index);
+        this.pendingEdit = null;
+        return true;
+      } catch {
+        this.showToastKey('uiDeleteFailed', 'error');
+        return false;
+      } finally {
+        this.committingEdit = false;
+      }
     },
 
     async rewriteMessage(displayIdx) {
-      const absIdx = this._absoluteIdx(displayIdx);
-      let userAbsIdx = -1;
-      let userMsg = null;
-      for (let i = absIdx - 1; i >= 0; i--) {
-        if (this.messages[i].role === 'user') { userAbsIdx = i; userMsg = this.messages[i]; break; }
+      for (let i = this._absoluteIdx(displayIdx) - 1; i >= 0; i--) {
+        if (this.messages[i].role === 'user') {
+          if (this.stageEdit(i)) await this.sendMessage();
+          return;
+        }
       }
-      if (!userMsg) return;
-
-      const userStoreIdx = this._storeIdx(userAbsIdx);
-      this.messages.splice(userAbsIdx);
-      if (this.currentGroupId) {
-        try {
-          await fetch(getBaseUrl() + API_PATHS.groupMessagesFrom(this.currentGroupId, userStoreIdx), { method: 'DELETE' });
-        } catch (_) {}
-      } else if (this.currentSessionId) {
-        try {
-          await fetch(getBaseUrl() + API_PATHS.sessionMessagesFrom(this.currentSessionId, userStoreIdx), { method: 'DELETE' });
-        } catch (_) {}
-      }
-      this.inputText = userMsg.content;
-      await this.sendMessage();
     },
 
     toggleCollapse(displayIdx) {
@@ -3433,7 +3457,9 @@ const App = {
       this.slashSelIdx = 0;
       this.slashDismissed = false;
     },
+    currentGroupId() { this.cancelEdit(); },
     currentSessionId(newId) {
+      this.cancelEdit();
       // 单聊会话激活↔轮询的唯一生命周期 owner：激活时启动 status/ASE 轮询，
       // 切到群聊(null)时停掉，避免进群再退群后 _statusPollTimer 永久失效 / _asePollTimer 泄漏。
       if (newId) {

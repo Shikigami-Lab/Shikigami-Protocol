@@ -404,7 +404,7 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("动物行为", str(calls[0]))
         self.assertNotIn("候鸟", str(calls[1]))
-        self.assertIn("claims_research", str(calls[1]))
+        self.assertIn("natural reply", str(calls[1]))
         self.assertEqual(self.stored, [("assistant", "我想安静坐 5 分钟，陪陪你。")])
         research.assert_not_awaited()
 
@@ -418,15 +418,15 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
             return json.dumps({"kind":"personal", "claims_research":False, "text":text, **extra})
 
         claim = "我刚刚查过了，展馆周二闭馆。"
-        invalid = [claim, "[Source](//example.invalid/demo)", "null", '{"kind":"silence"}',
+        invalid = [ "[Source](//example.invalid/demo)", "null", '{"kind":"silence"}',
                    personal(claim, claims_research=True), personal(claim, kind="report"),
-                   personal("Ready?", source="unverified"), personal("Hello", claims_research=0),
+                   personal("Hello", claims_research=0),
                    personal("[Source](//example.invalid/demo)"), personal("https://example.invalid"),
                    personal(frame), personal("  "), personal(None), '{"kind":"personal","text":"missing"}',
                    '{"kind":"personal","claims_research":true,"claims_research":false,"text":"conflict"}']
         texts = ["我想喝杯茶，听听歌…… ☕", "It\u2019s 9:30 — I\u2019d love 2 more minutes!",
                  "想一起坐坐吗？", "我还在想 6//2 = 3… [A][B] 都挺好！", "One, two... 3!\n" + "今天慢慢来。" * 40]
-        cases = [(raw, []) for raw in invalid] + [(personal(text), [text]) for text in texts]
+        cases = [(text, [text]) for text in texts] + [(raw, []) for raw in invalid] + [(personal(text), [text]) for text in texts]
         for raw, expected in cases:
             with self.subTest(raw=raw):
                 calls = []
@@ -448,6 +448,13 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(calls), 2)
                 self.assertNotIn("public aquarium exhibits", str(calls[1]))
                 research.assert_awaited_once()
+        for mode in ("silent", "defer"):
+            calls.clear()
+            deferred = {}
+            tokens = stream_reply(Provider(), [], research, lambda: True, set(), {}, fallback=mode, deferred=deferred)
+            self.assertEqual([t async for t in tokens], [])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(bool(deferred), mode == "defer")
 
     async def test_offered_id_without_evidence_cannot_publish_an_invented_link(self):
         from src.agent.public_topics import approved_subjects

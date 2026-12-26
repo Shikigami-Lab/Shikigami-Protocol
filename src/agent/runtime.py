@@ -718,8 +718,8 @@ class AgentRuntime:
                 run.worker_mount = await self._workspace_io(run, WorkerMount, self.workspaces, run.profile_id, run.id)
                 system = run.envelope["messages"][0]
                 system["content"] += (
-                    "\n[Workspace] This is a filtered copy. Only new or edited ordinary files can be saved. "
-                    "Never delete, move or rename originals. Offer a copy instead. "
+                    "\n[Workspace] This is a filtered copy. Only changes to ordinary files in this copy can be published. "
+                    "Only delete, move or rename workspace files when the task calls for it. "
                     "Local tool success does not confirm publication.")
                 if run.worker_mount.partial:
                     system["content"] += (" This run has a partial, read-only view. No files can be saved. "

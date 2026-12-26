@@ -190,7 +190,12 @@ window.SK_COMPONENTS['model-inspector'] = {
     <summary>{{t('模型调用记录','Model calls')}}<span v-if="grant?.active"> · {{t('正在记录至','Recording until')}} {{when(grant.expires)}}</span></summary>
     <p v-if="!local" class="form-hint">{{t('请在运行后端的电脑上用本机地址查看。','Open the app on the server computer using its loopback address.')}}</p>
     <template v-else>
-      <p class="form-hint">{{t('只记录所选角色接下来的调用，可能含私人对话与记忆。仅本机可查看，关闭设置后继续记录。最近 30 次保留在内存中，到期、停止或重启后清空。','Future calls for the selected character may include private chats and memories. Visible locally only. Recording continues after closing settings. The last 30 calls stay in memory until stopped, expired or restarted.')}}</p>
+      <label v-if="grant" class="form-hint">
+        <input type="checkbox" :checked="grant.detailed_logs" :disabled="busy" @change="update($event.target.checked?'disk_on':'disk_off')">
+        {{t('本机详细日志（所有角色，重启后保持）','Detailed logs on this device (all characters, persists across restarts)')}}
+      </label>
+      <p v-if="grant" class="form-hint">{{t('data/logs 可包含私人对话、提示词、回复和工具内容。每个文件 10 MB，保留 3 份备份。关闭后旧文件仍保留。','Files in data/logs may contain private chats, prompts, replies and tool data. Each file rotates at 10 MB with 3 backups. Turning this off leaves existing files intact.')}}</p>
+      <p class="form-hint">{{t('临时查看只记录所选角色接下来的调用，可能含私人对话与记忆。仅本机可查看，关闭设置后继续记录。临时记录按容量轮换，到期、停止或重启后清空。','Future calls for the selected character may include private chats and memories. Visible locally only. Recording continues after closing settings. Temporary records rotate by size and clear on stop, expiry or restart.')}}</p>
       <div class="usage-controls">
         <select class="form-select" :aria-label="t('记录角色','Record character')" v-model="pid" :disabled="busy || !!grant?.active">
           <option value="">{{t('选择角色','Choose character')}}</option>

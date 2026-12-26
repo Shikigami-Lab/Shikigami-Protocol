@@ -3,9 +3,9 @@ from collections import Counter
 from copy import deepcopy
 import time
 
+from ..fact_operations import normalize
 from .. import activation, source_guard
 from ..engine import StaleEngine
-from ..fact_operations import normalize
 from ..long_term_store import LongTermFact
 from ..source_policy import SourcePolicy
 from . import lexical, topics, visibility
@@ -94,15 +94,6 @@ def _select_events(facts, scores, exact, limit, trace):
 def prompt_slots(view, matches, trace, limit, excluded, *, ase=False):
     """Supplement search results only for the prompt, never for search tools."""
     active = [f for f in view.allowed if not f.archived and f.id not in excluded]
-    if ase:
-        # Pinning does not turn a plan, third-party statement or project into
-        # a safe conversation starter. Only use enduring first-party context.
-        active = [f for f in active if f.kind in ("", "stable")
-                  and not (f.event_date or f.occurred_from or f.occurred_to or f.event_status
-                           or f.expires_at or f.timeline.get("project_id"))
-                  and (_personal(f) or (f.pinned and f.is_manual and f.source == "manual"
-                       and not f.evidence and f.subject == "user"
-                       and normalize(f.category) not in ("project", "personal_project", "ai_insight")))]
     seen = set()
 
     def unique(rows):
@@ -123,7 +114,7 @@ def prompt_slots(view, matches, trace, limit, excluded, *, ase=False):
     quota = 0 if "exact" in trace["reasons"].values() else min(
         available, view.settings.get("recent_fact_quota", 3))
     candidates = (f for f in active if not f.pinned and (
-        f.category in ("habit", "preference", "taboo") if ase else 0 <= now - f.updated_at < window))
+        ase or 0 <= now - f.updated_at < window))
     recent = []
     if quota:
         for f in unique(sorted(candidates, key=lambda f: (-f.weight, -f.updated_at, f.id))):
@@ -132,7 +123,7 @@ def prompt_slots(view, matches, trace, limit, excluded, *, ase=False):
                 break
     selected = pins + matched[:limit - len(recent)] + recent
     for f in pins + recent:
-        reason = "pinned" if f.pinned else "stable" if ase else "recent"
+        reason = "pinned" if f.pinned else "background" if ase else "recent"
         trace["reasons"].setdefault(f.id, reason)
     keys = {f.id for f in selected}
     for name in ("reasons", "channels"):
@@ -230,17 +221,24 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
             return [], [], dict(trace, invalidated=True)
         topic_vectors = lexical.topic_hits(view.entries.values(), query, topic_vectors, matched=lexical_topics)
     settings = view.settings if chat or proactive else {}
-    # Reflection can end with a content-free acknowledgement. Fall back to
-    # local evidence only; never embed prior messages or displace a new topic.
-    if proactive and context and settings.get("context_turns", 2) and not (
-            exact or topic or direct or semantic or topic_vectors):
+    previous = []
+    if proactive and context and settings.get("context_turns", 2) and not (exact or topic):
         previous = lexical.fact_hits(active, context)
-        earlier_topics = lexical.topic_hits(view.entries.values(), context, [], matched=lexical_topics)
-        if previous or earlier_topics:
-            direct, topic_vectors = previous, earlier_topics
+        if not (direct or semantic or topic_vectors):
+            direct = previous
+            previous = []
+            topic_vectors = lexical.topic_hits(view.entries.values(), context, [], matched=lexical_topics)
     seeds = _rrf_merge(direct, semantic)
     current_topics = [topic] if topic else topic_vectors
     prior = _context_scores(context, seeds, current_topics[:limit], view, facts) if (chat or proactive) and not exact else {}
+    # Previous turns contribute an independent, lower-ranked channel even
+    # with weak current hits. Never give that channel a remote embedding.
+    prior_candidates = set(previous[:limit])
+    if previous:
+        prior = dict(prior)
+        for key in previous[:limit]:
+            if key in facts and key not in pins:
+                prior.setdefault(key, 1.0)
     if seeds and settings.get("linked_fact_limit", 2) and settings.get("link_seed_limit", 3):
         with manager.facts._connection(write=False) as db:
             _neighbors(db, facts, seeds, trace, getattr(view.original, "verify", None),
@@ -258,7 +256,7 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
     history = activation.history(manager) if chat or proactive else {}
     result = _rank_channels(facts, exact, direct, semantic, current_topics, view,
                             not query and not context,
-                            limit, details, proactive, trace, history, view.settings, time.time(), prior, lexical_topics)
+                            limit, details, proactive, trace, history, view.settings, time.time(), prior, lexical_topics, prior_candidates)
     if not view.current(manager, verify=bool(trace["links"])):
         return [], [], dict(invalidated=True)
     result[2]["reasons"].update(dict.fromkeys(exact_pins, "exact"))
@@ -324,7 +322,7 @@ def _context_scores(context, seeds, topics_hit, view, facts):
 
 
 def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
-                   limit, details, proactive, trace, history, settings, now, prior, lexical_topics):
+                   limit, details, proactive, trace, history, settings, now, prior, lexical_topics, prior_candidates=()):
     chat = details and not proactive
     scores = Counter()
     reasons = trace["reasons"]
@@ -342,9 +340,13 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
     fuse(semantic, "vector")
     fuse(direct, "bm25")
     body = set(scores)
-    # Previous messages may break ties, never introduce a new subject on their own.
+    # Chat uses context for ties. Reflection can also recall a prior turn.
     for rank, (key, strength) in enumerate(prior.items(), 1):
-        if key in body:
+        if proactive and key in facts and key not in body and key in prior_candidates:
+            scores[key] += .15 * strength / (rrf_offset + rank)
+            reasons[key] = "context"
+            channels.setdefault(key, {})["context"] = rank
+        elif key in body:
             scores[key] += .15 * strength / (rrf_offset + 1)
             channels[key]["context"] = rank
     member_limit = min(limit, settings.get("topic_member_limit", 3) if chat or proactive else 3)

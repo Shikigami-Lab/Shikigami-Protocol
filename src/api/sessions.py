@@ -234,15 +234,19 @@ async def clear_session_history(
 
 
 @router.delete("/sessions/{session_id}/messages/from/{msg_idx}")
-async def delete_messages_from(session_id: str, msg_idx: int, request: Request):
+async def delete_messages_from(session_id: str, msg_idx: int, request: Request, expected_id: int | None = None):
     """Delete all messages from msg_idx (inclusive) to the end."""
     sm = request.app.state.session_manager
     session = sm.get_by_id(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     store = session.conversation_store
+    if expected_id is not None and store.message_ids_at(msg_idx) != [expected_id]:
+        raise HTTPException(status_code=409, detail="Conversation changed")
     removed = set()
-    if store.delete_from_index(msg_idx, removed_ids=removed):
+    if not store.delete_from_index(msg_idx, removed_ids=removed):
+        raise HTTPException(status_code=409, detail="Conversation changed")
+    if removed:
         await _invalidate_history(request, session.profile_id, removed)
         await _prune_proactive_message(session, store)
     return {"ok": True}

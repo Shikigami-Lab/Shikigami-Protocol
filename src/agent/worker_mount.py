@@ -93,6 +93,16 @@ def _repair_file(store, base, entry, phase):
         pending = store._entry_info(staged)
         if backup:
             require(prior, previous)
+        if written is None:
+            # Removal is a reversible move to the journal backup. Never overwrite
+            # a new host file that appeared during the transaction.
+            if backup and phase == "undo":
+                _move(prior, target, fd)
+            elif backup and phase == "committed":
+                remove(prior)
+            if fd is not None:
+                os.fsync(fd)
+            return
         if pending:
             require(staged, written)
         if phase == "committed":
@@ -118,6 +128,8 @@ def _repair_file(store, base, entry, phase):
 def _check_outputs(store, record):
     outputs = store.projects.db.outputs(record["profile"])
     for entry in record["files"]:
+        if entry["written"] is None:
+            continue
         key = record["project"], os.path.normcase(entry["path"])
         if outputs.get(key) != (record["run"], entry["written"][2]):
             raise WorkspaceChangedError("Missing project publication receipt")
@@ -128,6 +140,8 @@ def _undo_outputs(store, record):
     # never a subsequent project edit or the historical journal fallback.
     with store.projects.db.write() as db:
         for entry in record["files"]:
+            if entry["written"] is None:
+                continue
             key = record["profile"], record["project"], os.path.normcase(entry["path"])
             removed = db.execute("""DELETE FROM project_output
                 WHERE profile=? AND item=? AND path=? AND run=? AND digest=?""",
@@ -262,12 +276,8 @@ class WorkerMount:
             output = self.store._inventory_at(self.path)
             if output["truncated"]:
                 raise WorkspaceLimitError("Incomplete worker output")
-            # Only copied files count. Protected, omitted and concurrent host files
-            # are never evidence of worker removal. Reject before staging any edits.
-            if self.before.keys() - {row["path"] for row in output["files"]}:
-                raise PublicationDenied(
-                    "Tasks cannot delete, move or rename original files. No workspace edits were saved. "
-                    "Request a copy under a new name, or manage ordinary files manually after tasks stop.")
+            # Only originals included in a complete worker copy can be removed.
+            removed = self.before.keys() - {row["path"] for row in output["files"]}
             total = 0
             edits = {}
             for row in output["files"]:
@@ -279,7 +289,7 @@ class WorkerMount:
                 if name in self.before and hashlib.sha256(data).digest() == self.before[name][1]:
                     continue
                 edits[name] = data
-            if not edits:
+            if not edits and not removed:
                 authorize()
                 sid = self.store.snapshot(self.profile, self.run_id, before_commit=lambda _: authorize())
                 return [], self.store.snapshot_manifest(self.profile, sid)
@@ -290,6 +300,8 @@ class WorkerMount:
             if self.partial or current["truncated"]:
                 raise PublicationDenied("Partial workspace is read-only. No files saved. " + WORKSPACE_REPAIR)
             sizes = {row["path"]: row["size"] for row in current["files"]}
+            for name in removed:
+                sizes.pop(name, None)
             sizes.update({name: len(data) for name, data in edits.items()})
             if len(sizes) > MAX_FILES or sum(sizes.values()) > MAX_WORKSPACE_BYTES:
                 raise WorkspaceLimitError("Workspace exceeds budget")
@@ -297,6 +309,10 @@ class WorkerMount:
             record = dict(version=1, profile=self.profile, base=self.base_id, project=self.project,
                           run=self.run_id, snapshot=None, phase="prepared", files=[])
             try:
+                for name in sorted(removed):
+                    stamp, digest = self.before[name]
+                    record["files"].append(dict(path=name, token=uuid.uuid4().hex, written=None,
+                                                previous=[*stamp[:2], digest.hex()]))
                 for name, data in edits.items():
                     record["files"].append(self._stage(name, data))
                 if self.project:
@@ -389,6 +405,10 @@ class WorkerMount:
                     os.rename(target.name, old.name, src_dir_fd=fd, dst_dir_fd=fd)
                 if _signature(self.store, old) != entry["previous"]:
                     raise WorkspaceChangedError("Workspace changed during task")
+            if entry["written"] is None:
+                if fd is not None:
+                    os.fsync(fd)
+                return
             if _signature(self.store, new) != entry["written"]:
                 raise WorkspaceChangedError("Staged output changed")
             _move(new, target, fd)

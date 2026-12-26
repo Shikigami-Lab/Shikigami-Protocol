@@ -95,7 +95,7 @@ class MutualAddressFactsTests(unittest.TestCase):
 
     def test_explicit_name_wins_over_style_form(self):
         self.assertEqual(
-            "你称呼对方为「小明」。",
+            "",
             format_mutual_address_facts("小明", {}, locale="zh", style_address_form="投喂者"),
         )
 
@@ -153,10 +153,10 @@ class UserPersonaSegmentAddressTests(unittest.TestCase):
             with self.subTest(style=style):
                 self.assertEqual("", _segment_text(_card(style)))
 
-    def test_explicit_name_behaviour_is_unchanged(self):
+    def test_explicit_name_does_not_prescribe_a_salutation(self):
         text = _segment_text(_card(FORM_RULE_STYLE, user_persona={"name": "小明"}))
         self.assertIn("他叫小明。", text)
-        self.assertIn("你称呼对方为「小明」。", text)
+        self.assertNotIn("你称呼对方为「小明」。", text)
         self.assertNotIn("投喂者", text)
 
     def test_global_name_is_used_when_profile_has_none(self):

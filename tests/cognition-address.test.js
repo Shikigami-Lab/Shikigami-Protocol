@@ -33,6 +33,8 @@ test('templates compile and shortening has a visible bilingual reason',()=>{
   assert.match(c.template,/own\.runs\[0\]\?\.reason/);
   for(const locale of ['en','zh']) {
     const view={locale,...c.methods};
+    assert.equal(view.sizeChange({self_before:'abcd🌸',self_after:'ab'}),locale==='en'?'5 → 2 characters':'5 → 2 字');
+    assert.equal(view.sizeChange({self_before:'',self_after:'ab'}),'');
     assert.match(view.problem('unexplained_shortening'),locale==='en'?/current persona was kept/:/已保留现稿/);
   }
 });

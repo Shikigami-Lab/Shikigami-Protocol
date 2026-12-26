@@ -135,7 +135,7 @@ async def get_group_history(
 
 @router.delete("/groups/{group_id}/messages/from/{msg_idx}")
 async def delete_group_messages_from(
-    request: Request, group_id: str, msg_idx: int
+    request: Request, group_id: str, msg_idx: int, expected_id: int | None = None
 ):
     """删除群聊中从 msg_idx（含）起的所有消息（与单聊 DELETE /sessions/.../messages/from 一致）。"""
     mgr = _get_group_manager(request)
@@ -144,8 +144,12 @@ async def delete_group_messages_from(
     store = mgr.get_conversation_store(group_id)
     if store is None:
         raise HTTPException(status_code=404, detail=f"Group store '{group_id}' not available")
-    mgr.source_policy.revoke_group(group_id, store.message_ids_at(msg_idx, through_end=True))
-    store.delete_from_index(msg_idx)
+    ids = store.message_ids_at(msg_idx, through_end=True)
+    if not ids or (expected_id is not None and ids[0] != expected_id):
+        raise HTTPException(status_code=409, detail="Conversation changed")
+    mgr.source_policy.revoke_group(group_id, ids)
+    if not store.delete_from_index(msg_idx):
+        raise HTTPException(status_code=409, detail="Conversation changed")
     mgr.source_policy.resume_cleanup(f"group:{group_id}")
     return {"ok": True}
 

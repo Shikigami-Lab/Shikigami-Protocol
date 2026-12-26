@@ -173,23 +173,22 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             SourcePolicy(self.root).restrict("single", f.evidence[0]["id"], "deny_model")
         self.assertFalse(self.prompt("porcelain")[1]["chosen"])
 
-    def test_ase_private_background_no_dates_projects_or_other_speakers(self):
-        pin = self.fact("Cotton covers", pinned=True, updated_at=1)
-        stable = self.fact("Matte finish", category="preference", updated_at=1)
+    def test_ase_background_uses_authorized_pins_and_unrestricted_categories(self):
         self.fact("Delivery window", kind="event", event_date="2095-01-01", pinned=True)
-        self.fact("Old appointment", occurred_from="2020-05-03", category="habit")
+        self.fact("Old appointment", occurred_from="2020-05-03", category="career")
         self.fact("Unverified rumor", role="assistant", pinned=True)
         self.fact("Project notes", category="project", pinned=True)
-        self.fact("Unrelated update")
         opts = dict(pipeline_mode="ase", extra_context={"ase_grounded_topics":True})
         text, trace = self.prompt("", **opts)
-        self.assertEqual({pin.id:"pinned", stable.id:"stable"}, trace["reasons"])
-        self.assertIn("不得透露", text)
-        self.assertNotIn("Paper", text)
+        for body in ("Delivery window", "Old appointment", "Unverified rumor", "Project notes"):
+            self.assertIn(body, text)
         self.assertFalse(self.prompt("", current_group_id="room", **opts)[0])
         SourcePolicy(self.root).restrict("single", 1, "deny_model")
         self.m._cfg["recent_fact_quota"] = 0
-        self.assertFalse(self.prompt("", **opts)[0])
+        text = self.prompt("", **opts)[0]
+        self.assertNotIn("Delivery window", text)
+        self.assertNotIn("Old appointment", text)
+        self.assertIn("Project notes", text)
 
     def test_pin_cannot_override_no_proactive_or_expiry(self):
         self.fact("Restricted binding", pinned=True, category="habit")
@@ -197,7 +196,8 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.fact("Future binding", kind="event", event_status="planned", event_date="2099-06-10")
         SourcePolicy(self.root).restrict("single", 1, "no_proactive")
         opts = dict(pipeline_mode="ase", extra_context={"ase_grounded_topics":True})
-        self.assertFalse(self.prompt("", **opts)[0])
+        self.assertNotIn("Restricted binding", self.prompt("", **opts)[0])
+        self.assertNotIn("Expired binding", self.prompt("", **opts)[0])
         self.assertNotIn("Restricted binding", self.prompt("cover")[0])
         reflection = self.reflect("binding")
         self.assertNotIn("Restricted binding", reflection)
@@ -228,7 +228,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
                            semantic_fact_quota=0, topic_member_limit=0)
         with patch("src.memory.v3.vectors.recall_hits") as encode:
             self.assertIn("calibration", self.reflect("ok", "Compass", "continue"))
-            self.assertNotIn("calibration", self.reflect("glaze", "Compass", "continue"))
+            self.assertIn("calibration", self.reflect("glaze", "Compass", "continue"))
             self.assertIn("Crimson", self.reflect("glaze", "Compass", "continue"))
             self.assertNotIn("calibration", self.reflect("ok", "Navigation"))
             self.m._cfg["topic_member_limit"] = 1

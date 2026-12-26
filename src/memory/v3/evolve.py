@@ -540,6 +540,31 @@ def _longest(locale):
     return 6000 if locale == "zh" else 20000
 
 
+def _apply_revision(current, draft):
+    """Apply nonoverlapping edits against the same source. Older templates return full text."""
+    if "edits" not in draft:
+        return draft["self"].strip() if isinstance(draft.get("self"), str) else ""
+    edits = draft["edits"]
+    if not isinstance(edits, list):
+        return ""
+    spans = []
+    for edit in edits:
+        if not isinstance(edit, dict):
+            return ""
+        old, new = edit.get("before"), edit.get("after")
+        if not isinstance(old, str) or not old.strip() or not isinstance(new, str) or current.count(old) != 1:
+            return ""
+        start = current.index(old)
+        spans.append((start, start + len(old), new))
+    pos, parts = 0, []
+    for start, end, new in sorted(spans):
+        if start < pos:
+            return ""
+        parts.extend((current[pos:start], new))
+        pos = end
+    return "".join([*parts, current[pos:]]).strip()
+
+
 def _decision(data, rows, locale):
     if data.get("changed") is not True:
         reason = data.get("reason")
@@ -591,7 +616,7 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             return dict(status="failed", reason="source_changed")
         # Never read a historical draft or the legacy evolved projection as the original.
         original = {}
-        if review.scope[1] and review.current["draft"]["authored"] == review.authored:
+        if review.scope[1]:
             original = {k: expand_macros(review.profile.get(k) or "", macros)
                         for k in ("base_prompt", "style_constraint")}
         task = rule("write", about=about)
@@ -616,16 +641,18 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         # The monologue is the decision. The character then turns it into a text to be played from.
         cited = {k: rows[k] for k in change["evidence"]}
         material = dict(original=original, account=change["account"], rows=_show(cited))
-        settled = await review.ask("\n\n".join([persona, rule("settle")]), material, own_voice=True)
-        text = settled.get("self").strip() if isinstance(settled.get("self"), str) else ""
+        system = "\n\n".join([persona, rule("settle")])
+        settled = await review.ask(system, material, own_voice=True)
+        text = _apply_revision(fields["self"], settled)
+        if len(text) < len(fields["self"]) * _MIN_KEPT and review.valid():
+            # One corrective turn, under the same ledger and revalidation checks.
+            settled = await review.ask(system + "\n" + rule("revise"), material, own_voice=True)
+            text = _apply_revision(fields["self"], settled)
         let_go = settled.get("let_go", [])
         if not isinstance(let_go, list) or any(not isinstance(s, str) or not s.strip() for s in let_go):
             raise _Stop("invalid_reply")
-        # A large unexplained contraction is unsafe even when generation finished normally.
         if not len(fields["self"]) * _MIN_KEPT <= len(text) <= _LIMITS["self"]:
             raise _Stop("invalid_reply")
-        if not let_go and len(text) < len(fields["self"]) * 0.75:
-            raise _Stop("unexplained_shortening")
         if text == fields["self"]:
             return dict(status="unchanged", reason=reason)
         if not review.valid():
@@ -638,6 +665,8 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
                 return dict(status="failed", reason="source_changed")
             draft = deepcopy(current["draft"])
             draft["fields"]["self"] = text
+            if original:
+                draft["authored"] = review.authored
             draft["account"] = change["account"]
             draft["let_go"] = let_go
             # The new text grew out of the old one, so it also rests on the earlier sources.

@@ -30,6 +30,36 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
             return await api.post('/api/settings/usage/diagnostics',headers=headers,
                                   json=dict(profile='sample',action=action,**values))
 
+    async def test_rotating_files_and_temporary_inspection_have_separate_lifetimes(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory, patch.object(log, "_LOG_DIR", directory):
+            self.assertEqual((await self.request("disk_on", client="192.0.2.4")).status_code, 403)
+            self.assertFalse(log.detailed_logs())
+            self.assertTrue((await self.request("disk_on")).json()["detailed_logs"])
+            def call(i):
+                with scope("sample", "chat"), recorder.attempt("local") as meter:
+                    meter.request({"messages":[{"role":"user", "content":"Question " + str(i)}]}, "private-value")
+                    meter.observe({"choices":[{"message":{"content":"Reply private-value"}}]})
+            call(0)
+            self.assertFalse(manage("sample", "status")["active"])
+            manage("sample", "start")
+            for i in range(1, 36):
+                call(i)
+            self.assertEqual(len(manage("sample", "status")["calls"]), 35)
+            manage("sample", "stop")
+            saved = Path(directory, "provider_responses.log").read_text("utf8")
+            self.assertEqual(len(saved.splitlines()), 36)
+            self.assertIn("Reply [redacted]", saved)
+            self.assertNotIn("private-value", saved)
+            with patch.object(log, "_MAX_BYTES", 1):
+                for i in range(5):
+                    call(i)
+            self.assertEqual(len(list(Path(directory).glob("provider_calls.log*"))), 4)
+            self.assertFalse((await self.request("disk_off")).json()["detailed_logs"])
+            call(7)
+            self.assertNotIn("Question 7", Path(directory, "provider_calls.log").read_text("utf8"))
+
     async def test_denies_remote_proxies_and_cross_origin(self):
         for kw in [dict(host='example.test'),dict(client='192.0.2.123'),
                    dict(headers={'Origin':'https://example.test'}),

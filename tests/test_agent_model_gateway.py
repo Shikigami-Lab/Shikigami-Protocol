@@ -105,7 +105,7 @@ class ModelGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sent.headers["x-goog-api-key"], NATIVE["api_key"])
                 self.assertNotIn("authorization", sent.headers)
                 config = json.loads(sent.content)["generationConfig"]
-                self.assertEqual(config, {"maxOutputTokens": 512, "temperature": .2, "topP": .6,
+                self.assertEqual(config, {"temperature": .2, "topP": .6,
                                           "thinkingConfig": {"includeThoughts": False}})
                 self.assertGreaterEqual(self.authorize.call_count, 2)
 
@@ -116,11 +116,12 @@ class ModelGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(self.sent[-1].content)["generationConfig"], {})
 
     async def test_google_compatibility_egress_uses_bearer_and_chat_completions(self):
-        gateway = self.gateway({**NATIVE, "type": "openai_compat", "model": MODEL,
+        gateway = self.gateway({**NATIVE, "type": "openai_compat", "model": MODEL, "max_tokens": 128,
                                 "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"})
         await gateway.relay({"method": "POST", "path": "/v1/chat/completions",
-                             "body": {"messages": MESSAGES, "stream": True}}, self.respond)
+                             "body": {"messages": MESSAGES, "stream": True, "max_completion_tokens": 256}}, self.respond)
         sent = self.sent[-1]
+        self.assertFalse({"max_tokens", "max_completion_tokens"} & json.loads(sent.content).keys())
         self.assertEqual(str(sent.url), "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
         self.assertEqual(sent.headers["authorization"], "Bearer " + NATIVE["api_key"])
         self.assertNotIn("x-goog-api-key", sent.headers)
@@ -146,13 +147,13 @@ class ModelGatewayTests(unittest.IsolatedAsyncioTestCase):
             await gateway.relay({"method": "POST", "path": NATIVE_PATH, "body": {}}, self.respond)
         self.assertEqual(self.sent, [])
 
-    async def test_native_token_budget_comes_from_preset(self):
+    async def test_native_token_budget_is_not_sent(self):
         for requested in (64, 8192, -1, True, "bad"):
             with self.subTest(requested=requested):
                 gateway = self.gateway({**NATIVE, "base_url": "https://native.fixture", "max_tokens": 256})
                 await gateway.relay({"method": "POST", "path": NATIVE_PATH,
                     "body": {"generationConfig": {"maxOutputTokens": requested}}}, self.respond)
-                self.assertEqual(json.loads(self.sent[-1].content)["generationConfig"]["maxOutputTokens"], 256)
+                self.assertNotIn("maxOutputTokens", json.loads(self.sent[-1].content)["generationConfig"])
 
 
 class NativeTaskPreparationTests(unittest.IsolatedAsyncioTestCase):

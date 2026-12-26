@@ -1,4 +1,4 @@
-"""Best-effort metadata logs. Body diagnostics never use file or console sinks."""
+"""Rotating metadata logs with explicit local opt-in for detailed records."""
 import hashlib
 import json
 import os
@@ -294,18 +294,46 @@ def _metadata(data: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def detailed_logs():
+    """Machine-local opt-in, separate from temporary per-character inspection."""
+    return os.path.isfile(os.path.join(_LOG_DIR, ".detailed"))
+
+
+def set_detailed_logs(enabled):
+    with _lock:
+        path = os.path.join(_LOG_DIR, ".detailed")
+        if enabled:
+            _ensure_dir(path)
+            with open(path, "a", encoding="utf-8"):
+                pass
+        elif os.path.isfile(path):
+            os.remove(path)
+
+
+def _log_fields(data):
+    if not detailed_logs():
+        return _metadata(data)
+    from src.usage.diagnostics import _clean
+    fields = _clean(data)
+    # Reflection prose is application output, separate from provider reasoning.
+    if isinstance(data.get("thought"), str):
+        fields["thought"] = _clean(data["thought"])
+    return fields
+
+
 def _write(path: str, event: str, data: Dict[str, Any]) -> None:
     try:
         _ensure_dir(path)
-        _rotate(path)
         entry = {
             "ts": time.time(),
             "ts_iso": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
             "event": event,
-            **_metadata(data),
+            **_log_fields(data),
         }
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        with _lock:
+            _rotate(path)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         pass  # best-effort — never propagate
 
@@ -326,6 +354,7 @@ def log_llm_call(
         "session_id": session_id,
         "model": model,
         "message_count": len(messages),
+        "messages": messages, "gen_kwargs": gen_kwargs,
     })
 
 
@@ -336,6 +365,7 @@ def log_llm_response(session_id: str, response: str, model: str) -> None:
         "session_id": session_id,
         "model": model,
         "char_count": len(response),
+        "response": response,
     })
 
 
@@ -348,10 +378,11 @@ def log_build_timings(
     llm_stream_ms: float,
     model: str = "",
 ) -> None:
-    """Log aggregate timings only. Segment names can be user-defined."""
+    """写入 build_timings.log：profile_load_ms, segments{segment_id: ms}, assemble_ms, total_build_ms, llm_stream_ms."""
     _write(_BUILD_TIMINGS_LOG, "build_timings", {
         "session_id": session_id,
         "profile_load_ms": build_timings.get("profile_load_ms", 0),
+        "segments": build_timings.get("segments", {}),
         "assemble_ms": build_timings.get("assemble_ms", 0),
         "total_build_ms": build_timings.get("total_build_ms", 0),
         "llm_stream_ms": round(llm_stream_ms, 2),
@@ -365,6 +396,8 @@ def log_build_timings(
 def log_tts_request(text: str, voice: str, session_id: str = "") -> None:
     _write(_TTS_LOG, "tts_request", {
         "session_id": session_id,
+        "voice": voice,
+        "text": text,
         "text_len": len(text),
     })
 
@@ -377,6 +410,8 @@ def log_tts_response(
     error: str = "",
 ) -> None:
     _write(_TTS_LOG, "tts_response", {
+        "voice": voice,
+        "text_preview": text[:100],
         "audio_bytes": audio_bytes,
         "success": success,
         "error": error,
@@ -397,6 +432,8 @@ def log_server_start(host: str, port: int, default_llm: str, default_tts: str) -
 def log_chat_request(session_id: str, session_name: str, user_message: str) -> None:
     _write(_APP_LOG, "chat_request", {
         "session_id": session_id,
+        "session_name": session_name,
+        "user_message": user_message,
         "user_message_len": len(user_message),
     })
 
@@ -405,6 +442,7 @@ def log_session_switch(from_id: str, to_id: str, to_name: str) -> None:
     _write(_APP_LOG, "session_switch", {
         "from_session_id": from_id,
         "to_session_id": to_id,
+        "to_session_name": to_name,
     })
 
 
@@ -412,11 +450,12 @@ def log_session_create(session_id: str, profile_id: str, display_name: str) -> N
     _write(_APP_LOG, "session_create", {
         "session_id": session_id,
         "profile_id": profile_id,
+        "display_name": display_name,
     })
 
 
 def log_error(context: str, error: str, extra: Dict[str, Any] = None, traceback_str: Optional[str] = None) -> None:
-    """Keep only safe metadata from extra, never the exception or trace."""
+    """Keep traceback and error text out of the metadata stream."""
     import sys
     cause = sys.exc_info()[1]
     data = dict(extra or {}, component=context)
@@ -425,6 +464,8 @@ def log_error(context: str, error: str, extra: Dict[str, Any] = None, traceback_
         data["category"] = error_category(cause)
     if cause is not None and data["category"].startswith("HTTP "):
         data["error_code"] = int(data["category"][5:])
+    if detailed_logs():
+        data.update(error=error, traceback=traceback_str)
     _write(_APP_LOG, "error", data)
 
 
@@ -436,6 +477,8 @@ def log_app_event(event: str, **data: Any) -> None:
 def log_backup(session_id: str, backup_dir: str, files: List[str], error: str = "") -> None:
     _write(_APP_LOG, "backup", {
         "session_id": session_id,
+        "backup_dir": backup_dir,
+        "files": files,
         "ok": not error,
         "error": error,
     })
@@ -447,6 +490,7 @@ def log_todo(session_id: str, action: str, content: str = "", todo_id: str = "")
         "session_id": session_id,
         "action": action,
         "todo_id": todo_id,
+        "content_preview": content[:80],
     })
 
 
@@ -457,6 +501,7 @@ def log_timer(session_id: str, action: str, timer_id: str = "",
         "session_id": session_id,
         "action": action,
         "timer_id": timer_id,
+        "label": label,
         "seconds": seconds,
         "error": error,
     })
@@ -469,6 +514,7 @@ def log_engine_update(engine: str, session_id: str, delta: Dict[str, Any], reaso
     _write(_APP_LOG, "engine_update", {
         "engine": engine,
         "session_id": session_id,
+        "delta": delta,
         "reason": reason,
     })
 
@@ -477,6 +523,7 @@ def log_classify_call(session_id: str, result: Dict[str, Any], model: str) -> No
     """记录情绪分类器 LLM 调用结果（同时写入 app.log）。"""
     _write(_APP_LOG, "emotion_classify", {
         "session_id": session_id,
+        "result": result,
         "model": model,
     })
 
@@ -521,8 +568,11 @@ def log_fact_add(
         "fact_id": fact_id,
         "category": category,
         "source": source,
+        "content_preview": content[:120],
         "weight": weight,
+        "tags": tags if tags is not None else [],
         "pinned": pinned,
+        "emotional_note": emotional_note,
         "is_manual": is_manual,
     }
     if updated_at is not None:
@@ -540,6 +590,7 @@ def log_fact_delete(
     _write(_MEMORY_LOG, "fact_delete", {
         "profile_id": profile_id,
         "fact_id": fact_id,
+        "content_preview": (content_preview or "")[:120],
         "source": source,
     })
 
@@ -577,6 +628,7 @@ def log_vector_add(profile_id: str, content: str, fact_id: str = "",
         "profile_id": profile_id,
         "fact_id": fact_id,
         "replaced": replaced,
+        "content_preview": content[:120],
     })
 
 
@@ -598,6 +650,7 @@ def log_summary_generate(profile_id: str, date_str: str,
         "profile_id": profile_id,
         "date": date_str,
         "msg_count": msg_count,
+        "summary_preview": summary_preview[:200],
     })
 
 
@@ -606,6 +659,7 @@ def log_auto_extract_emotion_context(profile_id: str, has_context: bool, primary
     _write(_MEMORY_LOG, "auto_extract_emotion_context", {
         "profile_id": profile_id,
         "has_emotion_context": has_context,
+        "primary_emotion": primary_emotion[:32] if primary_emotion else "",
     })
 
 
@@ -679,7 +733,10 @@ def log_reflection_result(
     _write(_REFLECTION_LOG, "reflection_result", {
         "session_id": session_id,
         "profile_id": profile_id,
+        "thought": thought[:200],
+        "style_hint": style_hint[:200],
         "urgency": urgency,
+        "topic_anchor": topic_anchor[:100],
         "model": model,
         "used_fallback": used_fallback,
         "recent_turns_used": recent_turns_used,
@@ -782,6 +839,7 @@ def log_vlm_result(
         "session_id": session_id,
         "source": source,
         "description_len": description_len,
+        "description_preview": description_preview[:150],
         "duration_ms": duration_ms,
     })
 
@@ -825,6 +883,7 @@ def log_secondary_llm_call(
         "session_id": session_id,
         "model": model,
         "message_count": len(messages),
+        "messages": messages, "gen_kwargs": gen_kwargs,
     })
 
 
@@ -840,6 +899,7 @@ def log_secondary_llm_response(
         "session_id": session_id,
         "model": model,
         "char_count": len(response),
+        "response": response,
         "duration_ms": duration_ms,
     })
 
@@ -848,8 +908,7 @@ def log_secondary_llm_response(
 
 def log_ui_debug(prefix: str, msg: str, data: Dict[str, Any] = None,
                  level: str = "debug") -> None:
-    """Record occurrence only. Console messages and payloads are untrusted."""
-    _write(_UI_DEBUG_LOG, "ui_debug", {})
+    _write(_UI_DEBUG_LOG, "ui_debug", dict(prefix=prefix, msg=msg, level=level, data=data))
 
 
 # ── tools.log（工具输入/输出详情）────────────────────────────────────────────
@@ -871,6 +930,7 @@ def log_tool_timer(
     payload: Dict[str, Any] = {
         "action": action,
         "timer_id": timer_id,
+        "label": label,
         "seconds": seconds,
         "session_id": session_id,
     }
@@ -899,6 +959,7 @@ def log_tool_todo(
         "action": action,
         "session_id": session_id,
         "todo_id": todo_id,
+        "content_preview": content[:100],
     }
     if done is not None:
         payload["done"] = done
@@ -921,6 +982,7 @@ def log_tool_websearch_request(
     engine: serper | ddg
     """
     _write(_TOOLS_LOG, "tool_websearch_request", {
+        "query": query,
         "engine": engine,
         "max_results": max_results,
         "session_id": session_id,
@@ -935,9 +997,22 @@ def log_tool_websearch_result(
     duration_ms: float,
     error: str = "",
 ) -> None:
+    """写入 tools.log：WebSearch 搜索结果详情。
+    results_preview: 取前 3 条 [{title, snippet, url}]，snippet 截至 120 字。
+    """
+    trimmed = [
+        {
+            "title": r.get("title", "")[:80],
+            "snippet": r.get("snippet", "")[:120],
+            "url": r.get("url", "")[:200],
+        }
+        for r in results_preview[:3]
+    ]
     _write(_TOOLS_LOG, "tool_websearch_result", {
+        "query": query,
         "engine": engine,
         "result_count": result_count,
+        "results_preview": trimmed,
         "duration_ms": round(duration_ms, 1),
         "error": error,
     })
@@ -994,7 +1069,9 @@ def log_tool_weather(
     _write(_TOOLS_LOG, "tool_weather", {
         "action": action,
         "profile_id": profile_id,
+        "city": city,
         "temp_c": temp_c,
+        "description": description,
         "error": error,
     })
 

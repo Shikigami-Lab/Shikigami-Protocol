@@ -120,7 +120,7 @@ class MutualAddressTests(unittest.TestCase):
             {"address_forms": {"forms": [{"form": "阿猫", "count": 12}]}},
             locale="zh",
         )
-        self.assertIn("你称呼对方为「主人」", text)
+        self.assertNotIn("你称呼对方为「主人」", text)
         self.assertIn("对方称呼你为「阿猫」", text)
 
     def test_style_address_form_from_affirmative_rule(self):

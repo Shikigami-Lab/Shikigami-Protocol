@@ -42,7 +42,7 @@ class DailyReportDeliveryTests(unittest.IsolatedAsyncioTestCase):
         calls = []
         async def stream(messages, **kwargs):
             calls.append(messages)
-            yield "Your report."
+            yield "Your report." * 600
 
         with patch("src.agent.daily_report_delivery.get_provider", return_value=SimpleNamespace(stream_chat=stream)), \
              patch("src.agent.daily_report_delivery.broadcast.push", new_callable=AsyncMock) as chat, \
@@ -52,7 +52,7 @@ class DailyReportDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("Bring the documents", str(calls[0]))
         self.assertNotIn("Draft prototype", str(calls[0]))
-        self.assertEqual(self.session.conversation_store.get_recent()[-1]["content"], "Your report.")
+        self.assertEqual(self.session.conversation_store.get_recent()[-1]["content"], "Your report." * 600)
         self.assertEqual(chat.await_args.args[0], "reporter")
         self.assertEqual(notice.await_args.args[0]["type"], "proactive_message")
         self.assertEqual(notice.await_args.args[0]["source"], "daily_report")

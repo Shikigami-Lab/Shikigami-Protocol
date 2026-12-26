@@ -231,7 +231,10 @@ class AddressFormRefreshTests(_TempProfileTest):
         self.assertEqual(block["forms"], [{"form": "Pin"}])
         user_portrait._update_addresses(block, [dict(item, observed_at=9)], 15)
         self.assertEqual(block["forms"], [{"form": "Pin"}])
-        self.assertFalse(user_portrait.address_facts_allowed({"user_portrait": {"address_forms": block}}))
+        from types import SimpleNamespace
+        profile = {"user_portrait": {"address_forms": block}}
+        self.assertTrue(user_portrait.address_facts_allowed(profile, SimpleNamespace(content="Use Quill.")))
+        self.assertFalse(user_portrait.address_facts_allowed(profile, SimpleNamespace(content="Use Pin.")))
         user_portrait._update_addresses(block, [dict(item, observed_at=16)], 17)
         self.assertEqual(len(block["forms"]), 2)
 

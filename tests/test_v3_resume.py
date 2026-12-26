@@ -280,6 +280,13 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
                           ('link', 'skipped', 'Invalid record pair'), ('keep', 'skipped', 'unexpected_fields')})
         self.assertEqual(self.effects(), ['red', 'ack:page'])
 
+    async def test_independent_update_does_not_depend_on_error_vocabulary(self):
+        self.refusing({"edit": "new_local_validation_code"})
+        edit = dict(op="update", id="f", content="edit", evidence=["r"])
+        result = await self.execute(AsyncMock(return_value={"operations": [A, edit]}), 5)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(self.effects(), ["red", "ack:page"])
+
     async def test_rejected_edit_does_not_waive_other_obligations(self):
         self.refusing({'edit': 'missing_exact_quote', 'blue': 'source_denied'})
         edit = dict(op='update', id='f', content='edit', evidence=['r'])

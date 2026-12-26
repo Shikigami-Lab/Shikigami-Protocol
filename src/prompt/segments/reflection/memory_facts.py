@@ -47,6 +47,7 @@ class ReflectionMemoryFactsSegment(PromptSegment):
                 include_address=address_facts_allowed(ctx.profile or {}),
                 max_count=4, min_weight=0.6, query="\n".join(recent_user_text[-3:]),
             )
+            facts = [f for f in facts if f.kind != "address" or address_facts_allowed(ctx.profile or {}, f)]
         except Exception:
             return SegmentResult(messages=[])
 

@@ -87,7 +87,7 @@ async def _on_expire(app, timer_info: dict):
         async for token in speech_only(without_time_labels(llm.stream_chat(messages, **gen_kwargs))):
             full_response += token
 
-        full_response = full_response.replace("**", "").strip()
+        full_response = full_response.strip()
         if not full_response or full_response.startswith("[LLM Error:"):
             logger.warning("[timer_expire] LLM 回复为空或出错 label=%s", label)
             return

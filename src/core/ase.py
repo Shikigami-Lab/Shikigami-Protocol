@@ -970,9 +970,13 @@ class AseEngine:
 
                 recent = recently_used_refs(session.storage_root, 10)
                 research_turn = True
+                if not hasattr(session, "_deferred_research"):
+                    session._deferred_research = {}
                 tokens = stream_reply(llm, messages, lambda query: autonomy.research(session, query, now),
                                       research_valid, recent, research_topic,
-                                      catalog=getattr(autonomy, "public_topics", None))
+                                      catalog=getattr(autonomy, "public_topics", None),
+                                      fallback=ase_cfg.get("research_fallback", "personal"),
+                                      deferred=session._deferred_research)
             else:
                 tokens = without_time_labels(llm.stream_chat(messages))
             speech = TopicSpeech()

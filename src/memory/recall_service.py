@@ -114,8 +114,8 @@ def fact_context(ctx, manager, limit, emotion=""):
         pool = RecallCandidates(manager.facts)
     from src.core.user_portrait import address_facts_allowed
     excluded = set(ctx.extras.get("current_address_fact_ids") or ())
-    if not address_facts_allowed(getattr(ctx, "profile", None) or {}):
-        excluded.update(f.id for f in pool.facts if f.kind == "address")
+    excluded.update(f.id for f in pool.facts if f.kind == "address"
+                    and not address_facts_allowed(ctx.profile or {}, f))
     pins = [f for f in pool.active.values() if f.pinned and f.id not in excluded]
     sources = pool.ranked_sources(excluded | {f.id for f in pins})
     ranked = rank_query_facts(
@@ -318,8 +318,8 @@ def _names(entries, trace, locale, app, session, *, limit=40):
 
 
 def _ase_notice():
-    return ("[Private background only. Do not disclose, quote, start topics or send reminders from it.]"
-            if get_locale() == "en" else "【仅供理解的私密背景，不得透露、引用、据此发起话题或提醒】")
+    return ("[Memory background. Choose what fits this moment. Check dates and distinguish plans from past events.]"
+            if get_locale() == "en" else "【记忆背景。根据当下情境选择是否提及，注意日期，区分计划与已发生的事。】")
 
 
 def _facts(ctx, manager, trace, limit):
@@ -327,8 +327,8 @@ def _facts(ctx, manager, trace, limit):
     view = _chat_view(ctx, manager)
     from src.core.user_portrait import address_facts_allowed
     exclude = set(ctx.extras.get("current_address_fact_ids") or ())
-    if not address_facts_allowed(getattr(ctx, "profile", None) or {}):
-        exclude.update(f.id for f in view.allowed if f.kind == "address")
+    exclude.update(f.id for f in view.allowed if f.kind == "address"
+                    and not address_facts_allowed(ctx.profile or {}, f))
     if ctx.extras.get("ase_grounded_topics"):
         if not view.current(manager, verify=True):
             trace["invalidated"] = True
@@ -371,7 +371,7 @@ def _render(trace, facts, summaries, locale, *, summary_limit=2):
                       else " [旧版记忆，未附原话，不可当作原话引用]")
         line = " ".join(filter(None, (f.event_date, f.contextual_content()))) + source
         reason = trace["reasons"][f.id]
-        if reason in ("related", "member", "context", "comparison", "recent", "stable", "pinned"):
+        if reason in ("related", "member", "context", "comparison", "recent", "background", "pinned"):
             if f.subject == "user":
                 line = ("[User] " if en else "【用户】") + line
             line = ("[Background only] " if en else "【仅作背景】") + line
@@ -424,8 +424,7 @@ def reflection_context(ctx, manager):
             if getattr(profile, "memory_engine", None) != "v3":
                 from .v3.cognition import effective
                 profile = effective(manager, profile)
-            if not address_facts_allowed(profile):
-                facts = [f for f in facts if f.kind != "address"]
+            facts = [f for f in facts if f.kind != "address" or address_facts_allowed(profile, f)]
         body = _render(trace, [f for f in facts if f.weight >= .6], summaries, ctx.locale,
                        summary_limit=manager._cfg.get("topic_summary_limit", 2))
         trace["estimated_tokens"] += int(bool(body))

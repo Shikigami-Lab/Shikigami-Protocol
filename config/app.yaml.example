@@ -175,6 +175,7 @@ reflection:
 
 # ── ASE (Active Speaking Engine) ─────────────────────────────────────────────
 ase:
+  research_fallback: personal  # personal: one optional reply, silent: skip, defer: leave to next reflection
   enabled: false
   mode: "medium"
   vlm_mode: "never" # never | random | always

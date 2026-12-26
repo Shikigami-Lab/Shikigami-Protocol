@@ -628,6 +628,8 @@ window.LOCALES = {
     editMsgTitle: '编辑重发',
 
     // ── Pending image bar ──
+    editReplacesTail: '发送后将替换这条消息及后续对话',
+    cancelChatEdit: '取消编辑',
     pendingImageLabel: '已附加图片，发送时将一并分析',
     pendingImageRemove: '移除',
 
@@ -3029,6 +3031,8 @@ window.LOCALES = {
     editMsgTitle: 'Edit & resend',
 
     // ── Pending image bar ──
+    editReplacesTail: 'Sending replaces this message and the conversation that follows.',
+    cancelChatEdit: 'Cancel edit',
     pendingImageLabel: 'Image attached, will be analyzed on send',
     pendingImageRemove: 'Remove',
 

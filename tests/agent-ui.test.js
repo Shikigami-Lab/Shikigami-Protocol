@@ -866,6 +866,39 @@ function harness(fetchImpl = async () => ({ ok: true, json: async () => ({}) }),
   model.showToast = () => {};
   return { model, sandbox, app };
 }
+test('an edit replaces the selected tail only after the server acknowledges it', async () => {
+  const { model } = harness(async () => ({ok:true,json:async()=>({ok:true})}), {reactive:true});
+  Object.assign(model, {$refs:{}, msgDisplayCount:20,
+    messages:[{id:2,content:'before'}, {id:3,content:'draft'}, {id:4,content:'after'}]});
+  model.editMessage(1);
+  assert.equal(model.messages.length, 3);
+  assert.equal(await model.commitEdit(), true);
+  assert.equal(model.messages.length, 1);
+  assert.equal(model.pendingEdit, null);
+});
+test('editing is reversible and failed deletion never sends a replacement', async () => {
+  for (const group of [null, 'room']) {
+    const calls = [];
+    const { model } = harness(async (url, options) => {
+      calls.push([url, options.method]);
+      return { ok:false, status:409 };
+    }, {reactive:true});
+    Object.assign(model, {currentGroupId:group, $refs:{}, msgDisplayCount:20,
+      messages:[{role:'user', content:'original', id:4}, {role:'assistant', content:'reply'}]});
+    model.editMessage(0);
+    assert.equal(calls.length, 0);
+    model.cancelEdit();
+    assert.equal(model.inputText, 'hello');
+    assert.equal(model.messages.length, 2);
+    await model.rewriteMessage(1);
+    assert.equal(model.messages.length, 2);
+    assert.equal(model.inputText, 'original');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][1], 'DELETE');
+    assert.match(calls[0][0], /expected_id=4/);
+  }
+});
+
 test('a dated reminder notifies its owner even while another character or group is open', () => {
   for (const group of [null, 'group-fixture']) {
     const { model, sandbox } = harness();

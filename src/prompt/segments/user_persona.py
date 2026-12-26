@@ -131,11 +131,12 @@ class UserPersonaSegment(PromptSegment):
                 locale=get_locale(),
                 style_address_form=style_address_form,
             )
-            if addresses and address_facts_allowed(ctx.profile):
+            addresses = [f for f in addresses if address_facts_allowed(ctx.profile, f)]
+            if addresses:
                 current = "\n".join(fact.contextual_content() for fact in addresses)
                 label = "Address preferences and context" if get_locale() == "en" else "称呼偏好与适用情境"
                 address_line = "\n".join(filter(None, (address_line, label, current)))
-        elif name or style_address_form:
+        elif style_address_form:
             # With the portrait off, still state how the character addresses the user.
             address_line = format_mutual_address_facts(
                 name, {}, locale=get_locale(), style_address_form=style_address_form,
@@ -154,7 +155,7 @@ class UserPersonaSegment(PromptSegment):
         locale = get_locale()
         lines = ["[Person You Know]" if locale == "en" else "【你所认识的人】"]
         if name:
-            lines.append(f"他叫{name}。" if locale != "en" else f"Their name/preferred address is {name}.")
+            lines.append(f"他叫{name}。" if locale != "en" else f"Their name is {name}.")
         if introduction:
             lines.append(introduction)
         if address_line:

@@ -42,7 +42,7 @@ class ReflectionUserPersonaSegment(PromptSegment):
 
         addresses = []
         if address_facts_allowed(profile) and manager and manager._cfg.get("enabled"):
-            addresses = manager.get_address_facts()
+            addresses = [f for f in manager.get_address_facts() if address_facts_allowed(profile, f)]
 
         usage = ""
         if portrait_enabled and portrait_cfg.get("address_forms_enabled", True):

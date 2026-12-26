@@ -190,15 +190,11 @@ def _only_optional(issues):
 
 
 def _can_set_aside(issues):
-    # These standalone proposals failed before writing. Keep each rejection
-    # intact, including its operation ID. Never invent a citation or version.
+    # Only receipts issued by the local operation transaction can be detached.
+    # Outbox, scope denials, group conflicts and pending writes are not receipts.
     return bool(issues) and all(
-        not r.get('grouped') and r.get('status') in ('invalid', 'blocked') and (
-            _optional(r) or (
-                r.get('op') == 'update' and r.get('reason') in (
-                    'missing_target_or_revision', 'missing_exact_quote',
-                    'Source already belongs to another event', 'operation_conflict')))
-        for r in issues)
+        (r.get("independent") or _optional(r)) and not r.get("grouped")
+        and r.get("status") in ("invalid", "blocked") for r in issues)
 
 
 def _park_rejections(state):
@@ -337,7 +333,19 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     for oid, receipt in zip(accepted, receipts, strict=True):
         row = dict(receipt, operation_id=oid)
         if row['status'] in ('invalid', 'blocked'):
-            issues[oid] = dict(row, target=_target(fresh[oid], work['rows']))
+            # An individually rejected content edit has no side effect. Keep
+            # unresolved sources, date reassessment and maintenance workflows
+            # attached to the page until their own repair step completes.
+            op = fresh[oid]
+            refs = op.get("evidence")
+            independent = (
+                row["op"] in ("add", "update", "reinforce")
+                and row["reason"] != "source_denied"
+                and isinstance(refs, list) and bool(refs)
+                and all(isinstance(ref, str) and ref in work["rows"] for ref in refs)
+                and not (row["op"] == "add" and op.get("event_date"))
+            )
+            issues[oid] = dict(row, target=_target(op, work["rows"]), independent=independent)
             if fresh[oid].get('group'):
                 issues[oid]['grouped'] = True
             elif row['op'] == 'add' and row['reason'] == 'unverified_date':
@@ -702,6 +710,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 updated['more'] = batch['more']
                 if (status == 'paused_no_progress' and not batch['more']
                         and not updated['reads'] and not updated['remaining']
+                        and not deliveries and not updated.get('has_mandates')
                         and _can_set_aside(updated['unresolved'])):
                     _park_rejections(updated)
                 if not (deliveries or batch['more'] or updated['unresolved']

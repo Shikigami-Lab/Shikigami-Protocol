@@ -1,4 +1,4 @@
-"""Temporary, local, per-character inspection of model calls. No persistent sink."""
+"""Local per-character inspection and separately enabled rotating provider logs."""
 import json
 import time
 import re
@@ -9,7 +9,24 @@ from src.utils.logging_config import error_category
 
 _PURPOSE = 'model-inspection'
 _MAX_CHARS = 1024 * 1024
-_MAX_CALLS = 30
+
+
+class _DiskCall:
+    """One provider attempt without any temporary inspection grant."""
+    def __init__(self):
+        self.calls = {}
+
+    def _active(self):
+        return log.detailed_logs()
+
+
+def _trim(batch):
+    # Match the existing file family retention budget, independent of call count.
+    limit = log._MAX_BYTES * (1 + log._BACKUP_COUNT)
+    while batch.calls and batch.retained > limit:
+        key = next(iter(batch.calls))
+        batch.retained -= batch.calls.pop(key)["retained"]
+
 _HIDDEN = '[redacted]'
 _CREDENTIAL_LINE = re.compile(
     r'(?i)(?:authorization|(?:set-)?cookie|x-api-key)["\x27]?\s*[:=][^\r\n]*')
@@ -69,6 +86,7 @@ def manage(profile, action, ttl=1800, call_id=None):
                     raise ValueError('Another diagnostic in progress')
                 batch = log.begin_diagnostics(profile, _PURPOSE, {'model-call'}, ttl_seconds=ttl)
                 batch.calls_enabled = True
+                batch.retained = 0
         elif action == 'stop' and batch:
             batch.close()
             batch = None
@@ -108,13 +126,16 @@ def begin(meter, payload, secret=""):
     from .context import diagnostics_excluded
     if diagnostics_excluded():
         return None
-    if not log._batches or meter.profile in ('', 'unknown') or meter.feature in ('group','embedding','vector_index','vector_query'):
+    disk = log.detailed_logs()
+    if (not log._batches and not disk) or meter.profile in ('', 'unknown') or meter.feature in ('group','embedding','vector_index','vector_query'):
         return None
     try:
         with log._lock:
             batch = _active(meter.profile)
         if not batch:
-            return None
+            if not disk:
+                return None
+            batch = _DiskCall()
         if isinstance(payload,(bytes,bytearray)):
             payload = json.loads(payload)
         clean = _clean({key: v for key,v in payload.items() if key in _FIELDS}, secret)
@@ -125,7 +146,7 @@ def begin(meter, payload, secret=""):
         if not any(clean.get(k) for k in ('messages','contents')):
             return None
         size = len(json.dumps(clean,ensure_ascii=False,allow_nan=False))
-        if size > _MAX_CHARS:
+        if size > _MAX_CHARS and not disk:
             clean = {'omitted':'request_size_limit'}
         trace_id = uuid4().hex
         operation = log._metadata({'request_id':meter.operation or meter.id}).get('request_id','')
@@ -137,11 +158,16 @@ def begin(meter, payload, secret=""):
                     started=meter.start, state='running', operation=operation,
                     retry=meter.retry, excluded_fields=labels[:24], excluded_count=len(omitted))
         with log._lock:
-            if _active(meter.profile) is not batch:
+            if not isinstance(batch, _DiskCall) and _active(meter.profile) is not batch:
                 return None
-            while len(batch.calls) >= _MAX_CALLS:
-                del batch.calls[next(iter(batch.calls))]
-            batch.calls[trace_id] = dict(meta=meta, request=clean, text=[], calls={}, size=0)
+            retained = len(json.dumps(clean,ensure_ascii=False).encode())
+            batch.calls[trace_id] = dict(meta=meta, request=clean, text=[], calls={}, size=0,
+                                         retained=retained, disk=disk)
+            if disk:
+                log._write(log._LOG_DIR + "/provider_calls.log", "request", dict(**meta, request=clean))
+            if not isinstance(batch, _DiskCall):
+                batch.retained += retained
+                _trim(batch)
         return Trace(batch, trace_id, secret)
     except Exception:
         return None
@@ -191,7 +217,7 @@ class Trace:
                             if k in ('name','arguments') and isinstance(val,str):
                                 row['size'] += len(val)
                                 call[k] = call.get(k,'') + val
-                    if row['size'] > _MAX_CHARS:
+                    if row['size'] > _MAX_CHARS and not row['disk']:
                         row.update(text=[], calls={}, omitted=True)
         except Exception:
             self.incomplete = True
@@ -214,5 +240,13 @@ class Trace:
                 row['response'] = ({'omitted':'incomplete_stream'} if self.incomplete else
                                    {'omitted':'response_size_limit'} if row.get('omitted') else
                                    _clean(dict(content=content, tool_calls=calls), self.secret))
+                if row["disk"] and log.detailed_logs():
+                    log._write(log._LOG_DIR + "/provider_responses.log", "response",
+                               dict(**row["meta"], response=row["response"]))
+                if not isinstance(self.batch, _DiskCall):
+                    size = len(json.dumps(row["response"], ensure_ascii=False).encode())
+                    row["retained"] += size
+                    self.batch.retained += size
+                    _trim(self.batch)
         except Exception:
             pass

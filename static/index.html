@@ -589,8 +589,12 @@
         <span class="pending-image-label"><app-icon name="image" :size="14"></app-icon> {{ t('pendingImageLabel') }}</span>
         <button type="button" class="pending-image-remove s-btn s-btn-secondary" @click="clearPendingImage()" :title="t('pendingImageRemove')">{{ t('pendingImageRemove') }}</button>
       </div>
+      <div v-if="pendingEdit" class="pending-image-bar">
+        <span class="pending-image-label">{{ t('editReplacesTail') }}</span>
+        <button type="button" class="s-btn s-btn-secondary" :disabled="committingEdit" @click="cancelEdit">{{ t('cancelChatEdit') }}</button>
+      </div>
       <div class="input-row">
-        <textarea
+        <textarea :readonly="committingEdit"
           ref="chatTextarea"
           v-model="inputText"
           rows="2"

@@ -404,18 +404,14 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(results), 1)
         return results[0]
 
-    async def test_reflection_rejected_move_drops_worker_success(self):
+    async def test_reflection_move_and_write_publish_together(self):
         view = await self.start_autonomous_workspace()
         (view / "one.txt").rename(view / "two.txt")
-        await self.runtime._publish(self.run, {"type": "reply_delta", "text": "Moved successfully"})
-        self.assertEqual(await self.finish(), "failed")
-        receipt = self.autonomous_receipt()
-        self.assertEqual(receipt["state"], "failed")
-        self.assertIn("rename", receipt["error"])
-        self.assertEqual(receipt["outcome"]["artifacts"], [])
-        self.assertFalse(receipt["outcome"].get("summary"))
-        self.assertEqual(self.file.read_bytes(), b"alpha")
-        self.assertFalse((self.base / "two.txt").exists())
+        (view / "note.txt").write_bytes(b"note")
+        self.assertEqual(await self.finish(), "completed")
+        self.assertFalse(self.file.exists())
+        self.assertEqual((self.base / "two.txt").read_bytes(), b"alpha")
+        self.assertEqual((self.base / "note.txt").read_bytes(), b"note")
 
     async def test_reflection_failed_links_keep_published_file_only(self):
         view = await self.start_autonomous_workspace()
@@ -479,35 +475,30 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.store.inventory("unit")["truncated"])
             self.assertTrue(self.store.versions("unit", "shared/a")[0]["snapshot_complete"])
 
-    async def test_delete_rejects_entire_publication(self):
+    async def test_delete_publishes_with_other_edits(self):
         view = self.start()
         (view / "one.txt").unlink()
         (view / ".unknown").write_bytes(b"hidden")
         (view / "new.txt").write_bytes(b"ordinary")
-        self.assertEqual(await self.finish(), "failed")
-        self.assertIn("delete", self.runtime.store.get_run(self.run.id)["error"])
-        self.assertEqual(self.file.read_bytes(), b"alpha")
-        self.assertFalse((self.base / "new.txt").exists())
+        self.assertEqual(await self.finish(), "completed")
+        self.assertFalse(self.file.exists())
+        self.assertEqual((self.base / "new.txt").read_bytes(), b"ordinary")
         self.assertFalse((self.base / ".unknown").exists())
-        self.assertFalse(self.run.artifacts)
 
-    async def test_move_cannot_publish_as_copy(self):
+    async def test_move_to_subdirectory_publishes_once(self):
         view = self.start()
         (view / "sorted").mkdir()
         (view / "one.txt").rename(view / "sorted/two.txt")
-        await self.runtime._publish(self.run, {"type": "reply_delta", "text": "Moved successfully"})
+        self.assertEqual(await self.finish(), "completed")
+        self.assertEqual((self.base / "sorted/two.txt").read_bytes(), b"alpha")
+        self.assertFalse(self.file.exists())
+
+    async def test_delete_conflicts_with_host_update(self):
+        view = self.start()
+        (view / "one.txt").unlink()
+        self.file.write_bytes(b"updated")
         self.assertEqual(await self.finish(), "failed")
-        event = (await self.run.queue.get())["agent_event"]
-        self.assertEqual(event["type"], "failed")
-        self.assertIn("rename", event["error"])
-        from src.agent.projection import reply_evidence
-        row = self.runtime.store.get_run(self.run.id)
-        evidence = reply_evidence(self.run, row, self.runtime.store.task_context("unit", self.run.id),
-                                  screen_allowed=False)
-        self.assertEqual(evidence["error"], event["error"])
-        self.assertNotIn("worker_conclusion", evidence)
-        self.assertFalse((self.base / "sorted").exists())
-        self.assertEqual(self.file.read_bytes(), b"alpha")
+        self.assertEqual(self.file.read_bytes(), b"updated")
 
     async def test_501_files_allow_read_only_and_manual_recovery(self):
         for n in range(500):
@@ -579,10 +570,6 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         app.include_router(agent.router)
         app.include_router(workspace.router)
         events = []
-        view = self.start()
-        (view / "one.txt").rename(view / "two.txt")
-        self.assertEqual(await self.finish(), "failed")
-        events.append((await self.run.queue.get())["agent_event"])
 
         def next_view():
             self.run = self.runtime.prepare(session, [dict(role="system", content="Fixture"),
@@ -590,7 +577,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             return self.start()
 
         moved = self.original.rename(self.base / "protected.json")
-        (next_view() / moved.name).write_bytes(b"bad")
+        (self.start() / moved.name).write_bytes(b"bad")
         self.assertEqual(await self.finish(), "failed")
         self.assertIn(b"sealed-marker", moved.read_bytes())
         events.append((await self.run.queue.get())["agent_event"])

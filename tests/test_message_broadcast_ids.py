@@ -138,6 +138,11 @@ class MessageBroadcastIdTests(unittest.IsolatedAsyncioTestCase):
         return [json.loads(chunk.removeprefix("data: ").strip())
                 async for chunk in response.body_iterator]
 
+    async def test_timer_preserves_formatting_and_literal_stars(self):
+        self.provider.tokens = ["**Time**", " 2 ** 3"]
+        await self._expire()
+        self.assertEqual(self.store.rows[-1]["content"], "**Time** 2 ** 3")
+
     async def test_timer_broadcast_ids_match_each_persisted_reply(self):
         await self._expire()
         await self._expire()
@@ -240,9 +245,9 @@ class MessageBroadcastIdTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(success["streaming"])
         self.assertEqual("", success["buffer"])
         self.assertEqual([101, 102], [message["id"] for message in success["messages"]])
-        self.assertEqual(["First reminder.", "Second reminder."],
+        self.assertEqual(["**First reminder.**", "Second reminder."],
                          [message["content"] for message in success["messages"]])
-        self.assertEqual(["First reminder.", "Second reminder."], success["tts"])
+        self.assertEqual(["**First reminder.**", "Second reminder."], success["tts"])
         self.assertEqual([102], [message["id"] for message in ui["afterDelete"]["messages"]])
 
     async def test_system_trigger_success_shares_id_between_broadcast_and_done(self):

@@ -223,14 +223,10 @@ def format_mutual_address_facts(
     forms = ((portrait_block or {}).get("address_forms") or {}).get("forms") or []
     lines: List[str] = []
     if locale == "en":
-        if name:
-            lines.append(f"You address them as \"{name}\".")
-        elif style_form:
+        if style_form:
             lines.append(f"You usually address them as \"{style_form}\".")
     else:
-        if name:
-            lines.append(f"你称呼对方为「{name}」。")
-        elif style_form:
+        if style_form:
             lines.append(f"你通常称呼对方为「{style_form}」。")
     counts = {"user_to_character": 0, "character_to_user": 0}
     for item in forms:
@@ -1142,10 +1138,23 @@ def _update_addresses(block, found, now):
                      updated_at=int(now))
 
 
-def address_facts_allowed(profile):
-    """Old address facts have no reliable direction or form ID. Never guess from prose."""
-    portrait = profile.get("user_portrait") or {}
-    return _address_forms_enabled(profile) and not (portrait.get("address_forms") or {}).get("stopped")
+def address_facts_allowed(profile, fact=None):
+    """Structured forms have their own directional tombstones. Check legacy rows individually."""
+    if not _address_forms_enabled(profile):
+        return False
+    block = (profile.get("user_portrait") or {}).get("address_forms") or {}
+    stopped = block.get("stopped")
+    if not stopped or fact is None:
+        return True
+    # Legacy facts have no form ID. Compare exact spans with the existing
+    # privacy-preserving keys, without persisting withdrawn names again.
+    text = fact.content
+    directions = ("user_to_character", "character_to_user")
+    for i in range(len(text)):
+        for n in range(1, min(MAX_ADDRESS_FORM_LEN, len(text) - i) + 1):
+            if any(_address_key(direction, text[i:i+n]) in stopped for direction in directions):
+                return False
+    return True
 
 
 def _merge_address_forms(existing: List[Dict[str, Any]],

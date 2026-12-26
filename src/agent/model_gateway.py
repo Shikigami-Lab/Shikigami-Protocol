@@ -48,9 +48,7 @@ class ModelGateway:
         self._params = {k: preset.get(k, value) for k, value in defaults.items()
                         if k not in unsupported and preset.get(k, value) is not None}
         self._extra = dict(preset.get('extra_body') or {})
-        requested_tokens = preset.get('max_tokens')
-        self._max_tokens = requested_tokens if type(requested_tokens) is int and requested_tokens > 0 else None
-        self._unsupported = unsupported
+
         self.max_requests = max_requests
         self.requests = 0
         self.limit_reached = False
@@ -72,9 +70,7 @@ class ModelGateway:
             raise ValueError("Invalid model request")
         self.requests += 1
         headers = {"Content-Type": "application/json"}
-        # The SDK supplies its own defaults even with no model metadata. Keep
-        # only the protocol spelling, never the worker's numeric limit.
-        token_field = "max_completion_tokens" if "max_completion_tokens" in payload else "max_tokens"
+        # Never impose a worker or preset output cap on the outgoing request.
         for key in ("max_tokens", "max_completion_tokens", "max_output_tokens", "maxOutputTokens"):
             payload.pop(key, None)
         if self.route["native_google"]:
@@ -82,8 +78,6 @@ class ModelGateway:
             generation = payload.setdefault("generationConfig", {})
             generation.pop("maxOutputTokens", None)
             generation.pop("max_output_tokens", None)
-            if self._max_tokens and not self._unsupported.intersection(("max_tokens", "max_output_tokens", "maxOutputTokens")):
-                generation["maxOutputTokens"] = self._max_tokens
             for name in ("temperature", "topP", "topK"):
                 generation.pop(name, None)
             for setting, name in (("temperature", "temperature"), ("top_p", "topP")):
@@ -104,8 +98,6 @@ class ModelGateway:
                                'max_completion_tokens', 'max_output_tokens', 'maxOutputTokens'):
                     payload[key] = value
             payload["model"] = self.route["model"]
-            if self._max_tokens and not self._unsupported.intersection(("max_tokens", token_field)):
-                payload[token_field] = self._max_tokens
             if self._key:
                 headers["Authorization"] = "Bearer " + self._key
         client = self.client or httpx.AsyncClient(timeout=httpx.Timeout(90, connect=15), follow_redirects=False)
