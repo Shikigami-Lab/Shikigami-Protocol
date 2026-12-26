@@ -400,12 +400,13 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.process("evolution"))["status"], "completed")
         self.assertNotIn("LabelBee", str(self.sent))
 
-    async def test_oversized_revision_fails_without_retry(self):
+    async def test_revision_is_not_rejected_by_size_ratio(self):
         self.profile["persona_evolved"] = {"core_anchor": self.evolution["core_anchor"]}
-        self.replies = [dict(self.evolution, base_prompt="x" * 1726)]
-        self.assertEqual((await self.process("evolution"))["status"], "failed")
+        text = "I keep field notes. " * 100
+        self.replies = [dict(self.evolution, base_prompt=text)]
+        self.assertEqual((await self.process("evolution"))["status"], "completed")
         self.assertEqual(len(self.sent), 1)
-        self.assertFalse(self.history("evolution")["entries"])
+        self.assertEqual(self.history("evolution")["current"]["base_prompt"], text.strip())
 
     def test_localized_specialist_override_inherits_per_language(self):
         from src.memory.v3 import cognition

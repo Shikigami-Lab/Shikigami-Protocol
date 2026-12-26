@@ -112,6 +112,17 @@ def save_self(profile_id: str, request: Request, response: Response, body: dict)
         return result
 
 
+@router.post("/evolution/self/review")
+async def review_self(profile_id: str, request: Request, response: Response, body: dict):
+    with _scope(profile_id, request, response) as (m, card):
+        session = request.app.state.session_manager.get_by_id(profile_id)
+        if body.get("expected_revision") != evolve.state(request.app, m, card)["revision"]:
+            raise StaleEngine()
+        if not evolve.start_review(request.app, session, "manual"):
+            raise HTTPException(409, "Review unavailable")
+        return {"status":"running"}
+
+
 @router.post("/{kind}/review")
 async def review(profile_id: str, kind: Kind, request: Request, response: Response, body: dict, anchor_only: bool = False):
     from src.memory.v3 import revisit

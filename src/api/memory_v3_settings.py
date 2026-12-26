@@ -269,4 +269,14 @@ async def read_settings(request: Request):
 
 
 async def patch_settings(request: Request, body: SettingsPatch):
-    return _settings(request, body)
+    response = _settings(request, body)
+    if {"enabled", "v3_evolution_enabled", "v3_self_evolution_enabled", "extraction_llm_preset"} & body.changes.keys():
+        from src.memory.v3.revisit import schedule_anchor
+        sm = getattr(request.app.state, "session_manager", None)
+        pid = request.path_params.get("profile_id")
+        if sm and pid:
+            schedule_anchor(request.app, sm.get_by_id(pid))
+        elif sm and hasattr(sm, "list_sessions"):
+            for session in sm.list_sessions():
+                schedule_anchor(request.app, session)
+    return response

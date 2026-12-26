@@ -44,7 +44,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
     async def look(self, *replies, about="Do I always list colors first?"):
         self.replies = list(replies)
         if replies[-1].get("changed"):
-            self.replies.append({"growth": replies[-1].get("becomes", LATER), "let_go": replies[-1].get("let_go", [])})
+            self.replies.append({"edits":[{"before":self.state()["current"]["self"], "after":replies[-1].get("becomes", LATER)}], "let_go": replies[-1].get("let_go", [])})
         return await evolve.run(self.app, self.session, self.m, about, ledger=self.ledger,
                                 transport=httpx.MockTransport(self.capture))
 
@@ -74,7 +74,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual(text.count(anchor), 1)
         self.assertIn(LATER, text)
         self.assertNotIn(NOW, text)
-        self.assertIn(self.profile["style_constraint"], text)
+        self.assertNotIn(self.profile["style_constraint"], text)
 
     def test_switching_off_restores_the_earlier_behavior_exactly(self):
         self.m._cfg["v3_self_evolution_enabled"] = False
@@ -110,8 +110,8 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertNotIn(TALE, self.persona())
         self.assertEqual(self.state()["entries"][0]["account"], TALE)
         system, user = [m["content"] for m in self.sent[-1]["messages"]]
-        self.assertIn(NOW, system)
         data = json.loads(user)["input"]
+        self.assertEqual(data["current"], NOW)
         self.assertEqual(data["account"], TALE)
         self.assertEqual(data["original"]["base_prompt"], self.profile["base_prompt"])
         self.assertEqual(set(data["rows"]), {"r1", "r2"})
@@ -137,7 +137,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
     async def test_unsupported_or_malformed_drafts_change_nothing(self):
         self.confirm()
         for bad in (dict(self.write, evidence=["r99"]), dict(self.write, evidence=[]),
-                    dict(self.write, account=""), dict(self.write, account="x" * 21000), dict(self.write, reason=None)):
+                    dict(self.write, account=""), dict(self.write, account=123), dict(self.write, reason=None)):
             result = await self.look(self.find, bad)
             self.assertEqual(result, dict(status="failed", reason="invalid_reply"))
         self.assertIn(NOW, self.persona())
@@ -172,55 +172,74 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual(self.state()["entries"][0]["let_go"], change["let_go"])
         self.assertIn(ANCHOR, self.persona())
 
-    async def test_short_growth_note_cannot_replace_authored_text(self):
-        self.confirm(self="A long note. " * 50)
-        base = self.profile["base_prompt"]
-        result = await self.look(self.find, self.write, {"growth": "I am quieter."})
-        self.assertEqual(result["status"], "changed", result)
-        self.assertEqual(len(self.sent), 3)
-        self.assertIn(base, self.persona())
-        self.assertIn("I am quieter.", self.persona())
-        self.assertEqual(self.state()["effective_body"].count(base), 1)
+    async def test_local_changes_preserve_unedited_sections_and_anchor(self):
+        self.confirm(self="Quiet.\nCurious.\nIndependent.")
+        for old, new in [("Quiet.", "Loud."), ("Independent.", "Direct.")]:
+            result = await self.look(self.find, self.write, {"edits":[{"before":old,"after":new}]})
+            self.assertEqual(result["status"], "changed", result)
+            self.assertIn("Curious.", self.persona())
+            self.assertIn(ANCHOR, self.persona())
+        self.assertEqual(self.state()["current"]["self"], "Loud.\nCurious.\nDirect.")
+        self.assertEqual(self.profile["base_prompt"], "Describe the exhibits.")
 
-    async def test_old_replacement_protocol_cannot_overwrite_a_character(self):
-        self.confirm()
-        for bad in ({"self":"Replacement."}, {"edits":[{"before":NOW, "after":"Gone"}]}):
+    async def test_ambiguous_or_old_protocol_never_overwrites_the_body(self):
+        self.confirm(self="aaaa")
+        for bad in ({"growth":"Something"}, {"self":"Replacement."},
+                    {"edits":[{"before":"aaa","after":"Gone"}]}):
             result = await self.look(self.find, self.write, bad)
             self.assertEqual(result["status"], "failed")
-            self.assertIn(NOW, self.persona())
+            self.assertEqual(self.state()["current"]["self"], "aaaa")
 
-    def test_growth_reaches_secondary_context_even_with_a_long_base(self):
-        self.profile["base_prompt"] = "A long gallery guide. " * 240
-        self.confirm()
-        self.assertIn(NOW, get_persona_context_for_secondary_llm(self.effective()))
-
-    async def test_legacy_body_is_not_stacked_and_converts_on_success(self):
+    async def test_layered_history_migrates_only_after_a_successful_edit(self):
         self.confirm()
         with self.m.facts.transaction() as db:
             row = db.execute("SELECT draft FROM v3_cognition WHERE kind='self'").fetchone()
             old = json.loads(row[0])
-            old.pop("layered")
+            old["layered"] = True
             db.execute("UPDATE v3_cognition SET draft=? WHERE kind='self'", (json.dumps(old),))
-        self.assertFalse(self.state()["layered"])
+        before = self.state()["current"]["self"]
+        self.assertIn(NOW, before)
+        base = self.profile["base_prompt"]
+        self.assertEqual(before.count(base), 1)
+        await self.look(self.find, self.write, {"edits":[{"before":base, "after":"New opening."}]})
+        self.assertTrue(self.state()["current"]["self"].startswith("New opening."))
         self.assertIn(NOW, self.persona())
-        self.assertNotIn(self.profile["base_prompt"], self.persona())
-        await self.look(self.find, self.write)
-        self.assertTrue(self.state()["layered"])
-        self.assertEqual(self.persona().count(self.profile["base_prompt"]), 1)
-        self.assertIn(LATER, self.persona())
-        self.assertNotIn(NOW, self.persona())
+        self.assertEqual(self.profile["base_prompt"], base)
+        self.assertEqual(self.state()["entries"][0]["self_before"],before)
+
+    async def test_initial_anchor_needs_no_turn_and_is_not_generated_twice(self):
+        self.replies = [{"core_anchor": ANCHOR}]
+        for _ in range(2):
+            await revisit.initialize_anchor(self.app,self.session,self.m,ledger=self.ledger,
+                                            transport=httpx.MockTransport(self.capture))
+        self.assertEqual(len(self.sent),1)
+        self.assertTrue(self.state()["active"])
+        self.assertEqual(self.state()["current"]["anchor"], ANCHOR)
+        self.assertIn(self.profile["base_prompt"], self.persona())
+
+    async def test_periodic_and_manual_use_same_current_body(self):
+        self.confirm()
+        self.m._cfg["v3_evolution_interval"] = 1
+        with patch.object(evolve, "run", return_value=dict(status="unchanged",reason="Stable")) as run:
+            await revisit.periodic(self.app,self.session,self.m,dict(requests=0))
+            await asyncio.gather(*evolve._tasks(self.app).values())
+            self.assertEqual(run.await_count,1)
+            self.assertEqual(revisit.progress(self.m,self.profile)["turns"],0)
+            self.assertTrue(evolve.start_review(self.app,self.session,"manual"))
+            await asyncio.gather(*evolve._tasks(self.app).values())
+            self.assertEqual(run.await_count,2)
+        self.assertEqual(self.state()["current"]["self"], NOW)
 
     async def test_author_edits_survive_successive_reviews(self):
-        self.confirm(self="")
+        self.confirm()
         for n in range(3):
             self.profile["base_prompt"] = f"Guide at gallery {n}."
             note = f"I now visit room {n}."
-            result = await self.look(self.find, self.write, {"growth": note})
+            result = await self.look(self.find, dict(self.write, becomes=note))
             self.assertEqual(result["status"], "changed")
             for call in self.sent[-2:]:
                 self.assertEqual(json.loads(call["messages"][1]["content"])["input"]["original"]["base_prompt"],
                                  self.profile["base_prompt"])
-            self.assertEqual(self.persona().count(self.profile["base_prompt"]), 1)
             self.assertIn(note, self.persona())
             self.assertEqual(self.persona().count(ANCHOR), 1)
 
@@ -305,7 +324,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         real_run = evolve.run
         async def local(*args, **kwargs):
             return await real_run(*args, **kwargs, ledger=self.ledger, transport=httpx.MockTransport(self.capture))
-        self.replies = [self.find, self.write, {"growth": LATER, "let_go": []}]
+        self.replies = [self.find, self.write, {"edits":[{"before":NOW,"after":LATER}], "let_go": []}]
         with patch.object(evolve, "run", local):
             self.assertTrue(evolve.start(self.app, self.session, "Review the blue arch.", "chat"))
             await asyncio.gather(*evolve._tasks(self.app).values())
@@ -344,8 +363,8 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.profile["base_prompt"] = "Describe the garden."
         self.assertIn(LATER, self.persona())
         view = self.state()
-        self.assertFalse(view["authored_changed"])
-        self.assertIn("Describe the garden.", self.persona())
+        self.assertTrue(view["authored_changed"])
+        self.assertIn("Describe the garden.", view["base"])
         evolve.keep(self.m, self.profile, expected_revision=view["revision"])
         self.assertFalse(self.state()["authored_changed"])
         self.assertIn(LATER, self.persona())
@@ -481,7 +500,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
     def test_starting_point_is_the_persona_in_use(self):
         self.profile["persona_evolved"] = {"core_anchor": "Curious."}
         self.assertEqual(self.state()["suggested"], dict(
-            anchor="Curious.", self=""))
+            anchor="Curious.", self="Describe the exhibits.\n\nUse short sentences."))
         self.assertFalse(self.state()["active"])
         with self.assertRaises(ValueError):
             evolve.edit(self.m, self.profile, {"anchor": ANCHOR}, expected_revision=self.state()["revision"])

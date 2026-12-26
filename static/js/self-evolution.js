@@ -1,13 +1,13 @@
-/* The author owns the base and anchor. Only the growth note is model-written. */
+/* The author keeps the original; changes are made to a complete working copy. */
 window.SK_COMPONENTS = window.SK_COMPONENTS || {};
 window.SK_COMPONENTS['self-evolution'] = {
   props: {locale:String, scope:Object, own:Object, blocked:Boolean},
   emits: ['changed','conflict','dirty'],
-  data() { return {form:{}, proposal:false, busy:''}; },
+  data() { return {form:{}, proposal:false, busy:'',reviewError:false}; },
   computed: {
     fields() { return ['anchor','self']; },
     dirty() { return this.fields.some(k => (this.form[k] || '') !== (this.own.current[k] || '')); },
-    ready() { return !!(this.form.anchor?.trim() && (this.own.base || this.form.self?.trim())); }
+    ready() { return !!(this.form.anchor?.trim() && (this.form.self?.trim())); }
   },
   watch: {
     own:{immediate:true, handler(value) {
@@ -27,15 +27,26 @@ window.SK_COMPONENTS['self-evolution'] = {
       return value ? new Date(value*1000).toLocaleString(this.locale==='en'?'en-GB':'zh-CN',
         {year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}) : '';
     },
-    label(field, layered=this.proposal || this.own.layered) {
-      return field==='anchor' ? this.tr('Anchor · fixed rules','锚点 · 固定要求') : layered ? this.tr('Growth and relationships','成长与相处') : this.tr('Earlier full persona','旧版完整人设');
+    label(field) {
+      return field==='anchor' ? this.tr('Anchor · fixed rules','锚点 · 固定要求') : this.tr('Current persona and voice','当前生效人格 · 含表达风格');
     },
     hint(field) {
       return field==='anchor'
         ? this.tr('Only you can edit this. Include essential traits and standing limits such as reply length, repetition and exceptions.',
                   '只有你能改。写下不可改变的特质与要求，例如闲聊字数、避免重复，以及哪些场合可以例外。')
-        : this.tr('Only lasting changes beyond the base. Leave empty to start with the base and anchor.',
-                  '只写基础人设之外的稳定变化，留空时使用基础人设和锚点。');
+        : this.tr('Review and edit the whole persona here. The original stays available for comparison.',
+                  '这是完整的当前人设。你和角色都可以修改，作者原稿单独保留。');
+    },
+    async reviewNow() {
+      if(this.busy || this.dirty || this.own.running || this.blocked) return;
+      const own=this.own;
+      this.busy='review';this.reviewError=false;
+      try {
+        await this.send('/review',{expected_revision:own.revision});
+        if(this.own===own)this.$emit('changed');
+      } catch {
+        if(this.own===own)this.reviewError=true;
+      } finally { if(this.own===own)this.busy=''; }
     },
     outcome(run) {
       if (run.status==='changed') return this.tr('Changed','变了');
@@ -93,9 +104,7 @@ window.SK_COMPONENTS['self-evolution'] = {
     save() {
       const changes=Object.fromEntries(this.fields.filter(k=>!this.own.active || this.proposal ||
         (this.form[k] || '')!==(this.own.current[k] || '')).map(k=>[k,this.form[k] || '']));
-      return this.commit({changes}, this.own.active && this.proposal ? this.tr(
-        'Use the authored persona with this growth note? The previous text stays in history.',
-        '改用基础人设和这份成长补充？旧版全文会保留在历史中。') : '');
+      return this.commit({changes});
     },
     restore(version) {
       return this.commit({version},this.tr('Return to the text before this change? Unsaved edits will be lost.',
@@ -115,23 +124,23 @@ window.SK_COMPONENTS['self-evolution'] = {
           <span v-if="own.running" role="status">{{tr('Looking back…','正在回看…')}}</span>
         </div>
       </div>
-      <p class="form-hint">{{tr('The author controls the base persona and anchor. Reviews can only change the growth note.',
-          '基础人设和锚点由你维护。角色回顾经历时，只能修改成长与相处。')}}</p>
       <details v-if="own.base" class="cog-fold">
-        <summary>{{tr('Authored persona and voice','作者基础人设与表达风格')}} · {{own.base.length}} {{tr('characters','字')}}</summary>
+        <summary>{{tr('View original persona','查看基础人设原稿')}}</summary>
         <div class="cog-text">{{own.base}}</div>
       </details>
-      <template v-if="own.active && !own.layered && !proposal">
-        <p class="form-hint">{{tr('An earlier full draft is active until the next revision. You can also start a separate growth note now.',
-          '当前仍使用旧版全文，下次演化成功后会按基础人设和成长分开保存。也可以现在手动整理。')}}</p>
-        <details class="cog-fold"><summary>{{tr('Current full draft','当前生效的旧版全文')}}</summary>
-          <div class="cog-text">{{own.current.self}}</div></details>
-      </template>
-      <div v-if="!proposal && !own.layered" class="cog-actions">
-        <button type="button" class="s-btn s-btn-secondary" :disabled="!!busy || blocked" @click="prepare">
-          {{tr('Set anchor and growth','编辑锚点与成长')}}</button>
+      <div v-if="!own.active && !proposal" class="cog-actions">
+        <button type="button" class="s-btn s-btn-secondary" :disabled="!!busy || blocked" @click="prepare">{{tr('Edit manually','手动编辑')}}</button>
       </div>
-      <fieldset v-if="(own.active && own.layered) || proposal || dirty" :disabled="!!busy || blocked">
+      <template v-if="own.active">
+        <div class="cog-row">
+          <span>{{tr('Last change','上次变更')}} · {{dateText(own.entries.find(h=>h.status==='applied')?.updated_at)}}</span>
+          <button type="button" class="s-btn s-btn-primary" :disabled="!!busy || dirty || blocked || own.running"
+            @click="reviewNow">{{tr('Review now','立即演化')}}</button>
+        </div>
+        <p v-if="own.entries.find(h=>h.status==='applied')?.reason" class="form-hint">{{own.entries.find(h=>h.status==='applied').reason}}</p>
+        <p v-if="reviewError" role="alert">{{tr('Unable to start. Refresh and check model availability and daily limits.','未能启动，请刷新并检查模型和今日可用次数。')}}</p>
+      </template>
+      <fieldset v-if="own.active || proposal || dirty" :disabled="!!busy || blocked || own.running">
         <label v-for="field in fields" :key="field" class="cog-field">
           <span class="cog-row"><span>{{label(field)}}</span>
             <small v-if="form[field]">{{form[field].length}} {{tr('characters','字')}}</small></span>
@@ -149,7 +158,7 @@ window.SK_COMPONENTS['self-evolution'] = {
         <summary>{{tr('Times it looked back','回看记录')}} · {{own.runs.length}}</summary>
         <div v-for="(run,i) in own.runs" :key="i" class="self-run">
           <div class="cog-row cog-progress">
-            <span>{{dateText(run.started)}}<template v-if="run.origin"> · {{run.origin==='reflection' ? tr('During reflection','自省时') : tr('While chatting','聊天时')}}</template></span>
+            <span>{{dateText(run.started)}}<template v-if="run.origin"> · {{run.origin==='manual' ? tr('Manual','手动') : run.origin==='periodic' ? tr('Scheduled','定期') : run.origin==='reflection' ? tr('During reflection','自省时') : tr('While chatting','聊天时')}}</template></span>
             <span>{{outcome(run)}}</span>
           </div>
           <p v-if="runDetail(run)" class="form-hint">{{runDetail(run)}}</p>
@@ -173,7 +182,7 @@ window.SK_COMPONENTS['self-evolution'] = {
             </details>
             <div v-for="field in fields" :key="field" class="cog-text">
               <template v-if="h[field+'_before']!==h[field+'_after']">
-                <strong>{{label(field,h.layered)}}</strong>
+                <strong>{{label(field)}}</strong>
                 <del v-for="(line,i) in changedLines(h[field+'_after'],h[field+'_before'])" :key="'old'+i" style="display:block">{{line}}</del>
                 <ins v-for="(line,i) in changedLines(h[field+'_before'],h[field+'_after'])" :key="'new'+i" style="display:block;color:var(--accent)">{{line}}</ins>
               </template>

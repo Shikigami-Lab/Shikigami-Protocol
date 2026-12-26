@@ -230,6 +230,59 @@ async def review(app, session, m, kind, revision, *, anchor_only=False, limit=No
     return result
 
 
+async def initialize_anchor(app, session, m, **options):
+    """Seed from the current card only. Never overwrite an existing self, even after reset."""
+    from . import cognition, evolve
+    from src.utils.persona_context import authored_persona
+    if not host._enabled(m, session):
+        return
+    profile = host._profile(session)
+    if not profile.get("base_prompt") or not cognition._enabled(m, profile, "evolution"):
+        return
+    own = evolve.state(app, m, profile)
+    if own["entries"]:
+        return
+    requests = 0
+    state = cognition.history(m, profile, "evolution")
+    if not state["editable"]:
+        return
+    if not state["current"].get("core_anchor"):
+        result = await review(app, session, m, "evolution", state["revision"],
+                              anchor_only=True, limit=1, **options)
+        requests = result.get("requests", 0)
+        if result["status"] != "completed" or host._profile(session) != profile:
+            return requests
+        state = cognition.history(m, profile, "evolution")
+    anchor = state["current"].get("core_anchor")
+    if anchor and own["enabled"] and host.current_manager(app, session) is m:
+        evolve.edit(m, profile, {"anchor":anchor,"self":authored_persona(profile)},
+                    expected_revision=own["revision"])
+    return requests
+
+
+def schedule_anchor(app, session):
+    """New/imported characters do not need a conversation to get an anchor."""
+    import asyncio
+    import logging
+    from src.api.memory import get_or_create_manager_for_session
+    if not session or not getattr(app.state, "config", None):
+        return
+    if getattr(session, "_anchor_task", None) is not None:
+        return
+    async def prepare():
+        try:
+            if getattr(session, "retired", False):
+                return
+            manager = get_or_create_manager_for_session(app, session)
+            if host.is_v3(manager):
+                await initialize_anchor(app, session, manager)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Anchor initialization failed (%s)", type(exc).__name__)
+        finally:
+            session._anchor_task = None
+    session._anchor_task = asyncio.create_task(prepare())
+
+
 async def periodic(app, session, m, result, **options):
     """One optional review after a settled automatic page, within the remaining task budget."""
     from . import cognition
@@ -239,6 +292,13 @@ async def periodic(app, session, m, result, **options):
         return
     from . import evolve
     if evolve.active(m, profile):
+        info = progress(m, profile)
+        if info["interval"] > 0 and info["turns"] >= info["interval"]:
+            if evolve.start_review(app, session, "periodic", limit=remaining, **options):
+                result["persona_review"] = "running"
+        return
+    if m._cfg.get("v3_self_evolution_enabled"):
+        result["requests"] += await initialize_anchor(app, session, m, **options) or 0
         return
     state = cognition.history(m, profile, "evolution")
     info = state["progress"]

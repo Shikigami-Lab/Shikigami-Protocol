@@ -409,7 +409,9 @@ async def import_tavern_card(request: Request, file: UploadFile = File(...)):
         if sm and profile.get("load_into_chat", True):
             # add_session overwrites any existing in-memory session with the same id.
             if not (hasattr(sm, "_sessions") and profile_id in sm._sessions):
-                sm.add_session(profile_id, profile["display_name"])
+                session = sm.add_session(profile_id, profile["display_name"])
+                from src.memory.v3.revisit import schedule_anchor
+                schedule_anchor(request.app, session)
     except Exception:
         # Hot-load failure shouldn't fail the import itself.
         pass

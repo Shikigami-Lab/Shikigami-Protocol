@@ -71,12 +71,12 @@
     automation: ['整理与遗忘', 'Organization and forgetting'], budget: ['请求与费用', 'Requests and cost'],
     personaReview: ['人格如何变化', 'How the persona changes'],
     evoSelf: ['角色自主改写', 'Character-led'], evoTurns: ['定期微调', 'Periodic adjustments'], evoOff: ['固定基础人设', 'Original only'],
-    evoSelfHint: ['角色决定何时回顾经历并更新成长补充。基础人设和锚点始终由你维护。', 'The character reviews experiences and updates a separate growth note. You control the base persona and anchor.'],
+    evoSelfHint: ['角色可以主动回顾，也按轮次审视。演化更新完整现稿，锚点和作者原稿不变。','Character-led and scheduled reviews edit the current persona. The anchor and authored original stay fixed.'],
     evoTurnsHint: ['按聊天轮次审视，在原稿上小幅调整人设和风格。整理记忆时发现明显变化也可触发。', 'Review after a set number of turns or when memory processing finds a clear change. Adjust the existing persona and style gradually.'],
     evoOffHint: ['只使用基础人设及其表达风格。保留演化历史，暂停更新。', 'Use the original persona and voice. Keep revision history and pause updates.'],
     evoNeeds: ['启用条件', 'Requirements'], evoMissing: ['尚未满足的条件', 'Requirements to meet'],
     needMemory: ['记忆总开关已开启（关闭后会用回基础人设）', 'Memory is on (when off, the original persona is used)'],
-    needModel: ['已选择记忆模型', 'A memory model is selected'], needAnchor: ['已确认锚点（确认前仍按轮次检查）', 'Anchor confirmed (turn checks continue until then)'],
+    needModel: ['已选择记忆模型', 'A memory model is selected'], needAnchor: ['已有锚点（首次启用时自动提取）', 'Anchor available (extracted automatically on first use)'],
     needAuto: ['记忆的自动整理已开启', 'Automatic memory maintenance is on'], needInterval: ['审视间隔大于 0', 'Interval above 0'],
     evoReflection: ['关闭自省后，角色仍能在聊天里发起。', 'With reflection off, the character can still start it while chatting.'],
     cognition: ['画像与每日摘要', 'Profile and daily summary'], prompts: ['记忆系统', 'Memory'],
@@ -241,7 +241,7 @@
         ].map(([ok,text]) => ({ok:!!ok,text}));
       },
       groups() {
-        if (this.evolutionOnly) return {personaReview:{self:['v3_self_evolution_daily'],turns:['v3_evolution_interval']}[this.evolutionMode] || []};
+        if (this.evolutionOnly) return {personaReview:{self:['v3_self_evolution_daily','v3_evolution_interval'],turns:['v3_evolution_interval']}[this.evolutionMode] || []};
         return {
           basics:['enabled',preset],
           recall:['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',

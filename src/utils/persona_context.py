@@ -12,18 +12,17 @@ def authored_persona(profile: Dict[str, Any]) -> str:
 
 def self_body(profile, own):
     """Legacy rows contain the whole body. New rows contain only growth."""
-    from src.config.prompt_loader import get_prompt
     growth = own.get("self", "").strip()
     if not own.get("layered"):
         return growth
     base = authored_persona(profile)
     if not growth or growth == base:
         return base
-    return "\n\n".join(filter(None, (base, get_prompt("self_evolution.growth_heading") + "\n" + growth)))
+    return "\n\n".join(filter(None, (base, growth)))
 
 
 def self_persona(profile: Dict[str, Any]) -> str:
-    """The anchor and the rest of the persona, once the character writes the latter itself."""
+    """The anchor and the complete current persona."""
     from src.memory.source_guard import current_self
     own = current_self(profile)
     if not own:

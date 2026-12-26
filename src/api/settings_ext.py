@@ -1187,6 +1187,8 @@ async def create_profile(request: Request, body: ProfileUpdateBody):
     sm = request.app.state.session_manager
     session = sm.add_session(profile_id, body.display_name)
     _ensure_bg_loops(request.app, session)
+    from src.memory.v3.revisit import schedule_anchor
+    schedule_anchor(request.app, session)
 
     return {"ok": True, "profile_id": profile_id}
 
@@ -1211,7 +1213,7 @@ async def load_existing_profile(profile_id: str, request: Request):
 
 
 @router.put("/profiles/{profile_id}")
-async def update_profile(profile_id: str, body: ProfileUpdateBody):
+async def update_profile(profile_id: str, body: ProfileUpdateBody, request: Request = None):
     path = os.path.join(_PROFILES_DIR, f"{profile_id}.json")
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
@@ -1219,6 +1221,7 @@ async def update_profile(profile_id: str, body: ProfileUpdateBody):
     with open(path, "r", encoding="utf-8") as f:
         card = json.load(f)
 
+    first_body = not card.get("base_prompt") and bool(body.base_prompt)
     card["display_name"] = body.display_name
     card["base_prompt"] = body.base_prompt
     card["style_constraint"] = body.style_constraint
@@ -1332,6 +1335,9 @@ async def update_profile(profile_id: str, body: ProfileUpdateBody):
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(card, f, ensure_ascii=False, indent=2)
+    if first_body and request:
+        from src.memory.v3.revisit import schedule_anchor
+        schedule_anchor(request.app, request.app.state.session_manager.get_by_id(profile_id))
     return {"ok": True}
 
 

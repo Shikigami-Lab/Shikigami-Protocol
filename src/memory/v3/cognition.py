@@ -9,7 +9,6 @@ import time
 
 from src.config.memory_v3 import v3_override
 from src.config.prompt_loader import get_locale, get_prompt
-from src.core.persona_evolution import _validate_evolution_output
 from src.core.user_portrait import (_address_key, _stop_address, _update_addresses, _normalize_address_forms,
                                     _resolve_user_intro,
                                     format_mutual_address_facts,
@@ -580,13 +579,10 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
                 or _text(data, "core_anchor") != fields.get("core_anchor")):
             raise ValueError("anchor_conflict")
         base = _text(data, "base_prompt")
-        if len(base) > int(_soft_cap(profile["base_prompt"]) * 1.15):
-            raise ValueError("persona_too_long")
         old_style = fields.get("style_constraint") or profile.get("style_constraint", "")
-        ok, style, _ = _validate_evolution_output(
-            profile.get("base_prompt", ""), base, old_style, data.get("style_constraint", ""))
-        if not ok:
-            raise ValueError("lost_structure")
+        style = data.get("style_constraint") or old_style
+        if not isinstance(style, str):
+            raise ValueError("invalid_style")
         if base == (fields.get("base_prompt") or profile.get("base_prompt")) and style == old_style:
             return None, ""
         fields.update(base_prompt=base, style_constraint=style, evolved_at=time.time(),

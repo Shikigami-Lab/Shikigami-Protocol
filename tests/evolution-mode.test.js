@@ -17,7 +17,7 @@ test('two switches read as one exclusive choice, each with its own option', () =
   ctx.setEvolution('self');
   assert.deepEqual(ctx.draft,{v3_evolution_enabled:true,v3_self_evolution_enabled:true});
   assert.equal(ctx.evolutionMode,'self');
-  assert.deepEqual(ctx.groups.personaReview,['v3_self_evolution_daily']);
+  assert.deepEqual(ctx.groups.personaReview,['v3_self_evolution_daily','v3_evolution_interval']);
   ctx.setEvolution('off');
   assert.equal(ctx.evolutionMode,'off');
   assert.deepEqual(ctx.groups.personaReview,[]);

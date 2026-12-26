@@ -1,7 +1,7 @@
 """Character-initiated change. The character asks, reads its own past and decides.
 
-An author owns the card and anchor. The character edits only a growth note.
-Older whole-persona versions remain readable and reversible.
+The author owns the original and anchor. Each revision stores a complete current body.
+Earlier additive versions are materialized without rewriting the history.
 Drafts share the v3_cognition table under their own kind, so the interval-based
 evolution history stays intact and takes over again when this is switched off.
 """
@@ -96,6 +96,10 @@ def _read(m, db, *, stored=True):
     return rows, current, _token(m, rows, current, scope)
 
 
+def _body(profile, draft):
+    return self_body(profile, dict(draft["fields"], layered=draft.get("layered", False)))
+
+
 def _active(m, profile, current):
     fields = current["draft"]["fields"] if current else {}
     has_body = fields.get("self") or (current and current["draft"].get("layered") and profile.get("base_prompt"))
@@ -117,7 +121,7 @@ def project(m, db, profile, marker):
     if not _active(m, profile, current):
         return None, []
     draft = current["draft"]
-    return dict(draft["fields"], layered=bool(draft.get("layered")), memory_generation=marker), draft["refs"]
+    return dict(anchor=draft["fields"]["anchor"], self=_body(profile, draft), memory_generation=marker), draft["refs"]
 
 
 def _append(db, rows, current, draft, action, reason="", template="", job=""):
@@ -202,26 +206,27 @@ def state(app, m, profile):
                          let_go=row["draft"].get("let_go", []) if row["action"] == KIND else [],
                          sources=row["draft"]["refs"],
                          can_rollback=bool(open_ and before))
-            entry["layered"] = bool(row["draft"].get("layered"))
             for name in FIELDS:
                 entry[name + "_before"] = before.get(name, "") if open_ else ""
                 entry[name + "_after"] = row["draft"]["fields"].get(name, "")
+            entry["self_before"] = _body(profile, row["prior"]) if open_ and before else ""
+            entry["self_after"] = _body(profile, row["draft"])
             entries.append(entry)
     fields = current["draft"]["fields"] if current else {}
-    layered = bool(fields and current["draft"].get("layered"))
-    changed = bool(fields and not layered and current["draft"]["authored"] != _authored(profile))
+    changed = bool(fields and current["draft"]["authored"] != _authored(profile))
+    body = _body(profile, current["draft"]) if fields else ""
     return dict(revision=revision, enabled=_enabled(m, profile), active=_active(m, profile, current),
-                current={k: fields.get(k, "") for k in FIELDS}, entries=entries, runs=runs,
-                layered=layered, base=authored_persona(profile),
-                effective_body=self_body(profile, dict(fields, layered=layered)) if fields else "",
+                current=dict(anchor=fields.get("anchor",""), self=body), entries=entries, runs=runs,
+                base=authored_persona(profile), effective_body=body,
                 running=running, used=used, limit=_limit(m), authored_changed=changed,
                 suggested=_suggested(m, profile))
 
 
 def _suggested(m, profile):
-    """Never seed the growth note with a copy of the entire character."""
+    """Seed an editable body from the active persona or the original."""
     evolved = cognition.effective(m, profile).get("persona_evolved") or {}
-    return dict(anchor=(evolved.get("core_anchor") or "").strip(), self="")
+    return dict(anchor=(evolved.get("core_anchor") or "").strip(),
+                self=authored_persona(evolved) or authored_persona(profile))
 
 
 def _write(m, profile, expected, change):
@@ -246,15 +251,13 @@ def edit(m, profile, changes, *, expected_revision):
 
     def change(rows, current):
         draft = deepcopy(current["draft"] if current else _EMPTY)
+        if draft.get("layered"):
+            draft["fields"]["self"] = _body(profile, draft)
+            draft.pop("layered")
         draft["fields"].update({k: v.strip() for k, v in changes.items()})
-        if "self" in changes:
-            draft["layered"] = True
-            if draft["fields"]["self"] == authored_persona(profile):
-                draft["fields"]["self"] = ""
-        if not draft["fields"].get("anchor") or not (draft["fields"].get("self")
-                or (draft.get("layered") and profile.get("base_prompt"))):
+        if not all(draft["fields"].get(k) for k in FIELDS):
             raise ValueError("invalid_edit")
-        draft["authored"] = draft["authored"] or _authored(profile)
+        draft["authored"] = _authored(profile)
         return draft, "manual"
     return _write(m, profile, expected_revision, change)
 
@@ -319,7 +322,13 @@ def worth_another_look(m, session):
     return last is None or (getattr(session, "last_user_message_time", 0) or 0) > last
 
 
-def start(app, session, about, origin):
+def start_review(app, session, origin, **options):
+    about = ("回顾这段时间的经历，哪些改变值得融入现在的人格？" if get_locale() == "zh" else
+             "Review your experiences. What lasting changes belong in your persona?")
+    return start(app, session, about, origin, **options)
+
+
+def start(app, session, about, origin, **options):
     """Run in the background. The conversation never waits for it."""
     about = " ".join(about.split()) if isinstance(about, str) else ""
     m = _ready(app, session) if 0 < len(about) <= MAX_ABOUT else None
@@ -335,7 +344,11 @@ def start(app, session, about, origin):
     async def work():
         result = dict(status="failed", reason="interrupted")
         try:
-            result = await run(app, session, m, about, run_id=run_id)
+            from . import revisit
+            through = revisit.progress(m, host._profile(session))["through"]
+            result = await run(app, session, m, about, run_id=run_id, **options)
+            if result["status"] in ("changed", "unchanged"):
+                revisit._mark(m, through, "applied" if result["status"] == "changed" else "unchanged")
         except Exception as exc:
             log.warning("Self review stopped (%s)", type(exc).__name__)
             result = dict(status="failed", reason="unavailable")
@@ -507,6 +520,8 @@ class _Review:
         self.head = rows[0]["version"] if rows else 0
         self.job = f"self-{run_id or 0}-{time.time_ns()}"
         self.supplied = []
+        self.remaining = None
+        self.portrait_version = None
 
     def valid(self):
         """The same settings, texts and permissions as when the character asked."""
@@ -516,6 +531,8 @@ class _Review:
             return False
         profile = host._profile(self.session)
         if _authored(profile) != self.authored or not _enabled(m, profile):
+            return False
+        if self.portrait_version is not None and cognition.history(m, profile, "portrait")["revision"] != self.portrait_version:
             return False
         with m.facts.transaction() as db:
             head = db.execute("SELECT max(version) FROM v3_cognition WHERE kind=?", (KIND,)).fetchone()[0] or 0
@@ -527,6 +544,10 @@ class _Review:
                 and (not self.supplied or 0 in cognition._verify(m)({0: self.supplied})))
 
     async def ask(self, system, data, *, own_voice=False):
+        if self.remaining is not None:
+            if self.remaining <= 0:
+                raise BudgetDenied("review budget")
+            self.remaining -= 1
         if self.run_id:
             with self.m.facts.transaction() as db:
                 db.execute("UPDATE v3_self_runs SET requests=requests+1 WHERE id=?", (self.run_id,))
@@ -542,8 +563,31 @@ class _Review:
                                  (card.get("user_persona") or {}).get("introduction") or "")
 
 
-def _longest(locale):
-    return 6000 if locale == "zh" else 20000
+def _apply_edits(body, edits):
+    """Resolve literal, unambiguous spans in the same version before writing anything."""
+    if not isinstance(edits, list):
+        raise _Stop("invalid_reply")
+    spans = []
+    for edit in edits:
+        if not isinstance(edit, dict):
+            raise _Stop("invalid_reply")
+        old, new = edit.get("before"), edit.get("after")
+        if not isinstance(old, str) or not old.strip() or not isinstance(new, str):
+            raise _Stop("invalid_reply")
+        start = body.find(old)
+        if start < 0 or body.find(old, start + 1) >= 0:
+            raise _Stop("invalid_reply")
+        spans.append((start, start + len(old), new))
+    pos, parts = 0, []
+    for start, end, text in sorted(spans):
+        if start < pos:
+            raise _Stop("invalid_reply")
+        parts.extend((body[pos:start], text))
+        pos = end
+    result = "".join([*parts, body[pos:]])
+    if not result.strip():
+        raise _Stop("invalid_reply")
+    return result
 
 
 def _decision(data, rows, locale):
@@ -552,17 +596,16 @@ def _decision(data, rows, locale):
         return None, reason.strip()[:300] if isinstance(reason, str) else ""
     text, reason = (data.get(k).strip() if isinstance(data.get(k), str) else "" for k in ("account", "reason"))
     evidence = _strings(data.get("evidence"), len(rows))
-    # Some slack over the length asked for.
-    if (not text or not reason or not evidence or not set(evidence) <= rows.keys()
-            or len(text) > _longest(locale)):
+    if not text or not reason or not evidence or not set(evidence) <= rows.keys():
         raise _Stop("invalid_reply")
     return dict(account=text, evidence=evidence), reason[:300]
 
 
-async def run(app, session, m, about, *, run_id=None, ledger=None, transport=None):
+async def run(app, session, m, about, *, run_id=None, ledger=None, transport=None, limit=None):
     """Search with the memory model, then let the character read and decide."""
     try:
         review = _Review(app, session, m, run_id, ledger, transport)
+        review.remaining = limit
         if not _active(m, review.profile, review.current):
             return dict(status="failed", reason="disabled")
         locale, fields = review.locale, review.current["draft"]["fields"]
@@ -590,6 +633,7 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         seen = {(r["id"], r["start_char"]) for r in rows.values()}
         rows.update(_label([r for r in recent if (r["id"], r["start_char"]) not in seen], len(rows)))
 
+        review.portrait_version = cognition.history(m, review.profile, "portrait")["revision"]
         card = cognition.effective(m, review.profile)
         macros = review.macros(card)
         persona = expand_macros(self_persona(card), macros)
@@ -599,17 +643,13 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         # Only the current verified draft can supply a character's own experiences.
         original = {k: expand_macros(review.profile.get(k) or "", macros)
                     for k in ("base_prompt", "style_constraint")}
-        layered = review.current["draft"].get("layered", False)
+        body = _body(review.profile, review.current["draft"])
         task = rule("write", about=about)
         output = rule("write_output")
         thoughts = _thoughts(m)
-        # One copy of each input: the system supplies the anchor and current
-        # growth (or a verified legacy body). The card is always separate.
-        if layered:
-            persona = expand_macros(rule("heading") + "\n" + fields["anchor"], macros)
-            if fields["self"]:
-                persona += "\n\n" + rule("growth_heading") + "\n" + expand_macros(fields["self"], macros)
-        data = dict(original=original, legacy_body=not layered, thoughts=[r["content"][:300] for r in thoughts])
+        data = dict(original=original, thoughts=[r["content"] for r in thoughts])
+        if (card.get("user_portrait_config") or {}).get("enabled"):
+            data["portrait"] = (card.get("user_portrait") or {}).get("content", "")
         for look in (True, False):
             system = "\n\n".join([persona, task, *([rule("write_look")] if look else []), output])
             review.supplied = _refs([*rows.values(), *thoughts])
@@ -627,17 +667,14 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             return dict(status="unchanged", reason=reason)
         # The monologue is the decision. The character then turns it into a text to be played from.
         cited = {k: rows[k] for k in change["evidence"]}
-        material = dict(original=original, account=change["account"], rows=_show(cited),
-                        legacy_body=not layered)
-        system = "\n\n".join([persona, rule("settle")])
+        material = dict(original=original, account=change["account"], rows=_show(cited), current=body)
+        system = "\n\n".join([rule("heading"), fields["anchor"], rule("settle")])
         settled = await review.ask(system, material, own_voice=True)
-        if not isinstance(settled.get("growth"), str) or not settled["growth"].strip():
-            raise _Stop("invalid_reply")
-        text = settled["growth"].strip()
+        text = _apply_edits(body, settled.get("edits"))
         let_go = settled.get("let_go", [])
         if not isinstance(let_go, list) or any(not isinstance(s, str) or not s.strip() for s in let_go):
             raise _Stop("invalid_reply")
-        if layered and text == fields["self"]:
+        if text == body:
             return dict(status="unchanged", reason=reason)
         if not review.valid():
             return dict(status="failed", reason="source_changed")
@@ -649,7 +686,7 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
                 return dict(status="failed", reason="source_changed")
             draft = deepcopy(current["draft"])
             draft["fields"]["self"] = text
-            draft["layered"] = True
+            draft.pop("layered", None)
             draft["authored"] = review.authored
             draft["account"] = change["account"]
             draft["let_go"] = let_go
