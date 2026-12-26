@@ -308,8 +308,9 @@ test('global and profile V3 forms autosave without a save button and fold techni
     visit(render(ctx, []));
     assert.equal(saves, 0);
     assert.equal(fields.get('curation_active_limit'), false);
-    for (const k of ['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',
+    for (const k of ['max_facts_in_prompt','diary_recent_days','diary_older_limit',
         'topic_summary_limit','topic_directory_limit','v3_auto_rebuild']) assert.equal(fields.get(k),false);
+    assert.equal(fields.has('reflection_fact_limit'), false);
     assert.equal(fields.get('semantic_distance'), true);
     assert.equal(fields.has('group_chat_merge_into_history'), !!pid);
     assert.equal(fields.has('daily_run_at_hour'), !pid);

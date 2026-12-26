@@ -346,6 +346,15 @@ class CenterTests(IsolatedAsyncioTestCase):
             side_effect=lambda m, job_id=None: (dict(calls=1, cost=None, usage=[]) if job_id
                                                else dict(daily_cost=920000, remaining_cost=None))))
 
+    async def test_recall_preview_matches_allowed_chat_facts(self):
+        self.seed("Craft", "Brass compass")
+        self.seed("Craft", "Brass ruler", forgotten=True)
+        with patch.object(host, "_profile", return_value={}):
+            data = await self.call("recall/preview", {"query": "Brass"})
+        self.assertIn("compass", data["text"])
+        self.assertNotIn("ruler", data["text"])
+        self.assertEqual(len(data["selected"]), 1)
+
     def seed(self, label, text, *, forgotten=False):
         chat = self.session.conversation_store
         mid = chat.append("user", text)
@@ -693,7 +702,10 @@ class CenterTests(IsolatedAsyncioTestCase):
     async def test_new_stall_repeats_only_two_tasks_after_manual_reads(self):
         await self.check_partial_page(legacy=False, pending=True, repeat=True)
 
-    async def check_partial_page(self, legacy, pending=False, repeat=False):
+    async def test_auto_detaches_old_page_and_can_retry_after_frontier_advances(self):
+        await self.check_partial_page(True, pending=True, recover=True)
+
+    async def check_partial_page(self, legacy, pending=False, repeat=False, recover=False):
         from contextlib import nullcontext
         from src.memory.long_term_store import fact_action_revision
         from src.memory.v3.turns import TurnLedger
@@ -717,8 +729,11 @@ class CenterTests(IsolatedAsyncioTestCase):
             if pending and len(sends) == 4:
                 self.assertEqual(len(context["reads"]), 5)
                 self.assertEqual(context["remaining"], extra["remaining"])
-                self.assertFalse(context["unresolved"])
-                self.assertEqual(len(context["review"]), 5)
+                if recover:
+                    self.assertEqual(len(context["unresolved"]), 5)
+                else:
+                    self.assertFalse(context["unresolved"])
+                    self.assertEqual(len(context["review"]), 5)
                 if repeat and not legacy:
                     return dict(operations=[], remaining=extra["remaining"])
                 return dict(operations=[], **(extra if repeat else {}))
@@ -749,9 +764,19 @@ class CenterTests(IsolatedAsyncioTestCase):
                     state.pop("more")
                     self.assertEqual(state["no_progress_count"], 2)
                     db.execute("UPDATE runner_jobs SET checkpoint=? WHERE page=?", (json.dumps(state), sends[0]))
-            if legacy or pending:
+            if recover:
+                with patch("src.memory.v3.cognition.process", return_value=dict(
+                        status="completed", requests=1, results={"portrait":"applied"})) as portrait:
+                    auto = await host.process(self.app, self.session, reason="daily", decide=decide)
+                    self.assertEqual(auto["status"], "partial")
+                    job = await self.call(path)
+                    self.assertTrue(job["can_resume"])
+                    self.assertEqual((job["review_count"], job["read_count"], job["remaining_count"]), (5,5,2))
+                    result = await self.call(path + "/resume", self.write(job))
+                    portrait.assert_awaited_once()
+            elif legacy or pending:
                 self.assertEqual(job["status"], "paused_no_progress")
-                self.assertIsNone(host.capture(self.m, self.session, self.app, {}, reason="daily"))
+                self.assertEqual(host.capture(self.m, self.session, self.app, {}, reason="daily")["key"], sends[0])
                 body = self.write(await self.call(path))
                 if pending:
                     self.m._cfg["v3_max_requests"] = 1
@@ -790,7 +815,7 @@ class CenterTests(IsolatedAsyncioTestCase):
                 await self.call(path + "/resume", self.write(job), 409)
             self.assertEqual(result["status"], "partial", result)
             job = await self.call(path)
-            self.assertFalse(job["can_resume"])
+            self.assertTrue(job["can_resume"])
             self.assertEqual((job["status"], job["review_count"]), ("partial", 5))
             self.assertEqual(job["deferred"], repeat)
             self.assertEqual(job["remaining_count"], 2 if repeat else 0)
@@ -810,6 +835,59 @@ class CenterTests(IsolatedAsyncioTestCase):
                 self.assertCountEqual([f.content for f in facts], [*names, "Basalt", "Clay"])
                 self.assertEqual(len(next(f for f in facts if f.id == other.id).versions), 1)
                 self.assertEqual(db.execute("SELECT count(*) FROM v3_windows").fetchone()[0], 0)
+
+    async def test_week_with_restart_edit_and_withdrawal(self):
+        from time import time
+        from src.memory.v3.turns import TurnLedger
+        from src.memory.source_policy import SourcePolicy
+        from src.memory.v3.visibility import authorized
+        root = self.m._storage_root
+        start = time() - 7 * 86400
+        labels = "Linen Wool Silk Cotton Hemp Felt Canvas".split()
+        ids = []
+        pages = set()
+
+        async def decide(work, context):
+            self.assertNotIn(work["key"], pages)
+            pages.add(work["key"])
+            ref, row = next((k,r) for k,r in work["rows"].items() if r["role"] == "user")
+            return dict(operations=[dict(op="add", content=row["content"], topic="Samples",
+                                         evidence=[ref], quote=row["content"])])
+
+        with patch.object(host, "_profile", return_value={}):
+            for day, text in enumerate(labels):
+                now = start + day * 86400
+                if day == 3:
+                    self.session.shutdown()
+                    self.m.shutdown()
+                    self.session = Session("fixture", "fixture", "Fixture", str(root))
+                    self.m = MemoryManager("fixture", str(root), dict(enabled=True, vector_enabled=False))
+                    self.app.state.memory_managers["fixture"] = self.m
+                    self.addCleanup(self.m.shutdown)
+                    self.addCleanup(self.session.shutdown)
+                chat = self.session.conversation_store
+                ledger = TurnLedger(chat)
+                with patch("time.time", return_value=now):
+                    attempt = ledger.accept("single", [ledger.instance], None, {"message": text})
+                    ids.append(chat.append("user", text, turn=attempt))
+                    chat.append("assistant", "OK", turn=attempt, speaker="fixture", final_status="completed")
+                    outcome = await host.process(self.app, self.session, reason="daily", now=now, decide=decide)
+                self.assertEqual(outcome["status"], "completed", outcome)
+                self.assertIn(text, (await self.call("recall/preview", {"query": text}))["text"])
+            self.assertEqual(len(pages), 7)
+            self.assertCountEqual([f.content for f in authorized(self.m)], labels)
+            messages = chat.get_all()
+            messages[0].content = "Revised sample"
+            chat.save_all(messages)
+            self.assertTrue(chat.delete_by_id(ids[1]))
+            policy = SourcePolicy(root)
+            for mid in ids[:2]:
+                policy.restrict("single", mid, "deny_model")
+            self.assertCountEqual([f.content for f in authorized(self.m)], labels[2:])
+            preview = await self.call("recall/preview", {"query":"Linen Wool Canvas"})
+            self.assertNotIn("Linen", preview["text"])
+            self.assertNotIn("Wool", preview["text"])
+            self.assertIn("Canvas", preview["text"])
 
     async def test_manual_to_paused_resume_to_undo_with_real_scheduler(self):
         from src.memory.v3.turns import TurnLedger

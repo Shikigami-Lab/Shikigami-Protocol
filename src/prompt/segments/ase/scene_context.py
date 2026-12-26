@@ -64,14 +64,14 @@ class AseSceneContextSegment(PromptSegment):
         time_ctx = _get_time_ctx(hour, locale)
 
         parts = [(
-            "Only proactively bring up a past event when a Conversation Recall source is supplied. "
+            "Use a Conversation Recall source for direct quotations about past events. "
             "Base it on what the user said in the original conversation, and keep its original date and meaning. "
             "Stay with that one event. Do not add unrelated old details or progress from the dialogue history. "
             "Thoughts, plans, and an old countdown do not establish that an event happened. "
             "Give an exact date or duration for a personal event only if the supplied original user messages "
             "establish it. Never reconstruct a missing date from a previous assistant reply or a reflection."
             if locale == "en" else
-            "主动提起旧事要有已选定的「对话回忆」原话素材。按当时的日期和意思来聊。"
+            "直接引用过去的话时要有已选定的「对话回忆」原话素材。按当时的日期和意思来聊。"
             "只聊这件旧事，别从对话历史带入无关细节或旧进度。自省联想、计划或旧倒计时都不能当作已发生的事实。"
             "用户原话能够确认时才说个人事件的具体日期或天数；不要根据旧的角色回复或自省猜补日期。"
         )]

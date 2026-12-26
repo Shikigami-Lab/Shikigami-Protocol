@@ -18,7 +18,7 @@ from src.memory.source_guard import bind_card, epoch
 from src.memory.source_policy import SourcePolicy
 from src.prompt.macros import build_macro_table, expand_macros
 from src.utils.persona_context import persona_prompt_parts, resolve_user_name
-from . import host, operations, scheduler, specialist, visibility
+from . import attribution, host, operations, scheduler, specialist, visibility
 from .budget import BudgetDenied
 from .transport import SendError
 
@@ -117,13 +117,27 @@ def _head(db, m, profile, kind, scope, verify):
                      (kind,)).fetchone()
     baseline = _baseline(profile, kind, scope[1])
     draft = json.loads(row["draft"]) if row else baseline
+    if kind == "portrait" and "parts" not in draft and draft["refs"] and draft["proof"] == _digest(draft["refs"]):
+        def ancestors():
+            for item in db.execute("SELECT prior FROM v3_cognition WHERE kind=? ORDER BY version DESC", (kind,)):
+                prior = json.loads(item["prior"])
+                if prior.get("proof") != _digest(prior["refs"]) or prior.get("legacy"):
+                    break
+                yield prior
+        draft = attribution.inherit_history(draft, ancestors())
+        draft["proof"] = _digest(draft["refs"])
     usable = _usable(draft, baseline["origin"], scope, verify)
     if not usable:
-        draft = baseline
+        partial = None
+        if (scope[2] and draft["origin"] == baseline["origin"] and (not draft["legacy"] or scope[1])
+                and _digest(draft["refs"]) == draft["proof"]):
+            partial = attribution.project(draft, verify)
+        draft = partial or baseline
+        draft["proof"] = _digest(draft["refs"])
     if kind == "portrait":
         draft = dict(draft, fields=_block(profile, kind, draft, scope[0]), origin=None)
     version = row["version"] if row else 0
-    revision = _digest([m.engine_version.token(), kind, version, draft["origin"], scope, usable])
+    revision = _digest([m.engine_version.token(), kind, version, draft["origin"], scope, usable, draft["proof"]])
     return version, draft, revision
 
 
@@ -276,8 +290,10 @@ def _change(m, profile, kind, expected, *, changes=None, target=None):
                 draft["fields"].update(content=body, updated_at=time.time())
                 previous = json.loads(row["prior"])
                 draft["legacy"] |= previous["legacy"]
-                draft["refs"].extend(ref for ref in previous["refs"] if ref not in draft["refs"])
-                draft["proof"] = _digest(draft["refs"])
+                attribution.attribute(previous, draft, prior["refs"])
+        if changes is not None:
+            attribution.attribute(prior, draft, [])
+        draft["proof"] = _digest(draft["refs"])
         if scope != _scope(m):
             return {"status": "conflict"}
         _append(db, kind, seq, prior, draft, action)
@@ -329,7 +345,9 @@ def _rules(m, profile, purpose, locale, *, review=False):
     zh = locale == "zh"
     schema = dict(reason="...", evidence=["ref1"], quote="...", quotes={})
     if purpose == "portrait":
-        schema.update(overview="...", content="...")
+        schema.update(overview="...", content="...", line_evidence=[["ref1"], ["ref1"]])
+        text += ("\nline_evidence 按简介和正文的非空行顺序逐行列出依据（标题也算），仅用 evidence 中的编号。沿用的内容尽量保持原文。" if zh else
+                 "\nIn line_evidence cite evidence IDs per nonempty line of overview then content, including headings. Keep unchanged lines verbatim.")
         text += ("\noverview 写成一段简洁的人物小传，约 100–180 字。首句概括这个人最鲜明的特质，把处境、追求和性格连成一条线。别从住址或近期安排起笔，出差行程、项目清单、饮食和训练明细不属于简介。content 是后续分节正文，用具体依据展开，不复述开头。引用编号只用于 evidence 和 quotes。"
                  "简介和正文中不出现编号、来源标注或脚注。改写原稿时去掉旧的引文标注。"
                  if zh else "\nWrite overview as a single 60–100 word introduction. Lead with a defining trait, connecting background and aspirations to character. Avoid itineraries and inventories. Use content to expand on it in sections. "
@@ -473,7 +491,8 @@ def _evolution_evidence(rows):
     return own_reply and len(turns) >= 2
 
 
-def _apply_address_evidence(data, rows, fields, refs):
+def _apply_address_evidence(data, rows, fields, refs, sources=None):
+    sources = {} if sources is None else sources
     """Use row references independently of the portrait's biographical citations."""
     if not data.get("address_forms"):
         return
@@ -511,7 +530,9 @@ def _apply_address_evidence(data, rows, fields, refs):
                 continue
             if key not in data["evidence"]:
                 _, support = operations._evidence({"evidence": [key], "quote": quote}, rows)
-                refs.extend(support)
+                sources.setdefault((item.get("direction"), form), []).extend(support)
+            else:
+                sources.setdefault((item.get("direction"), form), []).append(refs[data["evidence"].index(key)])
             matches.append((row.get("timestamp") or 0, quote))
         if matches:
             stamp, quote = max(matches)
@@ -534,6 +555,8 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
         if len(anchor) > 2000 or not (profile.get("base_prompt") or "").strip():
             raise ValueError("invalid_anchor")
         fields["core_anchor"] = anchor
+        attribution.attribute(prior, draft, [])
+        draft["proof"] = _digest(draft["refs"])
         return draft, ""
     if data.get("unchanged") is True and len(data) == 1:
         return None, ""
@@ -560,6 +583,7 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
         from .revisit import resolve_quotes
         resolve_quotes(data, rows)
     _, refs = operations._evidence(data, rows)
+    lines, forms = {}, {}
     if purpose == "portrait":
         if any(r["speaker_role"] != "user" for r in refs):
             raise ValueError("wrong_speaker")
@@ -568,7 +592,14 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
         if overview and not body.startswith(overview):
             body = overview + "\n\n" + body
         fields["content"] = _portrait_prose(body, rows)
-        _apply_address_evidence(data, rows, fields, refs)
+        cited = data.get("line_evidence")
+        prose = [s.strip() for s in fields["content"].splitlines() if s.strip()]
+        evidence = dict(zip(data["evidence"], refs))
+        if isinstance(cited, list) and len(prose) == len(cited):
+            for line, ids in zip(prose, cited):
+                if isinstance(ids, list) and ids and all(isinstance(k, str) and k in evidence for k in ids):
+                    lines.setdefault(line, []).extend(evidence[k] for k in ids)
+        _apply_address_evidence(data, rows, fields, refs, forms)
         if fields == prior["fields"]:
             return None, ""
         fields.update(updated_at=time.time(), refresh_count=int(fields.get("refresh_count", 0)) + 1)
@@ -587,9 +618,7 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
             return None, ""
         fields.update(base_prompt=base, style_constraint=style, evolved_at=time.time(),
                       evolution_count=int(fields.get("evolution_count", 0)) + 1)
-    for ref in refs:
-        if ref not in draft["refs"]:
-            draft["refs"].append(ref)
+    attribution.attribute(prior, draft, refs, lines=lines, forms=forms)
     draft["proof"] = _digest(draft["refs"])
     return draft, reason
 

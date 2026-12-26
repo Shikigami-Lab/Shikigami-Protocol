@@ -9,6 +9,7 @@ import asyncio
 from collections import defaultdict
 from contextlib import closing
 from copy import deepcopy
+from . import attribution
 from datetime import datetime
 from hashlib import sha256
 from itertools import zip_longest
@@ -74,17 +75,23 @@ def _versions(db, allowed, verify):
     valid = verify(cited) if cited and allowed and verify else set()
     for row in rows:
         row["usable"] = not row["draft"]["refs"] or row["version"] in valid
+    if rows and not rows[0]["usable"] and allowed:
+        latest = attribution.inherit_history(rows[0]["draft"], (row["prior"] for row in rows))
+        partial = attribution.project(latest, verify)
+        if partial and partial["fields"].get("self", "").strip():
+            rows[0]["partial"] = partial
     return rows
 
 
 def _current(rows):
-    # A withdrawn source retires the drafts that rest on it, never the ones before it.
+    if rows and "partial" in rows[0]:
+        return dict(rows[0], draft=rows[0]["partial"], reason="")
     return next((r for r in rows if r["usable"]), None)
 
 
 def _token(m, rows, current, scope):
     raw = [m.engine_version.token(), rows[0]["version"] if rows else 0,
-           current["version"] if current else 0, scope]
+           current["version"] if current else 0, scope, current["draft"]["refs"] if current else []]
     return sha256(_json(raw).encode()).hexdigest()
 
 
@@ -259,6 +266,7 @@ def edit(m, profile, changes, *, expected_revision):
         if not all(draft["fields"].get(k) for k in FIELDS):
             raise ValueError("invalid_edit")
         draft["authored"] = _authored(profile)
+        attribution.attribute(current["draft"] if current else _EMPTY, draft, [])
         return draft, "manual"
     return _write(m, profile, expected_revision, change)
 
@@ -710,8 +718,11 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             draft["authored"] = review.authored
             draft["independent"] = independent
             draft["let_go"] = let_go
-            # The new text grew out of the old one, so it also rests on the earlier sources.
-            draft["refs"].extend(r for r in refs if r not in draft["refs"])
+            base = deepcopy(current["draft"])
+            if base.get("layered"):
+                base["fields"]["self"] = body
+                base.pop("parts", None)
+            attribution.attribute(base, draft, refs)
             version = _append(db, saved, current, draft, KIND, reason,
                               sha256(task.encode()).hexdigest(), review.job)
         return dict(status="changed", version=version, reason=reason)

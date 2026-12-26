@@ -470,6 +470,21 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.edit("Stale.", rev)["status"], "conflict")
         self.assertEqual(self.effective()["user_portrait"]["content"], "Handwritten.")
 
+    async def test_independent_portrait_lines_and_manual_text_survive_withdrawal(self):
+        self.replies = [dict(self.portrait, content="Square labels.\n\nOther exhibit.",
+                             evidence=["single:1", "single:3"],
+                             line_evidence=[["single:1"], ["single:3"]],
+                             quotes={"single:3": self.work["rows"]["single:3"]["content"]})]
+        await self.process("portrait")
+        current = self.history()
+        self.assertIn("Square labels.", current["current"]["content"])
+        self.edit(current["current"]["content"] + "\nOwner note.", current["revision"])
+        self.policy.restrict("single", 1, "no_record")
+        visible = self.effective()["user_portrait"]["content"]
+        self.assertNotIn("Square labels", visible)
+        self.assertIn("Other exhibit.", visible)
+        self.assertIn("Owner note.", visible)
+
     async def test_history_and_rollback_preserve_evidence_until_withdrawal(self):
         from src.memory.v3 import cognition
         self.replies = [self.portrait]
@@ -484,7 +499,9 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.policy.restrict("single", 1, "no_record")
         redacted = self.history()
         self.assertNotIn("square", str(redacted) + str(self.effective()))
-        self.assertNotIn("Reworded", str(redacted))
+        # The separately authored edit remains readable, not the withdrawn original.
+        self.assertIn("Reworded", str(redacted))
+        self.assertNotIn("Reworded", str(self.effective()))
         self.assertNotEqual(cognition.rollback(self.m, self.profile, "portrait", version,
                                                expected_revision=redacted["revision"])["status"], "applied")
 

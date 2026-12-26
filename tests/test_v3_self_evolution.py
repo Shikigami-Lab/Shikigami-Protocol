@@ -295,6 +295,19 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertNotIn(TALE, str(self.sent))
         self.assertEqual(json.loads(self.sent[-1]["messages"][1]["content"])["input"]["original"]["base_prompt"], self.profile["base_prompt"])
 
+    async def test_removing_one_source_preserves_other_paragraphs_and_anchor(self):
+        self.confirm(**{"self": "Guide.\nDisplay cards."})
+        change = dict(reason="New exhibit.", edits=[
+            dict(op="add", before="Display cards.", after="Offer a tour.")])
+        result = await self.look(self.find, self.write, change)
+        self.assertEqual(result["status"], "changed", result)
+        self.assertIn("Offer a tour.", self.persona())
+        self.policy.restrict("single", 1, "deny_model")
+        self.assertNotIn("Offer a tour.", self.persona())
+        self.assertIn("Display cards.", self.persona())
+        self.assertEqual(self.state()["current"]["anchor"], ANCHOR)
+        self.assertNotIn(TALE, str(self.state()))
+
     async def test_retained_persona_can_evolve_without_rereading_deleted_chat(self):
         self.confirm()
         # One independently retained citation. A deleted parent can invalidate

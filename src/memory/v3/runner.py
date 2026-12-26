@@ -160,8 +160,7 @@ def _date_source(op, rows):
 
 
 def _reviewable(issue):
-    # A rejected no-op or an ineligible maintenance proposal has no effect
-    # to undo. Never waive a failed write, evidence check or mandate.
+    # Only these proposals support explicit reassessment by a cited keep.
     return not issue.get('grouped') and (
         issue.get('op'), issue.get('status'), issue.get('reason')) in {
         ('keep', 'invalid', 'missing_target_or_revision'),
@@ -171,30 +170,18 @@ def _reviewable(issue):
     }
 
 
-def _optional(issue):
-    # The quoted words already carry a record, or two records could not be tied
-    # together. Nothing is missing from the page itself, so it need not wait.
-    # Failed evidence, authorization and unknown targets never qualify.
-    return not issue.get('grouped') and issue.get('reason') in {
-        # An inactive target means an archived record holds these words. It stays archived.
-        'add': ('operation_conflict', 'existing_event', 'inactive_target',
-                'Source already belongs to another event'),
-        'link': ('Invalid record pair', 'same_target', 'stale_revision', 'protected'),
-        # Asking to leave a record alone, with fields that do not belong there.
-        'keep': ('unexpected_fields',),
-    }.get(issue.get('op'), ())
-
-
-def _only_optional(issues):
-    return bool(issues) and all(map(_optional, issues))
-
-
 def _can_set_aside(issues):
-    # Only receipts issued by the local operation transaction can be detached.
-    # Outbox, scope denials, group conflicts and pending writes are not receipts.
     return bool(issues) and all(
-        (r.get("independent") or _optional(r)) and not r.get("grouped")
-        and r.get("status") in ("invalid", "blocked") for r in issues)
+        not r.get('grouped') and not r.get('outside_scope') and r.get('status') in ('invalid', 'blocked')
+        and r.get('op') not in (*outbox.ACTIONS, 'check_mandate', 'skip_tracking')
+        for r in issues)
+
+
+def detachable(state):
+    """Only an evaluated page with durable receipts can leave the main queue."""
+    return (bool(state.get('results')) and not state.get('has_mandates')
+            and not state.get('specializing') and not state.get('manual_only')
+            and _can_set_aside(state.get('unresolved')))
 
 
 def _park_rejections(state):
@@ -289,7 +276,7 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
         conflict = oid in conflicts or op.get('group') in conflicting_groups
         if conflict or oid in denied or op.get('group') in denied_groups:
             issues[oid] = dict(operation_id=oid, target=_target(op, work['rows']),
-                               op=op['op'], id=op.get('id'), status='blocked',
+                               op=op['op'], id=op.get('id'), status='blocked', outside_scope=True,
                                reason='group_conflict' if conflict else 'outside_scope')
         elif op['op'] == 'skip_tracking':
             task = op.get('commitment_id')
@@ -333,19 +320,10 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     for oid, receipt in zip(accepted, receipts, strict=True):
         row = dict(receipt, operation_id=oid)
         if row['status'] in ('invalid', 'blocked'):
-            # An individually rejected content edit has no side effect. Keep
-            # unresolved sources, date reassessment and maintenance workflows
-            # attached to the page until their own repair step completes.
-            op = fresh[oid]
-            refs = op.get("evidence")
-            independent = (
-                row["op"] in ("add", "update", "reinforce")
-                and row["reason"] != "source_denied"
-                and isinstance(refs, list) and bool(refs)
-                and all(isinstance(ref, str) and ref in work["rows"] for ref in refs)
-                and not (row["op"] == "add" and op.get("event_date"))
-            )
-            issues[oid] = dict(row, target=_target(op, work["rows"]), independent=independent)
+            issues[oid] = dict(row, target=_target(fresh[oid], work["rows"]))
+            evidence = fresh[oid].get("evidence", [])
+            if not isinstance(evidence, list) or any(not isinstance(r, str) or r not in work["rows"] for r in evidence):
+                issues[oid]["outside_scope"] = True
             if fresh[oid].get('group'):
                 issues[oid]['grouped'] = True
             elif row['op'] == 'add' and row['reason'] == 'unverified_date':
@@ -392,25 +370,17 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     pages = set(state.get('visited_pages', ()))
     new_pages = set(batch.get('next_pages', ())) - pages
     updated = dict(results=list(results.values()), unresolved=list(issues.values()),
-                   **{k: state[k] for k in ('manual_only', 'has_mandates', 'review') if k in state},
+                   **{k: state[k] for k in ('manual_only', 'has_mandates', 'review', 'retry', 'portrait_attempt', 'cognition_results') if k in state},
                    cognition=sorted(set(state.get('cognition', [])) | set(batch.get('cognition', []))),
                    visited_pages=sorted(pages | new_pages),
                    reads=batch['reads'], remaining=batch['remaining'],
-                   **({'waived': True} if state.get('waived') else {}),
                    progress_count=state.get('progress_count', 0) + applied, no_progress_count=0)
     if applied == polished and not deliveries and not new_pages and (
             batch['more'] or issues or updated['reads'] or updated['remaining']):
         updated['no_progress_count'] = state.get('no_progress_count', 0) + 1
         repeated = any(r['operation_id'] in fresh and r['operation_id'] in issues
                        for r in state['unresolved'])
-        if repeated or batch.get('settle') or updated['no_progress_count'] >= _STALL_LIMIT:
-            waiting = batch['more'] or updated['reads'] or updated['remaining']
-            # The model had its chance to correct these. Keep them on record as skipped.
-            # Work it still announces gets one more round, never an open-ended one.
-            if _only_optional(updated['unresolved']) and not (waiting and state.get('waived')):
-                updated['results'].extend(dict(r, status='skipped') for r in updated['unresolved'])
-                updated.update(unresolved=[], waived=True)
-                return updated, 'running'
+        if repeated or updated['no_progress_count'] >= _STALL_LIMIT:
             return updated, 'paused_no_progress'
     return updated, 'delivering' if deliveries else 'running'
 
@@ -473,12 +443,17 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
 
     def finish(db, checkpoint):
         from . import scheduler
-        if scheduler.ack(db, work) is False:
+        if not work.get('retry') and scheduler.ack(db, work) is False:
             raise _StalePage()
         verify(db)
         status, reason = ('partial', 'items_for_review') if checkpoint.get('review') else ('completed', 'completed')
         if checkpoint.get('deferred'):
             status, reason = 'partial', 'work_deferred'
+        if status == "partial" and not mandates and "window" in work:
+            checkpoint["retry"] = dict(window=work["window"], day=work.get("day"),
+                refs=[{k:v for k,v in row.items() if k != "content"} for row in work["rows"].values()])
+        else:
+            checkpoint.pop("retry", None)
         db.execute("""UPDATE runner_jobs SET checkpoint=?,status=?,reason=?,pending=NULL,
                       finished_at=? WHERE page=?""", (_json(checkpoint), status, reason, time(), key))
         return status, reason
@@ -493,8 +468,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
             return False
 
     async def paused_page(reason):
-        # A portrait depends on the authorized messages, not on whether the
-        # fact planner finished. Do not resume its reads or acknowledge the page.
+        # Portrait work uses the authorized page independently of the fact decisions.
         nonlocal requests
         if (specialize and pending is None and requests < max_requests
                 and "portrait" in state.get("cognition", ()) and not state.get("portrait_attempt")):
@@ -511,6 +485,15 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 if result["status"] == "completed":
                     state["cognition_results"] = {"portrait": result.get("results", {}).get("portrait", "unchanged")}
                 db.execute("UPDATE runner_jobs SET checkpoint=? WHERE page=?", (_json(state), key))
+        if automatic and pending is None and not mandates and detachable(state):
+            with store.transaction() as db:
+                verify(db)
+                _park_rejections(state)
+                if state.get("portrait_attempt") == "completed":
+                    state["cognition"].remove("portrait")
+                if state.get("reads") or state.get("remaining") or state.get("more") or state.get("cognition"):
+                    state["deferred"] = {k:state.get(k) for k in ("reads","remaining","more","cognition")}
+                return report(*finish(db, state))
         return report("paused_no_progress", reason)
 
     def admit_delivery(intent):
@@ -538,7 +521,11 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
         with store.transaction() as db:
             verify(db)
             state = json.loads(job['checkpoint'])
-            if job['status'] in ('completed', 'partial'):
+            if work.get("retry") and job["status"] == "partial" and state.get("retry"):
+                state.update(state.pop("deferred", {}))
+                state.update(unresolved=state.pop("review", []), no_progress_count=0, manual_only=True)
+                db.execute("UPDATE runner_jobs SET status='running',checkpoint=? WHERE page=?", (_json(state), key))
+            elif job['status'] in ('completed', 'partial'):
                 return report(job['status'], job['reason'])
             if defer_revision is not None:
                 from .management import digest
@@ -558,7 +545,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 return report(job['status'], job['reason'])
             # Another entry point may have sealed this page before the last
             # worker failed. Only the lease holder knows the final outcome.
-            if automatic and job['status'] in ('failed', 'interrupted'):
+            if automatic and (job["reason"] == "invalid_decision" or job['status'] in ('failed', 'interrupted')):
                 return report(job['status'], job['reason'])
             if automatic and job['status'] == 'paused_budget' and job['reason'] != 'request_limit':
                 return report(job['status'], job['reason'])
@@ -589,7 +576,8 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 # the sole outstanding instruction is "continue".
                 state['manual_only'] = True
                 state['has_mandates'] = bool(mandates)
-                if (job['pending'] is None and not state.get('specializing') and _can_set_aside(issues)
+                if (job['pending'] is None and not state.get('specializing') and state.get('results')
+                        and _can_set_aside(issues) and not any(map(_reviewable, issues))
                         and all(any(r['op'] in ('record', 'skip_tracking') and r['id'] == task['id']
                                     for r in state['results']) for task in mandates)):
                     _park_rejections(state)
@@ -658,23 +646,19 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                     db.execute("""UPDATE runner_jobs SET status='running',reason='awaiting_decision'
                                   WHERE page=?""", (key,))
                 requests += 1
-                settle = False
                 try:
                     page['_admit_send'] = admit_send
                     reply = await decide(page, context)
                 except (TypeError, ValueError):
-                    if not _only_optional(state['unresolved']) or state['reads'] or state['remaining']:
-                        return report('failed', 'invalid_decision')
-                    if state.get('more') is not False:
-                        return report('paused_no_progress', 'invalid_decision')
-                    # An unreadable correction leaves only optional items open.
-                    reply, settle = dict(operations=[]), True
+                    if state.get("more") and state["unresolved"]:
+                        return report("paused_no_progress", "invalid_decision")
+                    return report('failed', 'invalid_decision')
                 try:
-                    pending = _json(dict(_decision(reply, page, reads), recheck=recheck, settle=settle,
+                    pending = _json(dict(_decision(reply, page, reads), recheck=recheck,
                                          date_retry=date_retry, authorization=authorization))
                 except (TypeError, ValueError):
-                    if state.get('more') is True and _only_optional(state['unresolved']):
-                        return report('paused_no_progress', 'invalid_decision')
+                    if state.get("more") and state["unresolved"]:
+                        return report("paused_no_progress", "invalid_decision")
                     # Only a returned decision failed local validation. Never
                     # retry a transport exception or borrow from the next tick.
                     if automatic and not corrected and requests < max_requests:
@@ -731,9 +715,11 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                                 and issue.get('target') == _target(op, work['rows']))]
                     status = 'delivering' if deliveries else 'running'
                 updated['more'] = batch['more']
-                if (status == 'paused_no_progress' and not batch['more']
+                if ((status == 'paused_no_progress' or work.get("retry") and updated['no_progress_count'])
+                        and not batch['more'] and updated.get('results')
                         and not updated['reads'] and not updated['remaining']
                         and not deliveries and not updated.get('has_mandates')
+                        and (automatic or not any(_reviewable(r) for r in updated['unresolved']))
                         and _can_set_aside(updated['unresolved'])):
                     _park_rejections(updated)
                 if not (deliveries or batch['more'] or updated['unresolved']

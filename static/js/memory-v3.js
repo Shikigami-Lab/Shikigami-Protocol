@@ -500,6 +500,14 @@ const MemoryV3 = window.MemoryV3 = (() => {
         }
         this.focus('alert');
       },
+      recallReason(key) {
+        const labels={
+          bm25:['关键词','Keywords'],vector:['语义','Semantic'],pinned:['置顶','Pinned'],
+          member:['主题','Topic'],context:['前文','Earlier messages'],exact:['直接匹配','Exact match'],
+          recent:['近期','Recent'],linked:['关联','Linked'],related:['相关背景','Background']
+        };
+        return labels[key]?this.lang(...labels[key]):key;
+      },
       async request(path,signal,body,scope=this.scope) {
         const {version,key}=scope;
         if (!this.current(signal) || version.engine!=='v3') throw Error('stale');
@@ -559,7 +567,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
           if (['facts','topics','vectors','history'].includes(kind)) params.q=q;
           if (kind==='facts') params.state=state;
           const url=lists.includes(kind)?path+'?'+new URLSearchParams(params):path;
-          const data=await this.request(url,signal);
+          const data=await this.request(url,signal,kind==='recall'?{query:q}:undefined);
           if (!this.current(signal)) return;
           if (lists.includes(kind) && (!Array.isArray(data.items) || data.offset!==offset ||
               (snapshot && snapshot!==data.snapshot))) throw Error('stale');
@@ -1063,6 +1071,26 @@ const MemoryV3 = window.MemoryV3 = (() => {
         <h3>{{ route.subject?.name || label(route.kind) }}</h3>
       </div>
       <template v-if="result">
+        <article v-if="['overview','recall'].includes(route.kind)">
+          <h3>{{ lang('召回预览','Recall preview') }}</h3>
+          <form class="mv3-row" @submit.prevent="load({page:'overview',kind:'recall',path:'recall/preview',q:query})">
+            <input v-model="query" required :placeholder="lang('输入一句话试试','Try a message')">
+            <button class="mv3-primary" :disabled="!query.trim()">{{ lang('预览','Preview') }}</button>
+            <button v-if="route.kind==='recall'" type="button" @click="go('overview')">{{ lang('返回','Back') }}</button>
+          </form>
+          <small>{{ lang('仅预览单聊事实段，不发消息，不调用远程向量服务。','Direct chat facts only. No message or remote embedding request is sent.') }}</small>
+          <template v-if="route.kind==='recall'">
+            <p>{{ result.selected.length }} · ≈ {{ result.tokens }} tokens</p>
+            <p v-if="!result.selected.length">{{ lang('没有命中','No matches') }}</p>
+            <article v-for="item in result.selected" :key="item.id">
+              <small>{{ recallReason(item.reason) }}</small>
+              <p style="white-space:pre-wrap;overflow-wrap:anywhere">{{ item.text }}</p>
+            </article>
+            <details v-if="result.text"><summary>{{ lang('查看注入原文','View prompt text') }}</summary>
+              <p style="white-space:pre-wrap;overflow-wrap:anywhere">{{ result.text }}</p>
+            </details>
+          </template>
+        </article>
         <template v-if="route.kind==='overview'">
           <article>
             <h3>{{ lang('最近整理','Latest run') }} <small>{{ result.engine }} · {{ label(result.enabled?'enabled':'disabled') }}</small></h3>

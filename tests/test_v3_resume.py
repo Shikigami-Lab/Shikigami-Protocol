@@ -108,7 +108,7 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         ids = [r['operation_id'] for r in stalled['unresolved']]
         self.assertEqual(len(ids), 4)
         empty = AsyncMock(return_value={'operations': []})
-        for options in ({'automatic': True}, {'limit': 0}, {}):
+        for options in ({'limit': 0}, {}, {'automatic': True}):
             result = await self.execute(empty, **options)
             self.assertEqual(result['unresolved'], stalled['unresolved'])
         self.assertEqual(empty.await_count, 1)
@@ -285,17 +285,17 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             return receipts
         self.ops.apply = refuse
 
-    async def test_repeated_records_and_failed_links_are_skipped_after_one_correction(self):
+    async def test_repeated_records_and_failed_links_are_reviewable_after_correction(self):
         self.refusing({'blue': 'operation_conflict', 'link': 'Invalid record pair', 'keep': 'unexpected_fields'})
         link = dict(op='link', id='x', target_id='y', evidence=['r'], quote='red')
         decide = AsyncMock(return_value={'operations': [A, B, link, dict(op='keep', id='z')], 'cognition': ['portrait']})
         specialize = AsyncMock(return_value=dict(status='completed', requests=1, results={'portrait': 'applied'}))
         done = await self.execute(decide, 6, automatic=True, specialize=specialize)
-        self.assertEqual((done['status'], decide.await_count), ('completed', 2))
+        self.assertEqual((done['status'], decide.await_count), ('partial', 2))
         self.assertEqual(done['cognition_results'], {'portrait': 'applied'})
-        self.assertEqual({(r['op'], r['status'], r['reason']) for r in done['results']},
-                         {('add', 'applied', 'applied'), ('add', 'skipped', 'operation_conflict'),
-                          ('link', 'skipped', 'Invalid record pair'), ('keep', 'skipped', 'unexpected_fields')})
+        self.assertEqual([r["status"] for r in done["results"]], ["applied"])
+        self.assertCountEqual([r["reason"] for r in done["review"]],
+                              ["operation_conflict", "Invalid record pair", "unexpected_fields"])
         self.assertEqual(self.effects(), ['red', 'ack:page'])
 
     async def test_independent_update_does_not_depend_on_error_vocabulary(self):
@@ -348,9 +348,9 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paused['status'], 'paused_no_progress', ops)
             self.assertFalse([e for e in self.effects() if e.startswith('ack')])
 
-    async def test_unreadable_correction_settles_only_optional_items(self):
+    async def test_unreadable_correction_is_never_success(self):
         self.refusing({'blue': 'inactive_target'})
-        for first, status in (([A, B], 'completed'), ([A, dict(A, evidence=['missing'])], 'failed')):
+        for first, status in (([A, B], 'failed'), ([A, dict(A, evidence=['missing'])], 'failed')):
             self.work['key'] += 'x'
             decide = AsyncMock(side_effect=[{'operations': first}, ValueError()])
             result = await self.execute(decide, 6)
@@ -390,16 +390,19 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['deferred']['more'])
         self.assertEqual(self.effects(), ['red', 'ack:page'])
 
-    async def test_announced_work_gets_one_more_round_after_skipping(self):
+    async def test_no_success_requires_resume_before_ack(self):
         self.refusing({'blue': 'operation_conflict'})
         reply = {'operations': [B], 'remaining': ['check']}
-        finish = AsyncMock(side_effect=[reply, reply, {'operations': [A]}, {'operations': []}])
+        finish = AsyncMock(side_effect=[reply, reply, {'operations': [A]}, {'operations': []}, {'operations': []}])
+        stalled = await self.execute(finish, 8)
+        self.assertEqual(stalled["status"], "paused_no_progress")
+        self.assertFalse(self.effects())
         done = await self.execute(finish, 8)
-        self.assertEqual((done['status'], self.effects()), ('completed', ['red', 'ack:page']))
+        self.assertEqual((done['status'], self.effects()), ('partial', ['red', 'ack:page']))
         self.work['key'] = 'endless'
         endless = AsyncMock(return_value=reply)
         paused = await self.execute(endless, 8)
-        self.assertEqual((paused['status'], endless.await_count), ('paused_no_progress', 3))
+        self.assertEqual((paused['status'], endless.await_count), ('paused_no_progress', 2))
 
     async def test_invalid_portrait_draft_gets_one_fresh_attempt(self):
         bad = dict(status='failed', reason='invalid_cognition', requests=1, results={})

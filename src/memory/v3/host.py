@@ -1,5 +1,6 @@
 """The one admission point for background memory work. No chat tools or worker."""
 import asyncio
+import json
 import logging
 from pathlib import Path
 import time
@@ -116,7 +117,7 @@ def _live_options(app, session, manager):
 
 def capture(manager, session, app, profile, *, reason="auto", now=None, boundary=None, expected_job=None):
     """Freeze work before a reset can race the next turn. No model traffic here."""
-    from . import scheduler
+    from . import scheduler, runner
     if not _enabled(manager, session):
         return None
     config = _live_options(app, session, manager)
@@ -132,11 +133,14 @@ def capture(manager, session, app, profile, *, reason="auto", now=None, boundary
                 """SELECT w.issued FROM v3_windows w JOIN runner_jobs j ON j.page=w.issued
                    WHERE j.status='conflict' AND j.reason='scope_changed'
                       OR j.status='cancelled' AND j.reason='revoked'""")}
-            config["skip_pages"] = {r[0] for r in db.execute(
-                """SELECT w.issued FROM v3_windows w JOIN runner_jobs j ON j.page=w.issued
+            config["skip_pages"] = {page for page, status, pending, checkpoint, pages, failure in db.execute(
+                """SELECT w.issued,j.status,j.pending,j.checkpoint,w.pages,j.reason FROM v3_windows w
+                   JOIN runner_jobs j ON j.page=w.issued
                    WHERE j.status IN ('failed','paused_no_progress','interrupted')
                       OR (j.status='paused_budget' AND j.reason<>'request_limit')
-                      OR (j.status='cancelled' AND j.reason<>'revoked')""")}
+                      OR (j.status='cancelled' AND j.reason<>'revoked')""")
+                if not (status == "paused_no_progress" and pending is None and failure != "invalid_decision"
+                        and runner.detachable(json.loads(checkpoint)) and not json.loads(pages)[0]["pending"])}
         return scheduler.prepare(db, session, app, profile, config=config, reason=reason,
                                  now=time.time() if now is None else now)
 

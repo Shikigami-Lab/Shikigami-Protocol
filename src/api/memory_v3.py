@@ -177,6 +177,30 @@ def _library(request):
     return owner_facts.library(request.app, request.state.session, request.state.manager)
 
 
+@router.post("/recall/preview")
+def recall_preview(request: Request, body: dict):
+    """Preview chat facts without recording an exposure or sending a message."""
+    from types import SimpleNamespace
+    from src.memory.recall_service import fact_context
+    from src.memory.v3 import cognition, host
+    query = body.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise HTTPException(422, detail="Empty query")
+    session, manager = request.state.session, request.state.manager
+    if not manager._cfg.get("enabled"):
+        return dict(text="", selected=[], tokens=0)
+    ctx = SimpleNamespace(extras={"app": request.app}, user_msg=query, session=session,
+                          store=session.conversation_store, n_history_turns=manager._cfg.get("context_turns", 2),
+                          profile=cognition.effective(manager, host._profile(session)))
+    text = fact_context(ctx, manager, manager._cfg.get("max_facts_in_prompt", 8))
+    trace = ctx.extras["memory_trace"]
+    if trace.get("invalidated"):
+        raise StaleEngine("Projection changed")
+    visible = {f.id:f.contextual_content() for f in ctx._memory_view.allowed}
+    return dict(text=text, selected=[dict(item, text=visible[item["id"]]) for item in trace["chosen"]],
+                tokens=trace["estimated_tokens"])
+
+
 @router.get("/overview")
 def overview(request: Request):
     m = request.state.manager

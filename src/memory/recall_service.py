@@ -249,7 +249,7 @@ def _chat_view(ctx, manager):
     from .v3.read_guard import bind_expiry
     view = getattr(ctx, "_memory_view", None)
     if view is None:
-        view = ctx._memory_view = RecallView(manager, details=True)
+        view = ctx._memory_view = RecallView(manager, details=True, proactive=bool(ctx.extras.get("ase_grounded_topics")))
         bind_expiry(manager, view.expiry, ctx.extras.get("read_guard"))
     elif not view.current(manager, verify=True):
         raise ValueError("Stale recall view")
@@ -322,45 +322,63 @@ def _ase_notice():
             if get_locale() == "en" else "【记忆背景。根据当下情境选择是否提及，注意日期，区分计划与已发生的事。】")
 
 
-def _facts(ctx, manager, trace, limit):
+def _prompt_recall(manager, view, profile, query, recent, limit, *, exclude=(), remote=False, preview=False):
     from .v3.recall import _ranked, prompt_slots
-    view = _chat_view(ctx, manager)
     from src.core.user_portrait import address_facts_allowed
-    exclude = set(ctx.extras.get("current_address_fact_ids") or ())
+    exclude = set(exclude)
     exclude.update(f.id for f in view.allowed if f.kind == "address"
-                    and not address_facts_allowed(ctx.profile or {}, f))
-    if ctx.extras.get("ase_grounded_topics"):
-        if not view.current(manager, verify=True):
-            trace["invalidated"] = True
-            return ""
-        trace.update(channels={}, summaries=[])
-        facts = prompt_slots(view, [], trace, limit, exclude, ase=True)
-        return _ase_notice() + "\n" + _render(trace, facts, [], get_locale()) if facts else ""
+                   and not address_facts_allowed(profile or {}, f))
+    facts, summaries, info = _ranked(
+        manager, query, limit=limit, context=recent, details=True, view=view,
+        allow_remote=remote, preview=preview, exclude=exclude, separate_pins=True)
+    if info.get("invalidated") or not view.current(manager, verify=True):
+        return [], [], dict(invalidated=True)
+    return prompt_slots(view, facts, info, limit, exclude), summaries, info
+
+
+def _facts(ctx, manager, trace, limit):
+    view = _chat_view(ctx, manager)
+    ase = ctx.extras.get("ase_grounded_topics")
+    query = ctx.user_msg
+    if ase:
+        topic = ctx.extras.get("ase_chosen_topic") or {}
+        query = "\n".join(filter(None, [ctx.extras.get("ase_thought"), topic.get("material")]))
     store = getattr(ctx, "store", None)
     count = min(manager._cfg.get("context_turns", 2), getattr(ctx, "n_history_turns", 0) or 0)
     recent = ""
-    if store and count > 0 and ctx.user_msg.strip():
+    if store and count > 0 and (ase or query.strip()):
         turns = store.get_recent(ctx.n_history_turns)
         prior = [t["content"] for t in turns if t["role"] == "user" and t["content"] != ctx.user_msg]
         recent = "\n".join(prior[-count:])
-    facts, summaries, info = _ranked(
-        manager, ctx.user_msg, limit=limit, context=recent, details=True, view=view,
-        allow_remote=ctx.extras.get("allow_remote_memory") is True and ctx.extras.get("agent_origin") == "user",
-        preview=ctx.extras.get("local_preview"), exclude=exclude, separate_pins=True)
-    if info.get("invalidated") or (not limit and not view.current(manager, verify=True)):
+    if ase and not query:
+        query, recent = recent, ""
+    cache = getattr(ctx.session, "_reflection_recall", None) if ase else None
+    if cache and cache[0] == view.stamp and not topic.get("material") and cache[1] == limit:
+        facts = cached_facts(view, cache[2])
+        if facts and view.current(manager, verify=True):
+            trace.update(reasons={f.id: cache[2][f.id] for f in facts}, channels={}, summaries=[])
+            return _ase_notice() + "\n" + _render(trace, facts, [], get_locale())
+    facts, summaries, info = _prompt_recall(
+        manager, view, getattr(ctx, "profile", None), query, recent, limit,
+        exclude=ctx.extras.get("current_address_fact_ids") or (),
+        remote=not ase and ctx.extras.get("allow_remote_memory") is True and ctx.extras.get("agent_origin") == "user",
+        preview=ctx.extras.get("local_preview"))
+    if info.get("invalidated"):
         trace["invalidated"] = True
         return ""
-    facts = prompt_slots(view, facts, info, limit, exclude)
     ctx._memory_source_days = list(dict.fromkeys(
         ref["local_date"] for f in facts if f.id in info.get("channels", {})
         for ref in f.evidence if ref.get("local_date")))
     trace.update(info)
-    return _render(trace, facts, summaries, get_locale(), summary_limit=manager._cfg.get("topic_summary_limit", 2))
+    return (_ase_notice() + "\n" if ase and facts else "") + _render(trace, facts, summaries, get_locale(), summary_limit=manager._cfg.get("topic_summary_limit", 2))
 
 
 def _render(trace, facts, summaries, locale, *, summary_limit=2):
     en = locale == "en"
-    title = "[Memories · plans are tentative]" if en else "【记忆·计划不等于完成】"
+    title = ("[Memories · plans are tentative] Keep recollection distinct from imagination. "
+             "A record of an action does not establish its results. Report findings only from the actual "
+             "result or a source that states them. Look up missing details or say what remains unknown."
+             if en else "【记忆·计划不等于完成】分清回忆和想象。记得做过某件事，不代表知道它的结果。只有原始结果或记录明确写下的发现才可以作为事实转述。缺少细节时可以查证，或只说记得到哪一步。")
     lines = []
     for f in facts:
         # One corrected statement can still depend on several authorized messages.
@@ -401,39 +419,48 @@ def _render(trace, facts, summaries, locale, *, summary_limit=2):
     return text
 
 
+def cached_facts(view, reasons):
+    active = {f.id:f for f in view.allowed if not f.archived and f.kind != "address"}
+    return [active[k] for k in reasons if k in active]
+
+
 def reflection_context(ctx, manager):
-    from .v3.recall import guarded, ranked
+    from .v3.recall import guarded, RecallView
     ctx.memory_trace = {}
+    if ctx.session is not None:
+        ctx.session._reflection_recall = None
     if ctx.profile_id != manager._profile_id:
         return ""
 
     def read():
-        turns = [t["content"][:300] for t in ctx.recent_turns if t.get("role") == "user"]
-        directory = []
+        turns = [t["content"] for t in ctx.recent_turns if t.get("role") == "user"]
         count = manager._cfg.get("context_turns", 2)
+        thought = (getattr(ctx, "prev_reflection", None) or {}).get("thought", "")
+        query = "\n".join(filter(None, [turns[-1] if turns else "", thought]))
         prior = "\n".join(turns[-count-1:-1])
-        facts, summaries, trace = ranked(manager, turns[-1] if turns else "", context=prior,
-                                         limit=manager._cfg.get("reflection_fact_limit", 4),
-                                         proactive=True, details=True, directory=directory)
-        if trace.get("invalidated"):
-            return "", trace
-        trace.update(chosen=[], estimated_tokens=0)
-        from src.core.user_portrait import address_facts_allowed
+        view = RecallView(manager, details=True, proactive=True)
+        directory = [(tid, e["name"]) for tid, e in view.entries.items()]
         profile = getattr(ctx, "profile", None) or {}
-        if any(f.kind == "address" for f in facts):
-            if getattr(profile, "memory_engine", None) != "v3":
-                from .v3.cognition import effective
-                profile = effective(manager, profile)
-            facts = [f for f in facts if f.kind != "address" or address_facts_allowed(profile, f)]
-        body = _render(trace, [f for f in facts if f.weight >= .6], summaries, ctx.locale,
+        if any(f.kind == "address" for f in view.allowed) and getattr(profile, "memory_engine", None) != "v3":
+            from .v3.cognition import effective
+            profile = effective(manager, profile)
+        facts, summaries, trace = _prompt_recall(manager, view, profile, query, prior,
+                                                 manager._cfg.get("max_facts_in_prompt", 8))
+        if trace.get("invalidated"):
+            return "", trace, None
+        trace.update(chosen=[], estimated_tokens=0)
+        body = _render(trace, facts, summaries, ctx.locale,
                        summary_limit=manager._cfg.get("topic_summary_limit", 2))
         trace["estimated_tokens"] += int(bool(body))
         names = _names(directory, trace, ctx.locale, ctx.app, ctx.session,
                        limit=manager._cfg.get("topic_directory_limit", 40))
-        return "\n".join(filter(None, [names, body])), trace
+        return "\n".join(filter(None, [names, body])), trace, view.stamp
 
     result = guarded(manager, read, session=ctx.session, app=ctx.app)
     if not result:
         return ""
-    text, ctx.memory_trace = result
+    text, ctx.memory_trace, stamp = result
+    if stamp and ctx.session is not None:
+        ctx.session._reflection_recall = (stamp, manager._cfg.get("max_facts_in_prompt", 8),
+                                         {r["id"]:r["reason"] for r in ctx.memory_trace["chosen"]})
     return text

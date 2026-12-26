@@ -133,8 +133,9 @@ class Recall(unittest.IsolatedAsyncioTestCase):
 
     def test_zero_reflection_facts_preserves_authorized_directory_only(self):
         row = self.fact("Ochre swatch", "Minerals")
-        self.fact("Draft notes", "Restricted", category="project")
-        self.m._cfg.update(reflection_fact_limit=0, topic_directory_limit=1, vector_enabled=True)
+        self.fact("Draft notes", "Restricted", category="project").timeline["hidden"] = True
+        self.save()
+        self.m._cfg.update(max_facts_in_prompt=0, topic_directory_limit=1, vector_enabled=True)
         with patch("src.memory.v3.vectors.recall_hits") as search:
             text = self.reflect("Ochre")
             self.assertIn("Minerals", text)
@@ -190,6 +191,23 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Old appointment", text)
         self.assertIn("Project notes", text)
 
+    def test_private_recall_is_shared_but_revocation_beats_cached_selection(self):
+        row = self.fact("Glacier survey", subject="self", role="assistant", weight=.1, updated_at=1)
+        self.m._cfg.update(recent_fact_quota=0, topic_directory_limit=0)
+        vector = vector_fixture(self, row)
+        text = self.reflect("A" * 340 + " Glacier")
+        self.assertIn("Glacier", vector.call_args.args[1])
+        self.assertIn(row.content, text)
+        ctx = TopicSourceContext("sample", str(self.root), memory_manager=self.m, session=self.session)
+        source = UserLifeTopicSource()
+        chosen, = source.get_candidates(ctx)
+        opts = dict(pipeline_mode="ase", extra_context={"ase_grounded_topics":True, "ase_thought":"weather"})
+        self.assertIn(row.content, self.prompt("", **opts)[0])
+        vector.assert_called_once()
+        SourcePolicy(self.root).restrict("single", 1, "no_proactive")
+        self.assertIsNone(source.resolve(chosen.item_id, ctx))
+        self.assertNotIn(row.content, self.prompt("", **opts)[0])
+
     def test_pin_cannot_override_no_proactive_or_expiry(self):
         self.fact("Restricted binding", pinned=True, category="habit")
         self.fact("Expired binding", pinned=True, expires_at=1)
@@ -201,16 +219,16 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Restricted binding", self.prompt("cover")[0])
         reflection = self.reflect("binding")
         self.assertNotIn("Restricted binding", reflection)
-        self.assertNotIn("Future binding", reflection)
+        self.assertIn("Future binding", reflection)
         self.assertIn("Future binding", self.prompt("binding")[0])
-        self.assertFalse(self.m.get_reflection_context_facts(user_life_only=True))
+        self.assertEqual(len(self.m.get_reflection_context_facts(user_life_only=True)), 1)
 
     def test_reflection_link_limits_and_zero_facts(self):
         seed = self.fact("Mint pigment")
         peer = self.fact("Burnisher", "Tools")
         with self.m.facts.transaction() as db:
             topics.link(db, seed.id, peer.id, "continues", evidence=["single:1#0-12"])
-        self.m._cfg.update(link_seed_limit=1, linked_fact_limit=1, topic_directory_limit=0)
+        self.m._cfg.update(link_seed_limit=1, linked_fact_limit=1, topic_directory_limit=0, recent_fact_quota=0)
         self.assertIn(peer.content, self.reflect("ok", "Mint"))
         for key in ("link_seed_limit", "linked_fact_limit"):
             self.m._cfg[key] = 0
@@ -218,14 +236,14 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.assertIn(seed.content, text)
             self.assertNotIn(peer.content, text)
             self.m._cfg[key] = 1
-        self.m._cfg["reflection_fact_limit"] = 0
+        self.m._cfg["max_facts_in_prompt"] = 0
         self.assertNotIn(seed.content, self.reflect("Mint"))
 
     def test_reflection_prior_local_fallback_and_switch(self):
         self.fact("Compass calibration", "Navigation")
         self.fact("Crimson glaze", "Ceramics")
         self.m._cfg.update(context_turns=2, topic_directory_limit=0, vector_enabled=True,
-                           semantic_fact_quota=0, topic_member_limit=0)
+                           semantic_fact_quota=0, topic_member_limit=0, recent_fact_quota=0)
         with patch("src.memory.v3.vectors.recall_hits") as encode:
             self.assertIn("calibration", self.reflect("ok", "Compass", "continue"))
             self.assertIn("calibration", self.reflect("glaze", "Compass", "continue"))
@@ -252,7 +270,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.m._cfg.update(semantic_fact_quota=2)
             call.return_value = ([old.id, new.id], [])
             rows,_,trace = ranked(self.m,"ceramic",limit=2,details=True)
-            self.assertEqual(trace['channels'][new.id]['recent'],1)
+            self.assertNotIn('recent', trace['channels'][new.id])
             call.return_value = ([other.id], [])
             self.m._cfg.update(recent_fact_quota=0,semantic_fact_quota=1)
             rows,_,trace = ranked(self.m,"zephyr",limit=3,details=True)
@@ -434,7 +452,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Mint", self.prompt("Sheets")[0])
         self.assertIn("Mint", self.prompt("Paper")[0])
         self.chat.append("user", "Mint pigment")
-        self.assertNotIn("Mint", self.prompt("后来呢")[0])
+        self.assertIn("Mint", self.prompt("后来呢")[0])
 
     def test_vector_preserves_long_record(self):
         self.fact("最近一次调整了窗帘", "器具", tags=["器具"])
@@ -449,14 +467,14 @@ class Recall(unittest.IsolatedAsyncioTestCase):
 
     def test_context_alone_does_not_answer_a_new_question(self):
         from src.memory.v3.recall import ranked
-        self.fact("Pressed the copper plate", "Printmaking")
+        prior = self.fact("Pressed the copper plate", "Printmaking")
         direct = self.fact("I planted rosemary", "Gardening")
         vector_fixture(self, direct)
         rows, _, _ = ranked(self.m,"rosemary",limit=12,context="copper plate",details=True)
-        self.assertEqual([f.id for f in rows],[direct.id])
+        self.assertEqual([f.id for f in rows],[direct.id, prior.id])
         self.m._cfg["vector_enabled"] = False
         rows, _, _ = ranked(self.m,"后来呢",limit=12,context="copper plate",details=True)
-        self.assertFalse(rows)
+        self.assertEqual([f.id for f in rows], [prior.id])
 
     def test_event_and_context_compete_without_intent_filter(self):
         from src.memory.v3.recall import ranked
@@ -470,7 +488,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             rows, _, _ = ranked(self.m, query, limit=3, context="砂轮更换 点火指南", details=True)
             self.assertIn(event.id, {r.id for r in rows})
 
-    def test_exposure_rotates_peers_even_if_marked_used(self):
+    def test_exposure_does_not_reorder_relevant_matches(self):
         import time
         from src.memory.recall import semantic_version
         from src.memory.v3.recall import ranked
@@ -480,7 +498,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.m._cfg["recent_fact_quota"] = 0
         vector_fixture(self).side_effect = [([first.id, second.id], []), ([first.id], [])]
         with patch("src.memory.activation.history", return_value=samples):
-            for query, expected in (("clay", second), ("clay bowl", first)):
+            for query, expected in (("clay", first), ("clay bowl", first)):
                 rows, _, _ = ranked(self.m, query, limit=1, details=True)
                 self.assertEqual(rows[0].id, expected.id)
 
@@ -493,21 +511,23 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         vector_fixture(self)
         self.assertIn("snowflake", self.reflect("Lattice"))
         self.assertIn("Paper", self.reflect("Lattice"))
-        self.assertNotIn("Sealed", self.reflect("Lattice"))
+        self.assertIn("Sealed", self.reflect("Lattice"))
         for query in ("", "Lattice"):
             life = self.m.get_reflection_context_facts(query=query, user_life_only=True)
-            self.assertEqual(["Lattice snowflake"], [f["content"] for f in life])
-        ctx = TopicSourceContext("sample", str(self.root), memory_manager=self.m)
+            self.assertTrue(any("snowflake" in f["content"] for f in life))
+            self.assertFalse(any("old" in f["content"] for f in life))
+        ctx = TopicSourceContext("sample", str(self.root), memory_manager=self.m, session=self.session)
         source = UserLifeTopicSource()
         candidates = source.get_candidates(ctx)
-        self.assertEqual(["Lattice snowflake"], [c.summary for c in candidates])
-        ctx.recently_used.add(candidates[0].ref)
-        self.assertFalse(source.get_candidates(ctx))
+        target = next(c for c in candidates if "snowflake" in c.summary)
+        self.assertTrue(any("plan" in c.summary for c in candidates))
+        ctx.recently_used.add(target.ref)
+        self.assertNotIn(target.ref, [c.ref for c in source.get_candidates(ctx)])
         ctx.recently_used.clear()
         SourcePolicy(self.root).restrict("single", 1, "no_proactive")
-        self.assertIsNone(source.resolve(candidates[0].item_id, ctx))
+        self.assertIsNone(source.resolve(target.item_id, ctx))
         self.assertNotIn("snowflake", self.reflect("Lattice"))
-        self.assertNotIn("sealed material", self.reflect("Lattice"))
+        self.assertIn("sealed material", self.reflect("Lattice"))
 
     def test_proactive_result_discarded_on_replacement(self):
         from src.memory.v3 import visibility
@@ -666,7 +686,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             _, trace = self.prompt("Hollow")
             self.assertEqual([f.id, g.id], seen)
             self.assertEqual(g.id, trace["chosen"][0]["id"])
-            self.assertEqual({"vector", "bm25", "recent"}, set(trace.get("channels", {}).get(g.id, ())))
+            self.assertEqual({"vector", "bm25"}, set(trace.get("channels", {}).get(g.id, ())))
             self.assertEqual("vector", self.prompt("quadrilateral")[1]["chosen"][0]["reason"])
             stub.side_effect = RuntimeError("offline")
             self.assertIn("triangle", self.prompt("Hollow")[0])
@@ -759,7 +779,8 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(self.prompt("第二次呢？", max_facts_override=1)[1]["chosen"]))
         switched, _ = self.prompt("配餐呢？")
         self.assertIn("豆腐", switched)
-        self.assertNotIn("靛蓝", switched)
+        self.assertIn("靛蓝", switched)
+        self.assertLess(switched.index("豆腐"), switched.index("靛蓝"))
         self.m._cfg["vector_enabled"] = True
         with patch("src.memory.v3.vectors.recall_hits", return_value=([], [])) as hits:
             self.assertIn("靛蓝", self.prompt("第二次呢？")[0])

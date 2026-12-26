@@ -25,7 +25,7 @@
     recallHint: ['近期随记从昨天往前按天完整引用，缺少的日期不往前补。检索命中事实后，按来源日期引用较早的随记，不按关键词搜索随记。填 0 关闭对应引用，留空恢复继承或默认值。', 'Recent diary entries are included in full, counting back from yesterday. Missing days do not extend the date range. Earlier diaries follow the source dates of retrieved facts. Diary entries are never searched by keyword. Enter 0 to omit a category or clear to inherit.'],
     diary_recent_days: ['完整引用最近几天的随记（0–365）', 'Recent days with full diary entries (0–365)'],
     diary_older_limit: ['按来源日期补充的更早随记天数（0–50）', 'Earlier diary days from recalled sources (0–50)'],
-    reflection_fact_limit: ['自省事实条数（0–100）', 'Reflection facts (0–100)'],
+
     context_turns: ['辅助排序的最近用户发言数（0–200）', 'Prior user messages for ranking (0–200)'],
     link_seed_limit: ['从排名前几条事实查找关联（0–50）', 'Top matches to follow for links (0–50)'],
     linked_fact_limit: ['最多补充的关联事实数（0–50）', 'Additional linked facts (0–50)'],
@@ -244,7 +244,7 @@
         if (this.evolutionOnly) return {personaReview:{self:['v3_self_evolution_daily','v3_evolution_interval'],turns:['v3_evolution_interval']}[this.evolutionMode] || []};
         return {
           basics:['enabled',preset],
-          recall:['max_facts_in_prompt','diary_recent_days','diary_older_limit','reflection_fact_limit',
+          recall:['max_facts_in_prompt','diary_recent_days','diary_older_limit',
             'topic_summary_limit','topic_directory_limit','recent_days','recent_fact_quota',
             'context_turns','topic_member_limit','link_seed_limit','linked_fact_limit'],
           vectors:['vector_enabled','v3_auto_rebuild'],

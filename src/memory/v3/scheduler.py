@@ -316,6 +316,18 @@ def prepare(db, session, app, profile, *, config, reason, now):
     if boundary:
         config = dict(config, tracking_since=max(config.get("tracking_since", 0), boundary[0]))
     target = config.get("expected_job") if reason == "manual" else None
+    if target is not None:
+        job = db.execute("SELECT checkpoint FROM runner_jobs WHERE page=?", (target,)).fetchone()
+        retry = json.loads(job[0]).get("retry") if job else None
+        if retry:
+            try:
+                rows = _hydrate(retry["refs"], readers)
+            except _ChangedText:
+                return None
+            if not rows or _key(retry["window"], rows, [], {}) != target:
+                return None
+            return dict(window=retry["window"], key=target, rows=rows, mandates=[], state={},
+                        day=retry["day"], reason=reason, _previous=[], retry=True, remaining=1)
     if target is None:
         _seal(db, readers, session.profile_id, config, reason, now)
     active = _active(config)
