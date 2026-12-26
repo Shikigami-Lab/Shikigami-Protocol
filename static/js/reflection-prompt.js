@@ -3,7 +3,7 @@
   const editor = {
     props: {pid: String, locale: String},
     emits: ['saved'],
-    data: () => ({data:null, open:true, lang:'', text:'', initial:'', status:'', seq:0}),
+    data: () => ({data:null, open:false, lang:'', text:'', initial:'', status:'', seq:0}),
     computed: {
       language() { return this.lang || (this.locale==='en'?'en':'zh'); },
       personal() { return !!this.pid; },
