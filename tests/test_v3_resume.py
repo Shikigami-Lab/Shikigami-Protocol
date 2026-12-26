@@ -243,6 +243,24 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done['status'], 'completed')
         self.assertEqual(self.effects(), ['red', 'blue', 'ack:page'])
 
+    async def test_portrait_can_complete_without_acknowledging_stalled_facts(self):
+        decide = AsyncMock(return_value={"operations": [A, dict(B, evidence=["missing"])],
+                                        "cognition": ["portrait"], "remaining": ["open"]})
+        specialist = AsyncMock(return_value=dict(status="completed", requests=1, results={"portrait":"applied"}))
+        first = await self.execute(decide, 2, automatic=True, specialize=specialist)
+        self.assertEqual(first["status"], "paused_no_progress")
+        self.assertEqual(first["requests"], 2)
+        for expected in (1, 0):
+            result = await self.execute(decide, 4, automatic=True, specialize=specialist)
+            self.assertEqual(result["requests"], expected)
+            self.assertEqual(result["status"], "paused_no_progress")
+            self.assertEqual(result["cognition_results"], {"portrait":"applied"})
+            self.assertEqual(result["remaining"], ["open"])
+            self.assertTrue(result["unresolved"])
+        specialist.assert_awaited_once()
+        self.assertEqual(decide.await_count, 2)
+        self.assertEqual(self.effects(), ["red"])
+
     async def test_bad_reference_and_repeat_have_no_silent_ack(self):
         bad = dict(B, evidence=['missing'])
         decide = AsyncMock(return_value={'operations': [A, bad]})

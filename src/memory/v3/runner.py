@@ -492,6 +492,27 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
         except (_Revoked, StaleEngine):
             return False
 
+    async def paused_page(reason):
+        # A portrait depends on the authorized messages, not on whether the
+        # fact planner finished. Do not resume its reads or acknowledge the page.
+        nonlocal requests
+        if (specialize and pending is None and requests < max_requests
+                and "portrait" in state.get("cognition", ()) and not state.get("portrait_attempt")):
+            with store.transaction() as db:
+                verify(db)
+                state["portrait_attempt"] = "started"
+                db.execute("UPDATE runner_jobs SET checkpoint=? WHERE page=?", (_json(state), key))
+            result = await specialize(dict(work, requests_left=max_requests-requests,
+                                           _admit_send=admit_send), ["portrait"])
+            requests += result.get("requests", 0)
+            with store.transaction() as db:
+                verify(db)
+                state["portrait_attempt"] = result["status"]
+                if result["status"] == "completed":
+                    state["cognition_results"] = {"portrait": result.get("results", {}).get("portrait", "unchanged")}
+                db.execute("UPDATE runner_jobs SET checkpoint=? WHERE page=?", (_json(state), key))
+        return report("paused_no_progress", reason)
+
     def admit_delivery(intent):
         with store.transaction() as db:
             verify(db)
@@ -537,7 +558,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 return report(job['status'], job['reason'])
             # Another entry point may have sealed this page before the last
             # worker failed. Only the lease holder knows the final outcome.
-            if automatic and job['status'] in ('failed', 'interrupted', 'paused_no_progress'):
+            if automatic and job['status'] in ('failed', 'interrupted'):
                 return report(job['status'], job['reason'])
             if automatic and job['status'] == 'paused_budget' and job['reason'] != 'request_limit':
                 return report(job['status'], job['reason'])
@@ -592,6 +613,8 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                                        and r.get('reason') == 'unverified_date' for r in issues)):
                 date_retry = [r['operation_id'] for r in issues if r.get('date_source')]
 
+        if automatic and job["status"] == "paused_no_progress":
+            return await paused_page(job["reason"])
         while True:
             if state.get('specializing') and pending is None:
                 if requests >= max_requests:
@@ -740,6 +763,8 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 if r["status"] == "applied" and r["operation_id"] not in earlier:
                     changed_ids.update(r.get("changed_ids", ()))
             state = updated
+            if status == "paused_no_progress":
+                return await paused_page(reason)
             if status not in ('running', 'delivering'):
                 return report(status, reason)
     except _Revoked:

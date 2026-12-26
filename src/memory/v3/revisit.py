@@ -52,8 +52,8 @@ def _background(m, profile):
     if any(f.kind == "address" for f in facts):
         from src.core.user_portrait import address_facts_allowed
         from .cognition import effective
-        if not address_facts_allowed(effective(m, profile)):
-            facts = [f for f in facts if f.kind != "address"]
+        card = effective(m, profile)
+        facts = [f for f in facts if f.kind != "address" or address_facts_allowed(card, f)]
     ordered = sorted((f for f in facts if f.evidence), key=lambda f: f.weight, reverse=True)
     # These are navigation aids only. A change still requires an exact original quote.
     notes = [f.content for f in ordered[:24] if len(f.content) <= 400]
@@ -101,8 +101,6 @@ def sample(m, session, app, profile, kind, cutoff):
     for _, entries in reversed(groups):
         for ref, offset, text in reversed(entries):
             if ref["source"] != "single" or not text.strip():
-                continue
-            if kind == "portrait" and ref["speaker_role"] != "user":
                 continue
             if kind == "evolution" and not ref.get("turn_id"):
                 continue

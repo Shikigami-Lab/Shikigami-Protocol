@@ -552,9 +552,11 @@ def _apply_revision(current, draft):
         if not isinstance(edit, dict):
             return ""
         old, new = edit.get("before"), edit.get("after")
-        if not isinstance(old, str) or not old.strip() or not isinstance(new, str) or current.count(old) != 1:
+        if not isinstance(old, str) or not old.strip() or not isinstance(new, str):
             return ""
-        start = current.index(old)
+        start = current.find(old)
+        if start < 0 or current.find(old, start + 1) >= 0:
+            return ""
         spans.append((start, start + len(old), new))
     pos, parts = 0, []
     for start, end, new in sorted(spans):

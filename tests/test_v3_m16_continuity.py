@@ -57,7 +57,7 @@ class Continuity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "conflict")
         self.assertNotIn(self.portrait["content"], self.render())
 
-    async def test_disabled_forms_and_expired_context_do_not_feed_refresh(self):
+    async def test_retired_setting_cannot_hide_forms_or_restore_old_context(self):
         self.profile["user_portrait_config"] = {"address_forms_enabled": False}
         self.profile["user_portrait"] = {
             "address_forms": {"forms": [{"form": "OldAlias"}]},
@@ -66,7 +66,7 @@ class Continuity(unittest.IsolatedAsyncioTestCase):
         await self.process("portrait")
         prompt = str(self.sent[0]["messages"])
         self.assertNotIn("Expired", prompt)
-        self.assertNotIn("OldAlias", prompt)
+        self.assertIn("OldAlias", prompt)
 
     def test_style_is_in_context_never_promoted_to_a_name(self):
         for rule in ('剧本台词：称呼用户为「领航员」。', 'A quotation: Call the user "Pilot".',

@@ -41,6 +41,12 @@ window.SK_COMPONENTS['memory-cognition'] = {
   beforeUnmount() { ++this.seq; window.removeEventListener('memory-v3-invalidated',this.invalidate); },
   methods: {
     tr(en,zh) { return this.locale === 'en' ? en : zh; },
+    updateSource(h) {
+      const labels={rebuild:['History review','从历史整理'],portrait:['Memory processing','记忆整理'],
+        manual:['Manual edit','手动编辑'],address:['Address change','称呼变更'],rollback:['Text restored','正文回滚'],
+        clear:['Text cleared','清空正文']};
+      return this.tr(...(labels[h?.triggered_by] || ['Earlier version','旧版记录']));
+    },
     changedLines(before,after) {
       const other=new Set((before || '').split('\n'));
       return (after || '').split('\n').filter(line=>line && !other.has(line));
@@ -93,6 +99,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
         this.scope={url,key,pid,editable:info.editable===true,progress:info.progress,base:info.original,style:info.original_style};
         this.revision=info.revision;
         this.history=info.entries;
+        this.scope.refreshCount=info.current.refresh_count || 0;
         this.addresses=this.portrait ? info.current.address_forms?.forms || [] : [];
         this.original=Object.fromEntries(this.fields.map(k=>[k,info.current[k] || '']));
         this.form={...this.original};
@@ -149,7 +156,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
           !await this.ask(this.direction(address)+' · '+address.form+'\n'+this.tr(
             'Stop using this entry? The opposite direction and past messages will stay unchanged.',
             '停用这条称呼记录？反方向的称呼和历史消息会保留。')))) return;
-      if (version!==null && !await this.ask(this.tr(
+      if (version!==null && !await this.ask(this.portrait ? this.tr(
+          'Restore the previous text only? The current names will stay.', '只恢复该版本修改前的正文，保留当前称呼。') : this.tr(
           'Restore the draft just before this revision? Unsaved changes will be lost.',
           '恢复为这次修改之前的内容？当前未保存的修改将丢失。'))) return;
       const body={expected_revision:this.revision};
@@ -249,11 +257,16 @@ window.SK_COMPONENTS['memory-cognition'] = {
             </div>
           </details>
         </template>
-        <section v-if="portrait && addresses.length && !conflict">
+        <section v-if="portrait && !conflict">
+          <p class="form-hint">{{tr('Model updates','模型累计更新')}} · {{scope.refreshCount}}<span v-if="last">　{{tr('Last change','最近变更')}} · {{updateSource(last)}}</span></p>
           <h4>{{tr('Forms of address','双方称呼')}}</h4>
           <p class="form-hint">{{tr('Past usage depends on context. Stopping an entry keeps the other direction intact.','过往用法随语境变化，停用只影响所选方向。')}}</p>
+          <p v-if="!addresses.length" class="form-hint">{{tr('No forms of address recorded yet.','尚未记录双方称呼。')}}</p>
           <div v-for="f in addresses" :key="direction(f)+f.form" class="cog-row">
-            <div class="cog-text">{{direction(f)}} · <strong>{{f.form}}</strong><span v-if="f.context"> · {{f.context}}</span></div>
+            <div class="cog-text">{{direction(f)}} · <strong>{{f.form}}</strong><span v-if="f.context"> · {{f.context}}</span>
+              <small v-if="f.count" class="form-hint"> · {{tr('Recorded','已记录')}} {{f.count}}</small>
+              <details v-if="f.evidence" class="form-hint"><summary>{{tr('Example','用法示例')}}</summary>{{f.evidence}}</details>
+            </div>
             <button type="button" class="s-btn s-btn-secondary" :disabled="!scope.editable || saving || dirty || conflict"
               :aria-label="tr('Stop using','停用')+' '+direction(f)+' '+f.form" @click="commit(null,f)">{{tr('Stop using','停用')}}</button>
           </div>
@@ -262,6 +275,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
           <div class="cog-actions">
             <button v-if="portrait && !editingPortrait && scope.editable" type="button" class="s-btn s-btn-primary"
               :disabled="conflict" @click="editingPortrait=true">{{tr('Edit portrait','编辑画像')}}</button>
+            <button v-if="portrait && !editingPortrait && original.content" type="button" class="s-btn s-btn-secondary"
+              :disabled="conflict" @click="form.content=''; editingPortrait=true">{{tr('Clear text','清空正文')}}</button>
             <button v-if="!editingPortrait" type="button" class="s-btn" :class="portrait?'s-btn-secondary':'s-btn-primary'" :disabled="dirty || conflict" @click="review()">
               {{portrait?tr('Review from history','从历史重新整理'):tr('Review evolution','审视人格演化')}}
             </button>
@@ -288,6 +303,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
               v-model="form[field]"></textarea>
           </label>
           </template>
+          <p v-if="portrait && editingPortrait && !form.content && original.content" class="form-hint">{{tr('Saving clears text only. Names and history stay.','保存后只清空正文，保留双方称呼和历史。')}}</p>
           <div v-if="dirty || editingPortrait" class="cog-actions">
             <button type="button" class="s-btn s-btn-primary" :disabled="!dirty || conflict" @click="commit()">{{tr('Save changes','保存修改')}}</button>
             <button type="button" class="s-btn s-btn-secondary" @click="form={...original}; editingPortrait=false">{{tr('Cancel','取消')}}</button>
@@ -296,11 +312,12 @@ window.SK_COMPONENTS['memory-cognition'] = {
         <details v-if="history.length" class="cog-fold">
           <summary>{{own?.active ? tr('Earlier evolution','以前的演化') : tr('Revision history','变更历史')}} · {{history.length}}</summary>
           <details v-for="h in history" :key="h.version" class="cog-fold">
-            <summary>{{h.triggered_by==='anchor' ? tr('Core traits','核心锚点') : '#'+h.version}} · {{dateText(h.updated_at)}}</summary>
+            <summary>{{h.triggered_by==='anchor' ? tr('Core traits','核心锚点') : '#'+h.version}} · {{dateText(h.updated_at)}}<span v-if="portrait"> · {{updateSource(h)}}</span></summary>
             <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn','来源已撤回')}}</p>
             <template v-else>
               <p v-if="!portrait && h.triggered_by==='anchor'">{{tr('Core traits extracted','已提取核心锚点')}}</p>
               <p v-if="h.reason">{{historyReason(h.reason)}}</p>
+              <p v-if="portrait && h.triggered_by==='address'" class="form-hint">{{tr('The address list changed. Restoring text keeps the current list.','本次调整了称呼。正文回滚不会改变当前称呼。')}}</p>
               <div v-for="field in fields" :key="field" class="cog-text">
                 <strong>{{label(field)}}</strong>
                 <div v-if="h[field+'_before'] && h[field+'_after'] && h[field+'_before']!==h[field+'_after']">

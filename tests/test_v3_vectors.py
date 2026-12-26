@@ -53,7 +53,7 @@ class VectorTests(unittest.TestCase):
                    side_effect=AssertionError("legacy matcher called")):
             self.assertEqual(_portrait_details(ctx, self.m, portrait), [])
             ctx.user_msg = "clay"
-            self.assertEqual(_portrait_details(ctx, self.m, portrait), ["clay"])
+            self.assertEqual(_portrait_details(ctx, self.m, portrait), [])
             self.m._cfg["vector_enabled"] = False
             self.assertEqual(_portrait_details(ctx, self.m, portrait), [])
 

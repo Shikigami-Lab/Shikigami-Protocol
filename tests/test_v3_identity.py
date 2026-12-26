@@ -254,7 +254,7 @@ class Identity(unittest.IsolatedAsyncioTestCase):
                                       transport=httpx.MockTransport(self.capture))
         self.assertEqual(result["status"], "completed")
         self.assertEqual(self.history()["current"]["content"], self.portrait["content"])
-        self.assertNotIn("Again I list", str(self.sent[0]))
+        self.assertIn("Again I list", str(self.sent[0]))
         with self.m.facts.transaction() as db:
             self.assertEqual(before, list(db.execute("SELECT * FROM v3_frontiers")))
 
@@ -266,7 +266,7 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "completed")
         anchor, evolution, portrait = [str(c["messages"]) for c in self.sent]
         for sent, call, key in zip(self.sent, (anchor, evolution, portrait),
-                             ("persona_evolution.anchor_extract", "memory_cognition.evolution", "user_portrait.refresh")):
+                             ("persona_evolution.anchor_extract", "memory_cognition.evolution", "memory_cognition.portrait")):
             self.assertIn(get_prompt(key, locale="en").split("$")[0].strip(), sent["messages"][0]["content"])
             self.assertNotIn("$", call)
         self.assertNotIn("I design labels", anchor)
@@ -274,16 +274,16 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("change_summary", evolution)
         self.assertIn("Look for counterexamples", evolution)
         self.assertIn("Echo core_anchor exactly", evolution)
-        self.assertIn("Glossy tags", portrait)
+        self.assertNotIn("Glossy tags", portrait)
         self.assertNotIn("Expired", portrait)
-        self.assertIn("contextual_details", self.sent[-1]["messages"][0]["content"])
+        self.assertNotIn("contextual_details", self.sent[-1]["messages"][0]["content"])
 
     async def test_chinese_and_address_evidence_share_one_call(self):
         self.work["locale"] = "zh"
         self.replies = [dict(self.portrait, quote="Unit, I always prefer square tags",
                              address_forms=[{"form": "Unit", "count": 99}, {"form": "Uncited"}])]
         self.assertEqual((await self.process("portrait"))["requests"], 1)
-        self.assertIn("更新方法", str(self.sent))
+        self.assertIn("以角色自己的视角", str(self.sent))
         self.assertNotIn("只输出 JSON 数组", str(self.sent))
         from src.core.user_portrait import list_address_form_names
         portrait = self.effective()["user_portrait"]
@@ -365,12 +365,12 @@ class Identity(unittest.IsolatedAsyncioTestCase):
                                                 self.profile, rows)
                 self.assertEqual(draft["fields"]["address_forms"]["forms"][0]["count"], expected)
 
-    async def test_disable_address(self):
+    async def test_ignore_obsolete_address_switch(self):
         self.profile["user_portrait_config"] = {"address_forms_enabled": False}
         self.replies = [dict(self.portrait, quote="Unit, I always prefer square tags", address_forms=[{"form": "Unit"}])]
         await self.process("portrait")
-        self.assertNotIn("address_forms", self.effective()["user_portrait"])
-        self.assertNotIn('"address_forms"', self.sent[0]["messages"][0]["content"])
+        self.assertIn("address_forms", self.effective()["user_portrait"])
+        self.assertIn('"address_forms"', self.sent[0]["messages"][0]["content"])
 
     async def test_zh_baseline_and_legacy_override(self):
         self.work["locale"] = "zh"
@@ -380,7 +380,8 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.process("evolution"))["status"], "completed")
         self.assertIn("Custom Unit", str(self.sent[0]))
         rules = self.sent[1]["messages"][0]["content"]
-        self.assertIn("本轮模式：基线复核", rules)
+        self.assertNotIn("本轮模式：基线复核", rules)
+        self.assertIn("原稿只作对照", rules)
         self.assertNotIn("anchor_preserved: false", rules)
         self.assertNotIn("change_summary", rules)
         self.assertNotIn("$", rules)
@@ -655,7 +656,7 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Mention color", str(self.effective()))
 
     async def test_unsupported_json_does_not_add_history(self):
-        self.replies = [dict(self.portrait, recent_context=["bad"])]
+        self.replies = [dict(self.portrait, content=["bad"])]
         self.assertEqual((await self.process("portrait"))["status"], "failed")
         self.assertFalse(self.history()["entries"])
 
@@ -687,8 +688,30 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         await self.process("portrait")
         block = self.effective()["user_portrait"]
         self.assertEqual(block["content"], "Prefers square tags.")
-        self.assertEqual(block["recent_context"]["content"], "Checking labels.")
-        self.assertGreater(block["recent_context"]["updated_at"], 0)
+        self.assertNotIn("recent_context", block)
+        self.assertFalse(self.history()["entries"])
+
+    def test_character_repetition_does_not_reenable_a_stopped_name(self):
+        from src.core.user_portrait import _stop_address
+        from src.memory.v3.cognition import _apply_address_evidence
+        fields = {"address_forms": {"forms": [{"form": "Quill", "direction": "character_to_user"}]}}
+        _stop_address(fields["address_forms"], "character_to_user", "Quill", 1)
+        response = dict(evidence=["r1"], quote="Morning.", address_forms=[
+            dict(form="Quill", direction="character_to_user", evidence=["r2"])])
+        refs = []
+        _apply_address_evidence(response, {"r2":dict(role="assistant", timestamp=100, source="single",
+                                                    content="Morning, Quill.")}, fields, refs)
+        self.assertEqual(fields["address_forms"]["forms"], [])
+        self.assertFalse(refs)
+
+    async def test_separate_usage_evidence_is_not_a_user_biographical_claim(self):
+        self.replies = [dict(self.portrait, address_forms=[
+            dict(form="color", direction="character_to_user", evidence=["single:4"]),
+            dict(form="color", direction="user_to_character", evidence=["single:4"])])]
+        await self.process("portrait")
+        items = self.history()["current"]["address_forms"]["forms"]
+        self.assertEqual([(i["form"], i["direction"]) for i in items], [("color", "character_to_user")])
+        self.assertIn(4, [r["id"] for r in self.history()["entries"][0]["sources"]])
 
 
 class AddressRecall(unittest.IsolatedAsyncioTestCase):

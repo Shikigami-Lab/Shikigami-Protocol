@@ -54,9 +54,7 @@ class Editor(IsolatedAsyncioTestCase):
             result = await self.http.post(path, json=dict(request, changes={"remove_address": bad}))
             self.assertEqual(result.status_code, 422)
         self.card["user_portrait_config"] = {"address_forms_enabled": False}
-        self.assertNotIn("address_forms", (await self.http.get(path)).json()["current"])
-        self.assertEqual((await self.http.post(path, json=request)).status_code, 409)
-        self.card["user_portrait_config"] = {}
+        self.assertIn("address_forms", (await self.http.get(path)).json()["current"])
         self.assertEqual((await self.http.post(path, json=request)).status_code, 200)
         self.assertEqual((await self.http.post(path, json=request)).status_code, 409)
         after = (await self.http.get(path)).json()
@@ -65,7 +63,30 @@ class Editor(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.card["user_portrait"]["address_forms"]["forms"]), 2)
         undo = dict(expected_revision=after["revision"], version=after["entries"][0]["version"])
         self.assertEqual((await self.http.post(path, json=undo)).status_code, 200)
-        self.assertEqual((await self.http.get(path)).json()["current"], before["current"])
+        self.assertEqual((await self.http.get(path)).json()["current"]["address_forms"], after["current"]["address_forms"])
+
+    async def test_intro_and_rollback_do_not_replace_the_latest_address_list(self):
+        self.card["user_portrait"] = dict(content="Original", refresh_count=3,
+            recent_context={"content":"Unused"}, contextual_details=[{"summary":"Unused"}],
+            address_forms={"forms":[dict(form="Amber")]})
+        path = "/memory/demo/v3/cognition/portrait"
+        self.http.headers["X-Memory-Version"] = self.token
+        async def write(**values):
+            state = (await self.http.get(path)).json()
+            r = await self.http.post(path, json=dict(expected_revision=state["revision"], **values))
+            self.assertEqual(r.status_code, 200)
+            return (await self.http.get(path)).json()
+        first = await write(changes={"content":"New"})
+        self.card["user_persona"] = {"introduction":"Changed."}
+        self.assertEqual((await self.http.get(path)).json()["current"]["content"], "New")
+        await write(changes={"remove_address":{"direction":"user_to_character","form":"Amber"}})
+        restored = await write(version=first["entries"][0]["version"])
+        self.assertEqual(restored["current"]["content"], "Original")
+        self.assertEqual(restored["current"]["address_forms"]["forms"], [])
+        cleared = await write(changes={"content":""})
+        self.assertEqual(cleared["current"]["refresh_count"], 3)
+        self.assertEqual(cleared["entries"][0]["triggered_by"], "clear")
+        self.assertFalse({"recent_context","contextual_details"} & cleared["current"].keys())
 
     async def test_memory_off_preserves_existing_draft(self):
         path = "/memory/demo/v3/cognition/portrait"

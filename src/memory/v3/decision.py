@@ -189,7 +189,6 @@ def _source_dates(fact, zone):
 
 
 def _materials(m, profile, work, context, now, zone, service=None):
-    from src.core.user_portrait import recent_context_status, recent_context_ttl_hours
     from . import topics
 
     rows = {}
@@ -260,7 +259,6 @@ def _materials(m, profile, work, context, now, zone, service=None):
     work['visible_ids'] = [f.id for f in ranked]
     cfg = profile.get('user_portrait_config') or {}
     portrait = (profile.get('user_portrait') or {}) if cfg.get('enabled', True) else {}
-    recent = recent_context_status(portrait, recent_context_ttl_hours(cfg), now.timestamp())
     mandates = [_select(item, ('id', 'version', 'name', 'title', 'topic', 'scope', 'description',
                                'instruction', 'field', 'fields')) for item in work.get('mandates', [])]
     if service is not None and mandates:
@@ -270,7 +268,6 @@ def _materials(m, profile, work, context, now, zone, service=None):
     work['_next_pages'] = [f"{task['id']}:{task['entry_page']+1}" for task in mandates
                            if task.get('has_older_entries')]
     return dict(now=now.isoformat(), portrait=portrait.get('content', ''),
-                recent_context='' if recent['expired'] else recent['content'],
                 state=work.get('state', ''), topics=directory, candidates=candidates, rows=rows,
                 maintenance=review,
                 mandates=mandates, coverage_remaining=work.get('remaining', 0),
@@ -498,7 +495,7 @@ def make_decider(m, profile, app, ledger, *, transport=None):
                 "不重复新增，每个编号都给出决定和简短理由。仅返回 JSON。")
             rules += '\n{"checks":[{"ref":"R1","decision":"keep","reason":"..."}]}'
             data.update(topics=[], candidates=list(targets.values()), maintenance={}, portrait="",
-                        recent_context="", state={}, context={"recheck": {
+                        state={}, context={"recheck": {
                             key: i for i, key in enumerate(targets, 1)}})
             rules += (" recheck maps each ref to its 1-based candidate position."
                       if work.get("locale", get_locale()) == "en" else " recheck 将编号映射到 candidates 的位置，从 1 开始。")

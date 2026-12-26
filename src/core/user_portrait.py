@@ -1171,6 +1171,8 @@ def _merge_address_forms(existing: List[Dict[str, Any]],
             by_key.pop(key, None)
             continue
         rec = by_key.setdefault(key, dict(form=item["form"], first_seen=now_ts))
+        if item.get("observed_at") and rec.get("observed_at") == item["observed_at"]:
+            continue
         rec.update(direction=key[0], count=int(rec.get("count") or 0) + item["count"],
                    last_seen=now_ts, evidence=item.get("evidence") or rec.get("evidence", ""))
         if item.get("observed_at"):
@@ -1178,7 +1180,7 @@ def _merge_address_forms(existing: List[Dict[str, Any]],
         if "context" in item:
             rec["context"] = item["context"]
     merged = sorted(by_key.values(), key=lambda r: (-int(r.get("last_seen") or 0), -int(r.get("count") or 1)))
-    return merged[:MAX_ADDRESS_FORMS]
+    return merged
 
 
 def _address_forms_enabled(card: Dict[str, Any]) -> bool:

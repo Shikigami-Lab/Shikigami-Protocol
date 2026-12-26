@@ -142,32 +142,6 @@ def _unit(v):
     return array("f", (x / norm for x in v))
 
 
-def portrait_hits(manager, query, details):
-    """Compare only visible portrait summaries. Never upload them to a remote embedder."""
-    if not query or not details or not _enabled(manager):
-        return []
-    texts = [d["summary"].strip() for d in details if isinstance(d, dict)
-             and isinstance(d.get("summary"), str) and d["summary"].strip()]
-    if not texts:
-        return []
-    try:
-        route = _route(manager)
-        if route[0] != "local":
-            return []
-        model = _local(route[1], manager._cfg["embedding"].get("device"))
-        values = model.embed([query, *texts])
-        if len(values) != len(texts) + 1 or not _enabled(manager) or _route(manager) != route:
-            return []
-        vector = _unit(values[0])
-        ranked = sorted((1 - math.fsum(a*b for a,b in zip(vector, _unit(row), strict=True)), i)
-                        for i, row in enumerate(values[1:]))
-        threshold = manager._cfg.get("semantic_distance", DEFAULTS["semantic_distance"])
-        return [texts[i] for distance, i in ranked[:3] if distance < threshold]
-    except Exception:
-        manager.v3_vector_status = "degraded"
-        return []
-
-
 def _facts(facts):
     # Tags are editable metadata, never retrieval input. Stamps cover the text.
     return {("fact", f.id): (f.record_version, f.content.strip())

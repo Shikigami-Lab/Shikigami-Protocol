@@ -66,8 +66,7 @@ def _matching_contextual_details(
 def _portrait_details(ctx, manager, portrait):
     from src.memory.v3.host import is_v3
     if is_v3(manager):
-        from src.memory.v3.vectors import portrait_hits
-        return portrait_hits(manager, ctx.user_msg, portrait.get("contextual_details") or [])
+        return []
     scan = [ctx.user_msg or ""]
     try:
         scan.extend(str(t.get("content") or "") for t in ctx.store.get_recent(4))
