@@ -177,6 +177,10 @@ window.SK_COMPONENTS['self-evolution'] = {
               <strong>{{tr('Deliberately left behind','主动放弃的内容')}}</strong>
               <ul><li v-for="(item,i) in h.let_go" :key="i">{{item}}</li></ul>
             </div>
+            <details v-if="h.independent" class="cog-fold">
+              <summary>{{tr('Independent draft · for comparison only','独立人设稿 · 仅供对照')}}</summary>
+              <div class="cog-text">{{h.independent}}</div>
+            </details>
             <details v-if="h.account" class="cog-fold">
               <summary>{{tr('In its own words','角色的独白')}}</summary>
               <div class="cog-text">{{h.account}}</div>

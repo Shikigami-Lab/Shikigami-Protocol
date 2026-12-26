@@ -32,19 +32,22 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         prefs.write_text('{"locale":"en"}', encoding="utf-8")
         self.enterContext(patch("src.config.prompt_loader._PREFS_FILE", prefs))
         self.find = {"queries": ["color tags", "tray"]}
-        self.write = dict(changed=True, account=TALE, evidence=["r1", "r2"], reason="They wanted shapes.")
+        self.write = dict(draft=TALE, evidence=["r1", "r2"], reason="They wanted shapes.")
 
     def state(self):
         return evolve.state(self.app, self.m, self.profile)
 
     def confirm(self, /, **changes):
-        return evolve.edit(self.m, self.profile, {"anchor": ANCHOR, "self": NOW, **changes},
+        return evolve.edit(self.m, self.profile, {"anchor": ANCHOR, "self": "Guide. " + NOW, **changes},
                            expected_revision=self.state()["revision"])
 
     async def look(self, *replies, about="Do I always list colors first?"):
         self.replies = list(replies)
-        if replies[-1].get("changed"):
-            self.replies.append({"edits":[{"before":self.state()["current"]["self"], "after":replies[-1].get("becomes", LATER)}], "let_go": replies[-1].get("let_go", [])})
+        if "draft" in replies[-1]:
+            old = replies[-1].get("target", self.state()["current"]["self"].removeprefix("Guide. "))
+            self.replies.append({"reason":replies[-1].get("reason"),
+                                 "edits":[{"op":"replace","before":old,"after":replies[-1].get("becomes", LATER)}],
+                                 "let_go": replies[-1].get("let_go", [])})
         return await evolve.run(self.app, self.session, self.m, about, ledger=self.ledger,
                                 transport=httpx.MockTransport(self.capture))
 
@@ -59,7 +62,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual(self.confirm()["status"], "applied")
         text = self.persona()
         self.assertTrue(text.startswith("[What never changes]\n" + ANCHOR + "\n\n[Persona and voice]"))
-        self.assertTrue(text.endswith("\n" + NOW))
+        self.assertTrue(text.endswith("\nGuide. " + NOW))
         self.assertEqual(text.count(ANCHOR), 1)
         self.assertIn(NOW, get_persona_context_for_secondary_llm(self.effective()))
         self.assertNotIn("persona_self", self.profile)
@@ -92,6 +95,10 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual([c["model"] for c in self.sent], ["memory", "chat", "chat"])
         system, user = [m["content"] for m in self.sent[1]["messages"]]
         self.assertIn(ANCHOR, system)
+        self.assertNotIn(NOW, system+user)
+        self.assertNotIn(self.profile["base_prompt"], system+user)
+        self.assertNotIn("original",json.loads(user)["input"])
+        self.assertNotIn("current",json.loads(user)["input"])
         self.assertIn("Do I always list colors first?", system)
         rows = json.loads(user)["input"]["rows"]
         self.assertEqual({r["who"] for r in rows.values()}, {"me", "them"})
@@ -100,7 +107,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertNotIn(NOW, text)
         entry = self.state()["entries"][0]
         self.assertEqual((entry["triggered_by"], entry["reason"]), ("self", "They wanted shapes."))
-        self.assertEqual((entry["self_before"], entry["self_after"]), (NOW, LATER))
+        self.assertEqual((entry["self_before"], entry["self_after"]), ("Guide. "+NOW, "Guide. "+LATER))
         self.assertEqual(len(entry["sources"]), 2)
         self.assertNotIn("content", entry["sources"][0])
 
@@ -108,11 +115,11 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.confirm()
         await self.look(self.find, self.write)
         self.assertNotIn(TALE, self.persona())
-        self.assertEqual(self.state()["entries"][0]["account"], TALE)
+        self.assertEqual(self.state()["entries"][0]["independent"], TALE)
         system, user = [m["content"] for m in self.sent[-1]["messages"]]
         data = json.loads(user)["input"]
-        self.assertEqual(data["current"], NOW)
-        self.assertEqual(data["account"], TALE)
+        self.assertEqual(data["current"], "Guide. "+NOW)
+        self.assertEqual(data["draft"], TALE)
         self.assertEqual(data["original"]["base_prompt"], self.profile["base_prompt"])
         self.assertEqual(set(data["rows"]), {"r1", "r2"})
         self.assertIn(ANCHOR, system)
@@ -121,7 +128,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
 
     async def test_character_may_keep_things_as_they_are(self):
         self.confirm()
-        result = await self.look(self.find, {"changed": False, "reason": "I like it this way."})
+        result = await self.look(self.find, self.write, {"op":"unchanged","reason":"I like it this way."})
         self.assertEqual(result, dict(status="unchanged", reason="I like it this way."))
         self.assertEqual(len(self.state()["entries"]), 1)
 
@@ -132,12 +139,12 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertIn('"look"', self.sent[1]["messages"][0]["content"])
         self.assertNotIn('"look"', self.sent[2]["messages"][0]["content"])
         # The offer is not repeated, so asking again is not a decision.
-        self.assertEqual((await self.look(self.find, {"look": ["a"]}, {"look": ["b"]}))["status"], "unchanged")
+        self.assertEqual((await self.look(self.find, {"look": ["a"]}, {"look": ["b"]}))["status"], "failed")
 
     async def test_unsupported_or_malformed_drafts_change_nothing(self):
         self.confirm()
         for bad in (dict(self.write, evidence=["r99"]), dict(self.write, evidence=[]),
-                    dict(self.write, account=""), dict(self.write, account=123), dict(self.write, reason=None)):
+                    dict(self.write, draft=""), dict(self.write, draft=123), dict(self.write, reason=None)):
             result = await self.look(self.find, bad)
             self.assertEqual(result, dict(status="failed", reason="invalid_reply"))
         self.assertIn(NOW, self.persona())
@@ -147,20 +154,20 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.confirm(self=body + "先说颜色。")
         later = body + "先问想看哪个模型。"
         with patch.object(evolve, "get_locale", return_value="zh"):
-            result = await self.look(self.find, dict(self.write, becomes=later))
+            result = await self.look(self.find, dict(self.write, target="先说颜色。", becomes="先问想看哪个模型。"))
         self.assertEqual(result["status"], "changed", result)
         self.assertEqual(self.state()["current"], {"anchor": ANCHOR, "self": later})
         self.assertNotIn("不超过 3000 字", self.sent[-1]["messages"][0]["content"])
 
     async def test_shorter_draft_without_let_go_is_applied_and_reversible(self):
-        body = "细节" * 1587
+        body = "细节" + "原文" * 1586
         self.confirm(self=body)
-        short = dict(self.write, becomes="片段" * 720)
+        short = dict(self.write, target=body[2:], becomes="片段" * 720)
         self.assertEqual((await self.look(self.find, short))["status"], "changed")
         view = self.state()
         entry = view["entries"][0]
         self.assertEqual(entry["self_before"], body)
-        self.assertEqual(entry["self_after"], short["becomes"])
+        self.assertEqual(entry["self_after"], "细节"+short["becomes"])
         self.assertTrue(entry["can_rollback"])
         evolve.rollback(self.m, self.profile, entry["version"], expected_revision=view["revision"])
         self.assertIn(body, self.persona())
@@ -175,7 +182,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
     async def test_local_changes_preserve_unedited_sections_and_anchor(self):
         self.confirm(self="Quiet.\nCurious.\nIndependent.")
         for old, new in [("Quiet.", "Loud."), ("Independent.", "Direct.")]:
-            result = await self.look(self.find, self.write, {"edits":[{"before":old,"after":new}]})
+            result = await self.look(self.find, self.write, {"reason":"They wanted shapes.", "edits":[{"op":"replace","before":old,"after":new}]})
             self.assertEqual(result["status"], "changed", result)
             self.assertIn("Curious.", self.persona())
             self.assertIn(ANCHOR, self.persona())
@@ -185,7 +192,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
     async def test_ambiguous_or_old_protocol_never_overwrites_the_body(self):
         self.confirm(self="aaaa")
         for bad in ({"growth":"Something"}, {"self":"Replacement."},
-                    {"edits":[{"before":"aaa","after":"Gone"}]}):
+                    {"reason":"They wanted shapes.", "edits":[{"op":"replace","before":"aaa","after":"Gone"}]}):
             result = await self.look(self.find, self.write, bad)
             self.assertEqual(result["status"], "failed")
             self.assertEqual(self.state()["current"]["self"], "aaaa")
@@ -201,7 +208,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertIn(NOW, before)
         base = self.profile["base_prompt"]
         self.assertEqual(before.count(base), 1)
-        await self.look(self.find, self.write, {"edits":[{"before":base, "after":"New opening."}]})
+        await self.look(self.find, self.write, {"reason":"They wanted shapes.", "edits":[{"op":"replace","before":base, "after":"New opening."}]})
         self.assertTrue(self.state()["current"]["self"].startswith("New opening."))
         self.assertIn(NOW, self.persona())
         self.assertEqual(self.profile["base_prompt"], base)
@@ -228,7 +235,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
             self.assertTrue(evolve.start_review(self.app,self.session,"manual"))
             await asyncio.gather(*evolve._tasks(self.app).values())
             self.assertEqual(run.await_count,2)
-        self.assertEqual(self.state()["current"]["self"], NOW)
+        self.assertEqual(self.state()["current"]["self"], "Guide. "+NOW)
 
     async def test_author_edits_survive_successive_reviews(self):
         self.confirm()
@@ -237,11 +244,21 @@ class SelfEvolution(IsolatedAsyncioTestCase):
             note = f"I now visit room {n}."
             result = await self.look(self.find, dict(self.write, becomes=note))
             self.assertEqual(result["status"], "changed")
-            for call in self.sent[-2:]:
+            for call in self.sent[-1:]:
                 self.assertEqual(json.loads(call["messages"][1]["content"])["input"]["original"]["base_prompt"],
                                  self.profile["base_prompt"])
             self.assertIn(note, self.persona())
             self.assertEqual(self.persona().count(ANCHOR), 1)
+
+    def test_add_preserves_anchor_text_and_no_wholesale_or_empty_writes(self):
+        src = "North. South."
+        add = {"op":"add","before":"South.","after":"West."}
+        self.assertEqual(evolve._apply_edits(src,[add]), src+"\n\nWest.")
+        for bad in ([dict(add,op="delete")], [dict(add,op="replace",after=" ")],
+                    [dict(add,op="replace",before=src)], [add,add],
+                    [dict(add,op="replace",before=x) for x in ("North.","South.")]):
+            with self.assertRaises(evolve._Stop):
+                evolve._apply_edits(src,bad)
 
     async def test_a_competing_edit_wins(self):
         self.confirm()
@@ -272,7 +289,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertIn(NOW, self.persona())
         self.assertTrue(self.state()["active"])
         self.sent.clear()
-        await self.look(self.find, {"changed": False})
+        await self.look(self.find, dict(self.write, draft="A guide who watches quietly.", evidence=["r1"]), {"op":"unchanged","reason":"No."})
         self.assertNotIn(LATER, str(self.sent))
         self.assertNotIn(middle, str(self.sent))
         self.assertNotIn(TALE, str(self.sent))
@@ -324,7 +341,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         real_run = evolve.run
         async def local(*args, **kwargs):
             return await real_run(*args, **kwargs, ledger=self.ledger, transport=httpx.MockTransport(self.capture))
-        self.replies = [self.find, self.write, {"edits":[{"before":NOW,"after":LATER}], "let_go": []}]
+        self.replies = [self.find, self.write, {"reason":"They wanted shapes.", "edits":[{"op":"replace","before":NOW,"after":LATER}], "let_go": []}]
         with patch.object(evolve, "run", local):
             self.assertTrue(evolve.start(self.app, self.session, "Review the blue arch.", "chat"))
             await asyncio.gather(*evolve._tasks(self.app).values())
@@ -476,11 +493,11 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.confirm()
         self.m.reflections = ReflectionHistory(self.m._storage_root)
         self.m.reflections.append("Maybe I talk over them.", 1234567890)
-        await self.look(self.find, {"changed": False, "reason": "No."})
-        self.assertNotIn("talk over", str(self.sent[-1]))
+        await self.look(self.find, self.write, {"op":"unchanged","reason":"No."})
+        self.assertNotIn("talk over", str(self.sent[-2]))
         self.m._cfg["reflection_history_enabled"] = True
-        await self.look(self.find, {"changed": False, "reason": "No."})
-        data = json.loads(self.sent[-1]["messages"][1]["content"])["input"]
+        await self.look(self.find, self.write, {"op":"unchanged","reason":"No."})
+        data = json.loads(self.sent[-2]["messages"][1]["content"])["input"]
         self.assertEqual(data["thoughts"], ["Maybe I talk over them."])
         self.assertNotIn("talk over", str(data["rows"]))
         self.assertEqual((await self.look(self.find, self.write))["status"], "changed")

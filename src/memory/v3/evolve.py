@@ -22,10 +22,10 @@ import time
 from src.config.prompt_loader import get_locale, get_prompt
 from src.memory.engine import StaleEngine
 from src.prompt.macros import build_macro_table, expand_macros
-from src.utils.persona_context import authored_persona, resolve_user_name, self_body, self_persona
+from src.utils.persona_context import authored_persona, resolve_user_name, self_body
 from ..extraction_batches import message_hash
 from ..source_policy import SourcePolicy
-from . import cognition, diary, host, specialist, visibility
+from . import activity, cognition, diary, host, specialist, visibility
 from .budget import BudgetDenied
 from .transport import SendError
 
@@ -202,6 +202,7 @@ def state(app, m, profile):
             source = next((r["version"] for r in rows[i + 1:] if r["draft"] == row["prior"]), None)
             open_ = source is None and not before or bool(source and usable[source])
             entry.update(status="applied", reason=row["reason"],
+                         independent=row["draft"].get("independent", "") if row["action"] == KIND else "",
                          account=row["draft"].get("account", "") if row["action"] == KIND else "",
                          let_go=row["draft"].get("let_go", []) if row["action"] == KIND else [],
                          sources=row["draft"]["refs"],
@@ -522,6 +523,7 @@ class _Review:
         self.supplied = []
         self.remaining = None
         self.portrait_version = None
+        self.activities = []
 
     def valid(self):
         """The same settings, texts and permissions as when the character asked."""
@@ -531,6 +533,8 @@ class _Review:
             return False
         profile = host._profile(self.session)
         if _authored(profile) != self.authored or not _enabled(m, profile):
+            return False
+        if self.activities and not activity.check(m, self.session, self.app, self.activities):
             return False
         if self.portrait_version is not None and cognition.history(m, profile, "portrait")["revision"] != self.portrait_version:
             return False
@@ -564,41 +568,45 @@ class _Review:
 
 
 def _apply_edits(body, edits):
-    """Resolve literal, unambiguous spans in the same version before writing anything."""
-    if not isinstance(edits, list):
+    """Resolve every operation against the same version before applying the batch."""
+    if not isinstance(edits, list) or not edits:
         raise _Stop("invalid_reply")
     spans = []
     for edit in edits:
-        if not isinstance(edit, dict):
+        if not isinstance(edit, dict) or set(edit) != {"op", "before", "after"}:
             raise _Stop("invalid_reply")
-        old, new = edit.get("before"), edit.get("after")
-        if not isinstance(old, str) or not old.strip() or not isinstance(new, str):
+        op, old, new = edit["op"], edit["before"], edit["after"]
+        if op not in ("replace", "add") or not isinstance(old, str) or not old.strip():
+            raise _Stop("invalid_reply")
+        if not isinstance(new, str) or not new.strip():
             raise _Stop("invalid_reply")
         start = body.find(old)
         if start < 0 or body.find(old, start + 1) >= 0:
             raise _Stop("invalid_reply")
-        spans.append((start, start + len(old), new))
+        spans.append((start, start + len(old), op, new))
     pos, parts = 0, []
-    for start, end, text in sorted(spans):
+    preserved = False
+    for start, end, op, text in sorted(spans):
         if start < pos:
             raise _Stop("invalid_reply")
+        if op == "add":
+            text = body[start:end] + "\n\n" + text
+            preserved = True
+        preserved = preserved or bool(body[pos:start].strip())
         parts.extend((body[pos:start], text))
         pos = end
-    result = "".join([*parts, body[pos:]])
-    if not result.strip():
+    if not preserved and not body[pos:].strip():
         raise _Stop("invalid_reply")
-    return result
+    return "".join([*parts, body[pos:]])
 
 
-def _decision(data, rows, locale):
-    if data.get("changed") is not True:
-        reason = data.get("reason")
-        return None, reason.strip()[:300] if isinstance(reason, str) else ""
-    text, reason = (data.get(k).strip() if isinstance(data.get(k), str) else "" for k in ("account", "reason"))
-    evidence = _strings(data.get("evidence"), len(rows))
-    if not text or not reason or not evidence or not set(evidence) <= rows.keys():
+def _independent_draft(data, rows):
+    text, evidence = data.get("draft"), data.get("evidence")
+    if not isinstance(text, str) or not text.strip() or not isinstance(evidence, list) or not evidence:
         raise _Stop("invalid_reply")
-    return dict(account=text, evidence=evidence), reason[:300]
+    if not all(isinstance(k, str) and k in rows for k in evidence):
+        raise _Stop("invalid_reply")
+    return text.strip(), {k: rows[k] for k in evidence}
 
 
 async def run(app, session, m, about, *, run_id=None, ledger=None, transport=None, limit=None):
@@ -636,25 +644,31 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         review.portrait_version = cognition.history(m, review.profile, "portrait")["revision"]
         card = cognition.effective(m, review.profile)
         macros = review.macros(card)
-        persona = expand_macros(self_persona(card), macros)
-        if not persona or not review.valid():
+        if not review.valid():
             return dict(status="failed", reason="source_changed")
-        # Card text is supplied by the author, not inherited from a memory export.
-        # Only the current verified draft can supply a character's own experiences.
-        original = {k: expand_macros(review.profile.get(k) or "", macros)
-                    for k in ("base_prompt", "style_constraint")}
-        body = _body(review.profile, review.current["draft"])
+        # No original, active text or previous drafts in the independent writing pass.
+        anchor = expand_macros(fields["anchor"], macros)
         task = rule("write", about=about)
         output = rule("write_output")
         thoughts = _thoughts(m)
-        data = dict(original=original, thoughts=[r["content"] for r in thoughts])
+        review.activities = activity.ingest(m, session, app)
+        data = dict(identity=card.get("display_name", ""), thoughts=[r["content"] for r in thoughts],
+                    activities=[{k: row[k] for k in ("title", "state", "event_kind", "occurred_at")}
+                                for row in review.activities if row["visibility"] == "visible"])
         if (card.get("user_portrait_config") or {}).get("enabled"):
             data["portrait"] = (card.get("user_portrait") or {}).get("content", "")
+        selected_ids = {r["id"] for r in rows.values()}
+        data["memories"] = [f.content for f in visibility.authorized(m, active=True)
+                            if f.kind != "address" and f.evidence
+                            and all(ref["source"] == "single" for ref in f.evidence)
+                            and any(ref["id"] in selected_ids for ref in f.evidence)]
+        if hasattr(m, "day_store"):
+            data["days"] = diary.prompt_rows(m, single_only=True)[-5:]
         for look in (True, False):
-            system = "\n\n".join([persona, task, *([rule("write_look")] if look else []), output])
+            system = "\n\n".join([rule("heading"), anchor, task, *([rule("write_look")] if look else []), output])
             review.supplied = _refs([*rows.values(), *thoughts])
             reply = await review.ask(system, dict(data, rows=_show(rows)), own_voice=True)
-            more = _strings(reply.get("look"), 4) if look and "changed" not in reply else []
+            more = _strings(reply.get("look"), 4) if look and "draft" not in reply else []
             if not more:
                 break
             hits = await asyncio.to_thread(_search, corpus, more, _ROWS)
@@ -662,14 +676,20 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             extra = [r for r in (_row(corpus[i], at) for i, at in hits.items())
                      if (r["id"], r["start_char"]) not in seen]
             rows.update(_label(extra, len(rows)))
-        change, reason = _decision(reply, rows, locale)
-        if change is None:
-            return dict(status="unchanged", reason=reason)
-        # The monologue is the decision. The character then turns it into a text to be played from.
-        cited = {k: rows[k] for k in change["evidence"]}
-        material = dict(original=original, account=change["account"], rows=_show(cited), current=body)
-        system = "\n\n".join([rule("heading"), fields["anchor"], rule("settle")])
+        independent, cited = _independent_draft(reply, rows)
+        original = {k: expand_macros(review.profile.get(k) or "", macros)
+                    for k in ("base_prompt", "style_constraint")}
+        body = _body(review.profile, review.current["draft"])
+        material = dict(original=original, draft=independent, rows=_show(cited), current=body)
+        system = "\n\n".join([rule("heading"), anchor, rule("settle")])
         settled = await review.ask(system, material, own_voice=True)
+        reason = settled.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise _Stop("invalid_reply")
+        if settled.get("op") == "unchanged" and set(settled) == {"op", "reason"}:
+            return dict(status="unchanged", reason=reason)
+        if set(settled) - {"edits", "reason", "let_go"}:
+            raise _Stop("invalid_reply")
         text = _apply_edits(body, settled.get("edits"))
         let_go = settled.get("let_go", [])
         if not isinstance(let_go, list) or any(not isinstance(s, str) or not s.strip() for s in let_go):
@@ -688,7 +708,7 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             draft["fields"]["self"] = text
             draft.pop("layered", None)
             draft["authored"] = review.authored
-            draft["account"] = change["account"]
+            draft["independent"] = independent
             draft["let_go"] = let_go
             # The new text grew out of the old one, so it also rests on the earlier sources.
             draft["refs"].extend(r for r in refs if r not in draft["refs"])
