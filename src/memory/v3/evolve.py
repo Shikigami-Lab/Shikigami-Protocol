@@ -141,7 +141,7 @@ def _limit(m):
 
 
 def _used(m, db):
-    return db.execute("""SELECT count(*) FROM v3_self_runs WHERE started>=?
+    return db.execute("""SELECT count(*) FROM v3_self_runs WHERE started>=? AND origin <> 'manual'
                          AND (requests>0 OR status='running')""", (_day_start(m),)).fetchone()[0]
 
 
@@ -293,7 +293,7 @@ def reset(m, profile, *, expected_revision):
 
 # ── Asking ───────────────────────────────────────────────────────────────────
 
-def _ready(app, session):
+def _ready(app, session, *, manual=False):
     m = host.current_manager(app, session)
     if (not host._enabled(m, session) or getattr(session, "id", session.profile_id) != session.profile_id
             or session.profile_id in _tasks(app)):
@@ -303,7 +303,7 @@ def _ready(app, session):
         if not cognition._owner(m, profile) or not _enabled(m, profile):
             return None
         with m.facts.transaction() as db:
-            if _active(m, profile, _read(m, db)[1]) and _used(m, db) < _limit(m):
+            if _active(m, profile, _read(m, db)[1]) and (manual or _used(m, db) < _limit(m)):
                 return m
     except (StaleEngine, OSError, ValueError, FileNotFoundError) as exc:
         log.warning("Self review unavailable (%s)", type(exc).__name__)
@@ -331,7 +331,7 @@ def start_review(app, session, origin, **options):
 def start(app, session, about, origin, **options):
     """Run in the background. The conversation never waits for it."""
     about = " ".join(about.split()) if isinstance(about, str) else ""
-    m = _ready(app, session) if 0 < len(about) <= MAX_ABOUT else None
+    m = _ready(app, session, manual=origin == "manual") if 0 < len(about) <= MAX_ABOUT else None
     if m is None:
         return False
     with m.facts.transaction() as db:

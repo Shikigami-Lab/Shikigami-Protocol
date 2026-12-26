@@ -405,6 +405,26 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         await decide(self.work, dict(unresolved=[], reads=[]))
         self.assertEqual(json.loads(self.sent[0]["messages"][1]["content"])["cognition_enabled"], ["portrait"])
 
+    async def test_manual_reviews_are_independent_of_automatic_quota(self):
+        self.confirm()
+        self.m._cfg["v3_self_evolution_daily"] = 1
+
+        async def review(app, session, m, about, *, run_id):
+            with m.facts.transaction() as db:
+                db.execute("UPDATE v3_self_runs SET requests=2 WHERE id=?", (run_id,))
+            return dict(status="unchanged")
+
+        with patch.object(evolve, "run", review):
+            for origin, expected in [("manual", 0), ("reflection", 1), ("manual", 1), ("manual", 1)]:
+                self.assertTrue(evolve.start_review(self.app, self.session, origin))
+                self.assertFalse(evolve.start_review(self.app, self.session, "manual"))
+                await asyncio.gather(*evolve._tasks(self.app).values())
+                self.assertEqual(self.state()["used"], expected)
+            self.assertFalse(evolve.start_review(self.app, self.session, "periodic"))
+            self.assertFalse(evolve.available(self.app, self.session))
+            self.m._cfg["enabled"] = False
+            self.assertFalse(evolve.start_review(self.app, self.session, "manual"))
+
     async def test_background_run_is_single_limited_and_recorded(self):
         self.confirm()
         self.m._cfg["v3_self_evolution_daily"] = 2

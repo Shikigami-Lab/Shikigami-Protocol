@@ -120,7 +120,7 @@ window.SK_COMPONENTS['self-evolution'] = {
       <div class="cog-row">
         <div class="cog-meta">
           <strong>{{own.active ? tr('The character decides its own changes','由角色自己决定演化') : tr('One step left','还差一步')}}</strong>
-          <span v-if="own.active">{{tr('Looked back today','今天已回看')}} {{own.used}} / {{own.limit}}</span>
+          <span v-if="own.active">{{tr('Automatic reviews today','今日自动回看')}} {{own.used}} / {{own.limit}}</span>
           <span v-if="own.running" role="status">{{tr('Looking back…','正在回看…')}}</span>
         </div>
       </div>
@@ -138,7 +138,8 @@ window.SK_COMPONENTS['self-evolution'] = {
             @click="reviewNow">{{tr('Review now','立即演化')}}</button>
         </div>
         <p v-if="own.entries.find(h=>h.status==='applied')?.reason" class="form-hint">{{own.entries.find(h=>h.status==='applied').reason}}</p>
-        <p v-if="reviewError" role="alert">{{tr('Unable to start. Refresh and check model availability and daily limits.','未能启动，请刷新并检查模型和今日可用次数。')}}</p>
+        <p class="form-hint">{{tr('Manual reviews do not count toward the automatic limit. Model charges still apply.', '手动演化不占自动回看次数，仍会产生模型用量。')}}</p>
+        <p v-if="reviewError" role="alert">{{tr('Unable to start. Refresh and check model availability.','未能启动，请刷新并检查模型是否可用。')}}</p>
       </template>
       <fieldset v-if="own.active || proposal || dirty" :disabled="!!busy || blocked || own.running">
         <label v-for="field in fields" :key="field" class="cog-field">
