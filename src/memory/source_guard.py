@@ -46,7 +46,9 @@ def current_self(card, root=None):
     """The anchor and the character's own text, only while the sources behind them are current."""
     data = card.get("persona_self") or {}
     root = root or getattr(card, "memory_root", None)
-    if not data.get("anchor") or not data.get("self") or not root:
+    if not data.get("anchor") or not root:
+        return {}
+    if not data.get("self") and not (data.get("layered") and card.get("base_prompt")):
         return {}
     version = epoch(root)
     return data if version is not None and data.get("memory_generation", "") == version else {}

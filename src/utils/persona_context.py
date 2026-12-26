@@ -4,6 +4,24 @@ from __future__ import annotations
 from typing import Any, Dict
 
 
+def authored_persona(profile: Dict[str, Any]) -> str:
+    """Only the current author-editable fields, never an older model projection."""
+    return "\n\n".join(part.strip() for key in ("base_prompt", "style_constraint")
+                       if (part := profile.get(key)) and part.strip())
+
+
+def self_body(profile, own):
+    """Legacy rows contain the whole body. New rows contain only growth."""
+    from src.config.prompt_loader import get_prompt
+    growth = own.get("self", "").strip()
+    if not own.get("layered"):
+        return growth
+    base = authored_persona(profile)
+    if not growth or growth == base:
+        return base
+    return "\n\n".join(filter(None, (base, get_prompt("self_evolution.growth_heading") + "\n" + growth)))
+
+
 def self_persona(profile: Dict[str, Any]) -> str:
     """The anchor and the rest of the persona, once the character writes the latter itself."""
     from src.memory.source_guard import current_self
@@ -12,7 +30,7 @@ def self_persona(profile: Dict[str, Any]) -> str:
         return ""
     from src.config.prompt_loader import get_prompt
     return "\n\n".join((get_prompt("self_evolution.heading") + "\n" + own["anchor"].strip(),
-                        get_prompt("self_evolution.body_heading") + "\n" + own["self"].strip()))
+                        get_prompt("self_evolution.body_heading") + "\n" + self_body(profile, own)))
 
 
 def persona_prompt_parts(profile: Dict[str, Any]) -> list[str]:
@@ -51,7 +69,7 @@ def resolve_user_name(profile: Dict[str, Any] | None, app) -> str:
 def get_persona_context_for_secondary_llm(
     profile: Dict[str, Any] | None,
     *,
-    max_chars: int = 3500,
+    max_chars: int | None = None,
     user_name: str = "",
 ) -> str:
     """Interpret character tone using the active persona, never task-specific rules."""
@@ -72,7 +90,7 @@ def get_persona_context_for_secondary_llm(
         persona=(_up.get("introduction") or ""),
     ))
 
-    if len(text) <= max_chars:
+    if max_chars is None or len(text) <= max_chars:
         return text
 
     return text[: max_chars - 1].rstrip() + "…"

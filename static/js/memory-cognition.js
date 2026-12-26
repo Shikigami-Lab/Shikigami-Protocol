@@ -23,7 +23,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
     effective() {
       if (this.own?.active) {
         const own=this.own.current;
-        return {evolved:true, anchor:own.anchor, text:own.self};
+        return {evolved:true, anchor:own.anchor, text:this.own.effective_body ?? own.self};
       }
       const active = this.legacy ? this.legacyPersona?.profileId===this.pid && this.legacyPersona?.enabled : this.scope?.editable;
       const draft = this.legacy ? this.legacyPersona?.base_prompt_evolved : this.original.base_prompt;
@@ -36,7 +36,10 @@ window.SK_COMPONENTS['memory-cognition'] = {
     fields() { return this.portrait ? ['content'] : ['core_anchor','base_prompt','style_constraint']; },
     dirty() { return this.ownDirty || this.fields.some(k => this.form[k] !== this.original[k]); }
   },
-  watch: {pid:{immediate:true, handler() { this.reload(); }}},
+  watch: {
+    pid:{immediate:true, handler() { this.reload(); }},
+    editingBase(value) { if (this.preview && !value && this.own?.layered) this.reload(); },
+  },
   mounted() { window.addEventListener('memory-v3-invalidated',this.invalidate); },
   beforeUnmount() { ++this.seq; window.removeEventListener('memory-v3-invalidated',this.invalidate); },
   methods: {
@@ -190,14 +193,18 @@ window.SK_COMPONENTS['memory-cognition'] = {
         <button type="button" class="s-btn s-btn-secondary" @click="$emit('manage')">{{tr('Persona evolution','人格演化')}} →</button>
       </div>
       <div v-show="editingBase">
-        <p v-if="own?.active" class="form-hint">{{tr('Editing the original will not change the active self-written persona.', '当前使用角色自写人设，修改基础人设不会改变当前回复。')}}</p>
+        <p v-if="own?.active" class="form-hint">{{own.layered
+          ? tr('Changes to the base apply alongside the existing growth note.','保存基础人设后，新的正文会和当前成长补充一起生效。')
+          : tr('The earlier full draft stays active until the next revision.','当前使用旧版全文，下次演化会参考新基础稿。')}}</p>
         <slot></slot>
       </div>
       <div v-if="!editingBase">
         <p v-if="conflict" class="form-hint" role="alert"><span v-if="offline">{{tr('Shikigami is not responding. Reopen the app, then reload.','连不上 Shikigami 后台程序。请重新打开应用，再刷新。')}} </span><button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button></p>
         <p v-else-if="!scope && !legacy" class="form-hint">{{tr('Loading…','正在读取…')}}</p>
         <template v-else>
-          <p v-if="own?.active" class="form-hint">{{tr('Self-written persona active. Its text sets the speaking style.', '当前使用角色自写人设，表达风格由自写正文决定。')}}</p>
+          <p v-if="own?.active" class="form-hint">{{own.layered
+            ? tr('Anchor, authored persona and growth are active.','当前使用锚点、基础人设和成长补充。')
+            : tr('Earlier full persona active.','当前使用旧版完整人设。')}}</p>
           <p v-else class="form-hint">{{effective.evolved ? tr('Using the evolved persona','使用演化人设') : tr('Using the original persona','使用基础人设')}}</p>
           <template v-if="effective.anchor">
             <h4>{{tr('Anchor · fixed rules','锚点 · 固定要求')}}</h4>
@@ -205,7 +212,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
           </template>
           <h4>{{tr('Persona and voice','人设正文 · 含表达风格')}}</h4>
           <div class="cog-text cog-reading">{{effective.text || tr('No original persona yet','尚未填写基础人设')}}</div>
-          <details v-if="own?.active && styleText" class="cog-fold cog-original-style">
+          <details v-if="own?.active && !own.layered && styleText" class="cog-fold cog-original-style">
             <summary>{{tr('Original style constraint · inactive','基础风格约束 · 当前未启用')}}</summary>
             <p class="cog-text">{{styleText}}</p>
             <button type="button" class="s-btn s-btn-secondary" @click="editingBase=true">{{tr('Edit original','编辑基础人设')}}</button>

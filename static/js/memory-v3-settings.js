@@ -71,7 +71,7 @@
     automation: ['整理与遗忘', 'Organization and forgetting'], budget: ['请求与费用', 'Requests and cost'],
     personaReview: ['人格如何变化', 'How the persona changes'],
     evoSelf: ['角色自主改写', 'Character-led'], evoTurns: ['定期微调', 'Periodic adjustments'], evoOff: ['固定基础人设', 'Original only'],
-    evoSelfHint: ['由角色决定何时回顾对话。你确认的锚点保持不变，其余人设和说话风格由角色自己写。', 'The character chooses when to look back. Your anchor stays fixed. The character writes the rest, including how they speak.'],
+    evoSelfHint: ['角色决定何时回顾经历并更新成长补充。基础人设和锚点始终由你维护。', 'The character reviews experiences and updates a separate growth note. You control the base persona and anchor.'],
     evoTurnsHint: ['按聊天轮次审视，在原稿上小幅调整人设和风格。整理记忆时发现明显变化也可触发。', 'Review after a set number of turns or when memory processing finds a clear change. Adjust the existing persona and style gradually.'],
     evoOffHint: ['只使用基础人设及其表达风格。保留演化历史，暂停更新。', 'Use the original persona and voice. Keep revision history and pause updates.'],
     evoNeeds: ['启用条件', 'Requirements'], evoMissing: ['尚未满足的条件', 'Requirements to meet'],

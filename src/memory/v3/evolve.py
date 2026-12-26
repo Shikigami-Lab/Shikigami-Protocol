@@ -1,8 +1,7 @@
 """Character-initiated change. The character asks, reads its own past and decides.
 
-Two texts replace the authored persona once the user has confirmed them:
-anchor (only the user edits it) and self, everything else about the character,
-which the character may rewrite in any way it likes.
+An author owns the card and anchor. The character edits only a growth note.
+Older whole-persona versions remain readable and reversible.
 Drafts share the v3_cognition table under their own kind, so the interval-based
 evolution history stays intact and takes over again when this is switched off.
 """
@@ -23,7 +22,7 @@ import time
 from src.config.prompt_loader import get_locale, get_prompt
 from src.memory.engine import StaleEngine
 from src.prompt.macros import build_macro_table, expand_macros
-from src.utils.persona_context import resolve_user_name, self_persona
+from src.utils.persona_context import authored_persona, resolve_user_name, self_body, self_persona
 from ..extraction_batches import message_hash
 from ..source_policy import SourcePolicy
 from . import cognition, diary, host, specialist, visibility
@@ -41,7 +40,6 @@ _FOUND = 100        # Rows the memory agent chooses from.
 _ROW_CHARS = 600
 _OUTPUT = 12000     # Chat presets often cap replies below one rewritten persona.
 _PATIENCE = 300     # Seconds. Reasoning models think before they write.
-_MIN_KEPT = 0.3      # A far shorter description was cut off or lost most of the character.
 _EMPTY = dict(fields={}, refs=[], authored="")
 
 
@@ -100,7 +98,8 @@ def _read(m, db, *, stored=True):
 
 def _active(m, profile, current):
     fields = current["draft"]["fields"] if current else {}
-    return bool(_enabled(m, profile) and fields.get("anchor") and fields.get("self"))
+    has_body = fields.get("self") or (current and current["draft"].get("layered") and profile.get("base_prompt"))
+    return bool(_enabled(m, profile) and fields.get("anchor") and has_body)
 
 
 def active(m, profile):
@@ -118,7 +117,7 @@ def project(m, db, profile, marker):
     if not _active(m, profile, current):
         return None, []
     draft = current["draft"]
-    return dict(draft["fields"], memory_generation=marker), draft["refs"]
+    return dict(draft["fields"], layered=bool(draft.get("layered")), memory_generation=marker), draft["refs"]
 
 
 def _append(db, rows, current, draft, action, reason="", template="", job=""):
@@ -203,24 +202,26 @@ def state(app, m, profile):
                          let_go=row["draft"].get("let_go", []) if row["action"] == KIND else [],
                          sources=row["draft"]["refs"],
                          can_rollback=bool(open_ and before))
+            entry["layered"] = bool(row["draft"].get("layered"))
             for name in FIELDS:
                 entry[name + "_before"] = before.get(name, "") if open_ else ""
                 entry[name + "_after"] = row["draft"]["fields"].get(name, "")
             entries.append(entry)
     fields = current["draft"]["fields"] if current else {}
-    changed = bool(fields and current["draft"]["authored"] != _authored(profile))
+    layered = bool(fields and current["draft"].get("layered"))
+    changed = bool(fields and not layered and current["draft"]["authored"] != _authored(profile))
     return dict(revision=revision, enabled=_enabled(m, profile), active=_active(m, profile, current),
                 current={k: fields.get(k, "") for k in FIELDS}, entries=entries, runs=runs,
+                layered=layered, base=authored_persona(profile),
+                effective_body=self_body(profile, dict(fields, layered=layered)) if fields else "",
                 running=running, used=used, limit=_limit(m), authored_changed=changed,
-                suggested=_suggested(m, profile, changed))
+                suggested=_suggested(m, profile))
 
 
-def _suggested(m, profile, changed):
-    """The persona in use as a starting point, or the newly edited original."""
+def _suggested(m, profile):
+    """Never seed the growth note with a copy of the entire character."""
     evolved = cognition.effective(m, profile).get("persona_evolved") or {}
-    current = evolved if evolved.get("enabled", True) and not changed else {}
-    whole = [(current.get(k) or profile.get(k) or "").strip() for k in ("base_prompt", "style_constraint")]
-    return dict(anchor=(evolved.get("core_anchor") or "").strip(), self="\n\n".join(filter(None, whole)))
+    return dict(anchor=(evolved.get("core_anchor") or "").strip(), self="")
 
 
 def _write(m, profile, expected, change):
@@ -246,7 +247,12 @@ def edit(m, profile, changes, *, expected_revision):
     def change(rows, current):
         draft = deepcopy(current["draft"] if current else _EMPTY)
         draft["fields"].update({k: v.strip() for k, v in changes.items()})
-        if not all(draft["fields"].get(k) for k in FIELDS):
+        if "self" in changes:
+            draft["layered"] = True
+            if draft["fields"]["self"] == authored_persona(profile):
+                draft["fields"]["self"] = ""
+        if not draft["fields"].get("anchor") or not (draft["fields"].get("self")
+                or (draft.get("layered") and profile.get("base_prompt"))):
             raise ValueError("invalid_edit")
         draft["authored"] = draft["authored"] or _authored(profile)
         return draft, "manual"
@@ -540,33 +546,6 @@ def _longest(locale):
     return 6000 if locale == "zh" else 20000
 
 
-def _apply_revision(current, draft):
-    """Apply nonoverlapping edits against the same source. Older templates return full text."""
-    if "edits" not in draft:
-        return draft["self"].strip() if isinstance(draft.get("self"), str) else ""
-    edits = draft["edits"]
-    if not isinstance(edits, list):
-        return ""
-    spans = []
-    for edit in edits:
-        if not isinstance(edit, dict):
-            return ""
-        old, new = edit.get("before"), edit.get("after")
-        if not isinstance(old, str) or not old.strip() or not isinstance(new, str):
-            return ""
-        start = current.find(old)
-        if start < 0 or current.find(old, start + 1) >= 0:
-            return ""
-        spans.append((start, start + len(old), new))
-    pos, parts = 0, []
-    for start, end, new in sorted(spans):
-        if start < pos:
-            return ""
-        parts.extend((current[pos:start], new))
-        pos = end
-    return "".join([*parts, current[pos:]]).strip()
-
-
 def _decision(data, rows, locale):
     if data.get("changed") is not True:
         reason = data.get("reason")
@@ -616,15 +595,21 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         persona = expand_macros(self_persona(card), macros)
         if not persona or not review.valid():
             return dict(status="failed", reason="source_changed")
-        # Never read a historical draft or the legacy evolved projection as the original.
-        original = {}
-        if review.scope[1]:
-            original = {k: expand_macros(review.profile.get(k) or "", macros)
-                        for k in ("base_prompt", "style_constraint")}
+        # Card text is supplied by the author, not inherited from a memory export.
+        # Only the current verified draft can supply a character's own experiences.
+        original = {k: expand_macros(review.profile.get(k) or "", macros)
+                    for k in ("base_prompt", "style_constraint")}
+        layered = review.current["draft"].get("layered", False)
         task = rule("write", about=about)
         output = rule("write_output")
         thoughts = _thoughts(m)
-        data = dict(original=original, thoughts=[r["content"][:300] for r in thoughts])
+        # One copy of each input: the system supplies the anchor and current
+        # growth (or a verified legacy body). The card is always separate.
+        if layered:
+            persona = expand_macros(rule("heading") + "\n" + fields["anchor"], macros)
+            if fields["self"]:
+                persona += "\n\n" + rule("growth_heading") + "\n" + expand_macros(fields["self"], macros)
+        data = dict(original=original, legacy_body=not layered, thoughts=[r["content"][:300] for r in thoughts])
         for look in (True, False):
             system = "\n\n".join([persona, task, *([rule("write_look")] if look else []), output])
             review.supplied = _refs([*rows.values(), *thoughts])
@@ -642,20 +627,17 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             return dict(status="unchanged", reason=reason)
         # The monologue is the decision. The character then turns it into a text to be played from.
         cited = {k: rows[k] for k in change["evidence"]}
-        material = dict(original=original, account=change["account"], rows=_show(cited))
+        material = dict(original=original, account=change["account"], rows=_show(cited),
+                        legacy_body=not layered)
         system = "\n\n".join([persona, rule("settle")])
         settled = await review.ask(system, material, own_voice=True)
-        text = _apply_revision(fields["self"], settled)
-        if len(text) < len(fields["self"]) * _MIN_KEPT and review.valid():
-            # One corrective turn, under the same ledger and revalidation checks.
-            settled = await review.ask(system + "\n" + rule("revise"), material, own_voice=True)
-            text = _apply_revision(fields["self"], settled)
+        if not isinstance(settled.get("growth"), str) or not settled["growth"].strip():
+            raise _Stop("invalid_reply")
+        text = settled["growth"].strip()
         let_go = settled.get("let_go", [])
         if not isinstance(let_go, list) or any(not isinstance(s, str) or not s.strip() for s in let_go):
             raise _Stop("invalid_reply")
-        if not len(fields["self"]) * _MIN_KEPT <= len(text) <= _LIMITS["self"]:
-            raise _Stop("invalid_reply")
-        if text == fields["self"]:
+        if layered and text == fields["self"]:
             return dict(status="unchanged", reason=reason)
         if not review.valid():
             return dict(status="failed", reason="source_changed")
@@ -667,8 +649,8 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
                 return dict(status="failed", reason="source_changed")
             draft = deepcopy(current["draft"])
             draft["fields"]["self"] = text
-            if original:
-                draft["authored"] = review.authored
+            draft["layered"] = True
+            draft["authored"] = review.authored
             draft["account"] = change["account"]
             draft["let_go"] = let_go
             # The new text grew out of the old one, so it also rests on the earlier sources.
