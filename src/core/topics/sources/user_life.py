@@ -41,7 +41,7 @@ class UserLifeTopicSource(TopicSource):
                     else:
                         rows, _, _ = _prompt_recall(mm, view, ctx.profile, ctx.reflection_thought, "",
                                                      mm._cfg.get("max_facts_in_prompt", 8))
-                    return [dict(content=f.contextual_content(), date=f.event_date, id=f.id)
+                    return [dict(content=f.content, date=f.event_date, id=f.id)
                             for f in rows if f.kind != "address"]
                 return guarded(mm, read, session=ctx.session, app=ctx.app) or []
             facts = mm.get_reflection_context_facts(max_count=8, user_life_only=True)

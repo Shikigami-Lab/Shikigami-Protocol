@@ -149,7 +149,7 @@ def fact_context(ctx, manager, limit, emotion=""):
             reason = "pinned" if f.pinned else trace["reasons"].get(f.id, "related")
             if reason == "linked" and linked >= 2:
                 continue
-            yield f, prefix + display.contextual_content(), reason
+            yield f, prefix + display.content, reason
             if not f.pinned:
                 accepted += 1
                 linked += int(reason == "linked")
@@ -231,8 +231,6 @@ def _journal(ctx, manager, trace):
     if excerpts:
         header = "[Earlier diary excerpts · personal impressions]" if english else "【往日随记摘录 · 主观感受】"
         parts.append("\n".join([header, *excerpts]))
-    if ase and parts:
-        parts.insert(0, _ase_notice())
     text = "\n".join(parts)
     trace["estimated_tokens"] += estimate(text)
     return text
@@ -317,11 +315,6 @@ def _names(entries, trace, locale, app, session, *, limit=40):
     return text
 
 
-def _ase_notice():
-    return ("[Memory background. Choose what fits this moment. Check dates and distinguish plans from past events.]"
-            if get_locale() == "en" else "【记忆背景。根据当下情境选择是否提及，注意日期，区分计划与已发生的事。】")
-
-
 def _prompt_recall(manager, view, profile, query, recent, limit, *, exclude=(), remote=False, preview=False):
     from .v3.recall import _ranked, prompt_slots
     from src.core.user_portrait import address_facts_allowed
@@ -357,7 +350,7 @@ def _facts(ctx, manager, trace, limit):
         facts = cached_facts(view, cache[2])
         if facts and view.current(manager, verify=True):
             trace.update(reasons={f.id: cache[2][f.id] for f in facts}, channels={}, summaries=[])
-            return _ase_notice() + "\n" + _render(trace, facts, [], get_locale())
+            return _render(trace, facts, [], get_locale())
     facts, summaries, info = _prompt_recall(
         manager, view, getattr(ctx, "profile", None), query, recent, limit,
         exclude=ctx.extras.get("current_address_fact_ids") or (),
@@ -370,30 +363,17 @@ def _facts(ctx, manager, trace, limit):
         ref["local_date"] for f in facts if f.id in info.get("channels", {})
         for ref in f.evidence if ref.get("local_date")))
     trace.update(info)
-    return (_ase_notice() + "\n" if ase and facts else "") + _render(trace, facts, summaries, get_locale(), summary_limit=manager._cfg.get("topic_summary_limit", 2))
+    return _render(trace, facts, summaries, get_locale(), summary_limit=manager._cfg.get("topic_summary_limit", 2))
 
 
 def _render(trace, facts, summaries, locale, *, summary_limit=2):
     en = locale == "en"
-    title = ("[Memories · plans are tentative] Keep recollection distinct from imagination. "
-             "A record of an action does not establish its results. Report findings only from the actual "
-             "result or a source that states them. Look up missing details or say what remains unknown."
-             if en else "【记忆·计划不等于完成】分清回忆和想象。记得做过某件事，不代表知道它的结果。只有原始结果或记录明确写下的发现才可以作为事实转述。缺少细节时可以查证，或只说记得到哪一步。")
     lines = []
     for f in facts:
-        # One corrected statement can still depend on several authorized messages.
-        refs = dict.fromkeys((ref["source"], ref["id"]) for ref in f.evidence)
-        source = "".join(f" [{stream}:{mid}]" for stream, mid in refs)
-        if not refs and not f.is_manual:
-            source = (" [Legacy memory; no transcript. Do not quote.]" if en
-                      else " [旧版记忆，未附原话，不可当作原话引用]")
-        line = " ".join(filter(None, (f.event_date, f.contextual_content()))) + source
-        reason = trace["reasons"][f.id]
-        if reason in ("related", "member", "context", "comparison", "recent", "background", "pinned"):
-            if f.subject == "user":
-                line = ("[User] " if en else "【用户】") + line
-            line = ("[Background only] " if en else "【仅作背景】") + line
-        lines.append((f, line, reason))
+        dates = " – ".join(dict.fromkeys(d for d in (f.occurred_from, f.occurred_to) if d))
+        stamp = " ".join(dict.fromkeys(d for d in (f.event_date, dates) if d))
+        line = " ".join(filter(None, (stamp, f.content)))
+        lines.append((f, line, trace["reasons"][f.id]))
     # Give each matching topic a turn before repeating a topic.
     seen_topics = set()
     first, rest = [], []
@@ -403,18 +383,12 @@ def _render(trace, facts, summaries, locale, *, summary_limit=2):
     digests = [(None, ("Summary " if en else "总结 ") + name + " · " + body, tid)
                for tid, name, body in (first + rest)[:summary_limit]]
     rows = ([r for r in lines if r[2] == "exact"] + digests + [r for r in lines if r[2] != "exact"])
-    text = ""
-    seen = set()
-    for f, line, reason in rows:
-        if line in seen:
-            continue
-        candidate = (text or title) + "\n" + line
-        seen.add(line)
+    for f, _, reason in rows:
         if f:
             trace["chosen"].append(dict(id=f.id, reason=reason, version=semantic_version(f)))
         else:
             trace["summaries"].append(reason)
-        text = candidate
+    text = "\n".join(dict.fromkeys(line for _, line, _ in rows))
     trace["estimated_tokens"] += estimate(text)
     return text
 

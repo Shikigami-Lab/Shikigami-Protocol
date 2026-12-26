@@ -41,7 +41,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         fixture.vector_fixture(self, row)
         self.assertEqual(row.id, next(iter(self.chosen("调和17升"))))
 
-    def test_ordinals_preserve_actor_labels_and_revocation(self):
+    def test_ordinals_preserve_dates_and_revocation_without_actor_labels(self):
         fixture.vector_fixture(self)
         rows = [self.fact(body, "舞台", role=role, subject=actor, kind="event",
                           event_status="completed", date_basis="explicit", event_date=day)
@@ -51,8 +51,11 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         text, trace = self.prompt("第一次排练")
         self.assertEqual({r.id: "vector" for r in rows},
                          {x["id"]: x["reason"] for x in trace["chosen"]})
-        for identity in ("用户", "角色自身"):
-            self.assertIn(identity, text)
+        for row in rows:
+            self.assertIn(row.event_date, text)
+            self.assertIn(row.content, text)
+        for label in ("【用户】", "角色自身", "已发生"):
+            self.assertNotIn(label, text)
         self.assertEqual({r.id for r in rows}, set(self.chosen("第二次排练")))
         self.assertNotIn("exact", self.chosen("第一次排练", max_facts_override=1).values())
         SourcePolicy(self.root).restrict("single", rows[1].evidence[0]["id"], "deny_model")

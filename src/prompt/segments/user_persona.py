@@ -16,7 +16,6 @@ import time
 from typing import Any, Dict
 
 from src.config.prompt_loader import get_locale
-from src.utils.memory_time import read_time_notice
 from src.core.user_portrait import (
     address_facts_allowed,
     extract_style_address_form,
@@ -132,7 +131,7 @@ class UserPersonaSegment(PromptSegment):
             )
             addresses = [f for f in addresses if address_facts_allowed(ctx.profile, f)]
             if addresses:
-                current = "\n".join(fact.contextual_content() for fact in addresses)
+                current = "\n".join(fact.content for fact in addresses)
                 label = "Address preferences and context" if get_locale() == "en" else "称呼偏好与适用情境"
                 address_line = "\n".join(filter(None, (address_line, label, current)))
         elif style_address_form:
@@ -159,8 +158,6 @@ class UserPersonaSegment(PromptSegment):
             lines.append(introduction)
         if address_line:
             lines.append(address_line)
-        if portrait_text or recent_context or contextual_details:
-            lines.append(read_time_notice(locale))
 
         if portrait_text:
             lines.append("")

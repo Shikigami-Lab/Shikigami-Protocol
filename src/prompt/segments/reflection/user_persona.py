@@ -8,7 +8,6 @@
 from src.core.user_portrait import address_facts_allowed, format_mutual_address_facts
 from src.prompt.base import PromptSegment, ReflectionBuildContext, SegmentResult
 from src.prompt.registry import register
-from src.utils.memory_time import read_time_notice
 
 
 @register
@@ -60,12 +59,11 @@ class ReflectionUserPersonaSegment(PromptSegment):
             lines.append(usage)
         if addresses:
             lines.append("Address preferences and context" if ctx.locale == "en" else "称呼偏好与适用情境")
-            lines.extend(fact.contextual_content() for fact in addresses)
+            lines.extend(fact.content for fact in addresses)
 
         if portrait_text:
             lines.append("")
             lines.append("【你对他的整体印象】")
-            lines.append(read_time_notice(getattr(ctx, 'locale', None) or 'zh'))
             lines.append(portrait_text)
 
         return SegmentResult(

@@ -1,7 +1,7 @@
 from datetime import datetime
 import unittest
 
-from src.utils.memory_time import has_floating_date, read_time_notice, source_time, write_time_context
+from src.utils.memory_time import has_floating_date, source_time, write_time_context
 
 
 class MemoryTimeTests(unittest.TestCase):
@@ -38,4 +38,3 @@ class MemoryTimeTests(unittest.TestCase):
             self.assertIn('2026-11-03', text)
             self.assertIn('2: unknown', text)
             self.assertIn('YYYY-MM-DD', text)
-            self.assertTrue(read_time_notice(locale))

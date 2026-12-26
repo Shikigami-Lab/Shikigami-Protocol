@@ -104,8 +104,8 @@ class Channels(IsolatedAsyncioTestCase):
         self.assertEqual(row["source_message_ids"], [correction, primary, secondary])
         self.assertEqual(row["metrics"][0]["value"], 16)
         text = prompt()
-        for mid in (primary, secondary, correction):
-            self.assertIn(f"[single:{mid}]", text)
+        self.assertIn("16kg", text)
+        self.assertNotIn("[single:", text)
         self.assertNotIn("18kg", text)
         SourcePolicy(self.root).restrict("single", secondary, "deny_model")
         self.assertNotIn("thrilled", prompt())

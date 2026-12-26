@@ -352,6 +352,7 @@ class CenterTests(IsolatedAsyncioTestCase):
         with patch.object(host, "_profile", return_value={}):
             data = await self.call("recall/preview", {"query": "Brass"})
         self.assertIn("compass", data["text"])
+        self.assertNotIn("[single:", data["text"])
         self.assertNotIn("ruler", data["text"])
         self.assertEqual(len(data["selected"]), 1)
 

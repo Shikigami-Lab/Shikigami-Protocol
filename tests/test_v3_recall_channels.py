@@ -80,7 +80,7 @@ class Channels(unittest.IsolatedAsyncioTestCase):
             text, trace = self.prompt(q)
             self.assertIn(f.content, text)
             self.assertEqual([f.id], [r["id"] for r in trace["chosen"]])
-            self.assertIn("[single:", text)
+            self.assertNotIn("[single:", text)
         SourcePolicy(self.root).restrict("single", f.evidence[0]["id"], "deny_model")
         self.assertNotIn(f.content, self.prompt("管网维护进展顺利吗")[0])
 
@@ -134,7 +134,8 @@ class Channels(unittest.IsolatedAsyncioTestCase):
         text, trace = self.prompt("你复印了32页")
         self.assertEqual(2, len(trace["chosen"]))
         self.assertEqual({"related"}, {x["reason"] for x in trace["chosen"]})
-        self.assertIn("仅作背景", text)
+        self.assertNotIn("仅作背景", text)
+        self.assertEqual(text.count("复印了32页"), 1)
 
     def test_expiry_and_change_of_read_scope(self):
         import time

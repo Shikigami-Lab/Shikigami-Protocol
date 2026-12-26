@@ -287,7 +287,7 @@ class MemoryManager:
             candidates = select(self, query, limit=max(12, max_count), proactive=True)
             visible = [f for f in candidates if f.weight >= min_weight and (include_address or f.kind != "address")
                        and (not user_life_only or (f.subject == "user" and not f.character_only))]
-            return [{"content": f.contextual_content(), "weight": round(f.weight, 2),
+            return [{"content": f.content, "weight": round(f.weight, 2),
                      "date": f.event_date or datetime.fromtimestamp(f.updated_at).strftime("%Y-%m-%d")}
                     for f in visible[:max_count]]
         if query and max_count > 0:
@@ -316,7 +316,7 @@ class MemoryManager:
             hits = rank_query_facts(self, pool, candidates, query, max_count, [], .45,
                                     keyword_with_vectors=True, proactive=True)
             if hits:
-                return [{"content":f.contextual_content(), "weight":round(f.weight,2),
+                return [{"content":f.content, "weight":round(f.weight,2),
                          "date":datetime.fromtimestamp(f.updated_at).strftime("%Y-%m-%d")} for f in hits]
         if enabled(self._cfg) and max_count > 0:
             from src.memory.activation import history, multiplier
@@ -347,7 +347,7 @@ class MemoryManager:
         for f in [*related_cold, *filtered[:max_count - len(related_cold)]]:
             dt = datetime.fromtimestamp(f.updated_at).strftime("%Y-%m-%d")
             result.append({
-                "content": f.contextual_content(),
+                "content": f.content,
                 "weight": round(f.weight, 2),
                 "date": dt,
             })

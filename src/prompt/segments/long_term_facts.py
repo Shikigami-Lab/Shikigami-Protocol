@@ -18,7 +18,7 @@ from src.prompt.registry import register
 from src.utils.paths import get_project_root
 from src.memory.fact_operations import normalize, rank_related
 from src.memory.recall import RecallCandidates, rank_query_facts, search_vectors
-from src.utils.memory_time import read_time_notice, source_time
+from src.utils.memory_time import source_time
 
 # 当前情绪（英文）-> 可能出现在 emotional_note 中的中文关键词，用于检索时加权
 _EMOTION_NOTE_KEYWORDS: Dict[str, List[str]] = {
@@ -204,7 +204,7 @@ class LongTermFactsSegment(PromptSegment):
                 note = getattr(f, "emotional_note", "")
                 time_str = ('事件日期 ' + f.event_date) if f.event_date else ('记录更新于 ' + source_time(f.updated_at))
                 suffix = f"（{note}，{time_str}）" if note else f"（{time_str}）"
-                lines.append(f"{idx}. {f.contextual_content()}{suffix}")
+                lines.append(f"{idx}. {f.content}{suffix}")
                 idx += 1
 
         # 兜底：处理未在 _CATEGORY_ORDER 中的分类
@@ -215,7 +215,7 @@ class LongTermFactsSegment(PromptSegment):
                 note = getattr(f, "emotional_note", "")
                 time_str = ('事件日期 ' + f.event_date) if f.event_date else ('记录更新于 ' + source_time(f.updated_at))
                 suffix = f"（{note}，{time_str}）" if note else f"（{time_str}）"
-                lines.append(f"{idx}. {f.contextual_content()}{suffix}")
+                lines.append(f"{idx}. {f.content}{suffix}")
                 idx += 1
 
         if experiences:
@@ -226,7 +226,7 @@ class LongTermFactsSegment(PromptSegment):
                     when = f"{fact.occurred_from} 至 {fact.occurred_to}"
                 if fact.event_date and fact.event_date not in (when, fact.occurred_from, fact.occurred_to):
                     when += f"，事件日期 {fact.event_date}"
-                lines.append(f"{idx}. {fact.contextual_content()}（{when}）")
+                lines.append(f"{idx}. {fact.content}（{when}）")
                 idx += 1
 
         has_emotional = any(getattr(f, "emotional_note", "") for f in top_facts)
@@ -235,7 +235,7 @@ class LongTermFactsSegment(PromptSegment):
             if has_emotional
             else "【长期认知与记忆】以下记忆可能相关。仅有相似措辞不能证明是同一件事，也不能把自己的猜测当作对方说过的话。"
         )
-        content = header + "\n" + read_time_notice() + "\n" + "\n".join(lines)
+        content = header + "\n" + "\n".join(lines)
         return SegmentResult(messages=[{"role": "system", "content": content}])
 
 

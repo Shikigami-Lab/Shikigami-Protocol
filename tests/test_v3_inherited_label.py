@@ -21,11 +21,11 @@ class ImportedDisplay(TestCase):
             finally:
                 manager.shutdown()
 
-    def test_uncited_inherited_notes_cannot_be_presented_as_quotes(self):
+    def test_uncited_flag_stays_in_metadata_only(self):
         f=LongTermFact("Prefers blue ink.",id="blue",source="auto",is_manual=False)
-        for locale,label in [("zh","旧版记忆"),("en","Legacy memory")]:
+        for locale in ("zh", "en"):
             trace=dict(budget=400,estimated_tokens=0,reasons={"blue":"related"},skipped=[],chosen=[])
-            self.assertIn(label,_render(trace,[f],[],locale))
+            self.assertEqual(f.content, _render(trace,[f],[],locale))
         self.assertTrue(fact_item(f)["legacy_uncited"])
         self.assertTrue(item(f)["legacy_uncited"])
         self.assertEqual(item(f)["evidence"],[])

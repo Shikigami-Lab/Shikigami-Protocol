@@ -196,7 +196,7 @@ def recall_preview(request: Request, body: dict):
     trace = ctx.extras["memory_trace"]
     if trace.get("invalidated"):
         raise StaleEngine("Projection changed")
-    visible = {f.id:f.contextual_content() for f in ctx._memory_view.allowed}
+    visible = {f.id:f.content for f in ctx._memory_view.allowed}
     return dict(text=text, selected=[dict(item, text=visible[item["id"]]) for item in trace["chosen"]],
                 tokens=trace["estimated_tokens"])
 

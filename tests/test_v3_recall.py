@@ -149,6 +149,18 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Minerals", self.reflect("Ochre"))
             search.assert_not_called()
 
+    def test_sources_remain_out_of_character_prompts(self):
+        fact = self.fact("The exhibit opens in June.", pinned=True)
+        chat, _ = self.prompt("Exhibit")
+        reflection = self.reflect("Exhibit")
+        speech, _ = self.prompt("", pipeline_mode="ase", extra_context={"ase_grounded_topics":True})
+        for text in (chat, reflection, speech):
+            self.assertIn(fact.content, text)
+            self.assertNotIn("[single:", text)
+            self.assertNotIn("记忆·计划不等于完成", text)
+            self.assertNotIn("【用户】", text)
+            self.assertNotIn("记忆背景。", text)
+
     def test_independent_chat_slots_and_revocation(self):
         import time
         pin = self.fact("Brass stencils", pinned=True, updated_at=1)
@@ -163,8 +175,8 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             search.assert_called_once()
             self.assertEqual({pin.id:"pinned", match.id:"vector", recent.id:"recent"}, trace["reasons"])
             self.assertIn("2095-01-03", text)
-            self.assertIn("[single:3]", text)
-            self.assertIn("仅作背景", text)
+            self.assertNotIn("[single:", text)
+            self.assertNotIn("仅作背景", text)
             self.assertEqual([pin.id], [x["id"] for x in self.prompt("porcelain", max_facts_override=0)[1]["chosen"]])
             self.m._cfg.update(recent_fact_quota=0, semantic_fact_quota=0, topic_member_limit=0)
             self.assertEqual({pin.id:"pinned"}, self.prompt("porcelain")[1]["reasons"])

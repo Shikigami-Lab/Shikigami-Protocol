@@ -8,7 +8,6 @@ conversation seeds, creating the "how did she remember that?" surprise effect.
 from src.prompt.base import PromptSegment, ReflectionBuildContext, SegmentResult
 from src.prompt.registry import register
 from src.config.prompt_loader import get_locale
-from src.utils.memory_time import read_time_notice
 
 
 @register
@@ -66,7 +65,7 @@ class ReflectionMemoryFactsSegment(PromptSegment):
             footer = "分清自己的想法、用户的陈述与共同经历。想主动提起一件旧事时，请选择有原话依据的「对话回忆」候选。"
             weight_label = "权重"
 
-        lines = [header, read_time_notice(locale)]
+        lines = [header]
         for f in facts:
             date_label = 'record updated' if locale == 'en' else '记录更新日'
             lines.append(f"- [{date_label}: {f['date']}] {f['content']} ({weight_label}: {f['weight']})")
