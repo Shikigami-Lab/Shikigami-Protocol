@@ -135,12 +135,13 @@ memory:
   vector_enabled: false # Set to true if chromadb is installed
   extraction_frequency: 7
   extraction_weight_threshold: 0.5
-  max_facts_in_prompt: 20
+  max_facts_in_prompt: 30
   day_summary_enabled: true
   day_summary_max_messages: 300
   day_summary_max_conv_chars: 12000
   recent_fact_quota: 5
-  semantic_fact_quota: 15
+  semantic_fact_quota: 20
+  topic_member_limit: 5
   recent_days: 3
   semantic_distance: 0.45
   vector_dedup_distance_threshold: 0.15

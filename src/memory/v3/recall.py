@@ -1,7 +1,10 @@
 """Read-only V3 recall. All channels operate on the same authorized projection."""
 from collections import Counter
 from copy import deepcopy
+from itertools import islice
 import time
+
+from src.config.memory_v3 import DEFAULTS
 
 from .. import source_guard
 from ..engine import StaleEngine
@@ -99,25 +102,27 @@ def prompt_slots(view, matches, trace, limit, excluded):
 
     pins = [f for f in active if f.pinned]
     seen.update((f.subject, topics._event(f) or f.id) for f in pins)
-    matched = list(unique(matches))
+    cfg = view.settings
+    exact = "exact" in trace["reasons"].values()
+    match_limit = limit if exact else min(limit, cfg.get("semantic_fact_quota", DEFAULTS["semantic_fact_quota"]))
+    matched = list(islice(unique(matches), match_limit))
+    places = limit - len(matched)
     now = time.time()
-    window = view.settings.get("recent_days", 3) * 86400
-    # Keep the strongest current hit even under a one-row override.
-    available = max(0, limit - int(bool(matched)))
-    # An explicit fact/event lookup gets only the selected record and independent pins.
-    quota = 0 if "exact" in trace["reasons"].values() else min(
-        available, view.settings.get("recent_fact_quota", 3))
+    window = cfg.get("recent_days", DEFAULTS["recent_days"]) * 86400
     candidates = (f for f in active if not f.pinned and 0 <= now - f.updated_at < window)
-    recent = []
-    if quota:
-        for f in unique(sorted(candidates, key=lambda f: (-f.weight, -f.updated_at, f.id))):
-            recent.append(f)
-            if len(recent) == quota:
-                break
-    selected = pins + matched[:limit - len(recent)] + recent
-    for f in pins + recent:
-        reason = "pinned" if f.pinned else "recent"
-        trace["reasons"].setdefault(f.id, reason)
+    # A small scene override should retain a query match even for a topic-only query.
+    reserve = int(not matched and bool(view.topic_candidates))
+    quota = 0 if exact else min(places - reserve, cfg.get("recent_fact_quota", DEFAULTS["recent_fact_quota"]))
+    recent = list(islice(unique(sorted(candidates, key=lambda f: (-f.updated_at, f.id))), quota))
+    extra = 0 if exact else min(places - len(recent), cfg.get("topic_member_limit", DEFAULTS["topic_member_limit"]))
+    members = list(islice(unique(view.topic_candidates), extra))
+    selected = pins + matched + recent + members
+    for f in pins:
+        trace["reasons"].setdefault(f.id, "pinned")
+    for f in recent:
+        trace["reasons"][f.id] = "recent"
+    for f in members:
+        trace["reasons"][f.id] = "member"
     keys = {f.id for f in selected}
     for name in ("reasons", "channels"):
         trace[name] = {k: v for k, v in trace[name].items() if k in keys}
@@ -131,6 +136,7 @@ class RecallView:
         from .queries import read_stamp
         from .read_guard import bind_expiry
         self.topic_hits = []
+        self.topic_candidates = []
         self.manager = manager
         self.store = manager.facts
         self.stamp = read_stamp(manager)
@@ -179,6 +185,7 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
     trace = dict(links={}, skipped=[], reasons={}, summaries=[], channels={})
     if view is not None:
         view.topic_hits = []
+        view.topic_candidates = []
     query = query.strip()
     if limit <= 0:
         if proactive and directory is not None and manager._cfg.get("topic_directory_limit", 40):
@@ -209,7 +216,7 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
     if not exact and topic is None:
         direct = lexical.fact_hits(active, query)
         semantic, topic_vectors = _semantic(
-            manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace, pins)
+            manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace, pins, separate_pins)
         if view.settings.get("vector_enabled") and not preview and not view.current(manager, verify=True):
             return [], [], dict(trace, invalidated=True)
         topic_vectors = lexical.topic_hits(view.entries.values(), query, topic_vectors, matched=lexical_topics)
@@ -247,7 +254,8 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
         semantic = [k for k in semantic if k not in pins]
     result = _rank_channels(facts, exact, direct, semantic, current_topics, view,
                             not query and not context,
-                            limit, details, proactive, trace, view.settings, prior, lexical_topics, prior_candidates)
+                            limit, details, proactive, trace, view.settings, prior, lexical_topics, prior_candidates,
+                            for_prompt=separate_pins)
     if not view.current(manager, verify=bool(trace["links"])):
         return [], [], dict(invalidated=True)
     result[2]["reasons"].update(dict.fromkeys(exact_pins, "exact"))
@@ -257,10 +265,11 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
     return result
 
 
-def _semantic(manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace, pins):
+def _semantic(manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace, pins, for_prompt):
     vectors, topic_vectors = [], []
-    vector_slots = max(0, int(manager._cfg.get("semantic_fact_quota", 2))) if chat or proactive else limit
-    if query and view.allowed and not preview and vector_slots and manager._cfg.get("vector_enabled"):
+    vector_slots = max(0, int(manager._cfg.get("semantic_fact_quota", DEFAULTS["semantic_fact_quota"]))) if chat or proactive else limit
+    topic_search = for_prompt and view.settings.get("topic_member_limit", DEFAULTS["topic_member_limit"])
+    if query and view.allowed and not preview and (vector_slots or topic_search) and manager._cfg.get("vector_enabled"):
         try:
             from .vectors import RecallInput
             active = RecallInput(active, view)
@@ -283,7 +292,7 @@ def _semantic(manager, view, active, query, chat, proactive, limit, preview, all
     for key in dict.fromkeys(vectors):
         if key not in permitted:
             continue
-        if key not in pins:
+        if not for_prompt and key not in pins:
             if not vector_slots:
                 continue
             vector_slots -= 1
@@ -313,7 +322,7 @@ def _context_scores(context, seeds, topics_hit, view, facts):
 
 
 def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
-                   limit, details, proactive, trace, settings, prior, lexical_topics, prior_candidates=()):
+                   limit, details, proactive, trace, settings, prior, lexical_topics, prior_candidates=(), *, for_prompt=False):
     chat = details and not proactive
     scores = Counter()
     reasons = trace["reasons"]
@@ -340,7 +349,8 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
         elif key in body:
             scores[key] += .15 * strength / (rrf_offset + 1)
             channels[key]["context"] = rank
-    member_limit = min(limit, settings.get("topic_member_limit", 3) if chat or proactive else 3)
+    member_limit = min(limit, settings.get("topic_member_limit", DEFAULTS["topic_member_limit"]) if chat or proactive else 3)
+    topic_rank = {}
     def member_order(key):
         return -prior.get(key, 0), -facts[key].updated_at, key
 
@@ -351,7 +361,14 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
             summaries.extend((tid, entry["name"], part.strip())
                              for part in entry["summary"].splitlines() if part.strip())
         pool = view.members[tid] & facts.keys()
-        if not body:
+        if for_prompt:
+            # The same fact may belong to several topics. Reuse its query score
+            # and the best matching topic without another vector request.
+            if body and tid not in lexical_topics:
+                pool &= prior.keys() | body
+            for key in pool:
+                topic_rank.setdefault(key, rank)
+        elif not body:
             representatives = sorted(pool, key=member_order)
             fuse(representatives[:member_limit], "member", 1 / rank)
         elif (chat or proactive) and member_limit:
@@ -362,6 +379,9 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
                 extra &= prior.keys()
             ordered = sorted(extra, key=member_order)
             fuse(ordered[:member_limit], "member", .35 / rank)
+    if for_prompt and member_limit:
+        ordered = sorted(topic_rank, key=lambda k: (-scores[k], topic_rank[k], member_order(k)))
+        view.topic_candidates = [facts[k] for k in ordered]
     for k in trace["links"]:
         if k not in scores:
             scores[k], reasons[k] = .009, "linked"

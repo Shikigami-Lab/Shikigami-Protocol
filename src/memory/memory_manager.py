@@ -143,8 +143,10 @@ class MemoryManager:
             from src.config.memory_v3 import DEFAULTS, forget_setting
             self._cfg["v3_allow_forget"], _ = forget_setting(app_cfg, prof_cfg)
             from src.memory.v3.store import V3Store
-            if app_cfg.get("semantic_distance") is None and prof_cfg.get("semantic_distance") is None:
-                self._cfg["semantic_distance"] = DEFAULTS["semantic_distance"]
+            for key in ("max_facts_in_prompt", "recent_fact_quota", "semantic_fact_quota",
+                        "topic_member_limit", "semantic_distance"):
+                if app_cfg.get(key) is None and prof_cfg.get(key) is None:
+                    self._cfg[key] = DEFAULTS[key]
             projection_root = str(v3_projection_root(self.engine_registry, self.engine_version))
             self.facts = V3Store(self.engine_registry, self.engine_version)
         else:

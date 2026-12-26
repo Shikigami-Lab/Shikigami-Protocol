@@ -294,7 +294,7 @@ async def transition(profile_id:str,action:str,body:dict,request:Request,respons
                 global_cfg = app.state.config.get_memory_config()
                 local = _profile_memory_config(profile_id)
                 cfg = {**global_cfg, **{k:v for k,v in local.items() if v is not None}}
-                cfg.update(resolve_settings(global_cfg, {"memory_config":local}))
+                cfg.update(resolve_settings(getattr(app.state.config, "memory", global_cfg), {"memory_config":local}))
                 cfg["embedding"] = dict(global_cfg.get("embedding") or {})
                 m=SimpleNamespace(engine_version=version,engine_registry=registry,
                     _profile_id=profile_id,_storage_root=str(registry.root),

@@ -166,7 +166,7 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.assertIn("[single:3]", text)
             self.assertIn("仅作背景", text)
             self.assertEqual([pin.id], [x["id"] for x in self.prompt("porcelain", max_facts_override=0)[1]["chosen"]])
-            self.m._cfg.update(recent_fact_quota=0, semantic_fact_quota=0)
+            self.m._cfg.update(recent_fact_quota=0, semantic_fact_quota=0, topic_member_limit=0)
             self.assertEqual({pin.id:"pinned"}, self.prompt("porcelain")[1]["reasons"])
             search.assert_called_once()
         self.m._cfg["recent_fact_quota"] = 2
@@ -242,8 +242,8 @@ class Recall(unittest.IsolatedAsyncioTestCase):
     def test_reflection_prior_local_fallback_and_switch(self):
         self.fact("Compass calibration", "Navigation")
         self.fact("Crimson glaze", "Ceramics")
-        self.m._cfg.update(context_turns=2, topic_directory_limit=0, vector_enabled=True,
-                           semantic_fact_quota=0, topic_member_limit=0, recent_fact_quota=0)
+        self.m._cfg.update(context_turns=2, topic_directory_limit=0, vector_enabled=False,
+                           topic_member_limit=0, recent_fact_quota=0)
         with patch("src.memory.v3.vectors.recall_hits") as encode:
             self.assertIn("calibration", self.reflect("ok", "Compass", "continue"))
             self.assertIn("calibration", self.reflect("glaze", "Compass", "continue"))
@@ -694,6 +694,58 @@ class Recall(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("square", self.prompt("Hollow")[0])
             stub.side_effect = lambda *_: (SourcePolicy(self.root).restrict("single", 1, "deny_model") or [f.id], [])
             self.assertNotIn("triangle", self.prompt("Hollow")[0])
+
+    def test_default_prompt_quotas_across_topics_and_reflection(self):
+        import time
+        pin = self.fact("Fixed palette", pinned=True)
+        hits = [self.fact(f"Indigo swatch {i}", "Palette", updated_at=1) for i in range(23)]
+        now = time.time()
+        newest = [self.fact(f"Receipt {i}", "Shelf", updated_at=now-i-1, weight=.1)
+                  for i in range(5)]
+        older = self.fact("High priority receipt", "Shelf", updated_at=now-200, weight=2)
+        for topic in ("Pottery", "Textiles"):
+            for i in range(6):
+                self.fact(f"Exhibit {topic[0]}-{i}", topic, updated_at=1)
+        query = "Indigo Pottery Textiles"
+        _, chat = self.prompt(query)
+        self.reflect(query)
+        _, proactive = self.prompt("", pipeline_mode="ase",
+                                   extra_context={"ase_grounded_topics":True, "ase_thought":query})
+        for trace in (chat, self.reflection_trace, proactive):
+            selected = trace["chosen"]
+            ids = {r["id"] for r in selected}
+            self.assertEqual(len(ids), 31)
+            self.assertEqual(len(ids.intersection(f.id for f in hits)), 20)
+            self.assertEqual([r["id"] for r in selected if r["reason"] == "recent"],
+                             [f.id for f in newest])
+            self.assertNotIn(older.id, ids)
+            self.assertEqual(sum(r["reason"] == "member" for r in selected), 5)
+            self.assertEqual(trace["reasons"][pin.id], "pinned")
+
+    def test_topic_quota_is_independent_of_hybrid_and_recent_limits(self):
+        item = self.fact("Silk ribbon", "Tailoring", updated_at=1)
+        self.m._cfg.update(semantic_fact_quota=0, recent_fact_quota=0, topic_member_limit=1)
+        with self.m.facts.transaction() as db:
+            tid = topics.directory(db)[0]["id"]
+        self.m._cfg["vector_enabled"] = True
+        with patch("src.memory.v3.vectors.recall_hits", return_value=([], [tid])) as search:
+            _, trace = self.prompt("needlework")
+        self.assertEqual(trace["reasons"], {item.id:"member"})
+        search.assert_called_once()
+
+    def test_fusion_precedes_cut_and_overlapping_slots_refill(self):
+        import time
+        now = time.time()
+        direct = self.fact("Amber glaze", "Glass", updated_at=now-1)
+        peer = self.fact("Tinted bottle", "Glass", updated_at=1)
+        recent = self.fact("New receipt", "Glass", updated_at=now-2)
+        vector = self.fact("Elsewhere", "Storage", updated_at=1)
+        self.m._cfg.update(semantic_fact_quota=1, vector_enabled=True, recent_fact_quota=1,
+                           topic_member_limit=1)
+        with patch("src.memory.v3.vectors.recall_hits", return_value=([vector.id, direct.id], [])):
+            _, trace = self.prompt("Amber Glass")
+        self.assertEqual([i["id"] for i in trace["chosen"]], [direct.id,recent.id,peer.id])
+        self.assertEqual(trace["channels"][direct.id]["vector"], 2)
 
     def test_thirty_whole_facts_reach_chat_even_with_legacy_cap(self):
         self.m._cfg.update(max_facts_in_prompt=30, recall_budget=1)

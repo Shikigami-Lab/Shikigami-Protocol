@@ -197,7 +197,8 @@ def get_or_create_manager_for_session(app, session):
             from src.memory.v3.host import _profile
             from src.memory.v3.specialist import pricing_ready
             try:
-                manager._cfg.update(resolve_settings(app_mem_cfg, _profile(session)))
+                # Legacy get_memory_config() adds an eight-row fallback absent from V3 settings.
+                manager._cfg.update(resolve_settings(getattr(config, "memory", app_mem_cfg), _profile(session)))
                 name = manager._cfg.get("extraction_llm_preset")
                 preset = config.get_llm_preset(name) if name else config.get_active_llm_preset()
                 manager.v3_pricing_ready = pricing_ready(preset)
