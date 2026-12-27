@@ -21,7 +21,7 @@ def _units(fields, lengths=None):
 def _same(left, right):
     # Appending a paragraph adds a newline to the previously final line.
     return left == right or (isinstance(left, str) and isinstance(right, str)
-                             and left.rstrip("\r\n") == right.rstrip("\r\n"))
+                             and left.strip("\r\n") == right.strip("\r\n"))
 
 
 def _sources(draft):
@@ -83,7 +83,24 @@ def attribute(prior, draft, evidence, *, lines=None, forms=None):
     previous = list(_sources(prior))
     groups = []
     if draft["fields"].get("self") != prior["fields"].get("self"):
-        draft.pop("self_lengths", None)
+        # A manual edit can change one sentence inside a line containing several
+        # independent AI edits. Keep the boundaries of intact cited passages.
+        text = draft["fields"].get("self", "")
+        offsets = {0, len(text)}
+        next_at = {}
+        for key, passage, refs in previous:
+            if key != "self" or not refs:
+                continue
+            passage = passage.strip("\r\n")
+            if not passage:
+                continue
+            # Paragraphs may move. Only repeated identical passages share a cursor.
+            start = text.find(passage, next_at.get(passage, 0))
+            if start >= 0:
+                next_at[passage] = start + len(passage)
+                offsets.update((start, next_at[passage]))
+        boundaries = sorted(offsets)
+        draft["self_lengths"] = [b - a for a, b in zip(boundaries, boundaries[1:])]
     line = 0
     for key, value in _units(draft["fields"], draft.get("self_lengths")):
         same = None

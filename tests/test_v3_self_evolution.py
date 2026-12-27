@@ -117,7 +117,7 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.assertEqual(self.state()["entries"][0]["independent"], TALE)
         system, user = [m["content"] for m in self.sent[-1]["messages"]]
         data = json.loads(user)["input"]
-        self.assertEqual(data["current"], "Guide. "+NOW)
+        self.assertEqual(data["current"], {"1":"Guide. "+NOW})
         self.assertEqual(data["draft"], TALE)
         self.assertEqual(data["original"]["base_prompt"], self.profile["base_prompt"])
         self.assertEqual(set(data["rows"]), {"r1", "r2"})
@@ -303,6 +303,30 @@ class SelfEvolution(IsolatedAsyncioTestCase):
                     [dict(add,op="replace",before=x) for x in ("North.","South.")]):
             with self.assertRaises(evolve._Stop):
                 evolve._apply_edits(src,bad)
+
+    async def test_numbered_paragraph_survives_manual_append_and_later_withdrawal(self):
+        self.confirm(**{"self": "Guide.\nPause.\nPause."})
+        edit = {"reason": "A change of pace.", "edits": [
+            {"op":"replace", "paragraph":3, "after":"Walk slowly."}]}
+        self.assertEqual((await self.look(self.write, edit))["status"], "changed")
+        self.assertEqual(self.state()["current"]["self"], "Guide.\nPause.\nWalk slowly.")
+        self.confirm(**{"self":"Guide.\nPause.\nWalk slowly.\nI prefer quiet rooms."})
+        self.policy.restrict("single", 1, "deny_model")
+        self.assertNotIn("Walk slowly.", self.persona())
+        self.assertIn("I prefer quiet rooms.", self.persona())
+        self.assertIn("Pause.", self.persona())
+
+    async def test_reordering_manual_sections_keeps_both_independent_sources(self):
+        self.confirm(**{"self":"Guide.\nNorth.\nSouth."})
+        for index, word, ref in [(2, "Visit the dam.", "r1"), (3, "Look for seals.", "r4")]:
+            result = await self.look(dict(self.write, evidence=[ref]), {
+                "reason":"Changed itinerary.", "edits":[dict(op="replace", paragraph=index, after=word)]})
+            self.assertEqual(result["status"], "changed")
+        self.confirm(**{"self":"Look for seals.\nGuide.\nVisit the dam."})
+        self.policy.restrict("single", 4, "no_record")
+        self.assertNotIn("Look for seals.", self.persona())
+        self.assertIn("Visit the dam.", self.persona())
+        self.assertIn("Guide.", self.persona())
 
     async def test_a_competing_edit_wins(self):
         self.confirm()

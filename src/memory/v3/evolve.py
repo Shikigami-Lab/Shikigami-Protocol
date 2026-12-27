@@ -551,7 +551,8 @@ class _Review:
         # The memory model looks things up. Only the character's own model writes for the character.
         options = dict(preset="", timeout=_PATIENCE) if own_voice else {}
         text = await specialist.generate(self.app, self.m, purpose="evolution", job_id=self.job, system=system,
-                                         prompt=_json({"input": data}), valid=self.valid, ledger=self.ledger,
+                                         prompt=json.dumps({"input": data}, ensure_ascii=False, separators=(",", ":")),
+                                         valid=self.valid, ledger=self.ledger,
                                          transport=self.transport, **options)
         return _reply(text)
 
@@ -560,23 +561,46 @@ class _Review:
                                  (card.get("user_persona") or {}).get("introduction") or "")
 
 
+def _paragraphs(body):
+    """Number the nonempty lines of this snapshot, preserving original offsets."""
+    pos, ranges = 0, {}
+    for line in body.splitlines(keepends=True):
+        text = line.rstrip("\r\n")
+        if text.strip():
+            ranges[str(len(ranges) + 1)] = (pos, pos + len(text))
+        pos += len(line)
+    return ranges
+
+
 def _apply_edits(body, edits, *, changes=None):
     """Resolve every operation against the same version before applying the batch."""
     if not isinstance(edits, list) or not edits:
         raise _Stop("invalid_reply")
+    paragraphs = _paragraphs(body)
     spans = []
     for edit in edits:
-        if not isinstance(edit, dict) or set(edit) != {"op", "before", "after"}:
+        if not isinstance(edit, dict):
             raise _Stop("invalid_reply")
-        op, old, new = edit["op"], edit["before"], edit["after"]
-        if op not in ("replace", "add") or not isinstance(old, str) or not old.strip():
+        op, new = edit.get("op"), edit.get("after")
+        if op not in ("replace", "add") or not isinstance(new, str) or not new.strip():
             raise _Stop("invalid_reply")
-        if not isinstance(new, str) or not new.strip():
+        if set(edit) == {"op", "paragraph", "after"}:
+            span = paragraphs.get(str(edit["paragraph"]))
+            if not span:
+                raise _Stop("invalid_reply")
+            start, end = span
+        elif set(edit) == {"op", "before", "after"}:
+            # Older templates can still address a unique sub-paragraph passage.
+            old = edit["before"]
+            if not isinstance(old, str) or not old.strip():
+                raise _Stop("invalid_reply")
+            start = body.find(old)
+            if start < 0 or body.find(old, start + 1) >= 0:
+                raise _Stop("invalid_reply")
+            end = start + len(old)
+        else:
             raise _Stop("invalid_reply")
-        start = body.find(old)
-        if start < 0 or body.find(old, start + 1) >= 0:
-            raise _Stop("invalid_reply")
-        spans.append((start, start + len(old), op, new))
+        spans.append((start, end, op, new))
     pos, parts = 0, []
     preserved = False
     for start, end, op, text in sorted(spans):
@@ -675,7 +699,8 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         original = {k: expand_macros(review.profile.get(k) or "", macros)
                     for k in ("base_prompt", "style_constraint")}
         body = _body(review.profile, review.current["draft"])
-        material = dict(original=original, draft=independent, rows=cited, current=body,
+        current_text = {key: body[a:b] for key, (a, b) in _paragraphs(body).items()}
+        material = dict(original=original, draft=independent, rows=cited, current=current_text,
                         previous_review=book.changes["last_review"],
                         without_quotes=[k for k in cited if k in book.sources and not book.sources[k]])
         system = "\n\n".join([rule("heading"), anchor, rule("settle")])
@@ -717,6 +742,7 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             if base.get("layered"):
                 base["fields"]["self"] = body
                 base.pop("parts", None)
+                base.pop("self_lengths", None)
             if material["without_quotes"]:
                 draft["unlinked_scope"] = _source_scope(m)
             attribution.edited_body(base, draft, changes, refs + inherited)
