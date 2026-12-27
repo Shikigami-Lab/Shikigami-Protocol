@@ -225,6 +225,18 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fixed['status'], 'completed')
         self.assertEqual(self.effects(), ['red', 'blue', 'ack:page'])
 
+    async def test_expired_timeline_page_does_not_replay_completed_work(self):
+        from src.memory.v3.queries import StaleTimelineCursor
+        query = dict(name="timeline", query="Ceramics", cursor="expired")
+        first = await self.execute(AsyncMock(return_value={"operations":[A], "reads":[query]}))
+        self.assertEqual(first["status"], "paused_budget")
+        self.read.side_effect = StaleTimelineCursor("Stale timeline cursor")
+        decide = AsyncMock(return_value={"operations":[B]})
+        done = await self.execute(decide)
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual(decide.await_args.args[1]["reads"][0]["error"], "stale_cursor")
+        self.assertEqual(self.effects(), ["red","blue","ack:page"])
+
     async def test_budget_with_reads_rechecks_then_resumes(self):
         first = {'operations': [A], 'reads': [QUERY], 'remaining': ['check']}
         paused = await self.execute(AsyncMock(return_value=first))

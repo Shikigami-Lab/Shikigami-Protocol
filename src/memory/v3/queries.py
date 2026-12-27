@@ -17,6 +17,10 @@ from . import topics, visibility
 from .host import is_v3
 
 
+class StaleTimelineCursor(ValueError):
+    """The next page must be requested against the current timeline."""
+
+
 def read_stamp(manager, *, include_catalog=False):
     """Preserve the fact/authority stamp used for resumable organization.
 
@@ -241,7 +245,7 @@ def timeline(manager, query, *, start="", end="", limit=10, cursor="", history=F
     if cursor:
         prefix, _, position = cursor.partition(":")
         if prefix != token or not re.fullmatch("[1-9][0-9]*", position) or int(position) >= len(rows):
-            raise ValueError("Stale timeline cursor")
+            raise StaleTimelineCursor("Stale timeline cursor")
         offset = int(position)
     items = [dict(item(group[0], topic=primary[group[0].id], details=group), date=day or None,
                   activity=labels.get(group[0].id, ""),

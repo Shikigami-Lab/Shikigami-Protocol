@@ -633,7 +633,15 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
             if pending is None:
                 if requests >= max_requests:
                     return report('paused_budget', 'request_limit')
-                reads = [read(deepcopy(q)) for q in state['reads']]
+                from .queries import StaleTimelineCursor
+                reads = []
+                for query in state["reads"]:
+                    try:
+                        reads.append(read(deepcopy(query)))
+                    except StaleTimelineCursor:
+                        # Let the same decision inspect current sources. Never
+                        # repeat a committed operation or supply a stale page.
+                        reads.append(dict(error="stale_cursor", query=query["query"], items=[], visible_ids=[]))
                 if not all(isinstance(item, dict) for item in reads):
                     raise ValueError('Invalid read result')
                 context = dict(deepcopy(state), reads=reads)
