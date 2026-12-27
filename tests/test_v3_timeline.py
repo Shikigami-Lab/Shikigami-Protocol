@@ -100,7 +100,10 @@ class Timeline(unittest.TestCase):
         self.assertTrue(first["cursor"])
         read["cursor"] = first["cursor"]
         parsed = decision._parse(json.dumps(dict(operations=[], reads=[read])))
-        selected = runner._decision(parsed, {"allow_forget":False}, [])["reads"][0]
+        batch = runner._decision(parsed, {"allow_forget":False}, [first])
+        self.assertEqual(batch["next_pages"], [first["cursor"]])
+        self.assertEqual(runner._decision(parsed, {"allow_forget":False}, [])["next_pages"], [])
+        selected = batch["reads"][0]
         second = host.memory_read(self.m, self.session, selected)
         self.assertEqual(len(second["items"]), 2)
         self.assertFalse(set(first["visible_ids"]) & set(second["visible_ids"]))
