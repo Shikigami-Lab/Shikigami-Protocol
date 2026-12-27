@@ -186,6 +186,16 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["results"]["portrait"], "applied")
         self.assertEqual(self.history()["entries"][0]["reason"], reason.strip())
 
+    async def test_detailed_anchor_is_preserved_whole(self):
+        from src.memory.v3 import revisit
+        anchor = "Follow the original catalog order. " * 70 + "Except for seasonal exhibits."
+        self.replies = [dict(core_anchor=anchor)]
+        result = await revisit.review(self.app, self.session, self.m, "evolution",
+                                      self.history("evolution")["revision"], anchor_only=True,
+                                      ledger=self.ledger, transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(self.effective()["persona_evolved"]["core_anchor"], anchor)
+
     def test_feedback_cannot_manufacture_character_change(self):
         from src.memory.v3.cognition import _evolution_evidence
         user = dict(source="single", turn_id="a", role="user")

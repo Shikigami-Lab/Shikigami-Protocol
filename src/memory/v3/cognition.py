@@ -571,7 +571,7 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
     fields = draft["fields"]
     if purpose == "anchor":
         anchor = _text(data, "core_anchor")
-        if len(anchor) > 2000 or not (profile.get("base_prompt") or "").strip():
+        if not (profile.get("base_prompt") or "").strip():
             raise ValueError("invalid_anchor")
         fields["core_anchor"] = anchor
         attribution.attribute(prior, draft, [])
