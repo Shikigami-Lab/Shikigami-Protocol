@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 
 KIND = "self"
 FIELDS = ("anchor", "self")
+REVIEW_CALLS = 3  # Account, creative draft, final edit.
 _PATIENCE = 300     # Seconds. Reasoning models think before they write.
 _EMPTY = dict(fields={}, refs=[], authored="")
 
@@ -572,25 +573,40 @@ def _paragraphs(body):
     return ranges
 
 
-def _apply_edits(body, edits, *, changes=None):
-    """Resolve every operation against the same version before applying the batch."""
-    if not isinstance(edits, list) or not edits:
-        raise _Stop("invalid_reply")
+def _edit_spans(body, edits):
+    """Resolve the model's paragraph references in one immutable snapshot."""
     paragraphs = _paragraphs(body)
-    spans = []
+
+    def locate(number):
+        span = paragraphs.get(str(number))
+        if not span:
+            raise _Stop("invalid_reply")
+        return span
+
     for edit in edits:
         if not isinstance(edit, dict):
             raise _Stop("invalid_reply")
         op, new = edit.get("op"), edit.get("after")
-        if op not in ("replace", "add") or not isinstance(new, str) or not new.strip():
+        if op == "delete" and set(edit) == {"op", "paragraph"}:
+            yield (*locate(edit["paragraph"]), "", "delete")
+            continue
+        if not isinstance(new, str) or not new.strip():
+            raise _Stop("invalid_reply")
+        if op == "merge" and set(edit) == {"op", "paragraphs", "after"}:
+            numbers = edit["paragraphs"]
+            if not isinstance(numbers, list) or len(numbers) < 2:
+                raise _Stop("invalid_reply")
+            first, *others = sorted(locate(n) for n in numbers)
+            yield (*first, new, "replace")
+            for span in others:
+                yield (*span, "", "delete")
+            continue
+        if op not in ("replace", "add"):
             raise _Stop("invalid_reply")
         if set(edit) == {"op", "paragraph", "after"}:
-            span = paragraphs.get(str(edit["paragraph"]))
-            if not span:
-                raise _Stop("invalid_reply")
-            start, end = span
+            start, end = locate(edit["paragraph"])
         elif set(edit) == {"op", "before", "after"}:
-            # Older templates can still address a unique sub-paragraph passage.
+            # Older templates address a unique sub-paragraph passage.
             old = edit["before"]
             if not isinstance(old, str) or not old.strip():
                 raise _Stop("invalid_reply")
@@ -600,16 +616,26 @@ def _apply_edits(body, edits, *, changes=None):
             end = start + len(old)
         else:
             raise _Stop("invalid_reply")
-        spans.append((start, end, op, new))
+        yield (start, end, new, op)
+
+
+def _apply_edits(body, edits, *, changes=None):
+    if not isinstance(edits, list) or not edits:
+        raise _Stop("invalid_reply")
     pos, parts = 0, []
     preserved = False
-    for start, end, op, text in sorted(spans):
+    for start, end, text, op in sorted(_edit_spans(body, edits)):
         if start < pos:
             raise _Stop("invalid_reply")
         if op == "add":
             start = end
             text = "\n\n" + text
             preserved = True
+        elif op == "delete":
+            # Remove one paragraph separator, keeping the other in the original style.
+            end = len(body) - len(body[end:].lstrip("\r\n"))
+            if end == len(body):
+                start = pos + len(body[pos:start].rstrip("\r\n"))
         if changes is not None and text != body[start:end]:
             changes.append((start, end, text))
         preserved = preserved or bool(body[pos:start].strip())
@@ -620,29 +646,115 @@ def _apply_edits(body, edits, *, changes=None):
     return "".join([*parts, body[pos:]])
 
 
-def _independent_draft(data, rows):
-    text, evidence = data.get("draft"), data.get("evidence")
-    if not isinstance(text, str) or not text.strip() or not isinstance(evidence, list) or not evidence:
+def _select_sources(reply, available):
+    keys = reply.get("evidence", [])
+    if not isinstance(keys, list) or not all(isinstance(k, str) and k in available for k in keys):
         raise _Stop("invalid_reply")
-    if not all(isinstance(k, str) and k in rows for k in evidence):
+    return {k: available[k] for k in keys}
+
+
+def _prose(reply, field):
+    text = reply.get(field)
+    if not isinstance(text, str) or not text.strip():
         raise _Stop("invalid_reply")
-    return text.strip(), {k: rows[k] for k in evidence}
+    return text.strip()
+
+
+async def _stage(review, rows, thoughts, instructions, data, reserve):
+    """Let any writer open the same authorized library while reserving the remaining stages."""
+    book = review.reading
+    while True:
+        can_read = review.remaining > reserve + 1
+        system = instructions
+        if can_read:
+            system += "\n\n" + get_prompt("self_evolution.write_look", locale=review.locale).strip()
+        review.supplied = _refs([*rows.values(), *thoughts])
+        reply = await review.ask(system, data, own_voice=True)
+        if "look" not in reply or reply.keys() & {"account", "draft", "edits", "op"}:
+            return reply
+        if not can_read:
+            raise _Stop("invalid_reply")
+        # A passage read by an earlier writer may not appear in this writer's packet.
+        # Reopen it under its existing key instead of inventing a duplicate citation.
+        known = {(r["id"], r["start_char"]): key for key, r in rows.items()}
+        book.seen = {span for span, key in known.items() if key in data["rows"]}
+        try:
+            extra, matches = await asyncio.to_thread(book.read, reply["look"])
+        except ValueError as exc:
+            raise _Stop("invalid_reply") from exc
+        opened = {}
+        for row in extra:
+            key = known.get((row["id"], row["start_char"]))
+            if key is None:
+                key = f"r{len(rows) + 1}"
+                rows[key] = row
+            opened[key] = row
+        data["rows"].update(_show(opened))
+        if "memories" in data:
+            data.update(book.context())
+        else:
+            data["rows"].update({k: book.material[k] for k in matches})
+            data["without_quotes"] = [k for k in data["rows"] if k in book.sources and not book.sources[k]]
+        data["last_read"] = dict(matches=matches, added_rows=len(extra))
+
+
+async def _compose(review, rows, anchor, about, card, macros):
+    """Separate self-understanding, creative writing and editorial decisions."""
+    book = review.reading
+    locale = review.locale
+
+    def rule(key, **values):
+        text = get_prompt("self_evolution." + key, locale=locale).strip()
+        if not text:
+            raise _Stop("missing_template")
+        return Template(text).safe_substitute(values)
+
+    heading = rule("heading") + "\n\n" + anchor
+    account_rules = rule("account", about=about)
+    write_rules, settle_rules = rule("write"), rule("settle")
+    thoughts = _thoughts(review.m)
+    review.activities = activity.ingest(review.m, review.session, review.app)
+    data = dict(identity=card.get("display_name", ""), thoughts=[r["content"] for r in thoughts],
+                activities=[{k: row[k] for k in ("title", "state", "event_kind", "occurred_at")}
+                            for row in review.activities if row["visibility"] == "visible"])
+    if (card.get("user_portrait_config") or {}).get("enabled"):
+        data["portrait"] = (card.get("user_portrait") or {}).get("content", "")
+    data.update(book.context(), rows=_show(rows))
+    first = await _stage(review, rows, thoughts, heading + "\n\n" + account_rules, data, reserve=2)
+    account = _prose(first, "account")
+    cited = _select_sources(first, {**data["rows"], **data["memories"], **data["days"]})
+    if not cited:
+        raise _Stop("invalid_reply")
+
+    # Supply the author's voice and actual exchanges independently of the first selection.
+    original = {k: expand_macros(review.profile.get(k) or "", macros)
+                for k in ("base_prompt", "style_constraint")}
+    writing = dict(original=original, account=account, rows={**data["rows"], **data["days"], **cited},
+                   months=book.months, without_quotes=[k for k in cited if k in book.sources and not book.sources[k]])
+    second = await _stage(review, rows, thoughts, heading + "\n\n" + write_rules, writing, reserve=1)
+    independent = _prose(second, "draft")
+    cited.update(_select_sources(second, writing["rows"]))
+
+    body = _body(review.profile, review.current["draft"])
+    current = {key: body[a:b] for key, (a, b) in _paragraphs(body).items()}
+    editing = dict(original=original, current=current, account=account, draft=independent,
+                   rows=dict(cited), months=book.months, previous_review=book.changes["last_review"],
+                   without_quotes=[k for k in cited if k in book.sources and not book.sources[k]])
+    settled = await _stage(review, rows, thoughts, heading + "\n\n" + settle_rules, editing, reserve=0)
+    cited.update(_select_sources(settled, editing["rows"]))
+    settled.pop("evidence", None)
+    template = sha256("\n".join((account_rules, write_rules, settle_rules)).encode()).hexdigest()
+    return account, independent, settled, body, cited, thoughts, template
 
 
 async def run(app, session, m, about, *, run_id=None, ledger=None, transport=None, limit=None):
-    """Draft from authorized material, read more on demand and settle against the saved persona."""
+    """Review lived experience, create a full character draft, then edit the active text."""
     try:
         review = _Review(app, session, m, run_id, ledger, transport)
         review.remaining = host.options(m)["max_requests"] if limit is None else limit
         if not _active(m, review.profile, review.current):
             return dict(status="failed", reason="disabled")
         locale, fields = review.locale, review.current["draft"]["fields"]
-
-        def rule(key, **values):
-            text = get_prompt("self_evolution." + key, locale=locale).strip()
-            if not text:
-                raise _Stop("missing_template")
-            return Template(text).safe_substitute(values)
 
         from .persona_reading import Reading
         cutoff = time.time()
@@ -666,48 +778,12 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
         macros = review.macros(card)
         if not review.valid():
             return dict(status="failed", reason="source_changed")
-        # No original, active text or previous drafts in the independent writing pass.
+        if review.remaining < REVIEW_CALLS:
+            raise BudgetDenied("review budget")
         anchor = expand_macros(fields["anchor"], macros)
-        task = rule("write", about=about)
-        output = rule("write_output")
-        thoughts = _thoughts(m)
-        review.activities = activity.ingest(m, session, app)
-        data = dict(identity=card.get("display_name", ""), thoughts=[r["content"] for r in thoughts],
-                    activities=[{k: row[k] for k in ("title", "state", "event_kind", "occurred_at")}
-                                for row in review.activities if row["visibility"] == "visible"])
-        if (card.get("user_portrait_config") or {}).get("enabled"):
-            data["portrait"] = (card.get("user_portrait") or {}).get("content", "")
-        while True:
-            can_read = review.remaining > 2
-            system = "\n\n".join([rule("heading"), anchor, task,
-                                  *([rule("write_look")] if can_read else []), output])
-            review.supplied = _refs([*rows.values(), *thoughts])
-            materials = book.context()
-            reply = await review.ask(system, dict(data, **materials, rows=_show(rows)), own_voice=True)
-            if "look" not in reply or "draft" in reply:
-                break
-            if not can_read:
-                raise _Stop("invalid_reply")
-            try:
-                extra, matches = await asyncio.to_thread(book.read, reply["look"])
-            except ValueError as exc:
-                raise _Stop("invalid_reply") from exc
-            rows.update(_label(extra, len(rows)))
-            data["last_read"] = dict(matches=matches, added_rows=len(extra))
-        evidence = {**_show(rows), **materials["memories"], **materials["days"]}
-        independent, cited = _independent_draft(reply, evidence)
-        original = {k: expand_macros(review.profile.get(k) or "", macros)
-                    for k in ("base_prompt", "style_constraint")}
-        body = _body(review.profile, review.current["draft"])
-        current_text = {key: body[a:b] for key, (a, b) in _paragraphs(body).items()}
-        material = dict(original=original, draft=independent, rows=cited, current=current_text,
-                        previous_review=book.changes["last_review"],
-                        without_quotes=[k for k in cited if k in book.sources and not book.sources[k]])
-        system = "\n\n".join([rule("heading"), anchor, rule("settle")])
-        settled = await review.ask(system, material, own_voice=True)
-        reason = settled.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
-            raise _Stop("invalid_reply")
+        account, independent, settled, body, cited, thoughts, template = await _compose(
+            review, rows, anchor, about, card, macros)
+        reason = _prose(settled, "reason")
         if settled.get("op") == "unchanged" and set(settled) == {"op", "reason"}:
             return review.unchanged(reason)
         if set(settled) - {"edits", "reason", "let_go"}:
@@ -736,6 +812,7 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             draft = deepcopy(current["draft"])
             draft.pop("layered", None)
             draft["authored"] = review.authored
+            draft["account"] = account
             draft["independent"] = independent
             draft["let_go"] = let_go
             base = deepcopy(current["draft"])
@@ -743,11 +820,10 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
                 base["fields"]["self"] = body
                 base.pop("parts", None)
                 base.pop("self_lengths", None)
-            if material["without_quotes"]:
+            if any(k in book.sources and not book.sources[k] for k in cited):
                 draft["unlinked_scope"] = _source_scope(m)
             attribution.edited_body(base, draft, changes, refs + inherited)
-            version = _append(db, saved, current, draft, KIND, reason,
-                              sha256(task.encode()).hexdigest(), review.job)
+            version = _append(db, saved, current, draft, KIND, reason, template, review.job)
             review.checkpoint(db, version)
         return dict(status="changed", version=version, reason=reason)
     except _Stop as exc:

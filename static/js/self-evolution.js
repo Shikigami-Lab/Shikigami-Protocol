@@ -138,7 +138,7 @@ window.SK_COMPONENTS['self-evolution'] = {
             @click="reviewNow">{{tr('Review now','立即演化')}}</button>
         </div>
         <p v-if="own.entries.find(h=>h.status==='applied')?.reason" class="form-hint">{{own.entries.find(h=>h.status==='applied').reason}}</p>
-        <p class="form-hint">{{tr('Manual reviews do not count toward the automatic limit. Model charges still apply.', '手动演化不占自动回看次数，仍会产生模型用量。')}}</p>
+        <p class="form-hint">{{tr('Each review uses three model calls, plus any extra reading. Manual reviews do not count toward the automatic limit.', '回顾、创作、定稿各调用一次模型，补读会额外调用。手动演化不占自动回看次数。')}}</p>
         <p v-if="reviewError" role="alert">{{tr('Unable to start. Refresh and check model availability.','未能启动，请刷新并检查模型是否可用。')}}</p>
       </template>
       <fieldset v-if="own.active || proposal || dirty" :disabled="!!busy || blocked || own.running">
@@ -177,13 +177,17 @@ window.SK_COMPONENTS['self-evolution'] = {
               <strong>{{tr('Deliberately left behind','主动放弃的内容')}}</strong>
               <ul><li v-for="(item,i) in h.let_go" :key="i">{{item}}</li></ul>
             </div>
+            <details v-if="h.account" class="cog-fold">
+              <summary>{{tr('Personal reflection','回顾自己')}}</summary>
+              <div class="cog-text">{{h.account}}</div>
+            </details>
             <details v-if="h.independent" class="cog-fold">
-              <summary>{{tr('Independent draft · for comparison only','独立人设稿 · 仅供对照')}}</summary>
+              <summary>{{tr('Creative draft · for comparison only','人格创作稿 · 仅供对照')}}</summary>
               <div class="cog-text">{{h.independent}}</div>
             </details>
-            <details v-if="h.account" class="cog-fold">
-              <summary>{{tr('In its own words','角色的独白')}}</summary>
-              <div class="cog-text">{{h.account}}</div>
+            <details v-if="h.self_after" class="cog-fold">
+              <summary>{{tr('Final persona','定稿全文')}}</summary>
+              <div class="cog-text">{{h.self_after}}</div>
             </details>
             <div v-for="field in fields" :key="field" class="cog-text">
               <template v-if="h[field+'_before']!==h[field+'_after']">

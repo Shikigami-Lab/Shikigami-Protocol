@@ -282,7 +282,7 @@ async def periodic(app, session, m, result, **options):
     from . import evolve
     if evolve.active(m, profile):
         info = progress(m, profile)
-        if info["interval"] > 0 and info["turns"] >= info["interval"]:
+        if remaining >= evolve.REVIEW_CALLS and info["interval"] > 0 and info["turns"] >= info["interval"]:
             if evolve.start_review(app, session, "periodic", limit=remaining, **options):
                 result["persona_review"] = "running"
         return
