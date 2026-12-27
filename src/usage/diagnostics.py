@@ -1,4 +1,6 @@
 """Read local rotated JSONL records. Never persist headers, media or reasoning."""
+import base64
+import binascii
 import hashlib
 import json
 from pathlib import Path
@@ -15,10 +17,11 @@ _CREDENTIAL_LINE = re.compile(
     r'(?i)(?:authorization|(?:set-)?cookie|x-api-key)["\x27]?\s*[:=][^\r\n]*')
 _SECRET = re.compile(
     r'(?i)(?:sk-[\w-]{8,}|AIza[\w-]{20,}|gh[pousr]_[\w-]{12,}|github_pat_[\w-]{10,}|'
-    r'(?:bearer|basic)\s+\S+|(?:api[ _-]?key|access[ _-]?key|secret|password|passwd|'
+    r'bearer\s+\S+|(?:api[ _-]?key|access[ _-]?key|secret|password|passwd|'
     r'credential|(?:access|auth|refresh|id)[_-]?token|密钥|密码)["\x27]?\s*[:=]\s*'
     r'(?:"[^"]*"|\x27[^\x27]*\x27|[^\s,;}]+)|data:[\w.+/-]+;base64,[\w+/=]+|'
     r'https?://[^\s/]+:[^\s/]+@|[?&](?:key|signature|token|sig|auth)=[^&\s]+)')
+_BASIC = re.compile(r'(?i)\bbasic[ \t]+([a-z0-9+/]+={0,2})')
 _THOUGHT = re.compile(r'<think(?:\s[^>]*)?>.*?(?:</think>|$)', re.S | re.I)
 _FIELDS = frozenset(('model','messages','contents','system_instruction','systemInstruction','tools',
                      'tool_choice','temperature','top_p','top_k','stream','generationConfig',
@@ -31,6 +34,16 @@ def _plain(value):
     if hasattr(value, 'model_dump'):
         return value.model_dump(mode='json', exclude_none=True)
     return value
+
+
+def _basic_credential(match):
+    # Headers are always hidden. In prose Basic auth carries a user:password pair.
+    token = match.group(1)
+    try:
+        pair = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
+    except binascii.Error:
+        return match.group()
+    return _HIDDEN if b":" in pair else match.group()
 
 
 def _clean(value, secret=""):
@@ -51,7 +64,8 @@ def _clean(value, secret=""):
             return _HIDDEN
         if secret:
             value = value.replace(secret, _HIDDEN)
-        return _SECRET.sub(_HIDDEN, _CREDENTIAL_LINE.sub(_HIDDEN, _THOUGHT.sub('', value)))
+        text = _CREDENTIAL_LINE.sub(_HIDDEN, _THOUGHT.sub('', value))
+        return _SECRET.sub(_HIDDEN, _BASIC.sub(_basic_credential, text))
     return value if type(value) in (bool,int,float,type(None)) else None
 
 

@@ -11,6 +11,17 @@ from src.usage.store import UsageStore
 
 
 class UsageTests(unittest.IsolatedAsyncioTestCase):
+    def test_normal_prose_and_http_credentials_in_diagnostic_text(self):
+        import base64
+        from src.usage.diagnostics import _clean
+        sentence = "A basic recipe. Basic sorting works, too."
+        self.assertEqual(_clean(sentence), sentence)
+        token = base64.b64encode(b"tester:example only").decode()
+        for message in ("Basic " + token, "Authorization: Basic " + token, "notes (Basic " + token + ")"):
+            self.assertNotIn(token, _clean(message))
+        self.assertNotIn("fake-value", _clean("Authorization: Basic fake-value"))
+        self.assertNotIn("fake-value", _clean("Bearer fake-value"))
+
     async def asyncSetUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
