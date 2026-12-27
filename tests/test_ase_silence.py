@@ -334,6 +334,18 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
         await self._speak(["A new topic."])
         self.assertEqual(self.stored, [("assistant", "A new topic.")])
 
+    async def test_share_selects_the_second_source_without_copying_its_url(self):
+        from src.core.proactive_research import stream_grounded_reply
+        async def stream(messages):
+            yield "Look at [this ancient sail](source:"
+            yield "2)."
+        evidence = dict(run_id="mock", sources=[
+            dict(title="Motors", url="https://example.org/motors", snippet="Electric motors"),
+            dict(title="Sails", url="https://example.org/sail", snippet="An ancient square sail")])
+        reply = [part async for part in stream_grounded_reply(
+            SimpleNamespace(stream_chat=stream), [], evidence, lambda: True, [], {})]
+        self.assertEqual(reply, ["Look at [this ancient sail](https://example.org/sail)."])
+
     async def test_saved_discovery_uses_existing_sources_and_consumes_only_after_speech(self):
         evidence = {"run_id":"example-run", "summary":"Shapes",
                     "sources":[{"title":"Glass", "url":"https://example.org/glass", "snippet":"Blue glass."}]}
