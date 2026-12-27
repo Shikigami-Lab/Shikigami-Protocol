@@ -163,6 +163,22 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         # Even the first exchange may be longer than a page. Keep its qualification.
         self.assertEqual(_sample_turns(pool[:2], 1), pool[:2])
 
+    def test_a_standalone_reply_cannot_hide_the_user_from_portrait_review(self):
+        from src.memory.v3.revisit import _sample_turns
+        last = (dict(id=2, speaker_role="user"), 0, "Photo paper")
+        pool = [(dict(id=1, speaker_role="assistant"), 0, "intro " * 200), last]
+        self.assertEqual(_sample_turns(pool, 40, portrait=True), [last])
+
+    async def test_no_sent_portrait_request_when_budget_exhausted(self):
+        from src.memory.v3 import revisit
+        ledger = BudgetLedger(self.m._storage_root / "no-budget.db", Limits(global_calls=0), strict=False)
+        response = await revisit.review(self.app, self.session, self.m, "portrait",
+                                        self.history()["revision"], ledger=ledger,
+                                        transport=httpx.MockTransport(self.capture))
+        self.assertEqual(response["status"], "paused_budget")
+        self.assertEqual(response["requests"], 0)
+        self.assertFalse(self.sent)
+
     async def test_manual_portrait_can_open_unseen_exchanges_without_replacing_previous_ids(self):
         from src.memory.v3 import revisit
         self.m._cfg.update(v3_page_chars=20, v3_max_requests=2)

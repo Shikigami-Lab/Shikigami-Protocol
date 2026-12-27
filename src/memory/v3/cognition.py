@@ -737,9 +737,14 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                     can_read = bool(work.get("_unread")) and requests + 1 < limit
                     system, prompt = _messages(app, profile, card, dict(work, _can_read=can_read),
                                                purpose, rules, locale)
-                    requests += 1
-                    raw = await specialist.generate(app, m, purpose=purpose, job_id=job, system=system,
-                                                    prompt=prompt, valid=valid, ledger=ledger, transport=transport)
+                    try:
+                        raw = await specialist.generate(app, m, purpose=purpose, job_id=job, system=system,
+                                                        prompt=prompt, valid=valid, ledger=ledger, transport=transport)
+                    finally:
+                        latest = ledger.rows(profile_id=m._profile_id, job_id=ledger.namespace + job)
+                        requests += sum(r["state"] in ("sending", "settled", "unknown")
+                                        for r in latest[len(attempts):])
+                        attempts = latest
                     reply = _reply(raw)
                     if not can_read or set(reply) != {"look"}:
                         break

@@ -67,7 +67,7 @@ def _background(m, profile):
     return {"memory_facts": notes, "day_summaries": days}
 
 
-def _sample_turns(pool, limit):
+def _sample_turns(pool, limit, *, portrait=False):
     """Keep both sides together and spread candidate turns over the time range."""
     units = {}
     for entry in pool:
@@ -76,8 +76,16 @@ def _sample_turns(pool, limit):
         key = ("message", ref["id"]) if turn in (None, "") else turn
         units.setdefault(key, []).append(entry)
     from .persona_reading import _spread
+    ordered = list(units.values())
+    if portrait:
+        # A portrait needs the user's own words. Preserve every exchange, including
+        # unpaired assistant history, but open on a user turn when one exists.
+        first = next((i for i, unit in enumerate(ordered)
+                      if any(ref["speaker_role"] == "user" for ref, _, _ in unit)), None)
+        if first:
+            ordered.insert(0, ordered.pop(first))
     selected = []
-    for unit in _spread(list(units.values())):
+    for unit in _spread(ordered):
         size = sum(len(text) for _, _, text in unit)
         if not selected or size <= limit:
             selected.extend(unit)
@@ -95,14 +103,14 @@ def sample(m, session, app, profile, kind, cutoff, *, unread=None):
             if ref["source"] == "single" and (kind == "portrait" or ref.get("turn_id")):
                 pool[ref["id"], offset] = (day, (ref, offset, text))
     rows = {}
-    _read_page(m, pool, rows, ["more"])
+    _read_page(m, pool, rows, ["more"], portrait=kind == "portrait")
     return rows
 
 
-def _read_page(m, pool, rows, dates):
+def _read_page(m, pool, rows, dates, *, portrait=False):
     available = [item for day, item in pool.values()
                  if "more" in dates or day in dates or day[:7] in dates]
-    selected = _sample_turns(available, host.options(m)["page_chars"])
+    selected = _sample_turns(available, host.options(m)["page_chars"], portrait=portrait)
     for ref, offset, text in sorted(selected, key=lambda x: (x[0]["timestamp"], x[1])):
         del pool[ref["id"], offset]
         key = f"single:{ref['id']}#{offset}-{offset+len(text)}"

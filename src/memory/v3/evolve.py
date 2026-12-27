@@ -60,7 +60,7 @@ def _enabled(m, profile):
                 and cognition._enabled(m, profile, "evolution"))
 
 
-def _versions(db, allowed, verify, scope):
+def _versions(db, allowed, verify, scope, *, history=False):
     """Newest first, with the versions whose sources can still be used."""
     rows = [dict(version=r["version"], draft=json.loads(r["draft"]), prior=json.loads(r["prior"]),
                  action=r["action"], reason=r["reason"], created=r["created"], job=r["job_id"])
@@ -71,15 +71,16 @@ def _versions(db, allowed, verify, scope):
         row["usable"] = not row["draft"]["refs"] or row["version"] in valid
         if row["draft"].get("unlinked_scope") not in (None, scope):
             row["usable"] = False
-    if (rows and not rows[0]["usable"] and allowed
-            and rows[0]["draft"].get("unlinked_scope") in (None, scope)):
-        latest = attribution.inherit_history(rows[0]["draft"], (row["prior"] for row in rows))
+    for i, entry in enumerate(rows if history else rows[:1]):
+        if entry["usable"] or not allowed or entry["draft"].get("unlinked_scope") not in (None, scope):
+            continue
+        latest = attribution.inherit_history(entry["draft"], (rows[j]["prior"] for j in range(i, len(rows))))
         partial = attribution.project(latest, verify)
         # A wholly withdrawn generated revision restores its predecessor, including
         # the text it replaced. Independent surviving edits stay in force.
         if (partial and partial["fields"].get("self", "").strip()
-                and (partial["refs"] or rows[0]["action"] != KIND)):
-            rows[0]["partial"] = partial
+                and (partial["refs"] or entry["action"] != KIND)):
+            entry["partial"] = partial
     return rows
 
 
@@ -100,10 +101,10 @@ def _source_scope(m):
     return policy.memory_version()
 
 
-def _read(m, db, *, stored=True):
+def _read(m, db, *, stored=True, history=False):
     scope = cognition._scope(m)
     init(db)
-    rows = _versions(db, scope[2], cognition._verify(m, stored=stored), _source_scope(m))
+    rows = _versions(db, scope[2], cognition._verify(m, stored=stored), _source_scope(m), history=history)
     current = _current(rows)
     return rows, current, _token(m, rows, current, scope)
 
@@ -196,7 +197,7 @@ def state(app, m, profile):
         raise StaleEngine("profile_changed")
     running = m._profile_id in _tasks(app)
     with m.facts.transaction() as db:
-        rows, current, revision = _read(m, db)
+        rows, current, revision = _read(m, db, history=True)
         if not running:
             db.execute("UPDATE v3_self_runs SET status='failed',reason='interrupted',finished=? "
                        "WHERE status='running'", (time.time(),))
