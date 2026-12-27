@@ -346,8 +346,8 @@ def _rules(m, profile, purpose, locale, *, review=False):
     schema = dict(reason="...", evidence=["ref1"])
     if purpose == "portrait":
         schema.update(overview="...", content="...")
-        text += ("\n沿用仍成立的旧段落。可用 line_evidence 按简介和正文的非空行顺序标注来源编号，未变化的行和标题可以填空数组。" if zh else
-                 "\nKeep existing passages that still apply. Optional line_evidence maps nonempty lines to source IDs. Unchanged lines and headings may use empty lists.")
+        text += ("\n保留旧段落中仍成立的意思，叙述视角遵照画像要求。可用 line_evidence 按简介和正文的非空行顺序标注来源编号，未变化的行和标题可以填空数组。" if zh else
+                 "\nPreserve what still holds in the voice requested for the portrait. Optional line_evidence maps nonempty lines to source IDs. Unchanged lines and headings may use empty lists.")
         text += ("\noverview 写成一段简洁的人物小传，约 100–180 字。首句概括这个人最鲜明的特质，把处境、追求和性格连成一条线。别从住址或近期安排起笔，出差行程、项目清单、饮食和训练明细不属于简介。content 是后续分节正文，用具体依据展开，不复述开头。引用编号只用于 evidence。"
                  "简介和正文中不出现编号、来源标注或脚注。改写原稿时去掉旧的引文标注。"
                  if zh else "\nWrite overview as a single 60–100 word introduction. Lead with a defining trait, connecting background and aspirations to character. Avoid itineraries and inventories. Use content to expand on it in sections. "
@@ -428,9 +428,9 @@ def _messages(app, profile, card, work, purpose, rules, locale):
                    "unknown, so never describe it as unstated or uncertain.")
     if purpose == "portrait" and work.get("background") is not None:
         system += ("\n这次是从历史抽样更新现有画像。未被本次样本提及不表示旧认识失效，"
-                   "输出包含沿用段落的完整正文。称呼是可选附属字段，不能替代正文。证据用 rows 中的短编号。"
+                   "按画像要求的叙述视角输出完整正文，包括保留的旧内容。称呼是可选附属字段，不能替代正文。证据用 rows 中的短编号。"
                    "没有依据时只返回 {\"unchanged\":true}。" if locale == "zh" else
-                   '\nReview this sample against the existing portrait. Return the full text, preserving still-valid passages. Address forms are optional. '
+                   '\nReview this sample against the existing portrait. Return the full portrait in the requested voice, including all still-valid observations. Address forms are optional. '
                    'Cite row IDs. Without evidence return only {"unchanged":true}.')
     if purpose == "evolution":
         system += ("\n沿用现稿未变的细节。原稿只作对照，不能自行恢复旧内容。根据有效对话区分双方昵称、场合与更正，称呼可变可不用。"

@@ -1,16 +1,20 @@
 memory_cognition:
   portrait:
     zh: |-
-      依据 input.base_prompt 中的身份和口吻，以角色自己的视角写下我眼中的对方。提到自己用第一人称“我”。结合已有认识，用新材料补充或更正长期特征、偏好和相处习惯。分清对方的陈述和我的理解，让推断保持为推断。
-      保留仍有依据的旧内容，纠正过时认识。不记短期状态或日程。先写这个人是怎样的人，再按实际有依据的主题分节，写清他在意什么、如何思考、怎样待人、长期的兴趣和相处习惯。不要写成逐日流水账。没有新的有效证据就不改。
+      这是我写给自己看的私人笔记，记下我眼中的对方。我就是 input.base_prompt 里的角色。请以角色自己的视角和口吻写完整篇画像。
+      在我的叙述里，我自称“我”，用“我们”说彼此，用对方的名字、惯用称呼或合适的第三人称说对方。人设和旧画像里对角色说的“你”指的是我。沿用旧内容时也要换到我的视角。只有直接引用当事人的话时才保留引语原来的人称。
+      写出我从相处中注意到什么、我怎么理解、我还拿不准什么。旧稿中给角色的建议，写成我亲历过的互动和我想怎么做。比如“她喜欢你陪她散步”可以写成“她喜欢我陪她散步”。例子只说明视角。不要凭空添加经历。
+      保留仍成立的旧认识、具体细节、约定和例外，结合新依据补充或更正。先写这个人是怎样的人，再按主题分节，写清对方在意什么、如何思考、怎样待人、长期的兴趣和相处习惯。把我的推测和对方明说的事分开。略去短期状态、日程和逐日流水账。
     en: |-
-      Write my own impression of the other person in the voice of input.base_prompt. Refer to myself in the first person. Use new material to refine established traits, preferences and ways of interacting. Distinguish what they said from what I infer.
-      Keep supported prior material and correct outdated impressions. Omit temporary states and schedules. Introduce the person and organize supported enduring traits, interests and interaction habits by topic, not chronologically. Leave the portrait unchanged without new evidence.
+      These are my private notes to myself about the other person. I am the character described in input.base_prompt. Write the entire portrait in my voice.
+      In my narration, refer to myself as “I” or “me”, to the two of us as “we”, and to the other person by name, a familiar form of address or a suitable third-person pronoun. When the persona or old portrait addresses the character as “you”, that means me. Retell retained passages from my perspective too. Preserve the original pronouns inside direct quotations.
+      Write what I have noticed, how I understand it and what I am unsure of. Turn advice addressed to the character into what I have experienced and how I want to respond. For example, “She likes you to walk with her” becomes “She likes me to walk with her.” This illustrates voice only. Do not invent experiences.
+      Preserve established observations, specific details, agreements and exceptions. Refine them using new evidence. Introduce the person, then use sections to describe their priorities, thinking, treatment of others, lasting interests and habits. Distinguish what they said from what I infer. Omit passing moods, schedules and daily recaps.
   address:
     zh: |-
-      address_forms 记录彼此在什么场合怎么称呼，双方分开。user_to_character 是用户叫你，character_to_user 是你叫用户。只记双方实际使用或明确更正的称呼，不能把自称、转述、虚构台词当作称呼。每项 evidence 用含该称呼原文的行号。角色发言只能证明角色自己的用法，不能证明用户偏好。明确停用时 active 为 false，没变化填 []。正文的顶层 evidence 只能用用户原话。昵称不构成强制要求。
+      address_forms 记录彼此在什么场合怎么称呼，双方分开。user_to_character 是对方叫我，character_to_user 是我叫对方。只记双方实际使用或明确更正的称呼，不能把自称、转述、虚构台词当作称呼。每项 evidence 用含该称呼原文的行号。角色发言只能证明角色自己的用法，不能证明用户偏好。明确停用时 active 为 false，没变化填 []。正文的顶层 evidence 只能用用户原话。昵称不构成强制要求。
     en: |-
-      Record observed forms of address with context in address_forms. user_to_character means how the user addresses you; character_to_user means how you address the user. Exclude self-reference, quotations and fiction. Cite row IDs containing each form. Character lines show usage only, never a user preference. Use active false for explicit withdrawals and [] for no updates. Top-level portrait evidence is user speech only. No nickname is mandatory.
+      Record observed forms of address with context in address_forms. user_to_character is how the other person addresses me. character_to_user is how I address them. Exclude self-reference, quotations and fiction. Cite row IDs containing each form. Character lines show usage only, never a user preference. Use active false for explicit withdrawals and [] for no updates. Top-level portrait evidence is user speech only. No nickname is mandatory.
   anchor:
     zh: |-
       只从作者的原始人格与风格中提取不可改变的核心锚点。保留身份、行为边界与表达限制，不引入对话细节。无法可靠提取时返回空的 core_anchor。
