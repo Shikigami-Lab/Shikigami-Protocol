@@ -22,8 +22,10 @@ def memory_prompt_settings(memory: dict) -> dict:
     for key in TASK_PROMPT_KEYS:
         value = stored.get(key)
         overrides[key] = value if isinstance(value, str) and value.strip() else None
+    defaults = {key: get_prompt(template).strip() for key, template in TASK_PROMPT_KEYS.items()}
+    defaults["day_summary_prompt"] += get_prompt("memory.day_plain_output")
     return {
-        "defaults": {key: get_prompt(template).strip() for key, template in TASK_PROMPT_KEYS.items()},
+        "defaults": defaults,
         "overrides": overrides,
     }
 

@@ -874,6 +874,8 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.fake.assert_awaited_once()
         args = self.fake.await_args.kwargs
         self.assertIn(get_prompt("memory.day_summary_task").strip(), args["system"])
+        self.assertIn(get_prompt("memory_v3.day_record").strip(), args["system"])
+        self.assertNotIn(get_prompt("memory.day_plain_output").strip(), args["system"])
         self.assertIn(get_prompt("memory.day_summary_input").split("$")[0] + "2092-02-02", args["prompt"])
         self.assertNotIn("$conv_text", args["prompt"])
         day = "2092-02-02"
