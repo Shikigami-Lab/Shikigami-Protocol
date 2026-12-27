@@ -154,11 +154,11 @@ user_portrait:
       1. 只用用户原话（以「$user_label」开头的行）。
       2. user_to_character 是用户直接呼唤角色。character_to_user 是用户明确希望或认可角色这样叫自己。不能从角色的自称、单方叫法或提及同名者推断。
       3. 保留实际语境和例外，不把一时玩笑当长期要求。明确停用时按原方向输出旧称呼并设 active 为 false。未提及不等于停用。每个方向每个称呼只报最新结论。
-      4. 排除代词、转述、虚构台词和不确定的用法。称呼原文必须出现在引用中。
+      4. 排除代词、转述、虚构台词和不确定的用法。只列用户发言中出现的称呼，不必附引文。
 
       ━━ 输出格式 ━━
       只输出 JSON 数组：
-      [{"form":"称呼词","direction":"user_to_character","context":"适用场合","active":true,"count":1,"evidence":"用户原话片段"}]
+      [{"form":"称呼词","direction":"user_to_character","context":"适用场合","active":true,"count":1}]
       找不到符合标准的称呼时，输出 []
 
       ━━ 对话 ━━
@@ -172,11 +172,11 @@ user_portrait:
       1. Use only the user's own words (lines starting with "$user_label").
       2. user_to_character means the user directly addresses the character. character_to_user requires the user requesting or endorsing that name for themselves. Never infer this from a character's own words or namesakes.
       3. Preserve contexts and exceptions. A passing joke is no standing preference. For explicit withdrawal report the old form in its direction with active false. Absence alone changes nothing. Report the latest decision per direction and form.
-      4. Exclude pronouns, reported speech, fictional dialogue and uncertain uses. The exact form must occur in the quote.
+      4. Exclude pronouns, reported speech, fictional dialogue and uncertain uses. Use forms present in the user’s words. Omit quotations.
 
       ━━ Output ━━
       Return only a JSON array:
-      [{"form":"address word","direction":"user_to_character","context":"when used","active":true,"count":1,"evidence":"user quote"}]
+      [{"form":"address word","direction":"user_to_character","context":"when used","active":true,"count":1}]
       If none qualify, output []
 
       ━━ Conversation ━━

@@ -212,6 +212,14 @@ class AddressFormRefreshTests(_TempProfileTest):
         self.assertIn("以「小明」开头的行", calls[0])
         self.assertIn("小明: 小A，在吗", calls[0])
 
+    def test_directional_name_is_bound_without_a_repeated_quote(self):
+        self.write_card({"display_name": "Beacon", "user_portrait": {}})
+        turns = [_turn("user", "Use Finch at rehearsal.", 80)]
+        self.run_refresh(turns, [json.dumps([
+            dict(form="Finch", direction="character_to_user"),
+            dict(form="Stone", direction="character_to_user")])])
+        self.assertEqual(self.forms(), {"Finch": 1})
+
     def test_directional_updates_need_a_user_quote(self):
         self.write_card({"display_name": "Beacon", "user_portrait": {}})
         turns = [_turn("user", "Call me Pin on stage.", 100), _turn("assistant", "Hi Gem", 101)]

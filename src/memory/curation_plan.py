@@ -53,7 +53,7 @@ optional comparison is read-only and is supplied only to test identity. Record t
 Respond in the subject's language with one JSON object, {"items":[{...}]}, containing exactly
 one item for subject.fact_id. Required fields: fact_id, action (keep, update, archive, merge),
 reason, future_use (a concrete situation that would change a response, or empty if none can
-be established), and evidence_quote (a nonempty literal substring of the subject)."""
+be established). The host binds the subject text."""
 _REVIEW_OUTPUT = """For archive provide archive_reason
 (ephemeral, unsupported_inference, unresolved_reference, obsolete, cold_memory).
 Ordinary archives have empty future_use. Use cold_memory only for an evidence-backed
@@ -165,13 +165,13 @@ def _can_merge(source, target):
 def _validate_item(subject, comparison, raw):
     if not isinstance(raw, list) or len(raw) != 1 or not isinstance(raw[0], dict):
         raise ValueError("Expected exactly one decision for the subject")
-    item = raw[0]
+    item = {"evidence_quote": subject.content, **raw[0]}
     action = item.get("action")
     if set(item) - _FIELDS or item.get("fact_id") != subject.id or action not in _ACTIONS:
         raise ValueError("Invalid or out-of-scope review decision")
     reason, future_use, quote = (item.get(key) for key in ("reason", "future_use", "evidence_quote"))
     if not all(isinstance(value, str) for value in (reason, future_use, quote)) or not reason.strip():
-        raise ValueError("Review requires a reason, future_use and evidence_quote")
+        raise ValueError("Invalid review reason, future use or excerpt")
     if not quote.strip() or quote not in subject.content:
         raise ValueError("Evidence quote must be a literal excerpt of the subject")
     for name in _ACTION_FIELDS.values():

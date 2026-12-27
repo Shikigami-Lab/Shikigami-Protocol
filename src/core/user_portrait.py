@@ -1260,8 +1260,11 @@ async def refresh_address_forms(profile_id: str, storage_root: str, app) -> Opti
         logger.warning("[UserPortrait] Address-form reply has no JSON array, will rescan profile=%s", profile_id)
         return None
 
-    # Directional updates require an actual user quotation, including retirements.
+    # Bind the observed name to a user turn without asking for a copied sentence.
     user_lines = [turn.get("content") or "" for turn in turns if turn.get("role") == "user"]
+    for item in found:
+        if "direction" in item and not item.get("evidence"):
+            item["evidence"] = item["form"]
     found = [item for item in found if "direction" not in item or (
         item["form"] in item["evidence"] and any(item["evidence"] in line for line in user_lines))]
 
