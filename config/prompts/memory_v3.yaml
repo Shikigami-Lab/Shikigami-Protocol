@@ -58,11 +58,11 @@ memory_v3:
     en: For a continuing tracking intention without a matching mandate, propose_tracking may suggest a log with title, topic, instruction, a fields array and evidence from one single user row. Never approve, choose paths or claim success.
   tools:
     zh: |
-      现有材料足以判断时直接写入。只有缺少必要依据时通过 reads 批量请求内部只读查询，避免重复查询。每项仅含 name 和非空字符串 query（最多 256 字符）。
+      现有材料足以判断时直接写入。只有缺少必要依据时通过 reads 批量请求内部只读查询，避免重复查询。每项包含 name 和非空字符串 query（最多 256 字符）。只有 timeline 可以在同一查询中附上上一页返回的 cursor 继续读取。
       history_search 仅按 single:消息编号读取已授权原话。memory_search 用 BM25 与可用的向量查事实，也可指定事实 ID。topic_read 按完整主题名或 ID 展开，timeline 用完整主题名或事件 ID 查时间线。
       例如 {"operations":[],"reads":[{"name":"memory_search","query":"陶片"}]}。结果在下一轮 context.reads 中按序返回。查到的旧材料仅供定位和核对，不能当作本页证据。
     en: |
-      Write directly when supplied evidence suffices. Use reads only when essential context is missing. Avoid repeated lookups. Each object has only name and a nonempty string query (at most 256 characters).
+      Write directly when supplied evidence suffices. Use reads only when essential context is missing. Avoid repeated lookups. Each object has a name and a nonempty string query (at most 256 characters). Only timeline may also pass the returned cursor with the same query to read the next page.
       history_search reads an authorized message by single:ID only. memory_search combines BM25 with available semantic vectors or reads an exact fact ID. topic_read takes a full topic name or ID. timeline takes a full topic name or event ID.
       Example {"operations":[],"reads":[{"name":"memory_search","query":"ceramic"}]}. Results arrive in order in context.reads next turn. Use them for context and target selection only, never as page evidence.
   protocol:

@@ -333,6 +333,19 @@ def _bind_evidence(command):
     return op
 
 
+def valid_read(request):
+    if not isinstance(request, dict):
+        return False
+    name, query = request.get("name"), request.get("query")
+    if name not in ("history_search", "memory_search", "topic_read", "timeline", "entry_page"):
+        return False
+    if not isinstance(query, str) or not 0 < len(query.strip()) <= 256:
+        return False
+    if name == "timeline" and "cursor" in request:
+        return set(request) == {"name", "query", "cursor"} and isinstance(request["cursor"], str)
+    return set(request) == {"name", "query"}
+
+
 def _parse(text):
     try:
         result = json.loads(text, object_pairs_hook=_unique)
@@ -342,7 +355,7 @@ def _parse(text):
     # Accept an unambiguous batch of commands in the former envelope.
     # A bare empty array cannot acknowledge a page or silently skip it.
     if isinstance(result, list) and result:
-        if all(isinstance(item, dict) and set(item) == {"name", "query"} for item in result):
+        if all(valid_read(item) for item in result):
             result = {"operations": [], "reads": result}
         elif all(isinstance(item, dict) and isinstance(item.get("op"), str)
                  and not ({"name", "query"} & item.keys()) for item in result):
@@ -369,9 +382,7 @@ def _parse(text):
     if errors and len(errors) == len(commands) and not result.get("reads"):
         raise errors[0]
     reads = result.get("reads", [])
-    valid = [r for r in reads if isinstance(r, dict) and set(r) == {"name","query"}
-             and r["name"] in ("history_search", "memory_search", "topic_read", "timeline", "entry_page")
-             and isinstance(r["query"], str) and 0 < len(r["query"].strip()) <= 256]
+    valid = [r for r in reads if valid_read(r)]
     if len(valid) != len(reads):
         # Only a read-only step may proceed with a subset. Invalid input never
         # authorizes a write, a new capability, a specialist or an acknowledgement.

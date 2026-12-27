@@ -18,7 +18,6 @@ _LEASE_SECONDS = 300
 _STALL_LIMIT = 2
 _ACTIONS = {'add', 'update', 'reinforce', 'link', 'merge', 'consolidate',
             'archive', 'forget', 'keep'}
-_QUERIES = {'history_search', 'memory_search', 'topic_read', 'timeline', 'entry_page'}
 
 
 def init(db):
@@ -75,11 +74,9 @@ def _decision(reply, work, reads):
         if (not isinstance(op.get('op'), str) or not isinstance(op.get('group', ''), str)
                 or not isinstance(op.get('resolves', ''), str)):
             raise ValueError('Invalid operation')
-    for q in queries:
-        if (not isinstance(q, dict) or set(q) != {'name', 'query'}
-                or q['name'] not in _QUERIES or not isinstance(q['query'], str)
-                or not 0 < len(q['query'].strip()) <= 256):
-            raise ValueError('Invalid memory query')
+    from .decision import valid_read
+    if not all(valid_read(q) for q in queries):
+        raise ValueError('Invalid memory query')
 
     # Missing only in minimal test adapters. An explicit empty list denies all targets.
     visible = None

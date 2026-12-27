@@ -91,6 +91,38 @@ class Timeline(unittest.TestCase):
         self.assertEqual(self.query(history=True)["visible_ids"], [other.id])
         self.assertFalse(self.tool("history_context", message_id=mid)["ok"])
 
+    def test_internal_read_follows_the_same_cursor_as_the_timeline(self):
+        from src.memory.v3 import decision, host, runner
+        for index in range(10):
+            self.insert(f"Fill tray {index}")
+        read = dict(name="timeline", query="Tray")
+        first = host.memory_read(self.m, self.session, read)
+        self.assertTrue(first["cursor"])
+        read["cursor"] = first["cursor"]
+        parsed = decision._parse(json.dumps(dict(operations=[], reads=[read])))
+        selected = runner._decision(parsed, {"allow_forget":False}, [])["reads"][0]
+        second = host.memory_read(self.m, self.session, selected)
+        self.assertEqual(len(second["items"]), 2)
+        self.assertFalse(set(first["visible_ids"]) & set(second["visible_ids"]))
+        with self.assertRaises(ValueError):
+            host.memory_read(self.m, self.session, dict(read, query="Other"))
+        with self.assertRaises(ValueError):
+            decision._parse(json.dumps(dict(operations=[], reads=[dict(read, name="history_search")])))
+
+    def test_event_sources_cover_all_visible_details(self):
+        a = self.insert("First reading", metrics=[dict(name="volume", value=5, unit="ml")])
+        b = self.insert("Elapsed time", metrics=[dict(name="duration", value=7, unit="s")])
+        b.timeline["id"] = a.timeline["id"]
+        with self.store.transaction() as db:
+            save_facts(db, [a,b])
+        event, = self.query()["items"]
+        self.assertEqual(len(event["metrics"]), 2)
+        self.assertCountEqual(event["source_message_ids"], [1,2])
+        self.policy.restrict("single",2,"deny_model")
+        remaining, = self.query()["items"]
+        self.assertEqual(len(remaining["metrics"]), 1)
+        self.assertEqual(remaining["source_message_ids"], [1])
+
     def test_five_years_full_population_and_measurements_before_paging(self):
         facts = []
         rows = []

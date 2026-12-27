@@ -63,10 +63,12 @@ def ranked_items(manager, facts):
     return items
 
 
-def item(f, *, topic=""):
+def item(f, *, topic="", details=()):
     """Only current assertion and authorized citations. Never serialize versions."""
     refs = [{k: r[k] for k in ("source", "id", "timestamp", "speaker_role", "start_char", "end_char")
-             if k in r} for r in f.evidence]
+             if k in r} for detail in (details or (f,)) for r in detail.evidence]
+    if len(details) > 1:
+        refs = [dict(pairs) for pairs in dict.fromkeys(tuple(ref.items()) for ref in refs)]
     return dict(id=f.id, revision=visibility.revision(f), content=f.content[:1200],
                 legacy_uncited=not f.evidence and not f.is_manual,
                 truncated=len(f.content) > 1200, subject=f.subject, kind=f.kind, category=f.category,
@@ -241,7 +243,7 @@ def timeline(manager, query, *, start="", end="", limit=10, cursor="", history=F
         if prefix != token or not re.fullmatch("[1-9][0-9]*", position) or int(position) >= len(rows):
             raise ValueError("Stale timeline cursor")
         offset = int(position)
-    items = [dict(item(group[0], topic=primary[group[0].id]), date=day or None,
+    items = [dict(item(group[0], topic=primary[group[0].id], details=group), date=day or None,
                   activity=labels.get(group[0].id, ""),
                   metrics=_metrics(values), completed=done,
                   detail_count=len(group)) for day, _, group, values, done in rows[offset:offset+limit]]

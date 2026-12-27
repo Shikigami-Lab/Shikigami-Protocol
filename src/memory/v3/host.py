@@ -186,7 +186,7 @@ def memory_read(manager, session, request, *, work=None):
         return {"items":items, "visible_ids":[]}
     if name == "timeline":
         from .queries import timeline
-        return timeline(manager, q, limit=8, history=False)
+        return timeline(manager, q, limit=8, history=False, cursor=request.get("cursor", ""))
     from .recall import select
     facts = select(manager, q, limit=8)
     from .queries import activity_labels
