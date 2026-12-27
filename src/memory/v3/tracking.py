@@ -141,7 +141,7 @@ class _Chat:
     def execute(self, action):
         row = self.current()
         if (type(action) is not dict or action.get("explicit_user_request") is not True
-                or action.get("quote") != self.text):
+                or action.get("quote", self.text) != self.text):
             raise ValueError()
         op = action["op"]
         extra = action.keys() - {"op", "quote", "explicit_user_request"}

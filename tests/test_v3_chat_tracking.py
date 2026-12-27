@@ -87,6 +87,19 @@ class TrackingChat(IsolatedAsyncioTestCase):
         self.assertFalse(receipt["truncated"])
         self.assertEqual(receipt["rows"], [{"note": n} for n in notes])
 
+    async def test_host_binds_the_current_message_for_all_tracking_actions(self):
+        await self.send("confirm-track Rounds | count", dict(op="tracking_create", title="Rounds",
+                        fields=["count"], explicit_user_request=True), "open-rounds")
+        service = self.app.state.memory_commitments
+        owner = ("lab", self.m.engine_version.profile_instance)
+        task, = service.active(*owner)
+        options = dict(explicit_user_request=True, commitment_id=task["id"])
+        await self.send("Logged four rounds.", dict(options, op="tracking_update", values={"count":4}), "record-rounds")
+        _, calls = await self.send("Could I see the rounds?", dict(options, op="tracking_read"), "view-rounds")
+        self.assertIn('"count": 4', str(calls[1]))
+        await self.send("confirm revoke " + task["id"], dict(options, op="tracking_stop"), "stop-rounds")
+        self.assertFalse(service.active(*owner))
+
     async def test_create_read_update_stop_and_replay(self):
         text='confirm-track tile counts | count'
         create=dict(op="tracking_create",title="tile counts",quote=text,fields=["count"],explicit_user_request=True)
