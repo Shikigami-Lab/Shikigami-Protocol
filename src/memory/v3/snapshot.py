@@ -208,7 +208,7 @@ def _inventory(root, version, m, state):
     return sources, components
 
 
-def _extra_copy(db, role, version, dest, digest):
+def _extra_copy(db, role, version, dest, digest, *, groups=()):
     with closing(sqlite3.connect(":memory:")) as image:
         db.backup(image)
         tables = r._tables(image)
@@ -225,6 +225,17 @@ def _extra_copy(db, role, version, dest, digest):
             if role == "permissions":
                 image.execute(f"DELETE FROM {table} WHERE instance IS NOT NULL AND instance NOT IN ('', ?)",
                               (version.profile_instance,))
+        if role == "permissions":
+            # Shared withdrawals have no profile column value. Keep current
+            # memberships and streams still referenced after leaving a group.
+            streams = set(groups)
+            streams.update(row[0] for row in image.execute("SELECT DISTINCT stream FROM evidence"))
+            streams.update(row[0] for row in image.execute("SELECT DISTINCT stream FROM rules WHERE profile IS NOT NULL"))
+            if "group_sources" in optional:
+                streams.update(row[0] for row in image.execute("SELECT DISTINCT stream FROM group_sources"))
+            shared = image.execute("SELECT DISTINCT stream FROM rules WHERE profile IS NULL AND stream LIKE 'group:%'")
+            unused = [(name,) for name, in shared if name not in streams]
+            image.executemany("DELETE FROM rules WHERE profile IS NULL AND stream=?", unused)
         if "chat_origins" in optional:
             # The origin has no profile column. Its rule version owns it.
             image.execute("""DELETE FROM chat_origins WHERE version NOT IN (
@@ -249,7 +260,8 @@ def _scan(root, version, m, state, target=None):
                 if role == "budget":
                     r._check_budget(db, sources["budget_marker"])
                 if dest and role in _EXTRA:
-                    info = _extra_copy(db, role, version, dest, r._snapshot(db, role, version, None))
+                    groups = ("group:" + k.partition(":")[2] for k in sources if k.startswith("group_config:"))
+                    info = _extra_copy(db, role, version, dest, r._snapshot(db, role, version, None), groups=groups)
                 else:
                     info = r._snapshot(db, role, version, dest)
                 if not dest:

@@ -277,6 +277,17 @@ class SnapshotTests(unittest.TestCase):
         with closing(sqlite3.connect(original)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM chat_origins").fetchone()[0], 2)
 
+    def test_shared_tombstones_follow_the_authorized_group_audience(self):
+        policy = SourcePolicy(self.home, self.registry.inspect().profile_instance)
+        for stream, member in [("group:studio", policy.instance), ("group:desk", "different")]:
+            policy.remember_group(stream, "source", [member])
+            policy.changed(stream, [12], {}, set())
+        self.verified()
+        sealed = next(self.vault.rglob(policy.path.name))
+        with closing(sqlite3.connect(sealed.as_uri() + "?immutable=1", uri=True)) as db:
+            shared = db.execute("SELECT stream FROM rules WHERE profile IS NULL").fetchall()
+            self.assertEqual(shared, [("group:studio",)])
+
     def test_missing_initialized_data_and_failed_publication(self):
         m = self.args[-1]
         m.facts.add("pentagon")
