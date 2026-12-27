@@ -102,6 +102,8 @@ class Timeline(unittest.TestCase):
         parsed = decision._parse(json.dumps(dict(operations=[], reads=[read])))
         batch = runner._decision(parsed, {"allow_forget":False}, [first])
         self.assertEqual(batch["next_pages"], [first["cursor"]])
+        changed = dict(parsed, reads=[dict(read, query="Another display")])
+        self.assertEqual(runner._decision(changed, {"allow_forget":False}, [first])["next_pages"], [])
         self.assertEqual(runner._decision(parsed, {"allow_forget":False}, [])["next_pages"], [])
         selected = batch["reads"][0]
         second = host.memory_read(self.m, self.session, selected)

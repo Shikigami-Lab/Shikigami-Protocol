@@ -91,11 +91,11 @@ def _decision(reply, work, reads):
         groups = {op['group'] for op in ops if op['op'] in blocked and op.get('group')}
         ops = [op for op in ops if op['op'] not in blocked and op.get('group') not in groups]
         queries = [q for q in queries if q['name'] != 'entry_page']
-    cursors = {page["cursor"] for page in reads if page.get("cursor")}
+    cursors = {(page.get("query"), page["cursor"]) for page in reads if page.get("cursor")}
     next_pages = [q["query"] for q in queries if q["name"] == "entry_page"
                   and q["query"] in work.get("_next_pages", ())]
     next_pages.extend(q["cursor"] for q in queries if q["name"] == "timeline"
-                      and q.get("cursor") in cursors)
+                      and (q["query"].strip(), q.get("cursor")) in cursors)
     return dict(operations=ops, reads=queries, remaining=remaining, cognition=requested,
                 more=more, visible=None if visible is None else sorted(visible),
                 entry_targets=work.get('_entry_targets'),
