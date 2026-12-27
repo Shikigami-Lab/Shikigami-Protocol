@@ -12,10 +12,10 @@
   <script>(function(){var t=localStorage.getItem('theme');if(t===null){t='light';localStorage.setItem('theme',t);}if(t==='velvet_legacy'){t='velvet';localStorage.setItem('theme',t);}document.documentElement.setAttribute('data-theme',t);})();</script>
 
   <link rel="stylesheet" href="css/styles.css?v=command1" />
-  <link rel="stylesheet" href="css/settings.css?v=workspaceClock1" />
+  <link rel="stylesheet" href="css/settings.css?v=profileForms5" />
   <link rel="stylesheet" href="css/conversation.css?v=workspaceClock1" />
   <link rel="stylesheet" href="css/preferences.css?v=restore1" />
-  <link rel="stylesheet" href="css/memory-settings.css?v=cognition4" />
+  <link rel="stylesheet" href="css/memory-settings.css?v=profileForms5" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
   <link rel="stylesheet" href="css/memory-v3.css?v=scopeNav" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
@@ -1375,10 +1375,6 @@
       </div>
     </div>
   </aside>
-
-  <!-- ════════════════ SETTINGS OVERLAY ════════════════ -->
-  <div class="settings-overlay" :class="{ open: settingsOpen }" aria-hidden="true"
-       @click="settingsDialogName === 'settings' && closeSettings()"></div>
 
   <!-- ════════════════ SETTINGS CANVAS ════════════════ -->
   <div class="settings-drawer" @keydown.ctrl.k.stop.prevent="openPrefPopup('search')" @keydown.meta.k.stop.prevent="openPrefPopup('search')" :class="{ open: settingsOpen, 'memory-browser': isMemoryBrowser }" :inert="!settingsOpen">
@@ -6297,7 +6293,7 @@
   </div><!-- end settings-drawer -->
 
   <!-- ════════════════ TOAST STACK ════════════════ -->
-  <!-- position:fixed, 始终显示在最顶层，不受 settings-overlay 遮挡 -->
+  <!-- position:fixed, 始终显示在设置面板上方 -->
   <div class="toast-stack">
     <transition-group name="toast-anim" tag="div" style="display:flex;flex-direction:column;gap:8px;align-items:center;">
       <div v-for="toast in toasts" :key="toast.id" :class="['toast-item', toast.type ? 'toast-' + toast.type : '']">
@@ -6315,7 +6311,7 @@
 <script src="js/components.js?v=restore1"></script>
 <script src="js/usage.js?v=logs2"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=counts2"></script>
+<script src="js/memory-v3-settings.js?v=profileForms5"></script>
 <script src="js/reflection-prompt.js?v=fold2"></script>
 <script src="js/settings.js?v=cognition4"></script>
 <script src="js/memory-entries.js?v=restore1"></script>
@@ -6330,8 +6326,8 @@
 <script src="js/pet-settings.js?v=restore1"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
 <script src="js/preferences.js?v=restore1"></script>
-<script src="js/self-evolution.js?v=cognition4"></script>
-<script src="js/memory-cognition.js?v=cognition4"></script>
+<script src="js/self-evolution.js?v=profileForms5"></script>
+<script src="js/memory-cognition.js?v=profileForms5"></script>
 <script src="js/app.js?v=restore1"></script>
 </body>
 </html>

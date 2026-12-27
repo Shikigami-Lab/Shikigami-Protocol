@@ -2,18 +2,6 @@
    Settings Drawer — standalone styles (does not affect main UI)
    ═══════════════════════════════════════════════════════════ */
 
-/* ── Immersive Canvas Overlay ── */
-/* No backdrop-filter: in Electron + fractional DPI it promotes heavy compositing and
-   pairs badly with transformed / flex-split descendants → subpixel text blur.
-   Use a slightly stronger dim instead of blur (same role: focus on the drawer). */
-.settings-overlay {
-  display: none;
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.78);
-  z-index: 300;
-}
-.settings-overlay.open { display: block; }
 
 /* ── Immersive Canvas — 全屏沉浸式面板 ── */
 :is(.settings-drawer, .profile-wizard-overlay) {
@@ -195,14 +183,13 @@
   overflow: hidden;
   display: flex;
   z-index: 301;
-  opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity var(--transition-mid) ease;
   box-shadow: 0 32px 96px rgba(0, 0, 0, 0.55),
               0 0 0 1px rgba(255,255,255,0.04);
 }
 .settings-drawer.open {
-  opacity: 1;
+  visibility: visible;
   pointer-events: all;
 }
 

@@ -115,6 +115,47 @@ test('edits during save use the acknowledged revision and never clear the editor
   assert.equal(ui.dirty,false);
 });
 
+test('the editor requests only the current text, then reads history on demand', async()=>{
+  const {ui,env}=await editor();
+  const calls=[];
+  const latest={version:2,updated_at:100,triggered_by:'manual'};
+  env.fetch=async(url,opts)=>{
+    calls.push([url,opts.method || 'GET']);
+    const data=url.endsWith('/version') ? {version:{profile_id:'unit',engine:'v3'}} :
+      opts.method==='POST' ? {status:'applied',revision:'v2',latest} :
+      url.includes('current_only=true') ? {current:{content:'Before'},revision:'v1',entries:[],editable:true} :
+      {revision:'v2',entries:[{...latest,content_before:'Before',content_after:'After'}]};
+    return {ok:true,headers:{get:()=> 'engine'},json:async()=>data};
+  };
+  await ui.reload();
+  const path='/memory/unit/v3/cognition/portrait';
+  assert.equal(calls[1][0],path+'?current_only=true');
+  ui.form.content='After';ui.edited();await ui.flushEdits();
+  assert.deepEqual(calls.slice(2),[[path,'POST']]);
+  assert.equal(ui.last.version,2);
+  assert.equal(ui.history.length,0);
+  await ui.loadHistory();
+  assert.equal(ui.history[0].content_before,'Before');
+  assert.equal(calls.length,4);
+});
+
+test('history arriving after an edit cannot replace that edit or its version',async()=>{
+  const {ui,env}=await editor();
+  let release;
+  env.fetch=async(_url,opts)=>{
+    if (!opts.method) await new Promise(ok=>{release=ok});
+    return {ok:true,headers:{get:()=> 'engine'},json:async()=>opts.method ?
+      {status:'applied',revision:'v2',latest:{version:2}} : {revision:'revision',entries:[{version:1}]}};
+  };
+  const pending=ui.loadHistory();
+  ui.form.content='Replacement';ui.edited();await ui.flushEdits();
+  release();await pending;
+  assert.equal(ui.history.length,0);
+  assert.equal(ui.form.content,'Replacement');
+  assert.equal(ui.last.version,2);
+  assert.notEqual(ui.historyStatus,'loading');
+});
+
 test('autosave never erases a whole portrait or posts a stale revision after invalidation',async()=>{
   const {ui,env}=await editor();
   let calls=0;

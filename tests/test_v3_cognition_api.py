@@ -65,6 +65,29 @@ class Editor(IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.post(path, json=undo)).status_code, 200)
         self.assertEqual((await self.http.get(path)).json()["current"]["address_forms"], after["current"]["address_forms"])
 
+    async def test_editor_can_open_and_save_without_loading_historical_text(self):
+        self.http.headers["X-Memory-Version"] = self.token
+        self.m._cfg["v3_self_evolution_enabled"] = True
+        for kind, key in (("portrait", "content"), ("evolution/self", "self")):
+            path = "/memory/demo/v3/cognition/" + kind
+            revision = (await self.http.get(path)).json()["revision"]
+            for text in ("Earlier text", "Current text"):
+                changes = {key:text}
+                if key == "self":
+                    changes["anchor"] = "Use plain language."
+                result = (await self.http.post(path, json={"expected_revision":revision, "changes":changes})).json()
+                revision = result["revision"]
+            view = (await self.http.get(path + "?current_only=true")).json()
+            self.assertEqual(view["revision"], revision)
+            self.assertEqual(view["current"][key], "Current text")
+            self.assertNotIn("Earlier text", str(view))
+            self.assertEqual(view["latest"], result["latest"])
+            self.assertEqual(view["latest"]["version"], 2)
+            history = (await self.http.get(path)).json()
+            self.assertEqual(history["revision"], revision)
+            self.assertEqual(len(history["entries"]), 2)
+            self.assertIn("Earlier text", str(history))
+
     async def test_intro_and_rollback_do_not_replace_the_latest_address_list(self):
         self.card["user_portrait"] = dict(content="Original", refresh_count=3,
             recent_context={"content":"Unused"}, contextual_details=[{"summary":"Unused"}],

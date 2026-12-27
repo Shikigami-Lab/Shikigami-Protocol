@@ -164,7 +164,7 @@ def _tasks(app):
     return app.state.self_evolution_tasks
 
 
-def _run_history(db, rows):
+def _run_history(db, rows, *, current_only=False):
     # A trigger question has no independent source receipt. Never expose it
     # through this ledger. Only a verified result can supply free-form prose.
     versions = {row["version"]: row for row in rows if row["usable"] and row["action"] == KIND
@@ -176,7 +176,9 @@ def _run_history(db, rows):
         version = versions.get(r["version"])
         if (r["status"] == "changed" and version
                 and (version["job"] or "").startswith(f"self-{r['id']}-")):
-            item.update(version=r["version"], reason=version["reason"], origin=r["origin"])
+            item.update(version=r["version"], origin=r["origin"])
+            if not current_only:
+                item["reason"] = version["reason"]
         elif r["status"] == "failed" and r["reason"] in {
             "interrupted", "invalid_reply", "unexplained_shortening", "source_changed", "budget",
             "no_history", "disabled", "missing_template", "unavailable", "invalid_usage", "model_mismatch",
@@ -189,7 +191,7 @@ def _run_history(db, rows):
     return runs
 
 
-def state(app, m, profile):
+def state(app, m, profile, *, current_only=False):
     """Everything the editor shows. Reading never starts a model request."""
     if not host.is_v3(m):
         raise ValueError("invalid_scope")
@@ -197,12 +199,20 @@ def state(app, m, profile):
         raise StaleEngine("profile_changed")
     running = m._profile_id in _tasks(app)
     with m.facts.transaction() as db:
-        rows, current, revision = _read(m, db, history=True)
+        rows, current, revision = _read(m, db, history=not current_only)
         if not running:
             db.execute("UPDATE v3_self_runs SET status='failed',reason='interrupted',finished=? "
                        "WHERE status='running'", (time.time(),))
-        runs = _run_history(db, rows)
+        runs = _run_history(db, rows, current_only=current_only)
         used = _used(m, db)
+        has_history = bool(rows)
+        latest = None
+        if current_only and current:
+            latest = dict(version=current["version"], updated_at=current["created"], triggered_by=current["action"])
+            if current["reason"]:
+                latest["reason"] = current["reason"]
+        if current_only:
+            rows = []
         usable = {r["version"]: r["usable"] for r in rows}
         entries = []
         for i, row in enumerate(rows):
@@ -234,11 +244,18 @@ def state(app, m, profile):
     fields = current["draft"]["fields"] if current else {}
     changed = bool(fields and current["draft"]["authored"] != _authored(profile))
     body = _body(profile, current["draft"]) if fields else ""
-    return dict(revision=revision, enabled=_enabled(m, profile), active=_active(m, profile, current),
-                current=dict(anchor=fields.get("anchor",""), self=body), entries=entries, runs=runs,
-                base=authored_persona(profile), effective_body=body,
-                running=running, used=used, limit=_limit(m), authored_changed=changed,
-                suggested=_suggested(m, profile))
+    active = _active(m, profile, current)
+    result = dict(revision=revision, enabled=_enabled(m, profile), active=active,
+                  current=dict(anchor=fields.get("anchor",""), self=body), entries=entries, runs=runs,
+                  base=authored_persona(profile), running=running, used=used, limit=_limit(m), authored_changed=changed)
+    if current_only:
+        result["latest"] = latest
+        result["has_history"] = has_history
+    else:
+        result["effective_body"] = body
+    if not current_only or not active:
+        result["suggested"] = _suggested(m, profile)
+    return result
 
 
 def _suggested(m, profile):
@@ -259,7 +276,7 @@ def _write(m, profile, expected, change):
         if result is None:
             return {"status": "conflict"}
         _append(db, rows, current, *result)
-        return dict(status="applied", revision=_read(m, db)[2])
+        return dict(status="applied", revision=_read(m, db)[2], latest=cognition.latest_change(db, KIND))
 
 
 def edit(m, profile, changes, *, expected_revision):

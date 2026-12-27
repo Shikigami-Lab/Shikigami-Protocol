@@ -64,7 +64,8 @@ def _scope(pid, request, response):
 
 
 @router.get("/{kind}")
-def read(profile_id: str, kind: Kind, request: Request, response: Response, preview: bool = False):
+def read(profile_id: str, kind: Kind, request: Request, response: Response, preview: bool = False,
+         current_only: bool = False):
     with _scope(profile_id,request,response) as (m,card):
         if preview and kind == "evolution":
             from src.prompt.macros import build_macro_table, expand_macros
@@ -79,7 +80,7 @@ def read(profile_id: str, kind: Kind, request: Request, response: Response, prev
                                        local.get("introduction") or global_user.get("introduction") or "")
             return {"prompt": expand_macros("\n\n".join(persona_prompt_parts(active)), macros),
                     "self_active": bool(current_self(active))}
-        return cognition.history(m,card,kind)
+        return cognition.history(m,card,kind,current_only=current_only)
 
 
 @router.post("/{kind}")
@@ -100,9 +101,9 @@ def save(profile_id: str, kind: Kind, request: Request, response: Response, body
 
 
 @router.get("/evolution/self")
-def read_self(profile_id: str, request: Request, response: Response):
+def read_self(profile_id: str, request: Request, response: Response, current_only: bool = False):
     with _scope(profile_id, request, response) as (m, card):
-        return evolve.state(request.app, m, card)
+        return evolve.state(request.app, m, card, current_only=current_only)
 
 
 @router.post("/evolution/self")

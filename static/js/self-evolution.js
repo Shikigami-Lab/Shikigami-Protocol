@@ -2,7 +2,7 @@
 window.SK_COMPONENTS = window.SK_COMPONENTS || {};
 window.SK_COMPONENTS['self-evolution'] = {
   props: {locale:String, scope:Object, own:Object, blocked:Boolean, draft:Object, pending:Boolean},
-  emits: ['changed','conflict','dirty','edited'],
+  emits: ['changed','conflict','dirty','edited','history'],
   data() { return {proposal:null, busy:'',reviewError:false, showHistory:false}; },
   computed: {
     form() { return this.own.active ? this.draft : this.proposal || this.own.current; },
@@ -114,13 +114,7 @@ window.SK_COMPONENTS['self-evolution'] = {
   },
   template:`
     <section class="self-evolution" data-self-evolution>
-      <div class="cog-row">
-        <div class="cog-meta">
-          <strong>{{own.active ? tr('The character decides its own changes','由角色自己决定演化') : tr('One step left','还差一步')}}</strong>
-          <span v-if="own.active">{{tr('Automatic reviews today','今日自动回看')}} {{own.used}} / {{own.limit}}</span>
-          <span v-if="own.running" role="status">{{tr('Looking back…','正在回看…')}}</span>
-        </div>
-      </div>
+      <p v-if="own.running" class="form-hint" role="status">{{tr('Looking back…','正在回看…')}}</p>
       <details v-if="own.base" class="cog-fold">
         <summary>{{tr('View original persona','查看基础人设原稿')}}</summary>
         <div class="cog-text">{{own.base}}</div>
@@ -130,17 +124,17 @@ window.SK_COMPONENTS['self-evolution'] = {
       </div>
       <template v-if="own.active">
         <div class="cog-row">
-          <span>{{tr('Last change','上次变更')}} · {{dateText(own.entries.find(h=>h.status==='applied')?.updated_at)}}</span>
+          <span class="form-hint">{{tr('Last change','上次变更')}} · {{dateText(own.latest?.updated_at)}}</span>
           <button type="button" class="s-btn s-btn-primary" :disabled="!!busy || dirty || pending || blocked || own.running"
             @click="reviewNow">{{tr('Review now','立即演化')}}</button>
         </div>
-        <p v-if="own.entries.find(h=>h.status==='applied')?.reason" class="form-hint">{{own.entries.find(h=>h.status==='applied').reason}}</p>
+        <p v-if="own.latest?.reason" class="form-hint">{{own.latest.reason}}</p>
         <p class="form-hint">{{tr('Each review uses three model calls, plus any extra reading. Manual reviews do not count toward the automatic limit.', '回顾、创作、定稿各调用一次模型，补读会额外调用。手动演化不占自动回看次数。')}}</p>
         <p v-if="reviewError" role="alert">{{tr('Unable to start. Refresh and check model availability.','未能启动，请刷新并检查模型是否可用。')}}</p>
       </template>
       <fieldset v-if="own.active || proposal || dirty" :disabled="!!busy || blocked || own.running">
-        <label v-for="field in fields" :key="field" class="cog-field">
-          <span class="cog-row"><span>{{label(field)}}</span>
+        <label v-for="field in fields" :key="field" class="form-field cog-field">
+          <span class="form-label cog-row"><span>{{label(field)}}</span>
             <small v-if="form[field]">{{form[field].length}} {{tr('characters','字')}}</small></span>
           <span class="form-hint">{{hint(field)}}</span>
           <textarea class="form-input" :rows="field==='anchor' ? 4 : 16" v-model="form[field]"
@@ -153,7 +147,7 @@ window.SK_COMPONENTS['self-evolution'] = {
         </div>
       </fieldset>
       <p v-if="own.runs[0]?.reason==='unexplained_shortening'" role="status" class="form-hint">{{problem(own.runs[0].reason)}}</p>
-      <details v-if="own.runs.length" class="cog-fold">
+      <details v-if="own.runs.length" class="cog-fold" @toggle="$event.target.open && $emit('history')">
         <summary>{{tr('Times it looked back','回看记录')}} · {{own.runs.length}}</summary>
         <div v-for="(run,i) in own.runs" :key="i" class="self-run">
           <div class="cog-row cog-progress">
@@ -163,8 +157,10 @@ window.SK_COMPONENTS['self-evolution'] = {
           <p v-if="runDetail(run)" class="form-hint">{{runDetail(run)}}</p>
         </div>
       </details>
-      <details v-if="own.entries.length" class="cog-fold" @toggle="showHistory=$event.target.open">
-        <summary>{{tr('Changes','历次变化')}} · {{own.entries.length}}</summary>
+      <details v-if="(own.latest || own.has_history) && !scope.invalid" :key="own.revision" class="cog-fold" @toggle="showHistory=$event.target.open; if(showHistory) $emit('history')">
+        <summary>{{tr('Changes','历次变化')}}</summary>
+        <p v-if="own.historyStatus==='loading'" class="form-hint">{{tr('Loading…','正在读取…')}}</p>
+        <button v-if="own.historyStatus==='failed'" type="button" class="s-btn s-btn-secondary" @click="$emit('history')">{{tr('Retry','重试')}}</button>
         <details v-for="h in showHistory ? own.entries : []" :key="h.version" class="cog-fold">
           <summary>#{{h.version}} · {{dateText(h.updated_at)}} · {{h.triggered_by==='self' ? tr('By the character','角色自己') : tr('By you','你')}}</summary>
           <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn. This version is no longer used.','来源已撤回，不再使用这一版。')}}</p>

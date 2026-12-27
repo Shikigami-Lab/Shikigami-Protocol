@@ -286,6 +286,11 @@
       if (!this.writing) this.controller?.abort();
     },
     watch: {
+      status(value) {
+        if (!this.evolutionOnly) return;
+        const status = {saving:'saving',saved:'saved',failed:'error'}[value] || '';
+        this.$root.setAutoSaveState?.('evolutionMode', status, this.pid);
+      },
       locale() { this.promptLang = null; },
       pid() { this.load(); }, generation() { this.load(); }, expectedKey() { this.load(); }
     },
@@ -465,7 +470,7 @@
           <slot name="legacy"></slot>
         </fieldset>
         <div v-else :class="{'s-card':!pid}">
-        <div v-if="!pid || snapshot" class="memory-settings-tools">
+        <div v-if="!groups.personaReview && (!pid || snapshot)" class="memory-settings-tools">
           <span class="form-hint"><strong v-if="pid && !groups.personaReview">{{ snapshot.version.engine==='v3' ? l.currentVersion : snapshot.version.engine==='v2' ? l.previousVersion : l.legacySettings }}</strong> {{ l.auto }}</span>
           <button v-if="!pid" type="button" class="s-btn s-btn-secondary" :disabled="switching || status==='saving' || status==='loading'" @click="leaveWith(load)">{{ l.reload }}</button>
           <button type="button" class="s-btn s-btn-secondary" v-if="groups.basics && pid && snapshot" @click="leaveWith(() => $emit('advanced'))">{{ l.advanced }}</button>
@@ -479,18 +484,24 @@
                   @change="$event.target.tagName==='SELECT' && scheduleSave()" style="min-width:0;border:0;padding:0;margin:0">
           <p class="form-hint" v-if="!pid">{{ l.shared }}</p>
           <p class="form-hint" role="status" v-if="snapshot.paused_reason">{{ ['disabled','generation_disabled','model_missing','pricing_unknown','output_unbounded'].includes(snapshot.paused_reason) ? l[snapshot.paused_reason] : l.generationPaused }}</p>
-          <component v-for="(keys,group) in groups" :key="group" :is="group==='technical' ? 'details' : 'div'" class="settings-param-block">
+          <component v-for="(keys,group) in groups" :key="group" :is="group==='technical' ? 'details' : 'div'"
+                     :class="group==='personaReview' ? 's-card' : 'settings-param-block'">
             <summary v-if="group==='technical'" class="block-header">{{ l[group] }}</summary>
+            <div v-else-if="group==='personaReview'" class="s-card-title">
+              <pref-fold></pref-fold>{{ l[group] }}
+              <settings-save-status :state="$root.settingsSaveState?.('evolutionMode',pid)"></settings-save-status>
+            </div>
             <div v-else class="block-header">{{ l[group] }}</div>
             <template v-if="group==='personaReview'">
-              <div class="evo-modes" role="radiogroup" :aria-label="l.personaReview">
-                <label v-for="m in ['self','turns','off']" :key="m" :class="{active:evolutionMode===m}">
-                  <input type="radio" :name="'evolution-'+pid" @input.stop :checked="evolutionMode===m" :value="m" @change="setEvolution(m)">
-                  <span><strong>{{ l[{self:'evoSelf',turns:'evoTurns',off:'evoOff'}[m]] }}</strong>
-                    <small>{{ l[{self:'evoSelfHint',turns:'evoTurnsHint',off:'evoOffHint'}[m]] }}</small>
-                  </span>
-                </label>
-              </div>
+              <label class="form-field">
+                <select class="form-select" :name="'evolution-'+pid" :aria-label="l.personaReview"
+                        :value="evolutionMode" @change.stop="setEvolution($event.target.value)">
+                  <option value="self">{{ l.evoSelf }}</option>
+                  <option value="turns">{{ l.evoTurns }}</option>
+                  <option value="off">{{ l.evoOff }}</option>
+                </select>
+                <span class="form-hint">{{ l[{self:'evoSelfHint',turns:'evoTurnsHint',off:'evoOffHint'}[evolutionMode]] }}</span>
+              </label>
               <details v-if="evolutionMode!=='off'" class="evo-check" :open="evolutionNeeds.some(n=>!n.ok)">
                 <summary>{{ evolutionNeeds.some(n=>!n.ok) ? l.evoMissing : l.evoNeeds }}</summary>
                 <div class="evo-needs">
@@ -547,7 +558,7 @@
               <p v-else class="form-hint">{{ l.singleProfile }}</p>
             </template>
           </component>
-          <div v-show="dirty || status" class="memory-settings-actions">
+          <div v-show="groups.personaReview ? ['invalid','conflict','failed'].includes(status) : dirty || status" class="memory-settings-actions">
             <button v-if="dirty && status==='failed'" type="button" class="s-btn s-btn-secondary" @click="scheduleSave()">{{ l.retry }}</button>
             <span role="status" v-if="status && !(dirty && status==='saved')">{{ l[status] }}</span>
           </div>

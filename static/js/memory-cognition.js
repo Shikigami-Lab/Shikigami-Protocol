@@ -5,7 +5,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
   emits:['manage'],
   data() {
     return {editingBase:false, editingPortrait:false, addresses:[], seq:0, legacy:false, scope:null, revision:'', form:{}, original:{}, history:[],
-      saving:false, loading:false, saveState:'', note:'', conflict:false, offline:false, own:null, ownDirty:false, showHistory:false};
+      saving:false, loading:false, saveState:'', note:'', conflict:false, offline:false, own:null, ownDirty:false, showHistory:false,
+      historyStatus:''};
   },
   computed: {
     portrait() { return this.kind === 'portrait'; },
@@ -18,7 +19,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
       }));
     },
     progress() { return this.scope?.progress; },
-    last() { return this.history.find(h=>h.triggered_by!=='anchor' && h.status!=='withdrawn'); },
+    last() { return this.scope?.latest; },
     reviewLog() { return this.progress?.history || []; },
     effective() {
       const active = this.legacyPersona?.profileId===this.pid && this.legacyPersona?.enabled;
@@ -31,17 +32,18 @@ window.SK_COMPONENTS['memory-cognition'] = {
     textDirty() { return Object.keys(this.form).some(k => this.form[k].trim() !== (this.original[k] || '').trim()); },
     dirty() { return this.ownDirty || this.textDirty; },
     pending() { return this.saveState==='pending' || this.saveState==='saving'; },
-    message() {
-      const labels = {
-        pending:['Waiting to save…','待保存'], saving:['Saving…','保存中…'], saved:['Saved','已保存'],
-        incomplete:['Keep both the anchor and persona filled in.','锚点和人设正文都需要保留。'],
-        empty:['Use Clear text to remove the whole portrait.','清空整篇画像请使用「清空正文」。'],
-        failed:['Save failed. Your changes are still here.','保存失败，修改仍在这里。']
-      };
-      return labels[this.saveState] ? this.tr(...labels[this.saveState]) : this.tr('Autosave','自动保存');
-    }
+    saveKey() { return 'cognition-'+this.kind; }
   },
   watch: {
+    saveState(value) {
+      const status = {saving:'saving',saved:'saved',failed:'error'}[value] || '';
+      this.$root.setAutoSaveState?.(this.saveKey,status,this.pid);
+    },
+    conflict(invalid) {
+      if (!invalid) return;
+      this.history=[];
+      if (this.own) this.own.entries=[];
+    },
     pid:{immediate:true, handler() { this.reload(); }},
     async editingBase(value) {
       if (!this.preview || value || this.legacy) return;
@@ -95,6 +97,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
     },
     async reload(reset=false) {
       const seq=++this.seq, pid=this.pid;
+      this.$root?.setAutoSaveState?.(this.saveKey,'',pid);
       if (this.reviewTimer) clearTimeout(this.reviewTimer);
       if (reset || this.scope?.pid!==pid) {
         Object.assign(this,{legacy:false, own:null, ownDirty:false, scope:null, editingBase:false, editingPortrait:false,
@@ -125,7 +128,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
           }
           return;
         }
-        const [info,own]=await Promise.all([read(''),this.portrait ? null : read('/self')]);
+        const [info,own]=await Promise.all([read('?current_only=true'),this.portrait ? null : read('/self?current_only=true')]);
         if (seq!==this.seq || pid!==this.pid) return;
         this.conflict=this.offline=false;
         this.saveState='';
@@ -136,7 +139,10 @@ window.SK_COMPONENTS['memory-cognition'] = {
         this.scope={url,key,pid,editable:info.editable===true,progress:info.progress,
           editableFields:this.fields.filter(k=>this.portrait || k==='core_anchor' || info.current[k])};
         this.revision=info.revision;
-        this.history=info.entries;
+        this.scope.latest=info.latest;
+        this.showHistory=false;
+        this.historyStatus='';
+        this.history=[];
         this.scope.refreshCount=info.current.refresh_count || 0;
         this.addresses=this.portrait ? info.current.address_forms?.forms || [] : [];
         this.original=own?.active ? this.own.current : Object.fromEntries(this.fields.map(k=>[k,info.current[k] || '']));
@@ -186,8 +192,16 @@ window.SK_COMPONENTS['memory-cognition'] = {
           if (own) own.revision=result.revision;
           if (current()) {
             if (!own) this.revision=result.revision;
+            if (own) {
+              own.latest=result.latest;
+              own.entries=[];
+              own.historyStatus='';
+            } else {
+              scope.latest=result.latest;
+              this.history=[];
+              this.historyStatus='';
+            }
             this.saveState=this.textDirty?'pending':'saved';
-            if (!this.textDirty) this.refreshHistory(scope,own);
           }
           return true;
         } catch {
@@ -196,16 +210,25 @@ window.SK_COMPONENTS['memory-cognition'] = {
         }
       }, true);
     },
-    async refreshHistory(scope,own) {
-      const revision=scope.revision;
+    async loadHistory(own=null) {
+      const scope=this.scope, revision=own ? own.revision : this.revision;
+      const target=own || this;
+      if (scope.invalid || this.conflict || target.historyStatus==='loading' || (own ? own.entries : this.history).length) return;
+      const current=()=>scope===this.scope && !scope.invalid && !this.conflict &&
+        revision===(own ? own.revision : this.revision);
+      target.historyStatus='loading';
       try {
         const res=await fetch(scope.url+(own?'/self':''),{headers:{'X-Memory-Version':scope.key},cache:'no-store'});
-        if (!res.ok || res.headers.get('X-Memory-Version')!==scope.key) return;
+        if (!res.ok || res.headers.get('X-Memory-Version')!==scope.key) throw new Error();
         const data=await res.json();
-        if (scope!==this.scope || scope.invalid || data.revision!==revision || revision!==scope.revision) return;
+        if (!current()) return;
+        if (data.revision!==revision) {this.conflict=true;return;}
         if (own) own.entries=data.entries;
         else this.history=data.entries;
-      } catch { /* The write was acknowledged. Refresh can load history later. */ }
+        target.historyStatus='';
+      } catch {
+        if (current()) target.historyStatus='failed';
+      }
     },
     flushEdits() {
       return this.scope?.writeKey && this.$root.flushSettingsWrite(this.scope.writeKey);
@@ -341,7 +364,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
       </div>
       <div v-if="!editingBase">
         <p v-if="conflict" class="form-hint" role="alert"><span v-if="offline">{{tr('Shikigami is not responding. Reopen the app, then reload.','连不上 Shikigami 后台程序。请重新打开应用，再刷新。')}} </span><button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button></p>
-        <div v-else-if="!scope && !legacy" role="status" class="cog-loading">{{tr('Loading persona…','正在读取人设…')}}</div>
+        <p v-else-if="!scope && !legacy" role="status" class="form-hint">{{tr('Loading persona…','正在读取人设…')}}</p>
         <template v-else-if="scope">
           <p class="form-hint">{{tr('Persona sent to chat and reflection, including any active fixed rules.','聊天和自省使用的人格 Prompt，包含当前生效的固定要求。')}}</p>
           <div class="cog-text cog-reading" data-active-prompt>{{scope.prompt}}</div>
@@ -363,36 +386,40 @@ window.SK_COMPONENTS['memory-cognition'] = {
       </div>
     </div>
     <slot v-else-if="legacy"></slot>
-    <div v-else-if="pid" :data-cognition="kind" class="cognition-editor" :class="{'s-card':portrait}">
-      <div v-if="portrait" class="s-card-title">{{tr('AI portrait of you','AI 对你的画像')}}</div>
+    <div v-else-if="pid" :data-cognition="kind" class="cognition-editor">
+      <memory-v3-settings v-if="!portrait && scope" ref="reviewSettings" :inert="dirty || saving || pending || loading" :pid="pid" :locale="locale" :expected-key="scope.key"
+        evolution-only :anchored="!!own?.current?.anchor" @saved="reviewSettingsSaved"></memory-v3-settings>
+      <section class="s-card">
+      <div class="s-card-title"><pref-fold></pref-fold>
+        {{portrait ? tr('AI portrait of you','AI 对你的画像') : tr('Active persona','当前生效人格')}}
+        <settings-save-status :state="$root.settingsSaveState?.(saveKey,pid)"></settings-save-status>
+      </div>
       <p v-if="conflict" role="alert" class="form-hint">
         {{offline ? tr('Shikigami is not responding and may not be running. Reopen the app, then reload.', '连不上 Shikigami 后台程序，可能没有运行。请重新打开应用，再刷新。')
           : tr('This draft may be out of date. Reload before saving.', '当前版本可能已变化，请刷新后再保存。')}}
         <button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button>
       </p>
-      <div v-else-if="!scope" class="cog-loading" role="status">
+      <div v-else-if="!scope" class="form-hint" role="status">
         {{portrait ? tr('Loading portrait…','正在读取画像…') : tr('Loading persona…','正在读取人设…')}}
       </div>
       <template v-if="scope">
         <div class="cog-row">
           <div class="cog-meta">
-            <strong v-if="portrait">{{original.content ? tr('Current portrait','当前画像') : tr('No portrait yet','尚未生成画像')}}</strong>
-            <strong v-else-if="own?.active">{{tr('Self-directed persona active','使用角色自己的人设')}}</strong>
-            <strong v-else>{{scope.editable && original.base_prompt ? tr('Evolved persona active','使用演化人设') : tr('Original persona active','使用基础人设')}}</strong>
+            <span v-if="!portrait && !own?.active">{{scope.editable && original.base_prompt ? tr('Evolved persona active','使用演化人设') : tr('Original persona active','使用基础人设')}}</span>
+            <span v-if="own?.active">{{tr('Automatic reviews today','今日自动回看')}} {{own.used}} / {{own.limit}}</span>
             <span v-if="portrait && original.content">{{original.content.length}} {{tr('characters','字')}}</span>
             <span v-if="last && !own?.active">{{tr('Revision','版本')}} {{last.version}} · {{dateText(last.updated_at)}}</span>
           </div>
           <div class="cog-meta">
-            <span v-if="scope.editable && !conflict" role="status" class="form-hint">{{message}}</span>
             <button v-if="saveState==='failed'" class="s-btn s-btn-secondary" type="button" @click="edited();flushEdits()">{{tr('Retry','重试')}}</button>
-            <button type="button" class="s-btn s-btn-secondary" :disabled="saving || pending || loading" @click="refresh">{{loading ? tr('Refreshing…','正在刷新…') : tr('Refresh','刷新')}}</button>
+            <button type="button" class="s-btn s-btn-small s-btn-secondary" :disabled="saving || pending || loading" @click="refresh">{{loading ? tr('Refreshing…','正在刷新…') : tr('Refresh','刷新')}}</button>
           </div>
         </div>
         <p v-if="!scope.editable" class="form-hint">{{tr('Read only. Check Memory and the update switch for this character.', '当前只读。请检查「记忆」及该角色的更新开关。')}}</p>
-        <p v-else-if="portrait" class="form-hint">{{tr('Updates when memory processing finds lasting changes. Review recent history now to rebuild a sparse portrait.', '整理记忆时，发现新的长期特征才会更新。内容太少时，可从近期历史重新整理。')}}</p>
-        <memory-v3-settings v-if="!portrait" ref="reviewSettings" :inert="dirty || saving || pending || loading" :pid="pid" :locale="locale" :expected-key="scope.key"
-          evolution-only :anchored="!!own?.current?.anchor" @saved="reviewSettingsSaved"></memory-v3-settings>
+        <p v-if="saveState==='incomplete'" class="form-hint" role="status">{{tr('Keep both the anchor and persona filled in.','锚点和人设正文都需要保留。')}}</p>
+        <p v-if="saveState==='empty'" class="form-hint" role="status">{{tr('Use Clear text to remove the whole portrait.','清空整篇画像请使用「清空正文」。')}}</p>
         <self-evolution v-if="own?.enabled" :locale="locale" :scope="scope" :own="own" :blocked="conflict || saving || loading"
+          @history="loadHistory(own)"
           :pending="pending" :draft="form" @edited="edited"
           @dirty="ownDirty=$event" @changed="ownDirty=false; reload()" @conflict="conflict=true"></self-evolution>
         <template v-if="!portrait && progress">
@@ -415,7 +442,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
         </template>
         <section v-if="portrait && !conflict">
           <p class="form-hint">{{tr('Model updates','模型累计更新')}} · {{scope.refreshCount}}<span v-if="last">　{{tr('Last change','最近变更')}} · {{updateSource(last)}}</span></p>
-          <h4>{{tr('Forms of address','双方称呼')}}</h4>
+          <details class="cog-fold">
+          <summary>{{tr('Forms of address','双方称呼')}} · {{addresses.length}}</summary>
           <p class="form-hint">{{tr('Past usage depends on context. Stopping an entry keeps the other direction intact.','过往用法随语境变化，停用只影响所选方向。')}}</p>
           <p v-if="!addresses.length" class="form-hint">{{tr('No forms of address recorded yet.','尚未记录双方称呼。')}}</p>
           <div v-for="f in addresses" :key="direction(f)+f.form" class="cog-row">
@@ -426,6 +454,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
             <button type="button" class="s-btn s-btn-secondary" :disabled="!scope.editable || saving || pending || loading || dirty || conflict"
               :aria-label="tr('Stop using','停用')+' '+direction(f)+' '+f.form" @click="commit(null,f)">{{tr('Stop using','停用')}}</button>
           </div>
+          </details>
         </section>
         <fieldset v-if="!own?.active" :disabled="!scope.editable || saving || loading">
           <div class="cog-actions">
@@ -449,8 +478,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
             </template>
           </article>
           <template v-else>
-          <label v-for="field in scope.editableFields" :key="field" class="cog-field">
-            <span class="cog-row"><span>{{label(field)}}</span>
+          <label v-for="field in scope.editableFields" :key="field" class="form-field cog-field">
+            <span class="form-label cog-row"><span>{{label(field)}}</span>
               <small v-if="form[field]">{{form[field].length}} {{tr('characters','字')}}</small>
             </span>
             <textarea class="form-input" :rows="field==='core_anchor'?3:field==='style_constraint'?4:form[field]?12:4"
@@ -463,8 +492,10 @@ window.SK_COMPONENTS['memory-cognition'] = {
             <button type="button" class="s-btn s-btn-secondary" :disabled="conflict || (!pending && dirty)" @click="doneEditing">{{tr('Done','完成')}}</button>
           </div>
         </fieldset>
-        <details v-if="history.length" class="cog-fold" @toggle="showHistory=$event.target.open">
-          <summary>{{own?.active ? tr('Earlier evolution','以前的演化') : tr('Revision history','变更历史')}} · {{history.length}}</summary>
+        <details v-if="last && !conflict" :key="revision" class="cog-fold" @toggle="showHistory=$event.target.open; if(showHistory) loadHistory()">
+          <summary>{{own?.active ? tr('Earlier evolution','以前的演化') : tr('Revision history','变更历史')}}</summary>
+          <p v-if="historyStatus==='loading'" class="form-hint">{{tr('Loading…','正在读取…')}}</p>
+          <button v-if="historyStatus==='failed'" type="button" class="s-btn s-btn-secondary" @click="loadHistory()">{{tr('Retry','重试')}}</button>
           <details v-for="h in showHistory ? history : []" :key="h.version" class="cog-fold">
             <summary>{{h.triggered_by==='anchor' ? tr('Core traits','核心锚点') : '#'+h.version}} · {{dateText(h.updated_at)}}<span v-if="portrait"> · {{updateSource(h)}}</span></summary>
             <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn','来源已撤回')}}</p>
@@ -491,5 +522,6 @@ window.SK_COMPONENTS['memory-cognition'] = {
           </details>
         </details>
       </template>
+      </section>
     </div>`
 };

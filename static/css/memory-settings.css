@@ -92,24 +92,14 @@
   .memory-settings-editor .memory-settings-legacy .param-row { grid-template-columns: minmax(0, 1fr); }
 }
 
-.cognition-editor {
-  container-type:inline-size;
-  min-width:0;
-  color:var(--text-primary);
-  font:14px/1.65 var(--font-ui);
-}
+.cognition-editor { min-width:0 }
 .cognition-editor fieldset { padding:0;margin:0;border:0;min-width:0 }
-.cog-loading { color:var(--text-secondary);font-size:14px;min-height:12rem;padding-block:12px }
-.cog-loading::after {
-  content:"";display:block;margin-top:18px;border-radius:6px;width:100%;height:110px;
-  background:repeating-linear-gradient(transparent 0 12px,var(--line) 12px 22px,transparent 22px 32px);
-}
 .cog-row,.cog-actions,.cog-meta { display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px }
 .cog-row { justify-content:space-between }
 .cog-actions { margin:14px 0;gap:8px }
 .cog-meta strong,.cog-field .cog-row { font-weight:550 }
 .cog-meta span,.cog-progress,.cog-field small { color:var(--text-secondary);font-size:13px;font-weight:400 }
-.cog-field { display:block;margin:16px 0 }
+.cog-field { display:block }
 .cog-field textarea.form-input { width:100%;box-sizing:border-box;display:block;margin-top:7px }
 .cog-progress { margin-top:10px;font-variant-numeric:tabular-nums }
 .cognition-editor progress { display:block;width:100%;border:0;height:5px;border-radius:8px;overflow:hidden;
@@ -120,7 +110,7 @@
 .cog-fold summary { cursor:pointer;color:var(--highlight);font-weight:500 }
 .cog-fold summary:hover { color:var(--text-primary) }
 .cog-text { white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8 }
-@container (max-width:420px) {
+@media (max-width:600px) {
   .cog-meta { flex:1 1 55%;gap:2px }
   .cog-actions button { flex:1 1 auto }
 }
@@ -134,15 +124,6 @@
 .self-run { padding:10px 0;border-top:1px solid var(--line) }
 .self-run:first-of-type { border-top:0 }
 .self-evolution { margin:18px 0 }
-.evo-modes { display:grid; gap:6px; margin:6px 0 12px }
-.evo-modes label {
-  display:flex; align-items:flex-start; gap:11px; cursor:pointer; padding:10px 12px;
-  color:var(--text-primary); border:1px solid var(--line); border-radius:10px;
-}
-.evo-modes label.active { border-color:var(--highlight); background:var(--accent-dim) }
-.evo-modes input { width:16px; height:16px; flex:none; margin:4px 0 0; accent-color:var(--accent) }
-.evo-modes strong { font-size:14px; font-weight:550 }
-.evo-modes small { display:block; color:var(--text-secondary); font:13px/1.6 var(--font-ui); margin-top:3px }
 .evo-check summary { cursor:pointer; color:var(--highlight); font-size:13px }
 .cog-portrait { line-height:1.85; overflow-wrap:anywhere }
 .cog-portrait p { margin:0 0 12px; white-space:pre-line }

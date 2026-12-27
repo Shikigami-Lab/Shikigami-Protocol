@@ -228,7 +228,14 @@ def _entry(row, profile, kind, scope, verify):
     return entry
 
 
-def history(m, profile, kind):
+def latest_change(db, kind):
+    """Revision label for the settings form. Never include draft text or evidence."""
+    row = db.execute("""SELECT version,created AS updated_at,action AS triggered_by
+                        FROM v3_cognition WHERE kind=? ORDER BY version DESC LIMIT 1""", (kind,)).fetchone()
+    return dict(row) if row else None
+
+
+def history(m, profile, kind, *, current_only=False):
     if not host.is_v3(m) or kind not in _KEYS:
         raise ValueError("invalid_scope")
     if not _owner(m, profile):
@@ -237,13 +244,16 @@ def history(m, profile, kind):
     with m.facts.transaction() as db:
         init(db)
         _, draft, revision = _head(db, m, profile, kind, scope, verify)
-        entries = [_entry(row, profile, kind, scope, verify) for row in db.execute(
+        latest = latest_change(db, kind) if current_only else None
+        entries = [] if current_only else [_entry(row, profile, kind, scope, verify) for row in db.execute(
             "SELECT * FROM v3_cognition WHERE kind=? ORDER BY version DESC", (kind,))]
     if scope != _scope(m):
         raise StaleEngine("source_changed")
     editable = bool(scope[2] and m._cfg.get("enabled") and _enabled(m, profile, kind))
     result = dict(revision=revision, current=_block(profile, kind, draft, scope[0]), entries=entries,
                   editable=editable)
+    if current_only:
+        result["latest"] = latest
     if kind == "evolution":
         from .revisit import progress
         result.update(progress=progress(m, profile), original=profile.get("base_prompt") or "",
@@ -320,7 +330,7 @@ def _change(m, profile, kind, expected, *, changes=None, target=None):
             return {"status": "conflict"}
         _append(db, kind, seq, prior, draft, action)
         revision = _head(db, m, profile, kind, scope, verify)[2]
-    return dict(status="applied", revision=revision)
+        return dict(status="applied", revision=revision, latest=latest_change(db, kind))
 
 
 def manual_edit(m, profile, kind, changes, *, expected_revision):
