@@ -58,11 +58,13 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def bind_message(op, rows):
+def bind_message(op, rows, subject="user"):
     """A single available speaker turn needs no selector. Never guess between turns."""
     if op.get("evidence") not in (None, []):
         return op
-    role = "assistant" if op.get("subject") == "self" else "user"
+    if isinstance(op.get("quotes"), dict) and op["quotes"]:
+        return dict(op, evidence=list(op["quotes"]))
+    role = "assistant" if op.get("subject", subject) == "self" else "user"
     keys = [key for key, row in rows.items()
             if row.get("role") == role and not row.get("foreign_speaker")]
     return dict(op, evidence=keys) if len(keys) == 1 else op
@@ -96,11 +98,15 @@ def _evidence(op, rows):
         text = row.get("content")
         # A row key selects the complete authorized slice. An explicit excerpt
         # from a legacy client can still narrow it.
-        quote = op.get("quote", text) if not index else quotes.get(ref, text)
+        quote = quotes.get(ref, text)
+        if not index and "quote" in op:
+            if ref in quotes and quote != op["quote"]:
+                raise ValueError("conflicting primary evidence")
+            quote = op["quote"]
         # An unchanged passage already locates itself. For paraphrases the selected
         # row is the evidence, with no guessed offsets or keyword matching.
         passage = op.get("content")
-        if (not index and "quote" not in op and op.get("op") in ("add", "update")
+        if (not index and "quote" not in op and ref not in quotes and op.get("op") in ("add", "update")
                 and _text(passage) and _text(text) and text.count(passage) == 1):
             quote = passage
         if not _text(quote) or not _text(text) or quote not in text:
@@ -642,7 +648,8 @@ def _one(db, op, rows, allow_forget, facts, job_id, originals):
         raise ValueError("invalid_protection")
     if review is None and (action != "keep" or "evidence" in op or lock):
         if action in ("add", "update", "reinforce"):
-            op = bind_message(op, rows)
+            target = facts.get(op["id"]) if _text(op.get("id")) else None
+            op = bind_message(op, rows, target.subject if target else "user")
         anchor, evidence = _evidence(op, rows)
         if lock and not _has_user(evidence):
             raise Blocked("missing_user_evidence")
@@ -652,6 +659,7 @@ def _one(db, op, rows, allow_forget, facts, job_id, originals):
             _check(facts.get(key), rev, action)
         return dict(op=action, id=op.get("id", ""), status="unchanged", reason="keep")
     targets = _targets(op)
+    old_key = None
     if review is not None:
         if any(review.get(fid) != rev for fid, rev in targets):
             raise Blocked("outside_review")
@@ -676,22 +684,27 @@ def _one(db, op, rows, allow_forget, facts, job_id, originals):
         # A policy edit elsewhere can change the full-message hash and page key.
         # Use the verified quote at this exact position within this closed turn.
         spans = [{k: v for k, v in e.items() if k != "content_hash"} for e in evidence]
-        identity = spans[0]
-        if "quote" not in op:
-            # Several facts may come from one row. The row proves provenance,
-            # while the assertion (or existing target) identifies the event.
-            if action == "add":
-                identity = [identity, op.get("subject", "user"), op.get("content")]
-            elif action == "update":
-                identity = [identity, op["id"]]
-            op["quote"] = rows[op["evidence"][0]]["content"]
-        anchor = replace(anchor, fingerprint=message_hash(json.dumps(identity, sort_keys=True)))
+        anchor = replace(anchor, fingerprint=message_hash(json.dumps(spans[0], sort_keys=True)))
         key = EventMap.operation_id(action, targets, op.get("relation", "related_to") if action == "link" else "", anchor)
+        if action in ("add", "update"):
+            source = rows[op["evidence"][0]]
+            start = anchor.start - source.get("start_char", 0)
+            op.setdefault("quote", source["content"][start:start + anchor.end - anchor.start])
+            # An explicit span already identifies the event. A complete row can
+            # describe multiple events and needs the assertion or target as well.
+            if evidence[0]["quote_hash"] == source["content_hash"]:
+                old_key = key
+                identity = (op.get("subject", "user"), op.get("content")) if action == "add" else op["id"]
+                anchor = replace(anchor, fingerprint=message_hash(json.dumps([spans[0], identity], sort_keys=True)))
+                key = EventMap.operation_id(action, targets, "", anchor)
     # Exclude transport-only fields: page numbers and group order do not identify an event.
     payload = {k: v for k, v in op.items() if k not in (
         "evidence", "quote", "quotes", "quote_start", "resolves", "group", "member_ids", "reason")}
     digest = sha256(json.dumps([payload, spans], sort_keys=True, allow_nan=False).encode()).hexdigest()
     previous = db.execute("SELECT payload_hash,result_id FROM v3_changes WHERE operation_id=?", (key,)).fetchone()
+    if not previous and old_key is not None:
+        previous = db.execute("SELECT payload_hash,result_id FROM v3_changes WHERE operation_id=? AND payload_hash=?",
+                              (old_key, digest)).fetchone()
     if previous:
         if previous[0] != digest:
             raise Blocked("operation_conflict")

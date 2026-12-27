@@ -96,6 +96,36 @@ class BindSources(unittest.TestCase):
         intent = outbox.prepare(op, dict(rows=self.rows, mandates=[task]))
         self.assertEqual(intent["quote"],self.rows["a"]["content"])
 
+    def test_explicit_and_implicit_source_are_the_same_write(self):
+        self.rows = {"w": commands.row(14, "I fired the vase before noon.")}
+        op = dict(op="add",content="The vase was fired in the morning.", evidence=["w"])
+        copied = dict(op,quote=self.rows["w"]["content"])
+        self.assertEqual(self.apply(copied, op), ["applied", "unchanged"])
+        self.assertEqual(len(self.facts()), 1)
+
+    def test_update_uses_the_existing_subject_to_bind_the_speaker(self):
+        self.rows = {"j":commands.row(3, "I like steam whistles.", role="assistant")}
+        self.assertEqual(self.apply(dict(op="add", subject="self", content="I like whistles.")), ["applied"])
+        fact, = self.facts()
+        self.rows = {"k":commands.row(4, "And now?"),
+                     "l":commands.row(5, "I prefer bells now.", role="assistant")}
+        edit = dict(op="update", id=fact.id, expected_revision=fact_action_revision(fact),
+                    content="I prefer bells.")
+        self.assertEqual(self.apply(edit), ["applied"])
+        self.assertEqual(self.facts()[0].evidence[0]["id"], 5)
+
+    def test_line_references_do_not_need_a_second_list(self):
+        data = dict(content="One.\nTwo.",reason="Fresh.",line_evidence=[["a"],["b"]])
+        draft, _ = cognition._candidate(json.dumps(data), "portrait", dict(fields={},refs=[]),
+                                        {}, self.rows)
+        self.assertEqual(draft["parts"], [[0],[1]])
+
+    def test_legacy_mapping_does_not_fall_back_to_a_different_message(self):
+        self.rows = {"w":commands.row(1,"A windmill.")}
+        op = dict(op="add", content="A windmill.", quotes={"x":"Wrong."})
+        self.assertEqual(self.apply(op, dict(op, quotes={"w":"Wrong."})), ["invalid", "invalid"])
+        self.assertEqual(self.facts(), [])
+
     def test_unique_message_is_already_bound_but_multiple_require_selection(self):
         op = dict(op="add",content="Uses vegetable dyes.")
         self.assertEqual(self.apply(op), ["invalid"])

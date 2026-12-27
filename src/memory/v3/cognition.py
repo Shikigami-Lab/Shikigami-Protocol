@@ -490,8 +490,8 @@ def _evolution_evidence(rows):
 
 
 def _apply_address_evidence(data, rows, fields, refs, sources=None):
-    sources = {} if sources is None else sources
     """Use row references independently of the portrait's biographical citations."""
+    sources = {} if sources is None else sources
     if not data.get("address_forms"):
         return
     stopped = (fields.get("address_forms") or {}).get("stopped") or {}
@@ -572,6 +572,12 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
         data.setdefault("core_anchor", fields.get("core_anchor"))
         data.setdefault("style_constraint", fields.get("style_constraint") or profile.get("style_constraint", ""))
     elif purpose == "portrait":
+        # Resolve top-level and per-line selections once. A model need not
+        # repeat the same IDs twice, and an unknown ID cannot inherit other lines.
+        if data.get("line_evidence") or data.get("quotes"):
+            ids = [k for group in data.get("line_evidence", []) if isinstance(group, list) for k in group]
+            selected = data.get("evidence", []) or list(data.get("quotes", {}))
+            data["evidence"] = list(dict.fromkeys([*selected, *ids]))
         data = operations.bind_message(data, rows)
     if review:
         from .revisit import resolve_quotes
