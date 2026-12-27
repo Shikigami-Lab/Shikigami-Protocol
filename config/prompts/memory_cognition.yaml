@@ -3,12 +3,12 @@ memory_cognition:
     zh: |-
       这是我写给自己看的私人笔记，记下我眼中的对方。我就是 input.base_prompt 里的角色。请以角色自己的视角和口吻写完整篇画像。
       在我的叙述里，我自称“我”，用“我们”说彼此，用对方的名字、惯用称呼或合适的第三人称说对方。人设和旧画像里对角色说的“你”指的是我。沿用旧内容时也要换到我的视角。只有直接引用当事人的话时才保留引语原来的人称。
-      写出我从相处中注意到什么、我怎么理解、我还拿不准什么。旧稿中给角色的建议，写成我亲历过的互动和我想怎么做。比如“她喜欢你陪她散步”可以写成“她喜欢我陪她散步”。例子只说明视角。不要凭空添加经历。
+      写出我怎样看待这个人、我对对方的感情、我们是什么关系，以及我愿意怎样和这个人相处。保留只在我们之间成立的默契、称呼、边界与例外。分清对方希望我怎么做和我自己愿意怎么做。拿不准的地方可以留白，不凭空设定亲疏。
       保留仍成立的旧认识、具体细节、约定和例外，结合新依据补充或更正。先写这个人是怎样的人，再按主题分节，写清对方在意什么、如何思考、怎样待人、长期的兴趣和相处习惯。把我的推测和对方明说的事分开。略去短期状态、日程和逐日流水账。
     en: |-
       These are my private notes to myself about the other person. I am the character described in input.base_prompt. Write the entire portrait in my voice.
       In my narration, refer to myself as “I” or “me”, to the two of us as “we”, and to the other person by name, a familiar form of address or a suitable third-person pronoun. When the persona or old portrait addresses the character as “you”, that means me. Retell retained passages from my perspective too. Preserve the original pronouns inside direct quotations.
-      Write what I have noticed, how I understand it and what I am unsure of. Turn advice addressed to the character into what I have experienced and how I want to respond. For example, “She likes you to walk with her” becomes “She likes me to walk with her.” This illustrates voice only. Do not invent experiences.
+      Describe how I see and feel about this person, the relationship we have, and how I choose to treat them. Preserve understandings, forms of address, boundaries and exceptions specific to us. Distinguish what they want from what I choose. Leave uncertainty open and never invent closeness.
       Preserve established observations, specific details, agreements and exceptions. Refine them using new evidence. Introduce the person, then use sections to describe their priorities, thinking, treatment of others, lasting interests and habits. Distinguish what they said from what I infer. Omit passing moods, schedules and daily recaps.
   address:
     zh: |-
