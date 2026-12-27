@@ -156,6 +156,36 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         sample = _sample_turns(pool, 7)
         self.assertEqual([r["turn_id"] for r, _, _ in sample], [0,0,99,99,50,50])
 
+    def test_review_capacity_is_in_text_not_number_of_messages(self):
+        from src.memory.v3.revisit import _sample_turns
+        pool = [(dict(turn_id=i), 0, role) for i in range(135) for role in ("a", "b")]
+        self.assertCountEqual(_sample_turns(pool, 1000), pool)
+        # Even the first exchange may be longer than a page. Keep its qualification.
+        self.assertEqual(_sample_turns(pool[:2], 1), pool[:2])
+
+    async def test_manual_portrait_can_open_unseen_exchanges_without_replacing_previous_ids(self):
+        from src.memory.v3 import revisit
+        self.m._cfg.update(v3_page_chars=20, v3_max_requests=2)
+        self.replies = [{"look": ["more"]}, {"unchanged": True}]
+        result = await revisit.review(self.app, self.session, self.m, "portrait",
+                                      self.history()["revision"], ledger=self.ledger,
+                                      transport=httpx.MockTransport(self.capture))
+        self.assertEqual(result["status"], "completed", result)
+        first, second = [json.loads(req["messages"][-1]["content"])["input"] for req in self.sent]
+        self.assertEqual(len(first["rows"]), 2)
+        self.assertEqual(len(second["rows"]), 4)
+        self.assertEqual(second["rows"]["r1"], first["rows"]["r1"])
+        self.assertNotIn("unread_months", second)
+        self.assertEqual(result["requests"], 2)
+        self.assertFalse(self.history()["entries"])
+
+    async def test_detailed_portrait_reason_is_not_a_reason_to_drop_the_update(self):
+        reason = "The recurring preference concerns the printed layout. " * 12
+        self.replies = [dict(self.portrait, reason=reason)]
+        result = await self.process("portrait")
+        self.assertEqual(result["results"]["portrait"], "applied")
+        self.assertEqual(self.history()["entries"][0]["reason"], reason.strip())
+
     def test_feedback_cannot_manufacture_character_change(self):
         from src.memory.v3.cognition import _evolution_evidence
         user = dict(source="single", turn_id="a", role="user")

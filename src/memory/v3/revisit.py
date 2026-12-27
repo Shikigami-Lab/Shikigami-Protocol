@@ -55,14 +55,14 @@ def _background(m, profile):
         card = effective(m, profile)
         facts = [f for f in facts if f.kind != "address" or address_facts_allowed(card, f)]
     ordered = sorted((f for f in facts if f.evidence), key=lambda f: f.weight, reverse=True)
-    # These are navigation aids only. A change still requires an exact original quote.
-    notes = [f.content for f in ordered[:24] if len(f.content) <= 400]
+    # These help navigate the history. A change still points to actual conversation rows.
+    notes = [f.content for f in ordered[:24]]
     days = []
     if m._cfg.get("day_summary_enabled") and hasattr(m, "day_store"):
         for day in diary.list_days(m, limit=5)["items"]:
             if day["status"] == "completed" and day["sources"]:
                 text = day["summary"] or day["diary"]
-                if text and len(text) <= 2000:
+                if text:
                     days.append([day["date"], text])
     return {"memory_facts": notes, "day_summaries": days}
 
@@ -75,46 +75,39 @@ def _sample_turns(pool, limit):
         turn = ref.get("turn_id")
         key = ("message", ref["id"]) if turn in (None, "") else turn
         units.setdefault(key, []).append(entry)
-    pool = list(units.values())
+    from .persona_reading import _spread
     selected = []
-    # Visit both ends first, then bisect the remaining intervals. A full page
-    # should not concentrate all evidence in the most recent conversations.
-    from collections import deque
-    pending = deque([(0, len(pool))])
-    while pending and limit > 0 and len(selected) < 200:
-        start, stop = pending.popleft()
-        if start >= stop:
-            continue
-        i = start if start == 0 else stop - 1 if stop == len(pool) else (start + stop) // 2
-        pending.extend(((start, i), (i + 1, stop)))
-        unit = pool[i]
+    for unit in _spread(list(units.values())):
         size = sum(len(text) for _, _, text in unit)
-        if len(selected) + len(unit) <= 200 and size <= limit:
+        if not selected or size <= limit:
             selected.extend(unit)
             limit -= size
+        if limit <= 0:
+            break
     return selected
 
 
-def sample(m, session, app, profile, kind, cutoff):
-    limit = host.options(m)["page_chars"]
-    # Single-chat pre-ledger utterances can support a portrait, never invented turn IDs.
-    groups = list(diary._sources(m, session, app, profile, (0, 0),
-                                 cutoff, set(), manual=True))
-    pool = []
-    for _, entries in reversed(groups):
-        for ref, offset, text in reversed(entries):
-            if ref["source"] != "single" or not text.strip():
-                continue
-            if kind == "evolution" and not ref.get("turn_id"):
-                continue
-            pool.append((ref, offset, text))
-    selected = _sample_turns(pool, limit)
+def sample(m, session, app, profile, kind, cutoff, *, unread=None):
+    # Keep the initial authorized snapshot across pages, even if a new turn arrives.
+    pool = {} if unread is None else unread
+    for day, entries in diary._sources(m, session, app, profile, (0, 0), cutoff, set(), manual=True):
+        for ref, offset, text in entries:
+            if ref["source"] == "single" and (kind == "portrait" or ref.get("turn_id")):
+                pool[ref["id"], offset] = (day, (ref, offset, text))
     rows = {}
+    _read_page(m, pool, rows, ["more"])
+    return rows
+
+
+def _read_page(m, pool, rows, dates):
+    available = [item for day, item in pool.values()
+                 if "more" in dates or day in dates or day[:7] in dates]
+    selected = _sample_turns(available, host.options(m)["page_chars"])
     for ref, offset, text in sorted(selected, key=lambda x: (x[0]["timestamp"], x[1])):
+        del pool[ref["id"], offset]
         key = f"single:{ref['id']}#{offset}-{offset+len(text)}"
         rows[f"r{len(rows)+1}"] = dict(ref, reference=key, role=ref["speaker_role"], content=text,
                          start_char=offset, end_char=offset+len(text))
-    return rows
 
 
 def resolve_quotes(data, rows):
@@ -173,7 +166,8 @@ async def review(app, session, m, kind, revision, *, anchor_only=False, limit=No
     if state["revision"] != revision or not state["editable"] or not host._enabled(m, session):
         raise StaleEngine()
     cutoff = time.time()
-    rows = {} if anchor_only else sample(m, session, app, profile, kind, cutoff)
+    unread = {}
+    rows = {} if anchor_only else sample(m, session, app, profile, kind, cutoff, unread=unread)
     if not rows and not anchor_only:
         return {"status": "empty"}
     def context():
@@ -186,11 +180,11 @@ async def review(app, session, m, kind, revision, *, anchor_only=False, limit=No
         return data
     if kind == "evolution" and not anchor_only:
         _add_reflections(m, rows, cutoff)
-    # A turn in flight at cutoff may close while the model is working. Revalidate
-    # the exact visible spans sent, not a new sample of every now-closed turn.
+    # Verify the exact pages supplied, including any later pages, at each send.
     from ..extraction_batches import message_hash
-    supplied = [{k: row[k] for k in ("source", "id", "speaker_role", "timestamp",
-                                      "start_char", "end_char", "content_hash", "turn_id") if k in row}
+    def supplied():
+        return [{k: row[k] for k in ("source", "id", "speaker_role", "timestamp",
+                                     "start_char", "end_char", "content_hash", "turn_id") if k in row}
                 | {"quote_hash": message_hash(row["content"])} for row in rows.values()]
     background = context()
     job = "review-" + uuid.uuid4().hex
@@ -210,9 +204,11 @@ async def review(app, session, m, kind, revision, *, anchor_only=False, limit=No
     def valid():
         return (host._profile(session) == profile and host._enabled(m, session)
                 and matching() and context() == background
-                and (anchor_only or 0 in cognition._verify(m)({0:supplied})))
+                and (anchor_only or 0 in cognition._verify(m)({0: supplied()})))
     work = dict(key=job, rows=rows, background=background, anchor_only=anchor_only, _anchor_saved=saved,
                 _admit_send=valid, requests_left=host.options(m)["max_requests"] if limit is None else limit)
+    if kind == "portrait" and unread:
+        work["_unread"] = unread
     result = await cognition.process(app, session, m, work, [kind], **options)
     if kind == "evolution" and result["status"] == "completed" and result["results"].get(kind) in ("applied","unchanged"):
         _mark(m, state["progress"]["through"], result["results"][kind])

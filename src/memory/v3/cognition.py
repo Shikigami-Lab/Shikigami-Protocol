@@ -445,6 +445,14 @@ def _messages(app, profile, card, work, purpose, rules, locale):
                    'Cite rows from at least two distinct conversation turns including one of your replies. '
                    'User feedback and your reflections may be cited. Reflections do not count as conversation turns. '
                    'Experiences, portrait and summaries are context only.')
+    if work.get("_unread") and purpose == "portrait":
+        data["unread_months"] = sorted({day[:7] for day, _ in work["_unread"].values()})
+        if work.get("_can_read"):
+            system += ('\n需要核对时，可先只返回 {"look":["YYYY-MM"]}，从 unread_months 选择月份；'
+                       '也可用 {"look":["more"]} 继续读。已有材料够用时直接定稿。'
+                       if locale == "zh" else
+                       '\nIf needed, request another page with {"look":["YYYY-MM"]} for a month in '
+                       'unread_months or {"look":["more"]}. Otherwise finish now.')
     return system, _json({"input": data})
 
 
@@ -542,11 +550,16 @@ def _apply_address_evidence(data, rows, fields, refs, sources=None):
         _update_addresses(block, found, time.time())
 
 
-def _candidate(reply, purpose, prior, profile, rows, *, review=False):
+def _reply(reply):
     from .decision import _unique
     data = json.loads(reply, object_pairs_hook=_unique)
     if not isinstance(data, dict):
         raise ValueError("invalid_reply")
+    return data
+
+
+def _candidate(reply, purpose, prior, profile, rows, *, review=False):
+    data = _reply(reply) if isinstance(reply, str) else reply
     draft = deepcopy(prior)
     fields = draft["fields"]
     if purpose == "anchor":
@@ -566,8 +579,6 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
             and data.get("core_anchor") == fields.get("core_anchor")):
         return None, ""
     reason = _text(data, "reason")
-    if len(reason) > 500:
-        raise ValueError("invalid_reason")
     if purpose == "evolution":
         data.setdefault("core_anchor", fields.get("core_anchor"))
         data.setdefault("style_constraint", fields.get("style_constraint") or profile.get("style_constraint", ""))
@@ -688,7 +699,6 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                     return report("paused_budget", "request_limit")
                 rules = _rules(m, profile, purpose, locale, review="background" in work)
                 card = effective(m, profile)
-                system, prompt = _messages(app, profile, card, work, purpose, rules, locale)
                 # Each task can depend on the other projection and its switch.
                 evolution_enabled = card["persona_evolved"]["enabled"]
                 portrait_enabled = _enabled(m, profile, "portrait")
@@ -716,10 +726,19 @@ async def process(app, session, m, work, requested, *, ledger=None, transport=No
                 if any(r["purpose"] == purpose and not r["receipt_id"] and r["state"] in ("unknown", "sending")
                        for r in attempts):
                     return report("interrupted", "unknown_outcome")
-                requests += 1
-                raw = await specialist.generate(app, m, purpose=purpose, job_id=job, system=system,
-                                                prompt=prompt, valid=valid, ledger=ledger, transport=transport)
-                draft, reason = _candidate(raw, purpose, prior, profile, work["rows"], review="background" in work)
+                while True:
+                    can_read = bool(work.get("_unread")) and requests + 1 < limit
+                    system, prompt = _messages(app, profile, card, dict(work, _can_read=can_read),
+                                               purpose, rules, locale)
+                    requests += 1
+                    raw = await specialist.generate(app, m, purpose=purpose, job_id=job, system=system,
+                                                    prompt=prompt, valid=valid, ledger=ledger, transport=transport)
+                    reply = _reply(raw)
+                    if not can_read or set(reply) != {"look"}:
+                        break
+                    from .revisit import _read_page
+                    _read_page(m, work["_unread"], work["rows"], reply["look"])
+                draft, reason = _candidate(reply, purpose, prior, profile, work["rows"], review="background" in work)
                 if not valid():
                     return report("conflict", "source_changed")
                 verify = _verify(m)
