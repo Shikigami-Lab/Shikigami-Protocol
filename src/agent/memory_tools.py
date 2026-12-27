@@ -69,7 +69,10 @@ def _commit(store, run, args):
                 return {"ok": True, "id": existing.id, "changed": False}
             raise ValueError("Duplicate or archived memory")
     fact.source = "agent"
-    fact.evidence = _evidence(run, fact.subject, args.message_id)
+    sources = _evidence(run, fact.subject, args.message_id)
+    # Revising a personal note without a new message does not withdraw its earlier sources.
+    if sources:
+        fact.evidence = sources
     if not store.apply_extraction(revision, facts, cursors):
         raise ValueError("Memory changed during write. Search again")
     return {"ok": True, "id": fact.id, "changed": True}

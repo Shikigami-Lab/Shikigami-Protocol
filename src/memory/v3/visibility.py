@@ -251,15 +251,23 @@ def authorized(manager, *, active=False, history=False):
         token, facts = store.read_snapshot()
     else:
         facts = store.get_all()
+    # An agent can record its own observations without attributing them to a user.
+    # Imported notes still use the original import permissions.
+    personal = {f.id for f in facts if f.source == "agent" and f.subject == "self" and not f.evidence}
     grants = {}
     if isinstance(store, V3Store) and any(not f.evidence and not f.is_manual for f in facts):
+        if personal:
+            from .legacy_topics import _has_ids
+            with store._connection(write=False) as db:
+                if _has_ids(db):
+                    personal.difference_update(row[0] for row in db.execute("SELECT fact_id FROM v3_legacy_ids"))
         rules = policy.memory_version()
         grants = _inherited(store, version, rules, stamp)
     allowed = {"consolidated", "archived"} if history and not active else {"consolidated"}
     now = time.time()
     candidates = [f for f in facts if not f.merged_into and not f.timeline.get("hidden")
                   and (f.expires_at is None or f.expires_at > now)
-                  and (f.evidence or (f.is_manual and f.source == "manual")
+                  and (f.evidence or f.id in personal or (f.is_manual and f.source == "manual")
                        or (not f.archived and not f.is_manual and f.id in grants
                            and (f.source != "reflection" or settings[2])
                            and grants[f.id] == fact_action_revision(f)))
