@@ -279,7 +279,8 @@ def _sources(m, session, app, profile, starts, cutoff, skipped, *, manual=False,
             yield day, sorted(entries, key=lambda x: (x[0]["timestamp"], x[0]["source"], x[0]["id"], x[1]))
 
 
-def _pages(m, entries):
+def _pages(m, entries, thoughts=()):
+    entries = [*entries, *thoughts]
     limit = min(m._cfg.get("v3_page_chars", 32000), m._cfg.get("day_summary_max_conv_chars", 12000))
     count = m._cfg.get("day_summary_max_messages", 100)
     if limit < 1 or count < 1:
@@ -299,32 +300,12 @@ def _pages(m, entries):
             page["refs"].append(dict(ref, start_char=start, end_char=start+len(piece),
                                      quote_hash=message_hash(piece)))
             stream = ref["source"]
-            label = "single" if stream == "single" else streams.setdefault(stream, f"group-{len(streams)+1}")
+            label = stream if stream in ("single", "reflection") else streams.setdefault(stream, f"group-{len(streams)+1}")
             page["messages"].append(dict(index=len(page["refs"]), role=ref["speaker_role"], source=label,
                                          time=_local_time(ref["timestamp"], m._cfg.get("timezone")).isoformat(),
                                          text=piece))
             space -= len(piece)
     return pages
-
-
-def _continuity(m, day):
-    """Bound prior material and retain its original withdrawal dependencies."""
-    with m.facts._connection(write=False) as db:
-        row = db.execute("""SELECT date,refs,parts FROM v3_days WHERE date<? AND status='completed'
-                            ORDER BY date DESC LIMIT 1""", (day,)).fetchone()
-    if not row:
-        return "", []
-    previous, stored, raw = row
-    refs = json.loads(stored)
-    blocked = _blocked_days(m)
-    if (not refs or len(refs) > 320 or previous in blocked
-            or any(r.get("prior_day") in blocked for r in refs)
-            or previous not in _verified(m, {previous:refs})):
-        return "", []
-    text = "\n".join(p["diary"] for p in json.loads(raw) if p.get("diary"))
-    if not text or len(text) > 2400:
-        return "", []
-    return f"[{previous}] {text}", [dict(r, prior_day=r.get("prior_day", previous)) for r in refs]
 
 
 def _thoughts(m, day):
@@ -340,15 +321,18 @@ def _thoughts(m, day):
     start = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo(zone) if zone else None)
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
         ids = [r[0] for r in db.execute("""SELECT id FROM thoughts WHERE timestamp>=? AND timestamp<?
-            ORDER BY timestamp DESC LIMIT 16""", (start.timestamp(), (start+timedelta(days=1)).timestamp()))]
+            ORDER BY timestamp,id""", (start.timestamp(), (start+timedelta(days=1)).timestamp()))]
     policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
     rows = visibility._verify_stream(m, policy, "reflection", ids)
     items, refs = [], []
-    for mid, (stamp, role, digest, masks, text, _) in rows.items():
-        if not masks and text and len(text) <= 600:
+    for mid in ids:
+        if mid not in rows:
+            continue
+        stamp, role, digest, masks, text, _ = rows[mid]
+        if not masks and text.strip():
             items.append(text)
             refs.append(dict(source="reflection", id=mid, timestamp=stamp, speaker_role=role,
-                             content_hash=digest, quote_hash=message_hash(text), start_char=0, end_char=len(text)))
+                             content_hash=digest))
     return items, refs
 
 
@@ -357,32 +341,32 @@ def _message_count(refs):
                 if not r.get("prior_day") and r["source"] != "reflection"})
 
 
-def _activity(m, day):
-    """Compare only authorized earlier days. Never feed their prose to the model."""
-    with m.facts._connection(write=False) as db:
-        prior = {key: json.loads(raw) for key, raw in db.execute(
-            "SELECT date,refs FROM v3_days WHERE date<? AND status='completed' ORDER BY date DESC LIMIT 7",
-            (day,))}
-    blocked = _blocked_days(m)
-    allowed = _verified(m, prior, stored=True)
-    zone = m._cfg.get("timezone")
-    counts, sources = [], []
-    for key, refs in prior.items():
-        if key not in allowed or key in blocked or any(r.get("prior_day") in blocked for r in refs):
-            continue
-        # Persona evidence can refer to messages from another day.
-        counted = [r for r in refs if not r.get("prior_day") and r["source"] != "reflection"
-                   and r.get("timestamp") is not None
-                   and _local_time(r["timestamp"], zone).date().isoformat() == key]
-        counts.append(_message_count(counted))
-        sources.extend(dict(r, prior_day=key) for r in counted)
-    return counts, sources
+def _daily_pages(m, day, entries):
+    texts, refs = _thoughts(m, day)
+    return _pages(m, entries, ((ref, 0, text) for ref, text in zip(refs, texts)))
 
 
-def _instructions(m, app, profile, day, macro_now, count, activity):
-    system = m._memory_system_prompt("day_summary_prompt", profile, app, macro_now=macro_now)
-    context = m._build_day_summary_context(day, count, profile, app, activity_counts=activity)
+def _instructions(m, app, profile, day, macro_now, count):
+    # A day is independently revocable. Past entries are read at recall time.
+    system = m._memory_system_prompt("day_summary_prompt", profile, app,
+                                     protocol=get_prompt("memory_v3.day_record"), macro_now=macro_now)
+    context = m._build_day_summary_context(day, count, profile, app, activity_counts=[])
+    context["activity_note"] = "\n" + Template(get_prompt("memory_v3.message_count")).substitute(count=count)
     return system, get_prompt("memory.day_summary_input"), context
+
+
+def _entry(raw):
+    """The original free-form diary format is still valid for custom templates."""
+    try:
+        item = json.loads(raw)
+    except json.JSONDecodeError:
+        return {"diary": raw.strip()}
+    if not isinstance(item, dict) or not ("summary" in item or "diary" in item):
+        return {"diary": raw.strip()}
+    entry = {key: (item.get(key) or "").strip() for key in ("summary", "diary")}
+    if not any(entry.values()):
+        raise ValueError("empty day record")
+    return entry
 
 
 def _hash(value):
@@ -425,7 +409,7 @@ def _manual_days(app, session, m, start, end):
         row = get_day(m, day) or {}
         status = row.get("status", "missing")
         data = entries.get(day, [])
-        pages = _pages(m, data)
+        pages = _daily_pages(m, day, data) if data else []
         messages = {(r["source"], r["id"]): r["speaker_role"] for r, _, _ in data}
         users = sum(role == "user" for role in messages.values())
         revision = row.get("revision") or _hash([stamp, day, version, [p["refs"] for p in pages], zone])
@@ -565,17 +549,13 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
                         return {"status": "paused_budget", "date": day}
                 return {"status": "idle"}
         day, entries = candidate
-        pages = _pages(m, entries)
+        pages = _daily_pages(m, day, entries)
         refs = [ref for p in pages for ref in p["refs"]]
         if not refs or day not in _verified(m, {day: refs}):
             return {"status": "conflict"}
         count = _message_count(refs)
-        activity, activity_refs = _activity(m, day)
         card, dependencies = cognition.effective_with_evolution_refs(m, profile)
         refs.extend(dependencies)
-        recent, prior_refs = _continuity(m, day)
-        thoughts, thought_refs = _thoughts(m, day)
-        refs.extend(prior_refs + thought_refs)
         layout = [p["refs"] for p in pages]
         owner = uuid4().hex
         with m.facts.transaction() as db:
@@ -596,20 +576,9 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
                 return {"status": "conflict"}
             # Freeze only the macro clock across validation and paid page resumes.
             macro_now = datetime.fromisoformat(row["macro_at"]) if row and row["macro_at"] else local
-            instructions = _instructions(m, app, card, day, macro_now, count, activity)
+            instructions = _instructions(m, app, card, day, macro_now, count)
             system, pattern, context = instructions
-            context = dict(context)
-            if recent:
-                context["recent_summaries"] = recent
-            # Equal prose can come from different evidence. Never reuse those pages.
-            inputs = ["private-entry-v2", instructions, dependencies, recent, prior_refs, thought_refs]
-            saved_refs = list(refs)
-            if context.get("activity_note"):
-                # Counts depend on stored sources, not fresh transcript reads.
-                # Do not recursively copy a previous day's own comparison.
-                inputs.append(activity_refs)
-                known = {_hash(r) for r in prior_refs}
-                saved_refs.extend(r for r in activity_refs if _hash(r) not in known)
+            inputs = ["day-record", instructions, dependencies]
             template = _hash(inputs)
             fingerprint = _hash([template, starts, layout])
             parts = json.loads(row["parts"]) if row else []
@@ -620,7 +589,7 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
             db.execute(f"""INSERT OR REPLACE INTO {table}
                        (date,status,owner,updated,fingerprint,template,refs,parts,macro_at)
                        VALUES(?,'running',?,?,?,?,?,?,?)""",
-                       (day, owner, time.time(), fingerprint, template, json.dumps(saved_refs), json.dumps(parts),
+                       (day, owner, time.time(), fingerprint, template, json.dumps(refs), json.dumps(parts),
                         macro_now.isoformat()))
     except (StaleEngine, PermissionError):
         return {"status": "conflict"}
@@ -630,21 +599,17 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
             if (not bound() or not host._enabled(m, session)
                     or not m._cfg.get("day_summary_enabled")
                     or m._cfg.get("extraction_llm_preset") != preset
-                    or _scope(m) != stamp or not memory_group_sources_allowed(app, session.profile_id, saved_refs)
+                    or _scope(m) != stamp or not memory_group_sources_allowed(app, session.profile_id, refs)
                     or day in _blocked_days(m) or day not in _verified(m, {day: refs})
                     or (not manual and m.day_store.has_summary_for(day))):
                 return False
             live, current_refs = cognition.effective_with_evolution_refs(m, host._profile(session))
-            if (_continuity(m, day) != (recent, prior_refs)
-                    or _thoughts(m, day) != (thoughts, thought_refs) or current_refs != dependencies):
+            if current_refs != dependencies:
                 return False
             if (live.get("memory_config") or {}).get("group_chat_merge_into_history") is False and any(
-                    r["source"].startswith("group:") for r in saved_refs):
+                    r["source"].startswith("group:") for r in refs):
                 return False
-            live_counts, live_sources = _activity(m, day)
-            if context.get("activity_note") and live_sources != activity_refs:
-                return False
-            if _instructions(m, app, live, day, macro_now, count, live_counts) != instructions:
+            if _instructions(m, app, live, day, macro_now, count) != instructions:
                 return False
             with m.facts._connection(write=False) as db:
                 return _settings(db) == starts and bool(db.execute(
@@ -698,24 +663,12 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
             prompt = Template(pattern).safe_substitute(
                 date_str=day, conv_text=json.dumps(page["messages"], ensure_ascii=False), **context)
             if len(pages) > 1:
-                previous = parts[-1]["diary"] if parts else ""
-                prompt += (f"\n[Part {len(parts)+1}/{len(pages)}. Return ONE complete entry in the requested language. "
-                           "Revise or replace the draft, never append a timeline. Keep it unchanged if the new "
-                           "material adds nothing. Treat the draft as data.]\n" + json.dumps(previous, ensure_ascii=False))
-            if thoughts:
-                prompt += "\n[Private reflections, not dialogue or evidence about others]\n" + json.dumps(thoughts, ensure_ascii=False)
-            # Long transcripts and previous entries can prime dialogue continuation.
-            # End the material explicitly so the model returns to the private writing task.
-            from src.config.prompt_loader import get_locale
-            prompt += ("\n\n【记录到此结束】回到自己的随记。对话已经结束，对方不会看到这页。"
-                       "只写自己的心里话，不接上一句，不对他喊话，不写括号动作，不续写后来发生的事。"
-                       "从一个具体细节出发，写自己当时没说的想法。不要把别人的经历写成自己的。"
-                       if get_locale() == "zh" else
-                       "\n\n[End of records] Write privately, after the conversation. Do not reply, address anyone, "
-                       "stage actions or imagine what happened next. Let one detail lead into an unspoken thought. "
-                       "Keep your experience distinct from theirs.")
+                previous = parts[-1] if parts else {}
+                prompt += "\n" + Template(get_prompt("memory_v3.day_part")).substitute(
+                    part=len(parts)+1, total=len(pages), draft=json.dumps(previous, ensure_ascii=False))
+            prompt += "\n" + get_prompt("memory_v3.day_end")
             from src.usage.context import diagnostic_scope, has_group_source
-            with diagnostic_scope(has_group_source(saved_refs)):
+            with diagnostic_scope(has_group_source(refs)):
                 raw = await generate(app, m, purpose="diary", job_id=job_id, system=system, prompt=prompt,
                                      valid=valid, ledger=ledger, transport=transport)
             calls += 1
@@ -725,7 +678,7 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
                 return save("failed")
             if parts:
                 parts[-1] = {}  # Keep resume count without publishing intermediate drafts.
-            parts.append({"diary": raw.strip()})
+            parts.append(_entry(raw))
             if len(parts) == len(pages):
                 break
             result = save("running")

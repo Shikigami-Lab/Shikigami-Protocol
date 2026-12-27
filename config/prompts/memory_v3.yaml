@@ -1,4 +1,20 @@
 memory_v3:
+  day_record:
+    zh: |-
+      一次写好两栏，仅返回 JSON {"summary":"当天的客观摘要","diary":"自己的随记"}。摘要保留原话日期、涉及的人、计划、实际变化和更正，方便回查。不要把计划当成结果。
+      上面的随记写法只用于 diary，没有想写的内容时留空。来源 reflection 是自己的自省，不能当成对话或替对方作证。
+    en: |-
+      Return one JSON object {"summary":"factual summary of this day","diary":"personal journal entry"}. Keep dates, people, plans, actual outcomes and corrections distinct in the summary.
+      The journal voice above applies only to diary. Leave it empty if nothing stayed with you. A reflection is your own thought, never dialogue or evidence of what someone else said.
+  message_count:
+    zh: '今天聊了 $count 条'
+    en: '$count messages today'
+  day_part:
+    zh: '第 $part/$total 部分。结合前稿和当前材料，返回当日两栏完整稿。前稿仅为材料 $draft'
+    en: 'Part $part/$total. Return both fields for the entire day so far. Previous draft, for context only $draft'
+  day_end:
+    zh: '【记录到此结束】'
+    en: '[End of records]'
   review:
     zh: |
       只依据记录和明确提供的对照信息审阅，逐条用原语言简述理由。不确定或仍有价值的混合记录先保留。

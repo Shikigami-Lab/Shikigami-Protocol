@@ -513,7 +513,38 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.fake.assert_awaited_once()
         self.assertFalse(diary.prompt_rows(self.m))
 
-    async def test_private_thoughts_and_prior_entry_are_scoped_and_revocable(self):
+    async def test_independent_daily_summaries_survive_an_earlier_withdrawal(self):
+        first = self.turn("Prepare paper", at(2))
+        for d, item in [(2, "paper"), (3, "brush"), (4, "ink")]:
+            if d != 2:
+                self.turn(item, at(d))
+            self.fake.return_value = json.dumps({"summary": item, "diary": "A note" if d == 3 else ""})
+            self.assertEqual(await self.tick(at(d+1)), "completed")
+        self.policy.restrict("single", first, "deny_model")
+        self.assertEqual(diary.get_day(self.m, "2092-02-02")["status"], "withdrawn")
+        self.assertEqual(diary.get_day(self.m, "2092-02-03")["diary"], "A note")
+        last = diary.get_day(self.m, "2092-02-04")
+        self.assertEqual(last["summary"], "ink")
+        self.assertIsNone(last["diary"])
+        self.assertEqual(self.fake.await_count, 3)
+
+    async def test_reflections_share_the_daily_pages_once(self):
+        self.m._cfg.update(reflection_history_enabled=True, day_summary_max_conv_chars=720)
+        self.turn("Glaze", at(2))
+        for i in range(22):
+            self.m.reflections.append(f"idea-{i:02d}", at(2, 2, i))
+        self.m.reflections.append("slip " * 180 + "last thought", at(2, 3))
+        self.m.reflections.append("another day", at(3, 6))
+        self.fake.return_value = json.dumps({"summary":"Glaze", "diary":"Clay"})
+        self.assertEqual(await self.tick(), "completed")
+        sent = [call.kwargs["prompt"] for call in self.fake.await_args_list]
+        self.assertGreater(len(sent), 1)
+        for word in ("idea-00", "idea-21", "last thought"):
+            self.assertEqual(sum(word in text for text in sent), 1)
+        self.assertNotIn("another day", str(sent))
+        self.assertEqual(diary.get_day(self.m, "2092-02-02")["diary"], "Clay")
+
+    async def test_private_thoughts_are_scoped_to_their_own_day(self):
         self.m._cfg["reflection_history_enabled"] = True
         self.turn("Fold a crane", at(2))
         self.m.reflections.append("I kept the first fold", at(2, 3))
@@ -525,9 +556,9 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Later", first)
         self.turn("Choose ink", at(3))
         self.assertEqual(await self.tick(at(4)), "completed")
-        self.assertIn("A note about paper", self.fake.await_args.kwargs["prompt"])
+        self.assertNotIn("A note about paper", self.fake.await_args.kwargs["prompt"])
         self.m._cfg["reflection_history_enabled"] = False
-        self.assertFalse(diary.prompt_rows(self.m))
+        self.assertEqual([record["date"] for record in diary.prompt_rows(self.m)], ["2092-02-03"])
 
     async def test_long_message_resume_without_resending_paid_page(self):
         self.m._cfg["v3_page_chars"] = 10
@@ -544,7 +575,8 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ABCDEFGHIJ", calls[2]["prompt"])
         self.assertIn("0123456789", calls[2]["prompt"])
         self.assertIn("I saw Letters.", calls[2]["prompt"])
-        self.assertTrue(calls[2]["prompt"].endswith(("别人的经历写成自己的。","distinct from theirs.")))
+        from src.config.prompt_loader import get_prompt
+        self.assertTrue(calls[2]["prompt"].endswith(get_prompt("memory_v3.day_end")))
         self.assertEqual(diary.prompt_rows(self.m)[0]["diary"], "I saw Digits.")
 
     async def test_malformed_output_does_not_spin(self):
@@ -778,7 +810,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Use concise labels.", self.fake.await_args.kwargs["system"])
         self.assertNotIn("Stale", str(diary.prompt_rows(self.m)))
 
-    async def test_activity_only_group_dependency_is_not_ase_context(self):
+    async def test_group_material_stays_on_the_group_day(self):
         from src.core.group_manager import GroupManager
         groups = GroupManager(storage_root=Path(self.session.storage_root).parents[1])
         self.app.state.group_manager = groups
@@ -790,7 +822,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         with patch("time.time", return_value=at(2)):
             store.append("user", "ink", turn=turn)
             turn.finish("completed")
-        # Too long for continuity. Only the activity comparison uses this day.
+        # A group entry must not become a dependency of a later private day.
         self.fake.return_value = "x" * 2401
         self.assertEqual(await self.tick(at(3)), "completed")
         self.fake.return_value = "Fresh paper"
@@ -800,12 +832,16 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.fake.return_value = "Busy press"
         self.assertEqual(await self.tick(at(5)), "completed")
         self.assertIn("今天聊了 2 条", self.fake.await_args.kwargs["prompt"])
+        self.assertNotIn("x" * 2401, self.fake.await_args.kwargs["prompt"])
+        self.assertNotIn("Fresh paper", self.fake.await_args.kwargs["prompt"])
         self.assertIn("Busy press", str(diary.prompt_rows(self.m)))
         private = diary.prompt_rows(self.m, single_only=True)
         self.assertIn("Fresh paper", str(private))
-        self.assertNotIn("Busy press", str(private))
+        self.assertNotIn("x" * 2401, str(private))
+        self.assertIn("Busy press", str(private))
         self.m._cfg["group_chat_merge_into_history"] = False
-        self.assertEqual("withdrawn", diary.get_day(self.m, "2092-02-04")["status"])
+        self.assertEqual("withdrawn", diary.get_day(self.m, "2092-02-02")["status"])
+        self.assertEqual("completed", diary.get_day(self.m, "2092-02-04")["status"])
         self.assertEqual("completed", diary.get_day(self.m, "2092-02-03")["status"])
 
     async def test_group_requires_original_audience_and_live_membership(self):
