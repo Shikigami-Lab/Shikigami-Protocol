@@ -388,14 +388,15 @@ def _legacy_apply(db, page, data, names):
         if isinstance(entry.get("summary"), str) and entry["summary"].strip():
             topics.summarize(db, list(page.values()), ids[label], members, entry["summary"])
     for edge in data.get("edges", []):
-        src, dst, rel, quote = (edge[k] for k in ("from", "to", "relation", "quote"))
-        if (dst not in page or rel not in ("related_to", "continues")
-                or not quote.strip() or quote not in page[src].content):
+        src, dst, rel = (edge[k] for k in ("from", "to", "relation"))
+        quote = edge.get("quote")
+        if (src not in page or dst not in page or rel not in ("related_to", "continues")
+                or quote is not None and (not quote.strip() or quote not in page[src].content)):
             raise ValueError("Unsupported relation")
-        # Match the complete authorized source span, never a fact ID or a
-        # substring. Keep both endpoints independently checkable by recall.
-        digest = message_hash(quote)
-        source = [r for r in page[src].evidence if r.get("quote_hash") == digest]
+        # Both endpoints are already authorized. A legacy excerpt narrows the source.
+        source = [r for r in page[src].evidence if r.get("quote_hash")]
+        if quote is not None:
+            source = [r for r in source if r["quote_hash"] == message_hash(quote)]
         target = [r for r in page[dst].evidence if r.get("quote_hash")]
         if source and target:
             refs = [f"{r['source']}:{r['id']}#{r['start_char']}-{r['end_char']}" for r in source + target]

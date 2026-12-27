@@ -58,6 +58,16 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def bind_message(op, rows):
+    """A single available speaker turn needs no selector. Never guess between turns."""
+    if op.get("evidence") not in (None, []):
+        return op
+    role = "assistant" if op.get("subject") == "self" else "user"
+    keys = [key for key, row in rows.items()
+            if row.get("role") == role and not row.get("foreign_speaker")]
+    return dict(op, evidence=keys) if len(keys) == 1 else op
+
+
 def _evidence(op, rows):
     refs, quotes = op.get("evidence"), op.get("quotes", {})
     if not isinstance(refs, list) or not refs or not isinstance(quotes, dict):
@@ -84,7 +94,15 @@ def _evidence(op, rows):
             raise ValueError("mismatched_reference")
         item, = legacy._supported_evidence({"evidence": [key]}, {key: dict(row, reference=key)})
         text = row.get("content")
-        quote = op.get("quote") if not index else quotes.get(ref)
+        # A row key selects the complete authorized slice. An explicit excerpt
+        # from a legacy client can still narrow it.
+        quote = op.get("quote", text) if not index else quotes.get(ref, text)
+        # An unchanged passage already locates itself. For paraphrases the selected
+        # row is the evidence, with no guessed offsets or keyword matching.
+        passage = op.get("content")
+        if (not index and "quote" not in op and op.get("op") in ("add", "update")
+                and _text(passage) and _text(text) and text.count(passage) == 1):
+            quote = passage
         if not _text(quote) or not _text(text) or quote not in text:
             raise ValueError("missing_exact_quote")
         start = text.index(quote)
@@ -623,6 +641,8 @@ def _one(db, op, rows, allow_forget, facts, job_id, originals):
     if type(lock) is not bool or (lock and action not in ("add", "update", "keep", "reinforce")):
         raise ValueError("invalid_protection")
     if review is None and (action != "keep" or "evidence" in op or lock):
+        if action in ("add", "update", "reinforce"):
+            op = bind_message(op, rows)
         anchor, evidence = _evidence(op, rows)
         if lock and not _has_user(evidence):
             raise Blocked("missing_user_evidence")
@@ -656,7 +676,16 @@ def _one(db, op, rows, allow_forget, facts, job_id, originals):
         # A policy edit elsewhere can change the full-message hash and page key.
         # Use the verified quote at this exact position within this closed turn.
         spans = [{k: v for k, v in e.items() if k != "content_hash"} for e in evidence]
-        anchor = replace(anchor, fingerprint=message_hash(json.dumps(spans[0], sort_keys=True)))
+        identity = spans[0]
+        if "quote" not in op:
+            # Several facts may come from one row. The row proves provenance,
+            # while the assertion (or existing target) identifies the event.
+            if action == "add":
+                identity = [identity, op.get("subject", "user"), op.get("content")]
+            elif action == "update":
+                identity = [identity, op["id"]]
+            op["quote"] = rows[op["evidence"][0]]["content"]
+        anchor = replace(anchor, fingerprint=message_hash(json.dumps(identity, sort_keys=True)))
         key = EventMap.operation_id(action, targets, op.get("relation", "related_to") if action == "link" else "", anchor)
     # Exclude transport-only fields: page numbers and group order do not identify an event.
     payload = {k: v for k, v in op.items() if k not in (

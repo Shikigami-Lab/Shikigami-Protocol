@@ -477,13 +477,15 @@ class PromptExamples(unittest.TestCase):
         store._init(db, EngineVersion('p', 'a'*32, 'v3', 'b'*32, 1))
         topics.init(db)
         operations.init(db)
-        for mid, locale in enumerate(('en', 'zh'), 1):
+        for locale in ('en', 'zh'):
             protocol = get_prompt('memory_v3.protocol', locale=locale)
             start = protocol.index('{"op":"add"')
             op, _ = json.JSONDecoder().raw_decode(protocol[start:])
             source = protocol.split('“')[1].split('”')[0]
-            row = dict(source='single', id=mid, reference='R1', content=source, role='user',
+            ref, = op["evidence"]
+            stream, mid = ref.split(":")
+            row = dict(source=stream, id=int(mid), reference=ref, content=source, role='user',
                        timestamp=1893456000, content_hash=message_hash(source))
-            receipt, = operations.apply(db, [op], {'R1': row})
+            receipt, = operations.apply(db, [op], {ref: row})
             self.assertEqual(receipt['status'], 'applied', receipt)
         self.assertEqual([f.event_status for f in store.load_facts(db)], ['planned', 'planned'])

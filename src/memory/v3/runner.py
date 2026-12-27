@@ -128,7 +128,8 @@ def _target(op, rows):
     for index, ref in enumerate(refs):
         if not isinstance(ref, str):
             return None
-        quote = quotes.get(ref) if index else op.get('quote')
+        text = rows.get(ref, {}).get('content')
+        quote = quotes.get(ref, text) if index else op.get('quote', text)
         if not isinstance(quote, str) or not quote:
             return None
         # A mistyped reference can only be repaired if the original quote

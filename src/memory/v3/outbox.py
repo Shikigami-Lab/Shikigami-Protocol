@@ -6,7 +6,7 @@ import math
 
 from ..extraction_batches import message_hash
 from ..source_policy import SourcePolicy, intersects_mask
-from .operations import _evidence
+from .operations import _evidence, bind_message
 
 
 class StaleEntry(ValueError):
@@ -93,6 +93,8 @@ def _valid_value(value):
 
 def prepare(op, work, targets=()):
     """Derive authority and absolute source identity. Never forward model-supplied keys."""
+    if 'evidence' not in op:
+        op = bind_message(op, work['rows'])
     refs = op.get('evidence')
     if not isinstance(refs, list) or len(refs) != 1 or not _text(refs[0]):
         raise ValueError('invalid_evidence')
@@ -131,7 +133,7 @@ def prepare(op, work, targets=()):
     source = _hash(astuple(anchor))
     key = _hash([op['op'], op.get('commitment_id'), source, op.get('entry_id')])
     return dict(intent, op=op['op'], operation_id=key, source_id=source, source_refs=evidence,
-                quote=op['quote'], evidence=refs)
+                quote=op.get('quote', row['content']), evidence=refs)
 
 
 def _span(intent):

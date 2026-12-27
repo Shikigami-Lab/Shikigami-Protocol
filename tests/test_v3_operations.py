@@ -403,7 +403,7 @@ class Commands(unittest.TestCase):
     def test_group_speaker_and_secondary_evidence(self):
         self.rows["g"] = row(6, "blue", source="group:art", reference="g", speaker="author")
         add = dict(op="add", evidence=["g", "a"], quote="blue", content="蓝色印刷")
-        self.assertEqual(self.apply(add, dict(add, quotes={"a": "印了两张"})), ["invalid", "applied"])
+        self.assertEqual(self.apply(dict(add, quotes={"a": "fabricated"}), add), ["invalid", "applied"])
         fact, = self.facts()
         self.assertEqual(fact.evidence[0]["speaker"], "author")
         self.assertEqual([e["source"] for e in fact.evidence], ["group:art", "single"])

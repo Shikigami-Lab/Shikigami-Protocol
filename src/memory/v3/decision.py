@@ -287,7 +287,7 @@ def _unique(pairs):
     return result
 
 
-def _bind_evidence(command, rows):
+def _bind_evidence(command):
     """The model selects sources. Bind the displayed text, never search for an approximate quote."""
     op = dict(command)
     if "revision" in op:
@@ -327,16 +327,13 @@ def _bind_evidence(command, rows):
         bound.extend(key for key in quotes if key not in bound)
     if bound[0] in quotes and op.setdefault("quote", quotes[bound[0]]) != quotes[bound[0]]:
         raise ValueError("conflicting primary evidence")
-    for i, key in enumerate(bound):
-        if key in rows:
-            (quotes if i else op).setdefault(key if i else "quote", rows[key]["content"])
     op["evidence"] = bound
     if quotes:
         op["quotes"] = quotes
     return op
 
 
-def _parse(text, rows=None):
+def _parse(text):
     try:
         result = json.loads(text, object_pairs_hook=_unique)
         _json(result).encode()  # Reject non-finite numbers and unpaired surrogates.
@@ -362,13 +359,13 @@ def _parse(text, rows=None):
     errors = []
     commands = result["operations"]
     for index, op in enumerate(commands):
-        if op.get("op") not in ("add", "update", "keep", "reinforce", "archive", "forget", "merge", "link"):
+        if op.get("op") not in ("add", "update", "keep", "reinforce", "archive", "forget", "merge", "link", "consolidate"):
             continue
         try:
-            commands[index] = _bind_evidence(op, rows or {})
+            commands[index] = _bind_evidence(op)
         except ValueError as error:
             errors.append(error)
-            commands[index] = dict(op, evidence=[])
+            commands[index] = dict(op, evidence=[None])
     if errors and len(errors) == len(commands) and not result.get("reads"):
         raise errors[0]
     reads = result.get("reads", [])
@@ -547,9 +544,9 @@ def make_decider(m, profile, app, ledger, *, transport=None):
         elif recheck:
             data["context"]["recheck"] = list(recheck.values())
             rules += ("\nReassess the rejected items in context.recheck by operation_id. "
-                      "Cite exact evidence and a reason for a no-change keep with resolves and no target."
+                      "Give source row IDs and a reason for a no-change keep with resolves and no target."
                       if work.get("locale", get_locale()) == "en" else
-                      "\n逐一复核 context.recheck 中的被拒操作。若维持现状，返回无目标的 keep，含 resolves、原因、证据和原文。")
+                      "\n逐一复核 context.recheck 中的被拒操作。若维持现状，返回无目标的 keep，含 resolves、原因和来源编号。")
         if context.get("last_error") == "invalid_decision":
             data["context"]["last_error"] = "invalid_decision"
             rules += ("\nThe previous command was invalid. Check the schema, operation types and visible references."
@@ -578,7 +575,7 @@ def make_decider(m, profile, app, ledger, *, transport=None):
                                            admit_send=guard, **route)
         if targets:
             return _recheck_reply(response.text, recheck, targets)
-        reply = _parse(response.text, data["rows"])
+        reply = _parse(response.text)
         _bind_candidates(reply["operations"], data["candidates"])
         _resolve_topics(reply, data["topics"])
         if not user_evidence and isinstance(reply.get('cognition'), list):
