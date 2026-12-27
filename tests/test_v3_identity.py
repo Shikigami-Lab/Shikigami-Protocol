@@ -515,6 +515,12 @@ class Identity(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Square labels", visible)
         self.assertIn("Other exhibit.", visible)
         self.assertIn("Owner note.", visible)
+        entry = self.history()["entries"][0]
+        self.assertEqual(entry["status"], "partial")
+        self.assertEqual(entry["content_after"], visible)
+        self.assertFalse(entry["can_rollback"])
+        self.assertEqual([r["id"] for r in entry["sources"]], [3])
+        self.assertNotIn("Square labels.", str(entry))
 
     async def test_history_and_rollback_preserve_evidence_until_withdrawal(self):
         from src.memory.v3 import cognition

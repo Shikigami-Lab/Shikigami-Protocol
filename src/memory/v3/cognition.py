@@ -112,6 +112,12 @@ def _block(profile, kind, draft, marker):
     return block
 
 
+def _remaining(draft, origin, scope, verify):
+    if (scope[2] and draft["origin"] == origin and (not draft["legacy"] or scope[1])
+            and _digest(draft["refs"]) == draft["proof"]):
+        return attribution.project(draft, verify)
+
+
 def _head(db, m, profile, kind, scope, verify):
     row = db.execute("SELECT version,draft FROM v3_cognition WHERE kind=? ORDER BY version DESC LIMIT 1",
                      (kind,)).fetchone()
@@ -128,11 +134,7 @@ def _head(db, m, profile, kind, scope, verify):
         draft["proof"] = _digest(draft["refs"])
     usable = _usable(draft, baseline["origin"], scope, verify)
     if not usable:
-        partial = None
-        if (scope[2] and draft["origin"] == baseline["origin"] and (not draft["legacy"] or scope[1])
-                and _digest(draft["refs"]) == draft["proof"]):
-            partial = attribution.project(draft, verify)
-        draft = partial or baseline
+        draft = _remaining(draft, baseline["origin"], scope, verify) or baseline
         draft["proof"] = _digest(draft["refs"])
     if kind == "portrait":
         draft = dict(draft, fields=_block(profile, kind, draft, scope[0]), origin=None)
@@ -204,6 +206,11 @@ def _entry(row, profile, kind, scope, verify):
     entry = dict(version=row["version"], updated_at=row["created"], triggered_by=row["action"],
                  can_rollback=False)
     if not _usable(new, origin, scope, verify):
+        partial = _remaining(new, origin, scope, verify) if kind == "portrait" else None
+        if partial:
+            content = partial["fields"].get("content", "")
+            if content.strip() or partial["refs"]:
+                return dict(entry, status="partial", sources=partial["refs"], content_after=content)
         return dict(entry, status="withdrawn")
     allowed = _usable(old, origin, scope, verify)
     before = _block(profile, kind, old, scope[0]) if allowed else {}

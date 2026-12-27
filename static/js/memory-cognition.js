@@ -321,6 +321,10 @@ window.SK_COMPONENTS['memory-cognition'] = {
           <details v-for="h in history" :key="h.version" class="cog-fold">
             <summary>{{h.triggered_by==='anchor' ? tr('Core traits','核心锚点') : '#'+h.version}} · {{dateText(h.updated_at)}}<span v-if="portrait"> · {{updateSource(h)}}</span></summary>
             <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn','来源已撤回')}}</p>
+            <template v-else-if="h.status==='partial'">
+              <p class="form-hint">{{tr('Some sources were withdrawn. Only the remaining text is shown.','部分来源已撤回，仅显示仍有效的内容。')}}</p>
+              <p class="cog-text">{{h.content_after}}</p>
+            </template>
             <template v-else>
               <p v-if="!portrait && h.triggered_by==='anchor'">{{tr('Core traits extracted','已提取核心锚点')}}</p>
               <p v-if="h.reason">{{historyReason(h.reason)}}</p>
