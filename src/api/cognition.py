@@ -64,8 +64,21 @@ def _scope(pid, request, response):
 
 
 @router.get("/{kind}")
-def read(profile_id: str, kind: Kind, request: Request, response: Response):
+def read(profile_id: str, kind: Kind, request: Request, response: Response, preview: bool = False):
     with _scope(profile_id,request,response) as (m,card):
+        if preview and kind == "evolution":
+            from src.prompt.macros import build_macro_table, expand_macros
+            from src.utils.persona_context import persona_prompt_parts, resolve_user_name
+            from src.memory.source_guard import current_self
+            active = cognition.effective(m, card)
+            session = request.app.state.session_manager.get_by_id(profile_id)
+            local = active.get("user_persona") or {}
+            config = getattr(request.app.state, "config", None)
+            global_user = getattr(config, "user_persona", None) or {}
+            macros = build_macro_table(session.display_name, resolve_user_name(active, request.app),
+                                       local.get("introduction") or global_user.get("introduction") or "")
+            return {"prompt": expand_macros("\n\n".join(persona_prompt_parts(active)), macros),
+                    "self_active": bool(current_self(active))}
         return cognition.history(m,card,kind)
 
 

@@ -1,21 +1,21 @@
 /* The author keeps the original; changes are made to a complete working copy. */
 window.SK_COMPONENTS = window.SK_COMPONENTS || {};
 window.SK_COMPONENTS['self-evolution'] = {
-  props: {locale:String, scope:Object, own:Object, blocked:Boolean},
-  emits: ['changed','conflict','dirty'],
-  data() { return {form:{}, proposal:false, busy:'',reviewError:false}; },
+  props: {locale:String, scope:Object, own:Object, blocked:Boolean, draft:Object, pending:Boolean},
+  emits: ['changed','conflict','dirty','edited'],
+  data() { return {proposal:null, busy:'',reviewError:false, showHistory:false}; },
   computed: {
+    form() { return this.own.active ? this.draft : this.proposal || this.own.current; },
     fields() { return ['anchor','self']; },
     dirty() { return this.fields.some(k => (this.form[k] || '') !== (this.own.current[k] || '')); },
     ready() { return !!(this.form.anchor?.trim() && (this.form.self?.trim())); }
   },
   watch: {
-    own:{immediate:true, handler(value) {
-      this.form={...value.current};
-      this.proposal=false;
+    own:{immediate:true, handler() {
+      this.proposal=null;
       this.busy='';
     }},
-    dirty(value) { this.$emit('dirty',value); }
+    dirty(value) { this.$emit('dirty',value && !this.own.active); }
   },
   methods: {
     sizeChange({self_before: before, self_after: after}) {
@@ -32,10 +32,10 @@ window.SK_COMPONENTS['self-evolution'] = {
     },
     hint(field) {
       return field==='anchor'
-        ? this.tr('Only you can edit this. Include essential traits and standing limits such as reply length, repetition and exceptions.',
-                  '只有你能改。写下不可改变的特质与要求，例如闲聊字数、避免重复，以及哪些场合可以例外。')
-        : this.tr('Review and edit the whole persona here. The original stays available for comparison.',
-                  '这是完整的当前人设。你和角色都可以修改，作者原稿单独保留。');
+        ? this.tr('Sent before the persona in chat and reflection. Only you can change these rules.',
+                  '聊天和自省时，这些规则会放在人设正文前。只有你能修改。')
+        : this.tr('The anchor above also applies. There is no need to repeat its rules here.',
+                  '上方的固定要求同时生效，无需在正文里重复。');
     },
     async reviewNow() {
       if(this.busy || this.dirty || this.own.running || this.blocked) return;
@@ -87,8 +87,7 @@ window.SK_COMPONENTS['self-evolution'] = {
     },
     prepare() {
       const {anchor,self}=this.own.suggested;
-      this.form={anchor:this.own.current.anchor || anchor, self};
-      this.proposal=true;
+      this.proposal={anchor:this.own.current.anchor || anchor, self};
     },
     async commit(body,question) {
       if (this.busy || (question && !await window.AppDialog.ask(this, question,
@@ -102,9 +101,7 @@ window.SK_COMPONENTS['self-evolution'] = {
       finally { if (own===this.own) this.busy=''; }
     },
     save() {
-      const changes=Object.fromEntries(this.fields.filter(k=>!this.own.active || this.proposal ||
-        (this.form[k] || '')!==(this.own.current[k] || '')).map(k=>[k,this.form[k] || '']));
-      return this.commit({changes});
+      return this.commit({changes:{...this.proposal}});
     },
     restore(version) {
       return this.commit({version},this.tr('Return to the text before this change? Unsaved edits will be lost.',
@@ -134,7 +131,7 @@ window.SK_COMPONENTS['self-evolution'] = {
       <template v-if="own.active">
         <div class="cog-row">
           <span>{{tr('Last change','上次变更')}} · {{dateText(own.entries.find(h=>h.status==='applied')?.updated_at)}}</span>
-          <button type="button" class="s-btn s-btn-primary" :disabled="!!busy || dirty || blocked || own.running"
+          <button type="button" class="s-btn s-btn-primary" :disabled="!!busy || dirty || pending || blocked || own.running"
             @click="reviewNow">{{tr('Review now','立即演化')}}</button>
         </div>
         <p v-if="own.entries.find(h=>h.status==='applied')?.reason" class="form-hint">{{own.entries.find(h=>h.status==='applied').reason}}</p>
@@ -146,12 +143,13 @@ window.SK_COMPONENTS['self-evolution'] = {
           <span class="cog-row"><span>{{label(field)}}</span>
             <small v-if="form[field]">{{form[field].length}} {{tr('characters','字')}}</small></span>
           <span class="form-hint">{{hint(field)}}</span>
-          <textarea class="form-input" :rows="field==='anchor' ? 4 : 16" v-model="form[field]"></textarea>
+          <textarea class="form-input" :rows="field==='anchor' ? 4 : 16" v-model="form[field]"
+            @input="own.active && !$event.isComposing && $emit('edited')"></textarea>
         </label>
-        <div v-if="dirty || proposal" class="cog-actions">
+        <div v-if="proposal" class="cog-actions">
           <button type="button" class="s-btn s-btn-primary" :disabled="!ready" @click="save">
-            {{own.active ? tr('Save changes','保存修改') : tr('Confirm and use','确认并启用')}}</button>
-          <button type="button" class="s-btn s-btn-secondary" @click="form={...own.current};proposal=false">{{tr('Cancel','取消')}}</button>
+            {{tr('Confirm and use','确认并启用')}}</button>
+          <button type="button" class="s-btn s-btn-secondary" @click="proposal=null">{{tr('Cancel','取消')}}</button>
         </div>
       </fieldset>
       <p v-if="own.runs[0]?.reason==='unexplained_shortening'" role="status" class="form-hint">{{problem(own.runs[0].reason)}}</p>
@@ -165,9 +163,9 @@ window.SK_COMPONENTS['self-evolution'] = {
           <p v-if="runDetail(run)" class="form-hint">{{runDetail(run)}}</p>
         </div>
       </details>
-      <details v-if="own.entries.length" class="cog-fold">
+      <details v-if="own.entries.length" class="cog-fold" @toggle="showHistory=$event.target.open">
         <summary>{{tr('Changes','历次变化')}} · {{own.entries.length}}</summary>
-        <details v-for="h in own.entries" :key="h.version" class="cog-fold">
+        <details v-for="h in showHistory ? own.entries : []" :key="h.version" class="cog-fold">
           <summary>#{{h.version}} · {{dateText(h.updated_at)}} · {{h.triggered_by==='self' ? tr('By the character','角色自己') : tr('By you','你')}}</summary>
           <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn. This version is no longer used.','来源已撤回，不再使用这一版。')}}</p>
           <template v-else-if="h.status==='partial'">
@@ -200,13 +198,13 @@ window.SK_COMPONENTS['self-evolution'] = {
                 <ins v-for="(line,i) in changedLines(h[field+'_before'],h[field+'_after'])" :key="'new'+i" style="display:block;color:var(--accent)">{{line}}</ins>
               </template>
             </div>
-            <button v-if="h.can_rollback" type="button" class="s-btn s-btn-secondary" :disabled="!!busy || blocked"
+            <button v-if="h.can_rollback" type="button" class="s-btn s-btn-secondary" :disabled="!!busy || dirty || pending || blocked"
               @click="restore(h.version)">{{tr('Return to before this change','恢复到这次改变之前')}}</button>
           </template>
         </details>
       </details>
       <div v-if="own.active" class="cog-actions">
-        <button type="button" class="s-btn s-btn-secondary" :disabled="!!busy || blocked" @click="reset">{{tr('Use the original persona again','改回基础人设')}}</button>
+        <button type="button" class="s-btn s-btn-secondary" :disabled="!!busy || dirty || pending || blocked" @click="reset">{{tr('Use the original persona again','改回基础人设')}}</button>
       </div>
     </section>`
 };

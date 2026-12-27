@@ -88,6 +88,42 @@ class Editor(IsolatedAsyncioTestCase):
         self.assertEqual(cleared["entries"][0]["triggered_by"], "clear")
         self.assertFalse({"recent_context","contextual_details"} & cleared["current"].keys())
 
+    async def test_preview_matches_both_prompt_segments_and_contains_fixed_rules_once(self):
+        from src.memory.v3 import cognition as state
+        from src.prompt.base import BuildContext, ReflectionBuildContext
+        from src.prompt.segments.persona import PersonaSegment
+        from src.prompt.segments.reflection.persona import ReflectionPersonaSegment
+        self.m._cfg["v3_self_evolution_enabled"] = True
+        self.http.headers["X-Memory-Version"] = self.token
+        path = "/memory/demo/v3/cognition/evolution"
+        current = (await self.http.get(path + "/self")).json()
+        anchor, body = "Use the visitor's language.", "Guide the visitor around the mill."
+        response = await self.http.post(path + "/self", json={
+            "expected_revision": current["revision"], "changes": {"anchor":anchor, "self":body}})
+        self.assertEqual(response.status_code, 200, response.text)
+        info = (await self.http.get(path + "?preview=true")).json()
+        self.assertTrue(info["self_active"])
+        self.assertNotIn("entries", info)
+        active = state.effective(self.m, self.card)
+        self.assertEqual(active["persona_self"]["self"], body)
+        chat = BuildContext(self.session, active, self.session.conversation_store, "", extras={})
+        reflection = ReflectionBuildContext("demo", active, [], None, None, None, "Demo",
+                                            "", None, None, [], None, None, memory_manager=self.m,
+                                            store=self.session.conversation_store)
+        for segment, context in [(PersonaSegment(), chat), (ReflectionPersonaSegment(), reflection)]:
+            system = segment.build(context).messages[0]["content"]
+            self.assertIn(info["prompt"], system)
+            self.assertEqual(system.count(anchor), 1)
+            self.assertLess(info["prompt"].index(anchor), info["prompt"].index(body))
+
+    async def test_persona_preview_resolves_names_and_keeps_the_authored_template(self):
+        self.http.headers["X-Memory-Version"] = self.token
+        self.card.update(base_prompt="{{char}} helps {{user}}.", user_persona={"name": "River"})
+        path = "/memory/demo/v3/cognition/evolution"
+        shown = (await self.http.get(path + "?preview=true")).json()
+        self.assertEqual(shown["prompt"], "Demo helps River.")
+        self.assertEqual((await self.http.get(path)).json()["original"], "{{char}} helps {{user}}.")
+
     async def test_memory_off_preserves_existing_draft(self):
         path = "/memory/demo/v3/cognition/portrait"
         self.http.headers["X-Memory-Version"]=self.token

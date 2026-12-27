@@ -99,6 +99,11 @@
   font:14px/1.65 var(--font-ui);
 }
 .cognition-editor fieldset { padding:0;margin:0;border:0;min-width:0 }
+.cog-loading { color:var(--text-secondary);font-size:14px;min-height:12rem;padding-block:12px }
+.cog-loading::after {
+  content:"";display:block;margin-top:18px;border-radius:6px;width:100%;height:110px;
+  background:repeating-linear-gradient(transparent 0 12px,var(--line) 12px 22px,transparent 22px 32px);
+}
 .cog-row,.cog-actions,.cog-meta { display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px }
 .cog-row { justify-content:space-between }
 .cog-actions { margin:14px 0;gap:8px }

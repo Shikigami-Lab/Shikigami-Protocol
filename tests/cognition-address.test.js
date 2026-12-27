@@ -17,7 +17,7 @@ function fixture(confirm, locale='en') {
       {revision:'revision',editable:true,entries:[],current:{address_forms:{forms}}};
     return {ok:true,headers:{get:()=> 'engine'},json:async()=>data};
   };
-  const env={window,fetch,getBaseUrl:()=>''};
+  const env={window,fetch,getBaseUrl:()=>'',clearTimeout,setTimeout};
   for (const name of ['memory-cognition','self-evolution']) vm.runInNewContext(read('js/'+name+'.js'),env);
   const component=window.SK_COMPONENTS['memory-cognition'];
   const view={...component.data(),...component.methods,locale,pid:'unit',portrait:true,fields:['content'],kind:'portrait'};
@@ -73,6 +73,135 @@ test('V3 stop is directional, versioned and cancellable without legacy fallback'
     await view.commit(null,view.addresses[0]);
     assert.equal(messages.length,1);
   }
+});
+
+async function editor() {
+  const {env}=fixture(false);
+  const methods=vm.runInNewContext(read('js/settings.js')+';SettingsMixin.methods',env);
+  const root={settingsWriteTimers:new Map(),settingsWrites:new Map(),settingsReadRevisions:{},memoryLeaveTicket:0,
+    queueSettingsWrite:methods.queueSettingsWrite,flushSettingsWrite:methods.flushSettingsWrite,
+    beginSettingsRead:methods.beginSettingsRead};
+  const c=env.window.SK_COMPONENTS['memory-cognition'];
+  const ui={...c.data(), ...c.methods, $root:root, $:{},pid:'unit',locale:'en',kind:'portrait'};
+  for (const [k,get] of Object.entries(c.computed)) Object.defineProperty(ui,k,{get});
+  await ui.reload();
+  return {ui,env};
+}
+
+test('edits during save use the acknowledged revision and never clear the editor',async()=>{
+  const {ui,env}=await editor(), posted=[];
+  let finish;
+  const slow=new Promise(resolve=>{finish=resolve;});
+  env.fetch=async(url,opts)=>{
+    if (!opts.method) return {ok:false};
+    posted.push(JSON.parse(opts.body));
+    const id=posted.length;
+    if(id===1) await slow;
+    return {ok:true,headers:{get:()=> 'engine'},json:async()=>({status:'applied',revision:'r'+id})};
+  };
+  ui.editingPortrait=true;
+  const form=ui.form;
+  form.content='First'; ui.edited();
+  const a=ui.flushEdits();
+  await Promise.resolve();
+  form.content='Second'; ui.edited();
+  const b=ui.flushEdits();
+  finish();await Promise.all([a,b]);
+  assert.deepEqual(posted,[{expected_revision:'revision',changes:{content:'First'}},
+                           {expected_revision:'r1',changes:{content:'Second'}}]);
+  assert.equal(ui.form,form);
+  assert.equal(ui.original.content,'Second');
+  assert.equal(ui.editingPortrait,true);
+  assert.equal(ui.dirty,false);
+});
+
+test('autosave never erases a whole portrait or posts a stale revision after invalidation',async()=>{
+  const {ui,env}=await editor();
+  let calls=0;
+  env.fetch=async()=>{calls++;throw new Error()};
+  ui.original.content='Retained';
+  ui.form.content='  '; ui.edited();
+  await ui.flushEdits();
+  assert.equal(ui.saveState,'empty');
+  ui.form.content='Not published'; ui.edited();
+  ui.invalidate({detail:{profileId:'unit'}});
+  await ui.flushEdits();
+  assert.equal(ui.form.content,'Not published');
+  assert.ok(ui.conflict);
+  assert.equal(ui.pending,false);
+  assert.equal(calls,0);
+});
+
+test('switching editors waits for the old draft and keeps it on conflict',async()=>{
+  const {ui,env}=await editor();
+  let resumed=false;
+  env.fetch=async()=>({status:409,ok:false});
+  ui.form.content='Local';ui.edited();
+  assert.equal(ui.waitForEdits(()=>{resumed=true}),true);
+  await ui.flushEdits();
+  assert.equal(resumed,false);
+  assert.ok(ui.conflict);
+  assert.equal(ui.form.content,'Local');
+});
+
+test('discarding a draft after an earlier save failed cannot write the queued text',async()=>{
+  const {ui,env}=await editor();
+  let finish, count=0;
+  env.fetch=async()=>{
+    count++;
+    if (count===1) await new Promise(resolve=>{finish=resolve;});
+    return {ok:false,status:500};
+  };
+  ui.form.content='First';ui.edited();
+  const pending=ui.flushEdits();
+  await Promise.resolve();
+  ui.form.content='Then discarded';ui.edited();
+  finish();await pending;
+  assert.equal(ui.saveState,'failed');
+  ui.ask=async()=>true;
+  let left=false;
+  ui.waitForEdits(()=>{left=true;});
+  await Promise.resolve();await ui.flushEdits();
+  assert.equal(left,true);
+  assert.equal(count,1);
+  assert.equal(ui.form.content,ui.original.content);
+});
+
+test('refresh after failure discards the unsent draft as well as its delayed write',async()=>{
+  const {ui,env}=await editor();
+  const fetchOriginal=env.fetch;
+  let finish, writes=0;
+  env.fetch=async(url,opts)=>{
+    if (opts.method!=='POST') return fetchOriginal(url,opts);
+    writes++;
+    if (writes===1) await new Promise(resolve=>{finish=resolve;});
+    return {ok:false,status:500};
+  };
+  ui.form.content='First';ui.edited();
+  const pending=ui.flushEdits();
+  await Promise.resolve();
+  ui.form.content='Later';ui.edited();
+  finish();await pending;
+  ui.ask=async()=>true;
+  await ui.refresh();
+  await new Promise(resolve=>setImmediate(resolve));
+  await ui.flushEdits();
+  assert.equal(writes,1);
+  assert.equal(ui.form.content,'');
+});
+
+test('a proposal awaiting activation does not hold an unrelated saved field in pending',async()=>{
+  const {ui,env}=await editor();
+  ui.ownDirty=true;
+  env.fetch=async(_url,opts)=>opts.method==='POST'
+    ? {ok:true,headers:{get:()=> 'engine'},json:async()=>({status:'applied',revision:'next'})}
+    : {ok:false};
+  ui.form.content='Saved';ui.edited();
+  await ui.flushEdits();
+  assert.equal(ui.pending,false);
+  assert.equal(ui.dirty,true);
+  ui.ownDirty=false;
+  assert.equal(ui.dirty,false);
 });
 
 test('legacy stop uses only the loaded profile and removes one direction',async()=>{

@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="css/settings.css?v=workspaceClock1" />
   <link rel="stylesheet" href="css/conversation.css?v=workspaceClock1" />
   <link rel="stylesheet" href="css/preferences.css?v=restore1" />
-  <link rel="stylesheet" href="css/memory-settings.css?v=reading2" />
+  <link rel="stylesheet" href="css/memory-settings.css?v=cognition4" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
   <link rel="stylesheet" href="css/memory-v3.css?v=scopeNav" />
   <link rel="stylesheet" href="css/pet-settings.css?v=20261218pet2" />
@@ -2780,7 +2780,7 @@
 
               <!-- ─── Prompt 编辑 ─── -->
               <div v-if="profileSubTab === 'evolution'" class="profile-subtab-panel">
-                  <memory-cognition kind="evolution" :pid="selectedProfileId" :locale="locale">
+                  <memory-cognition ref="cognition" kind="evolution" :key="selectedProfileId" :pid="selectedProfileId" :locale="locale">
                   <settings-save-status :state="settingsSaveState('evolution', selectedProfileId)"></settings-save-status>
                     <p class="form-hint" style="margin-bottom:12px;">{{ t('hintPersonaEvolution') }}</p>
 
@@ -3144,7 +3144,7 @@
                 </div>
 
                 <!-- AI 对你的画像（自动维护） -->
-                <memory-cognition kind="portrait" :pid="selectedProfileId" :locale="locale">
+                <memory-cognition ref="cognition" kind="portrait" :key="selectedProfileId" :pid="selectedProfileId" :locale="locale">
                 <div class="s-card">
                   <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'AI portrait of you (auto-maintained)' : 'AI 对你的画像（自动维护）' }} <settings-save-status :state="settingsSaveState('portraitConfig', selectedProfileId)"></settings-save-status></div>
                   <p class="form-hint" style="margin-bottom:12px;">{{ locale === 'en' ? 'A long-running portrait this AI maintains based on your conversations, day summaries, and memory facts. Independent of memory settings.' : '此 AI 基于对话、日记和记忆事实滚动维护的整体画像。独立于记忆系统设置。' }}</p>
@@ -6315,9 +6315,9 @@
 <script src="js/components.js?v=restore1"></script>
 <script src="js/usage.js?v=logs2"></script>
 <script src="js/growth.js"></script>
-<script src="js/memory-v3-settings.js?v=manual1"></script>
+<script src="js/memory-v3-settings.js?v=counts2"></script>
 <script src="js/reflection-prompt.js?v=fold2"></script>
-<script src="js/settings.js?v=restore1"></script>
+<script src="js/settings.js?v=cognition4"></script>
 <script src="js/memory-entries.js?v=restore1"></script>
 <script src="js/memory-history.js?v=summary2"></script>
 <script src="js/memory-journal.js?v=restore1"></script>
@@ -6330,8 +6330,8 @@
 <script src="js/pet-settings.js?v=restore1"></script>
 <script src="js/conversation-layout.js?v=layout1"></script>
 <script src="js/preferences.js?v=restore1"></script>
-<script src="js/self-evolution.js?v=independent1"></script>
-<script src="js/memory-cognition.js?v=persona3"></script>
+<script src="js/self-evolution.js?v=cognition4"></script>
+<script src="js/memory-cognition.js?v=cognition4"></script>
 <script src="js/app.js?v=restore1"></script>
 </body>
 </html>

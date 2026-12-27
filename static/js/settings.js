@@ -4625,7 +4625,9 @@ const SettingsMixin = {
     },
 
     waitMemorySave(resume) {
-      const editor = this.$refs?.v3Settings;
+      const panel = this.$refs?.cognition;
+      if (panel?.waitForEdits(resume)) return true;
+      const editor = this.$refs?.v3Settings || panel?.$refs?.reviewSettings;
       if (!editor) return false;
       const key = editor.pid ? 'memory-tab:' + editor.pid : 'memory-global';
       const legacy = this.settingsWriteTimers?.has(key) || this.settingsWrites?.has(key);
@@ -4635,7 +4637,7 @@ const SettingsMixin = {
       const ticket = ++this.memoryLeaveTicket;
       const {pid, generation} = editor;
       const done = () => {
-        if (ticket === this.memoryLeaveTicket && this.$refs?.v3Settings === editor &&
+        if (ticket === this.memoryLeaveTicket && (this.$refs?.v3Settings || this.$refs?.cognition?.$refs?.reviewSettings) === editor &&
             pid === editor.pid && generation === editor.generation) return resume();
       };
       if (legacy) this.flushSettingsWrite(key).then(ok => { if (ok !== false) done(); });

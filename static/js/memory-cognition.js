@@ -5,7 +5,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
   emits:['manage'],
   data() {
     return {editingBase:false, editingPortrait:false, addresses:[], seq:0, legacy:false, scope:null, revision:'', form:{}, original:{}, history:[],
-      saving:false, note:'', conflict:false, offline:false, own:null, ownDirty:false};
+      saving:false, loading:false, saveState:'', note:'', conflict:false, offline:false, own:null, ownDirty:false, showHistory:false};
   },
   computed: {
     portrait() { return this.kind === 'portrait'; },
@@ -21,27 +21,42 @@ window.SK_COMPONENTS['memory-cognition'] = {
     last() { return this.history.find(h=>h.triggered_by!=='anchor' && h.status!=='withdrawn'); },
     reviewLog() { return this.progress?.history || []; },
     effective() {
-      if (this.own?.active) {
-        const own=this.own.current;
-        return {evolved:true, anchor:own.anchor, text:this.own.effective_body ?? own.self};
-      }
-      const active = this.legacy ? this.legacyPersona?.profileId===this.pid && this.legacyPersona?.enabled : this.scope?.editable;
-      const draft = this.legacy ? this.legacyPersona?.base_prompt_evolved : this.original.base_prompt;
-      const style = this.legacy ? this.legacyPersona?.style_constraint_evolved : this.original.style_constraint;
-      const anchor = this.legacy ? this.legacyPersona?.core_anchor : this.original.core_anchor;
+      const active = this.legacyPersona?.profileId===this.pid && this.legacyPersona?.enabled;
+      const {base_prompt_evolved:draft, style_constraint_evolved:style, core_anchor:anchor}=this.legacyPersona || {};
       return {evolved:!!(active && draft), anchor:active && anchor,
         text:[(active && draft) || (this.base ?? this.scope?.base), (active && style) || (this.styleText ?? this.scope?.style)]
           .filter(Boolean).join('\n\n')};
     },
     fields() { return this.portrait ? ['content'] : ['core_anchor','base_prompt','style_constraint']; },
-    dirty() { return this.ownDirty || this.fields.some(k => this.form[k] !== this.original[k]); }
+    textDirty() { return Object.keys(this.form).some(k => this.form[k].trim() !== (this.original[k] || '').trim()); },
+    dirty() { return this.ownDirty || this.textDirty; },
+    pending() { return this.saveState==='pending' || this.saveState==='saving'; },
+    message() {
+      const labels = {
+        pending:['Waiting to save…','待保存'], saving:['Saving…','保存中…'], saved:['Saved','已保存'],
+        incomplete:['Keep both the anchor and persona filled in.','锚点和人设正文都需要保留。'],
+        empty:['Use Clear text to remove the whole portrait.','清空整篇画像请使用「清空正文」。'],
+        failed:['Save failed. Your changes are still here.','保存失败，修改仍在这里。']
+      };
+      return labels[this.saveState] ? this.tr(...labels[this.saveState]) : this.tr('Autosave','自动保存');
+    }
   },
   watch: {
     pid:{immediate:true, handler() { this.reload(); }},
-    editingBase(value) { if (this.preview && !value && this.own?.active) this.reload(); },
+    async editingBase(value) {
+      if (!this.preview || value || this.legacy) return;
+      const pid=this.pid;
+      await this.$root.flushSettingsWrite('profile:'+pid);
+      if (this.pid===pid && !this.editingBase && !this.$.isUnmounted) this.reload();
+    },
   },
   mounted() { window.addEventListener('memory-v3-invalidated',this.invalidate); },
-  beforeUnmount() { clearTimeout(this.reviewTimer); ++this.seq; window.removeEventListener('memory-v3-invalidated',this.invalidate); },
+  beforeUnmount() {
+    if (this.pending) this.flushEdits();
+    clearTimeout(this.reviewTimer);
+    ++this.seq;
+    window.removeEventListener('memory-v3-invalidated',this.invalidate);
+  },
   methods: {
     tr(en,zh) { return this.locale === 'en' ? en : zh; },
     updateSource(h) {
@@ -70,15 +85,23 @@ window.SK_COMPONENTS['memory-cognition'] = {
         base_prompt:this.tr('Evolved personality','演化后的人格'), style_constraint:this.tr('Style','表达风格')})[field];
     },
     invalidate(e) {
-      if (e.detail?.profileId !== this.pid || this.saving) return;
-      if (this.dirty) this.conflict=true;
-      else this.reload();
+      if (e.detail?.profileId !== this.pid) return;
+      if (this.scope) this.scope.invalid=true;
+      if (this.dirty || this.pending) {
+        this.conflict=true;
+        this.saveState='';
+      }
+      else this.reload(true);
     },
-    async reload() {
+    async reload(reset=false) {
       const seq=++this.seq, pid=this.pid;
-      Object.assign(this,{legacy:false, own:null, ownDirty:false, scope:null, editingBase:false, editingPortrait:false, history:[],addresses:[],form:{},original:{},revision:'',
-        saving:false,note:'',conflict:false,offline:false});
+      if (this.reviewTimer) clearTimeout(this.reviewTimer);
+      if (reset || this.scope?.pid!==pid) {
+        Object.assign(this,{legacy:false, own:null, ownDirty:false, scope:null, editingBase:false, editingPortrait:false,
+          history:[],showHistory:false,addresses:[],form:{},original:{},revision:'',saveState:'',saving:false,note:'',conflict:false,offline:false});
+      }
       if (!pid) return;
+      this.loading=true;
       const root = getBaseUrl() + '/memory/' + encodeURIComponent(pid);
       try {
         const r=await fetch(root+'/version',{cache:'no-store'});
@@ -86,41 +109,157 @@ window.SK_COMPONENTS['memory-cognition'] = {
         const body=await r.json(), key=r.headers.get('X-Memory-Version');
         if (seq!==this.seq || pid!==this.pid) return;
         if (!key || body.version?.profile_id!==pid) throw new Error();
-        if (body.version.engine!=='v3') {this.legacy=true; return;}
+        if (body.version.engine!=='v3') {this.scope=null; this.legacy=true; return;}
         const url=root+'/v3/cognition/'+this.kind;
-        const res=await fetch(url,{headers:{'X-Memory-Version':key},cache:'no-store'});
-        if (!res.ok || res.headers.get('X-Memory-Version')!==key) throw new Error();
-        const info=await res.json();
-        let own=null;
-        if (!this.portrait) {
-          const state=await fetch(url+'/self',{headers:{'X-Memory-Version':key},cache:'no-store'});
-          if (!state.ok || state.headers.get('X-Memory-Version')!==key) throw new Error();
-          own=await state.json();
+        const read=async path=>{
+          const res=await fetch(url+path,{headers:{'X-Memory-Version':key},cache:'no-store'});
+          if (!res.ok || res.headers.get('X-Memory-Version')!==key) throw new Error();
+          return res.json();
+        };
+        if (this.preview) {
+          const info=await read('?preview=true');
+          if (seq===this.seq && pid===this.pid) {
+            this.scope={url,key,pid,prompt:info.prompt};
+            this.own={active:info.self_active};
+            this.conflict=false;
+          }
+          return;
         }
+        const [info,own]=await Promise.all([read(''),this.portrait ? null : read('/self')]);
         if (seq!==this.seq || pid!==this.pid) return;
-        if(this.reviewTimer)clearTimeout(this.reviewTimer);
+        this.conflict=this.offline=false;
+        this.saveState='';
         this.own=own;
         if (own?.running && !this.preview) this.reviewTimer=setTimeout(()=>{
-          if (this.seq===seq && !this.dirty && !this.saving) this.reload();
+          if (this.seq===seq && !this.dirty && !this.saving && !this.pending) this.reload();
         },2000);
-        this.scope={url,key,pid,editable:info.editable===true,progress:info.progress,base:info.original,style:info.original_style};
+        this.scope={url,key,pid,editable:info.editable===true,progress:info.progress,
+          editableFields:this.fields.filter(k=>this.portrait || k==='core_anchor' || info.current[k])};
         this.revision=info.revision;
         this.history=info.entries;
         this.scope.refreshCount=info.current.refresh_count || 0;
         this.addresses=this.portrait ? info.current.address_forms?.forms || [] : [];
-        this.original=Object.fromEntries(this.fields.map(k=>[k,info.current[k] || '']));
+        this.original=own?.active ? this.own.current : Object.fromEntries(this.fields.map(k=>[k,info.current[k] || '']));
         this.form={...this.original};
+        this.scope.writeKey='cognition:'+url;
+        this.scope.revision=own?.active ? own.revision : info.revision;
       } catch (e) {
         if (seq===this.seq) this.failed(e);
+      } finally {
+        if (seq===this.seq) this.loading=this.saving=false;
       }
+    },
+    edited() {
+      if (!this.scope?.editable || this.conflict || this.saving || this.loading) return;
+      const scope=this.scope, original=this.original, form=this.form, own=this.own?.active ? this.own : null;
+      this.note='';
+      this.saveState='pending';
+      this.$root.queueSettingsWrite(scope.writeKey, async () => {
+        if (scope.invalid || this.saveState==='failed') return false;
+        const current=()=>this.scope===scope && !scope.invalid && !this.$?.isUnmounted;
+        const next=Object.fromEntries(Object.entries(form).map(([k,v])=>[k,v.trim()]));
+        const changes=Object.fromEntries(Object.entries(next).filter(([k,v])=>v!==(original[k] || '').trim()));
+        if (!Object.keys(changes).length) {
+          if (current()) this.saveState='';
+          return true;
+        }
+        if ((own && !(next.anchor && next.self)) || next.content==='') {
+          if (current()) this.saveState=own ? 'incomplete' : 'empty';
+          return false;
+        }
+        if (current()) this.saveState='saving';
+        try {
+          const res=await fetch(scope.url+(own?'/self':''),{method:'POST',
+            headers:{'Content-Type':'application/json','X-Memory-Version':scope.key},
+            body:JSON.stringify({expected_revision:scope.revision,changes})});
+          if (res.status===409 || (res.ok && res.headers.get('X-Memory-Version')!==scope.key)) {
+            scope.invalid=true;
+            if (this.scope===scope) {this.conflict=true;this.saveState='';}
+            return false;
+          }
+          if (!res.ok) throw new Error();
+          const result=await res.json();
+          if (result.status!=='applied' || !result.revision) throw new Error();
+          if (scope.invalid) return false;
+          scope.revision=result.revision;
+          Object.assign(original,changes);
+          if (own) own.revision=result.revision;
+          if (current()) {
+            if (!own) this.revision=result.revision;
+            this.saveState=this.textDirty?'pending':'saved';
+            if (!this.textDirty) this.refreshHistory(scope,own);
+          }
+          return true;
+        } catch {
+          if(current()) this.saveState='failed';
+          return false;
+        }
+      }, true);
+    },
+    async refreshHistory(scope,own) {
+      const revision=scope.revision;
+      try {
+        const res=await fetch(scope.url+(own?'/self':''),{headers:{'X-Memory-Version':scope.key},cache:'no-store'});
+        if (!res.ok || res.headers.get('X-Memory-Version')!==scope.key) return;
+        const data=await res.json();
+        if (scope!==this.scope || scope.invalid || data.revision!==revision || revision!==scope.revision) return;
+        if (own) own.entries=data.entries;
+        else this.history=data.entries;
+      } catch { /* The write was acknowledged. Refresh can load history later. */ }
+    },
+    flushEdits() {
+      return this.scope?.writeKey && this.$root.flushSettingsWrite(this.scope.writeKey);
+    },
+    waitForEdits(resume) {
+      if (this.pending) {
+        const scope=this.scope;
+        const ticket=++this.$root.memoryLeaveTicket;
+        Promise.resolve(this.flushEdits()).then(ok=>{
+          if (ok && ticket===this.$root.memoryLeaveTicket && this.scope===scope && !this.$.isUnmounted) resume();
+        });
+        return true;
+      }
+      if (!this.dirty) return false;
+      this.ask(this.tr('Discard unsaved edits and leave?', '放弃尚未保存的修改并离开？')).then(ok=>{
+        if (!ok || this.$.isUnmounted) return;
+        // A later edit may still be queued behind a failed request.
+        this.scope.invalid=true;
+        this.form={...this.original};
+        this.ownDirty=false;
+        resume();
+      });
+      return true;
+    },
+    reviewSettingsSaved({effective}) {
+      if (this.own?.enabled !== !!(effective.v3_evolution_enabled && effective.v3_self_evolution_enabled)
+          || this.scope.editable !== !!(effective.enabled && effective.v3_evolution_enabled)) {
+        if (this.dirty || this.pending) this.invalidate({detail:{profileId:this.pid}});
+        else this.reload();
+        return;
+      }
+      if (this.scope.progress) this.scope.progress.interval=effective.v3_evolution_interval;
+      if (this.own) this.own.limit=effective.v3_self_evolution_daily;
+    },
+    async doneEditing() {
+      if (this.pending && !await this.flushEdits()) return;
+      if (!this.dirty) this.editingPortrait=false;
+    },
+    async clearText() {
+      if (this.pending) await this.flushEdits();
+      if (this.conflict || !await this.ask(this.tr('Clear the portrait text? Names and history will stay.',
+        '清空画像正文？称呼和历史版本会保留。'))) return;
+      this.form.content='';
+      await this.commit();
+      if (!this.conflict) this.editingPortrait=false;
     },
     ask(message) {
       return window.AppDialog.ask(this, message, () => [this.pid, this.seq, this.scope, this.revision,
         this.saving, this.conflict, JSON.stringify(this.form)]);
     },
     async refresh() {
-      if (this.saving || (this.dirty && !await this.ask(this.tr(
+      if (this.saving || this.loading || this.pending || (this.dirty && !await this.ask(this.tr(
         'Discard unsaved edits and reload?', '放弃未保存的编辑并刷新？')))) return;
+      if (this.scope) this.scope.invalid=true;
       this.reload();
     },
     async review(anchor=false) {
@@ -156,7 +295,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
       return item.direction==='character_to_user' ? this.tr('Character → you','角色 → 你') : this.tr('You → character','你 → 角色');
     },
     async commit(version=null, address=null) {
-      if (!this.scope || this.saving || this.conflict || this.pid!==this.scope.pid) return;
+      if (!this.scope || this.saving || this.loading || this.pending || this.conflict || this.pid!==this.scope.pid) return;
       const {url,key,pid}=this.scope, seq=this.seq;
       if (!this.scope.editable) return;
       if (address && (!this.portrait || this.dirty || !this.addresses.includes(address) ||
@@ -202,21 +341,24 @@ window.SK_COMPONENTS['memory-cognition'] = {
       </div>
       <div v-if="!editingBase">
         <p v-if="conflict" class="form-hint" role="alert"><span v-if="offline">{{tr('Shikigami is not responding. Reopen the app, then reload.','连不上 Shikigami 后台程序。请重新打开应用，再刷新。')}} </span><button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button></p>
-        <p v-else-if="!scope && !legacy" class="form-hint">{{tr('Loading…','正在读取…')}}</p>
+        <div v-else-if="!scope && !legacy" role="status" class="cog-loading">{{tr('Loading persona…','正在读取人设…')}}</div>
+        <template v-else-if="scope">
+          <p class="form-hint">{{tr('Persona sent to chat and reflection, including any active fixed rules.','聊天和自省使用的人格 Prompt，包含当前生效的固定要求。')}}</p>
+          <div class="cog-text cog-reading" data-active-prompt>{{scope.prompt}}</div>
+          <details v-if="own?.active && styleText" class="cog-fold cog-original-style">
+            <summary>{{tr('Original style constraint · inactive','基础风格约束 · 当前未启用')}}</summary>
+            <p class="cog-text">{{styleText}}</p>
+            <button type="button" class="s-btn s-btn-secondary" @click="editingBase=true">{{tr('Edit original','编辑基础人设')}}</button>
+          </details>
+        </template>
         <template v-else>
-          <p v-if="own?.active" class="form-hint">{{tr('The current persona and anchor are in use.','当前使用生效人格全文和锚点。')}}</p>
-          <p v-else class="form-hint">{{effective.evolved ? tr('Using the evolved persona','使用演化人设') : tr('Using the original persona','使用基础人设')}}</p>
+          <p class="form-hint">{{effective.evolved ? tr('Using the evolved persona','使用演化人设') : tr('Using the original persona','使用基础人设')}}</p>
           <template v-if="effective.anchor">
             <h4>{{tr('Anchor · fixed rules','锚点 · 固定要求')}}</h4>
             <div class="cog-text cog-reading">{{effective.anchor}}</div>
           </template>
           <h4>{{tr('Persona and voice','人设正文 · 含表达风格')}}</h4>
           <div class="cog-text cog-reading">{{effective.text || tr('No original persona yet','尚未填写基础人设')}}</div>
-          <details v-if="own?.active && styleText" class="cog-fold cog-original-style">
-            <summary>{{tr('Original style constraint · inactive','基础风格约束 · 当前未启用')}}</summary>
-            <p class="cog-text">{{styleText}}</p>
-            <button type="button" class="s-btn s-btn-secondary" @click="editingBase=true">{{tr('Edit original','编辑基础人设')}}</button>
-          </details>
         </template>
       </div>
     </div>
@@ -228,7 +370,9 @@ window.SK_COMPONENTS['memory-cognition'] = {
           : tr('This draft may be out of date. Reload before saving.', '当前版本可能已变化，请刷新后再保存。')}}
         <button type="button" class="s-btn s-btn-secondary" @click="refresh">{{tr('Reload','重新加载')}}</button>
       </p>
-      <p v-else-if="!scope" class="form-hint">{{tr('Loading…','正在读取…')}}</p>
+      <div v-else-if="!scope" class="cog-loading" role="status">
+        {{portrait ? tr('Loading portrait…','正在读取画像…') : tr('Loading persona…','正在读取人设…')}}
+      </div>
       <template v-if="scope">
         <div class="cog-row">
           <div class="cog-meta">
@@ -238,13 +382,18 @@ window.SK_COMPONENTS['memory-cognition'] = {
             <span v-if="portrait && original.content">{{original.content.length}} {{tr('characters','字')}}</span>
             <span v-if="last && !own?.active">{{tr('Revision','版本')}} {{last.version}} · {{dateText(last.updated_at)}}</span>
           </div>
-          <button type="button" class="s-btn s-btn-secondary" :disabled="saving" @click="refresh">{{tr('Refresh','刷新')}}</button>
+          <div class="cog-meta">
+            <span v-if="scope.editable && !conflict" role="status" class="form-hint">{{message}}</span>
+            <button v-if="saveState==='failed'" class="s-btn s-btn-secondary" type="button" @click="edited();flushEdits()">{{tr('Retry','重试')}}</button>
+            <button type="button" class="s-btn s-btn-secondary" :disabled="saving || pending || loading" @click="refresh">{{loading ? tr('Refreshing…','正在刷新…') : tr('Refresh','刷新')}}</button>
+          </div>
         </div>
         <p v-if="!scope.editable" class="form-hint">{{tr('Read only. Check Memory and the update switch for this character.', '当前只读。请检查「记忆」及该角色的更新开关。')}}</p>
         <p v-else-if="portrait" class="form-hint">{{tr('Updates when memory processing finds lasting changes. Review recent history now to rebuild a sparse portrait.', '整理记忆时，发现新的长期特征才会更新。内容太少时，可从近期历史重新整理。')}}</p>
-        <memory-v3-settings v-if="!portrait" :inert="dirty || saving" :pid="pid" :locale="locale" :expected-key="scope.key"
-          evolution-only :anchored="!!own?.current?.anchor" @saved="dirty ? conflict=true : reload()"></memory-v3-settings>
-        <self-evolution v-if="own?.enabled" :locale="locale" :scope="scope" :own="own" :blocked="conflict || saving"
+        <memory-v3-settings v-if="!portrait" ref="reviewSettings" :inert="dirty || saving || pending || loading" :pid="pid" :locale="locale" :expected-key="scope.key"
+          evolution-only :anchored="!!own?.current?.anchor" @saved="reviewSettingsSaved"></memory-v3-settings>
+        <self-evolution v-if="own?.enabled" :locale="locale" :scope="scope" :own="own" :blocked="conflict || saving || loading"
+          :pending="pending" :draft="form" @edited="edited"
           @dirty="ownDirty=$event" @changed="ownDirty=false; reload()" @conflict="conflict=true"></self-evolution>
         <template v-if="!portrait && progress">
           <div class="cog-row cog-progress">
@@ -274,16 +423,16 @@ window.SK_COMPONENTS['memory-cognition'] = {
               <small v-if="f.count" class="form-hint"> · {{tr('Recorded','已记录')}} {{f.count}}</small>
               <details v-if="f.evidence" class="form-hint"><summary>{{tr('Example','用法示例')}}</summary>{{f.evidence}}</details>
             </div>
-            <button type="button" class="s-btn s-btn-secondary" :disabled="!scope.editable || saving || dirty || conflict"
+            <button type="button" class="s-btn s-btn-secondary" :disabled="!scope.editable || saving || pending || loading || dirty || conflict"
               :aria-label="tr('Stop using','停用')+' '+direction(f)+' '+f.form" @click="commit(null,f)">{{tr('Stop using','停用')}}</button>
           </div>
         </section>
-        <fieldset v-if="!own?.active" :disabled="!scope.editable || saving">
+        <fieldset v-if="!own?.active" :disabled="!scope.editable || saving || loading">
           <div class="cog-actions">
-            <button v-if="portrait && !editingPortrait && scope.editable" type="button" class="s-btn s-btn-primary"
+          <button v-if="portrait && !editingPortrait && scope.editable" type="button" class="s-btn s-btn-primary"
               :disabled="conflict" @click="editingPortrait=true">{{tr('Edit portrait','编辑画像')}}</button>
-            <button v-if="portrait && !editingPortrait && original.content" type="button" class="s-btn s-btn-secondary"
-              :disabled="conflict" @click="form.content=''; editingPortrait=true">{{tr('Clear text','清空正文')}}</button>
+            <button v-if="portrait && original.content && (!editingPortrait || !form.content.trim())" type="button" class="s-btn s-btn-secondary"
+              :disabled="conflict || pending" @click="clearText">{{tr('Clear text','清空正文')}}</button>
             <button v-if="!editingPortrait" type="button" class="s-btn" :class="portrait?'s-btn-secondary':'s-btn-primary'" :disabled="dirty || conflict" @click="review()">
               {{portrait?tr('Review from history','从历史重新整理'):tr('Review evolution','审视人格演化')}}
             </button>
@@ -300,25 +449,23 @@ window.SK_COMPONENTS['memory-cognition'] = {
             </template>
           </article>
           <template v-else>
-          <label v-for="field in fields.filter(k=>portrait || k==='core_anchor' || original[k])" :key="field" class="cog-field">
+          <label v-for="field in scope.editableFields" :key="field" class="cog-field">
             <span class="cog-row"><span>{{label(field)}}</span>
               <small v-if="form[field]">{{form[field].length}} {{tr('characters','字')}}</small>
             </span>
             <textarea class="form-input" :rows="field==='core_anchor'?3:field==='style_constraint'?4:form[field]?12:4"
               :placeholder="field==='core_anchor'?tr('Extract from the original persona','可从基础人设单独提取'):
                 field==='content'?tr('No portrait yet','尚未生成画像'):tr('Using original text until revised','未改写时沿用基础人设')"
-              v-model="form[field]"></textarea>
+              v-model="form[field]" @input="!$event.isComposing && edited()"></textarea>
           </label>
           </template>
-          <p v-if="portrait && editingPortrait && !form.content && original.content" class="form-hint">{{tr('Saving clears text only. Names and history stay.','保存后只清空正文，保留双方称呼和历史。')}}</p>
-          <div v-if="dirty || editingPortrait" class="cog-actions">
-            <button type="button" class="s-btn s-btn-primary" :disabled="!dirty || conflict" @click="commit()">{{tr('Save changes','保存修改')}}</button>
-            <button type="button" class="s-btn s-btn-secondary" @click="form={...original}; editingPortrait=false">{{tr('Cancel','取消')}}</button>
+          <div v-if="editingPortrait" class="cog-actions">
+            <button type="button" class="s-btn s-btn-secondary" :disabled="conflict || (!pending && dirty)" @click="doneEditing">{{tr('Done','完成')}}</button>
           </div>
         </fieldset>
-        <details v-if="history.length" class="cog-fold">
+        <details v-if="history.length" class="cog-fold" @toggle="showHistory=$event.target.open">
           <summary>{{own?.active ? tr('Earlier evolution','以前的演化') : tr('Revision history','变更历史')}} · {{history.length}}</summary>
-          <details v-for="h in history" :key="h.version" class="cog-fold">
+          <details v-for="h in showHistory ? history : []" :key="h.version" class="cog-fold">
             <summary>{{h.triggered_by==='anchor' ? tr('Core traits','核心锚点') : '#'+h.version}} · {{dateText(h.updated_at)}}<span v-if="portrait"> · {{updateSource(h)}}</span></summary>
             <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn','来源已撤回')}}</p>
             <template v-else-if="h.status==='partial'">
@@ -338,7 +485,7 @@ window.SK_COMPONENTS['memory-cognition'] = {
                 <p>{{tr('Before','修改前')}} · {{h[field+'_before'] || '—'}}</p>
                 <p>{{tr('After','修改后')}} · {{h[field+'_after'] || '—'}}</p>
               </div>
-              <button type="button" class="s-btn s-btn-secondary" :disabled="!scope.editable || saving || !h.can_rollback || conflict"
+                <button type="button" class="s-btn s-btn-secondary" :disabled="!scope.editable || saving || loading || pending || dirty || !h.can_rollback || conflict"
                 @click="commit(h.version)">{{tr('Restore previous draft','恢复到修改前')}}</button>
             </template>
           </details>
