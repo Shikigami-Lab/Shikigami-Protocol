@@ -212,16 +212,24 @@ def _extra_copy(db, role, version, dest, digest):
     with closing(sqlite3.connect(":memory:")) as image:
         db.backup(image)
         tables = r._tables(image)
-        origins = role == "permissions" and "group_sources" in tables
-        expected = _EXTRA[role] | ({"group_sources"} if origins else set())
+        optional = tables & {"group_sources", "chat_origins"} if role == "permissions" else set()
+        expected = _EXTRA[role] | optional
         _require(tables == expected and not image.execute(
             "SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')").fetchone(), "Invalid shared schema")
         image.execute("PRAGMA secure_delete=ON")
-        if origins:
+        if "group_sources" in optional:
             image.execute("DELETE FROM group_sources WHERE instance IS NOT ?", (version.profile_instance,))
         for table in _EXTRA[role]:
             field = "profile" if role == "permissions" else "profile_id"
             image.execute(f"DELETE FROM {table} WHERE {field} COLLATE BINARY != ?", (version.profile_id,))
+            if role == "permissions":
+                image.execute(f"DELETE FROM {table} WHERE instance IS NOT NULL AND instance NOT IN ('', ?)",
+                              (version.profile_instance,))
+        if "chat_origins" in optional:
+            # The origin has no profile column. Its rule version owns it.
+            image.execute("""DELETE FROM chat_origins WHERE version NOT IN (
+                SELECT version FROM rules WHERE profile=? AND stream='single'
+                AND intent IN ('chat_edited','chat_deleted'))""", (version.profile_id,))
         image.commit()
         image.execute("VACUUM")
         return r._snapshot(image, role, version, dest) | {"source_hash": digest}

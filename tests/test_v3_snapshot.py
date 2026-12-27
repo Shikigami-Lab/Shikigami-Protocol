@@ -252,6 +252,31 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(RecoveryError):
             snapshot.create(*self.args)
 
+    def test_edited_chat_origins_belong_only_to_the_selected_profile(self):
+        peer = self.home.parent / "peer"
+        peer.mkdir()
+        EngineRegistry(peer, "peer").ensure()
+        other = Session("second", "peer", "Peer", str(peer))
+        self.addCleanup(other.shutdown)
+        for chat, text in [(self.chat, "amber"), (other.conversation_store, "violet")]:
+            chat.append("user", text)
+            rows = chat.get_all()
+            rows[0].content += " updated"
+            chat.save_all(rows)
+        original = SourcePolicy(self.home).path
+        with closing(sqlite3.connect(original)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM chat_origins").fetchone()[0], 2)
+            expected = db.execute("SELECT o.version,o.hash FROM chat_origins o JOIN rules r USING(version) "
+                                  "WHERE r.profile='sample'").fetchall()
+        self.assertEqual(len(expected), 1)
+        self.verified()
+        sealed = next(self.vault.rglob(original.name))
+        with closing(sqlite3.connect(sealed.as_uri() + "?immutable=1", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT version,hash FROM chat_origins").fetchall(), expected)
+            self.assertEqual(db.execute("SELECT DISTINCT profile FROM rules").fetchall(), [("sample",)])
+        with closing(sqlite3.connect(original)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM chat_origins").fetchone()[0], 2)
+
     def test_missing_initialized_data_and_failed_publication(self):
         m = self.args[-1]
         m.facts.add("pentagon")
