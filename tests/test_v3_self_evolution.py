@@ -518,6 +518,18 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         await decide(self.work, dict(unresolved=[], reads=[]))
         self.assertEqual(json.loads(self.sent[0]["messages"][1]["content"])["cognition_enabled"], ["portrait"])
 
+    async def test_review_stopped_before_dispatch_does_not_spend_a_daily_slot(self):
+        from src.memory.v3.budget import BudgetLedger, Limits
+        self.confirm()
+        self.m._cfg["v3_self_evolution_daily"] = 1
+        ledger = BudgetLedger(self.m._storage_root / "blocked.db", Limits(global_calls=0), strict=False)
+        self.assertTrue(evolve.start_review(self.app, self.session, "periodic", ledger=ledger,
+                                            transport=httpx.MockTransport(self.capture)))
+        await asyncio.gather(*evolve._tasks(self.app).values())
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.state()["runs"][0]["reason"], "budget")
+        self.assertEqual(self.state()["used"], 0)
+
     async def test_manual_reviews_are_independent_of_automatic_quota(self):
         self.confirm()
         self.m._cfg["v3_self_evolution_daily"] = 1

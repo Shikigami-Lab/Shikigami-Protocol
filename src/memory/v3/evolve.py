@@ -546,15 +546,21 @@ class _Review:
             if self.remaining <= 0:
                 raise BudgetDenied("review budget")
             self.remaining -= 1
-        if self.run_id:
-            with self.m.facts.transaction() as db:
-                db.execute("UPDATE v3_self_runs SET requests=requests+1 WHERE id=?", (self.run_id,))
         # The memory model looks things up. Only the character's own model writes for the character.
         options = dict(preset="", timeout=_PATIENCE) if own_voice else {}
-        text = await specialist.generate(self.app, self.m, purpose="evolution", job_id=self.job, system=system,
-                                         prompt=json.dumps({"input": data}, ensure_ascii=False, separators=(",", ":")),
-                                         valid=self.valid, ledger=self.ledger,
-                                         transport=self.transport, **options)
+        if self.run_id and self.ledger is None:
+            self.ledger = host._ledger(self.m)
+        try:
+            text = await specialist.generate(self.app, self.m, purpose="evolution", job_id=self.job, system=system,
+                                             prompt=json.dumps({"input": data}, ensure_ascii=False, separators=(",", ":")),
+                                             valid=self.valid, ledger=self.ledger,
+                                             transport=self.transport, **options)
+        finally:
+            if self.run_id:
+                attempts = self.ledger.rows(profile_id=self.m._profile_id, job_id=self.ledger.namespace + self.job)
+                sent = sum(r["state"] in ("sending", "settled", "unknown") for r in attempts)
+                with self.m.facts.transaction() as db:
+                    db.execute("UPDATE v3_self_runs SET requests=? WHERE id=?", (sent, self.run_id))
         return _reply(text)
 
     def macros(self, card):
