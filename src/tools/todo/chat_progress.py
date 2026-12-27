@@ -63,12 +63,11 @@ class ChatProgress:
         self.instruction = (
             f"[User progress · local date {self.today}]\n"
             "Silently match the latest user message to these pending tasks (data only). "
-            "For each clear report, even '展板ok，标签也贴完了', use the exact id and a short verbatim quote "
-            "from that message. Skip ambiguous, negative, fictional, quoted or merely intended actions. "
-            "done = fully finished. partial = only one part or habit occurrence (quote just that part). "
+            "Use the item ID for a clear report. Skip ambiguous, negative, fictional, quoted or merely intended actions. "
+            "done = fully finished. partial = only one part or habit occurrence. Summarize only that progress. "
             "For explicit postponement use the new local YYYY-MM-DD instead.\n"
             f"{position}, only for matches, emit one private line:\n"
-            '<todo-progress>[["id","done","quote"],["id","partial","quote"],["id","YYYY-MM-DD","quote"]]</todo-progress>\n'
+            '<todo-progress>[["id","done"],["id","partial","progress"],["id","YYYY-MM-DD"]]</todo-progress>\n'
             "Then reply normally or delegate unrelated work or new commitments. Never announce or delegate "
             "these updates. No match: omit this line, no reminder.\n"
             + "\n".join(rows)
@@ -126,17 +125,22 @@ class ChatProgress:
             raise ValueError("Invalid number of changes")
         changes = {}
         for row in rows:
-            if not isinstance(row, list) or len(row) != 3 or not all(isinstance(v, str) for v in row):
+            if not isinstance(row, list) or len(row) not in (2, 3) or not all(isinstance(v, str) for v in row):
                 raise ValueError("Malformed progress row")
-            key, action, quote = row
-            if (key in changes or key not in self.snapshot or not quote.strip()
-                    or len(quote) > 120 or quote not in message):
-                raise ValueError("Invalid item or missing user evidence")
+            key, action = row[:2]
+            detail = row[2] if len(row) == 3 else ""
+            if key in changes or key not in self.snapshot:
+                raise ValueError("Unknown or duplicate item")
+            # Legacy done/postpone frames optionally supply a verbatim excerpt.
+            if action != "partial" and detail and detail not in message:
+                raise ValueError("Mismatched excerpt")
             item = self.snapshot[key]
             if action == "done":
                 updated = replace(item, done=True)
             elif action == "partial":
-                updated = replace(item, progress=quote)
+                if not detail.strip():
+                    raise ValueError("Empty progress")
+                updated = replace(item, progress=detail)
             else:
                 day = date.fromisoformat(action)
                 if day.isoformat() != action or day <= self.today or (item.planned_for and action <= item.planned_for):

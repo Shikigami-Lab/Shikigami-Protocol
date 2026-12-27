@@ -297,6 +297,16 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(store.get_by_id(proof.id).due_date)
         self.assertFalse(any(r["status"] == "scheduled" for r in self.runtime.reminders.list_for("fixture")))
 
+    async def test_progress_can_select_items_without_repeating_user_text(self):
+        store = self.progress_store()
+        keys, copies = store.add("Return key"), store.add("Distribute forms")
+        header = self.progress_header([keys.id, "done"], [copies.id, "partial", "Two remain"])
+        self.chat_replies = [list(header + "Sounds good.")]
+        frames = await self.send(message="They have the key and I have a couple more forms left.")
+        self.assertTrue(store.get_by_id(keys.id).done)
+        self.assertEqual(store.get_by_id(copies.id).progress, "Two remain")
+        self.assertEqual("".join(f.get("token", "") for f in frames), "Sounds good.")
+
     async def test_chat_todo_unchanged_by_ambiguous_turn_and_still_streams(self):
         store = self.progress_store()
         item = store.add("贴标签")
