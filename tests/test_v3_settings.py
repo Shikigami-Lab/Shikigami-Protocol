@@ -55,12 +55,15 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         return res.json()
 
     async def test_recall_counts_and_rebuild_inheritance(self):
-        defaults = dict(max_facts_in_prompt=30, semantic_fact_quota=20, recent_fact_quota=5, diary_recent_days=4, context_turns=2,
+        defaults = dict(semantic_fact_quota=20, recent_fact_quota=5, diary_recent_days=4, context_turns=2,
                         link_seed_limit=3, linked_fact_limit=2, topic_member_limit=5, diary_older_limit=3,
                         topic_summary_limit=2, topic_directory_limit=40,
                         v3_auto_rebuild=False)
         view = await self.read(PROFILE)
         self.assertEqual({k: view["effective"][k] for k in defaults}, defaults)
+        self.assertEqual(view["effective"]["max_facts_in_prompt"], 30)
+        self.assertNotIn("max_facts_in_prompt", view["recall_bounds"])
+        await self.save(PROFILE, {"max_facts_in_prompt": 9}, 422)
         self.assertEqual(view["recall_bounds"]["diary_recent_days"], [0, 365])
         await self.save(PROFILE, {"reflection_fact_limit": 4}, 422)
         await self.save(PROFILE, {"recall_budget": 512}, 422)
@@ -69,6 +72,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         await self.save(GLOBAL, dict(defaults, v3_auto_rebuild=True))
         self.assertIs((await self.read(PROFILE))["effective"]["v3_auto_rebuild"], True)
         view = await self.save(PROFILE, zero)
+        self.assertEqual(view["effective"]["max_facts_in_prompt"], 0)
         for k in defaults:
             self.assertEqual(view["effective"][k], zero[k])
             self.assertEqual(view["sources"][k], "profile")
@@ -81,6 +85,17 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(view["sources"][k], "global")
         await self.save(GLOBAL, dict.fromkeys(defaults))
         self.assertEqual((await self.read(PROFILE))["effective"]["diary_recent_days"], 4)
+
+    async def test_legacy_cap_cannot_clip_the_effective_slots(self):
+        self.state.config.memory.update(max_facts_in_prompt=3, recent_fact_quota=10)
+        view = await self.read(GLOBAL)
+        self.assertNotIn("max_facts_in_prompt", view["values"])
+        self.assertEqual(view["effective"]["max_facts_in_prompt"], 35)
+        view = await self.save(PROFILE, {"semantic_fact_quota": 15, "recent_fact_quota": 5})
+        self.assertEqual(view["effective"]["max_facts_in_prompt"], 25)
+        view = await self.save(PROFILE, {"semantic_fact_quota": None, "recent_fact_quota": None})
+        self.assertEqual(view["effective"]["max_facts_in_prompt"], 35)
+        self.assertEqual(self.state.config.memory["max_facts_in_prompt"], 3)
 
     async def test_count_bounds(self):
         limits = dict(context_turns=200, link_seed_limit=50, linked_fact_limit=50, topic_member_limit=50,
@@ -402,7 +417,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
     async def test_review_recall_and_history_round_trip(self):
         shared = dict(curation_active_limit=710, curation_batch_size=9, curation_interval_days=4,
                       daily_run_at_hour=7, daily_run_at_minute=21, recent_days=6, recent_fact_quota=3,
-                      semantic_fact_quota=2, semantic_distance=0.34, max_facts_in_prompt=11,
+                      semantic_fact_quota=2, semantic_distance=0.34,
                       max_history_turns=55, rolling_summary_enabled=True, reflection_history_enabled=True,
                       rolling_summary_interval_turns=20, rolling_summary_keep_turns=10,
                       rolling_summary_max_chars=900, day_summary_max_messages=110,

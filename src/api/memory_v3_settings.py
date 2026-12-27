@@ -13,7 +13,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config.memory_v3 import (DEFAULTS, GLOBAL_ONLY, PROFILE_ONLY, RECALL_BOUNDS, REVIEW_CLOCK, check_turns, forget_setting, overrides,
+from src.config.memory_v3 import (DEFAULTS, GLOBAL_ONLY, PROFILE_ONLY, RECALL_BOUNDS, RECALL_QUOTAS, REVIEW_CLOCK, check_turns, forget_setting, overrides,
                                   prompt_preview, resolve_settings, update_settings)
 from src.memory.engine import EngineRegistry, StaleEngine
 from src.memory.timeline_query import enabled
@@ -129,7 +129,9 @@ def _view(state, card, version, locale):
     model, reason = _model(state, cfg)
     token = version.token() if version else None
     previews = {lang: prompt_preview(memory, local, lang, profile=bool(version)) for lang in ("zh", "en")}
+    inherited = resolve_settings(memory, {}) if version else DEFAULTS
     return dict(values=values, effective=cfg, sources=sources, version=token, model=model,
+                inherited_quotas={k: inherited[k] for k in RECALL_QUOTAS},
                 shared_revision=shared_revision(memory), recall_bounds=RECALL_BOUNDS,
                 presets=list(state.config.llm_presets), paused_reason=reason,
                 prompts=previews[locale], prompts_by_locale=previews,
@@ -153,7 +155,10 @@ DAY_KEYS = {"enabled", "day_summary_enabled", "v3_diary_enabled"}
 
 
 def shared_revision(memory):
-    return _hash({k: memory.get(k, v) for k, v in DEFAULTS.items() if not k.startswith("v3_")})
+    # The shared Classic editor can still change its own independent limit.
+    shared = {k: memory.get(k, v) for k, v in DEFAULTS.items() if not k.startswith("v3_")}
+    shared["max_facts_in_prompt"] = memory.get("max_facts_in_prompt")
+    return _hash(shared)
 
 
 @contextmanager

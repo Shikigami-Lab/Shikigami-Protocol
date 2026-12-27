@@ -140,13 +140,13 @@ class MemoryManager:
         if self.engine_version.profile_instance:
             self._cfg["memory_v2_enabled"] = self.engine_version.engine in ("v2", "v3")
         if managed:
-            from src.config.memory_v3 import DEFAULTS, forget_setting
+            from src.config.memory_v3 import DEFAULTS, RECALL_QUOTAS, forget_setting, recall_capacity
             self._cfg["v3_allow_forget"], _ = forget_setting(app_cfg, prof_cfg)
             from src.memory.v3.store import V3Store
-            for key in ("max_facts_in_prompt", "recent_fact_quota", "semantic_fact_quota",
-                        "topic_member_limit", "semantic_distance"):
+            for key in (*RECALL_QUOTAS, "semantic_distance"):
                 if app_cfg.get(key) is None and prof_cfg.get(key) is None:
                     self._cfg[key] = DEFAULTS[key]
+            self._cfg["max_facts_in_prompt"] = recall_capacity(self._cfg)
             projection_root = str(v3_projection_root(self.engine_registry, self.engine_version))
             self.facts = V3Store(self.engine_registry, self.engine_version)
         else:

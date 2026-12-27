@@ -7,7 +7,7 @@ DEFAULTS = {
     "curation_active_limit": DEFAULT_CURATION_ACTIVE_LIMIT, "curation_batch_size": DEFAULT_CURATION_BATCH_SIZE,
     "curation_interval_days": 1, "curation_run_at_hour": None, "curation_run_at_minute": None,
     "recent_days": 3, "recent_fact_quota": 5, "semantic_fact_quota": 20, "semantic_distance": 0.60,
-    "max_facts_in_prompt": 30, "max_history_turns": 60, "reflection_history_enabled": False,
+    "max_history_turns": 60, "reflection_history_enabled": False,
     "diary_recent_days": 4, "diary_older_limit": 3,
     "context_turns": 2, "link_seed_limit": 3, "linked_fact_limit": 2, "topic_member_limit": 5,
     "topic_summary_limit": 2, "topic_directory_limit": 40, "v3_auto_rebuild": False,
@@ -35,7 +35,7 @@ PARTS = ("write", "topics", "maintenance")
 TEMPLATES = (*EDITABLE, *PARTS, "portrait", "anchor", "day", "diary")
 MAX_SAFE = 2**53 - 1
 RECALL_BOUNDS = {
-    "max_facts_in_prompt": (0, MAX_SAFE), "diary_recent_days": (0, 365),
+    "diary_recent_days": (0, 365),
     "diary_older_limit": (0, 50),
     "context_turns": (0, 200), "link_seed_limit": (0, 50),
     "linked_fact_limit": (0, 50), "topic_member_limit": (0, 50),
@@ -147,6 +147,14 @@ def forget_setting(global_memory, local):
     return False, "default"
 
 
+RECALL_QUOTAS = ("semantic_fact_quota", "recent_fact_quota", "topic_member_limit")
+
+
+def recall_capacity(cfg):
+    """Ordinary V3 requests have no second, independently configurable ceiling."""
+    return sum(cfg[k] for k in RECALL_QUOTAS)
+
+
 def resolve_settings(global_memory, card):
     global_memory = global_memory or {}
     card = card or {}
@@ -160,6 +168,7 @@ def resolve_settings(global_memory, card):
             cfg[key] = global_memory[key]
         if key not in GLOBAL_ONLY and local.get(key) is not None:
             cfg[key] = local[key]
+    cfg["max_facts_in_prompt"] = recall_capacity(cfg)
     cfg["v3_allow_forget"], _ = forget_setting(global_memory, local)
     # Only an explicit boolean may authorize automatic remote indexing.
     cfg["v3_auto_rebuild"] = cfg["v3_auto_rebuild"] is True

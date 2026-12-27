@@ -15,6 +15,15 @@ test('nanoyuan round trip without rounding or invented prices', () => {
 });
 
 const base=component;
+test('total follows edited slots, zero and cleared profile overrides', () => {
+  const vm = view();
+  vm.snapshot={effective:{},inherited_quotas:{semantic_fact_quota:20,recent_fact_quota:10,topic_member_limit:5}};
+  vm.draft={semantic_fact_quota:'15',recent_fact_quota:'5'};
+  assert.deepEqual(vm.recallCounts,[15,5,5]);
+  vm.draft.recent_fact_quota='0';
+  vm.draft.semantic_fact_quota='';
+  assert.deepEqual(vm.recallCounts,[20,0,5]);
+});
 function view(component=base) {
   const vm = Object.assign(component.data(), component.methods, {
     pid: 'unit', locale: 'en', generation: 0, $emit() {},
@@ -248,7 +257,7 @@ test('one V3 editor per scope, sparse recall overrides and no legacy thresholds'
     const keys = Object.values(ctx.groups).flat();
     assert.equal(new Set(keys).size, keys.length);
     for (const k of ['curation_active_limit','curation_interval_days','curation_batch_size',
-      'recent_days','recent_fact_quota','max_facts_in_prompt','semantic_distance','rolling_summary_enabled']) {
+      'recent_days','recent_fact_quota','semantic_fact_quota','topic_member_limit','semantic_distance','rolling_summary_enabled']) {
       assert.ok(keys.includes(k), k);
       assert.ok(strings.zh[k] && strings.en[k]);
     }
@@ -308,7 +317,8 @@ test('global and profile V3 forms autosave without a save button and fold techni
     visit(render(ctx, []));
     assert.equal(saves, 0);
     assert.equal(fields.get('curation_active_limit'), false);
-    for (const k of ['max_facts_in_prompt','semantic_fact_quota','topic_member_limit','diary_recent_days','diary_older_limit',
+    assert.equal(fields.has('max_facts_in_prompt'), false);
+    for (const k of ['semantic_fact_quota','topic_member_limit','diary_recent_days','diary_older_limit',
         'topic_summary_limit','topic_directory_limit','v3_auto_rebuild']) assert.equal(fields.get(k),false);
     assert.equal(fields.has('reflection_fact_limit'), false);
     assert.equal(fields.get('semantic_distance'), true);

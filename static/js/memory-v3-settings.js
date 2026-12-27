@@ -30,7 +30,7 @@
     link_seed_limit: ['从排名前几条事实查找关联（0–50）', 'Top matches to follow for links (0–50)'],
     linked_fact_limit: ['最多补充的关联事实数（0–50）', 'Additional linked facts (0–50)'],
     topic_member_limit: ['主题扩展总条数（0–50）', 'Extra facts across all topics (0–50)'],
-    rankHint: ['置顶单独保留。全库混合检索、近期和主题扩展分别取数，去重后受总上限约束。近期按更新时间从新到旧选取。', 'Pins are extra. Hybrid matches, recent facts and topic additions have separate quotas under the overall limit. Recent facts use the latest update time first.'],
+    rankHint: ['置顶另计。三项分别取数，不互相补位。近期按记忆更新时间排序。', 'Pins are extra. Unused places stay empty. Recent facts are ordered by last update.'],
     topicHint: ['目录只列主题名称。归纳提供相关主题的摘要内容，两者另计。', 'The directory lists names only. Summaries provide details from matching topics. Both are counted separately.'],
     topic_summary_limit: ['主题摘要数（0–50）', 'Topic summaries (0–50)'],
     topic_directory_limit: ['主题目录条数（0–500）', 'Topic directory entries (0–500)'],
@@ -39,7 +39,8 @@
     rebuildHint: ['默认不自动向远程服务发送。开启后，系统可将有效记忆、主题及摘要发送给当前嵌入服务，自动补齐历史向量，可能产生费用。全局设置适用于所有继承该项的人格。', 'Automatic remote sending is off by default. Enabling it allows active memories, topics and summaries to be sent to the current embedding service to fill historical gaps. Charges may apply. Global changes affect all profiles that inherit this setting.'],
     rebuild: ['重建索引…', 'Rebuild index…'],
     singleProfile: ['手动重建请进入单个人格的记忆设置确认。', 'To rebuild manually, review one profile at a time in its memory settings.'],
-    max_facts_in_prompt: ['非置顶记忆总上限', 'Total unpinned facts'],
+    recallTotal: ['每次最多召回', 'Maximum per request'],
+    recallUnit: ['条非置顶记忆', 'unpinned memories'],
     recent_days: ['近期天数（1–30）', 'Recent days (1–30)'],
     recent_fact_quota: ['近期事实条数（0–20）', 'Recent facts (0–20)'],
     semantic_fact_quota: ['全库混合检索条数（向量 + BM25，0–20）', 'Hybrid matches (vectors + BM25, 0–20)'],
@@ -240,11 +241,18 @@
             : [[cfg.v3_auto_enabled, this.l.needAuto], [cfg.v3_evolution_interval > 0, this.l.needInterval]])
         ].map(([ok,text]) => ({ok:!!ok,text}));
       },
+      recallCounts() {
+        return ['semantic_fact_quota','recent_fact_quota','topic_member_limit'].map(k => {
+          const raw=this.draft[k];
+          const inherited=this.snapshot.inherited_quotas?.[k] ?? this.snapshot.effective[k];
+          return raw == null || raw === '' ? inherited : Number(raw);
+        });
+      },
       groups() {
         if (this.evolutionOnly) return {personaReview:{self:['v3_self_evolution_daily','v3_evolution_interval'],turns:['v3_evolution_interval']}[this.evolutionMode] || []};
         return {
           basics:['enabled',preset],
-          recall:['max_facts_in_prompt','semantic_fact_quota','recent_days','recent_fact_quota','topic_member_limit',
+          recall:['semantic_fact_quota','recent_fact_quota','topic_member_limit','recent_days',
             'topic_summary_limit','topic_directory_limit','diary_recent_days','diary_older_limit',
             'context_turns','link_seed_limit','linked_fact_limit'],
           vectors:['vector_enabled','v3_auto_rebuild'],
@@ -496,7 +504,13 @@
               <p v-if="!snapshot.effective.v3_allow_forget" class="form-hint">{{ l.forgetOff }}</p>
             </template>
             <p v-if="group==='budget'" class="form-hint">{{ l.cost }}</p>
-            <p v-if="group==='recall'" class="form-hint">{{ l.recallHint }}</p>
+            <template v-if="group==='recall'">
+              <p class="cog-row" role="status" v-if="recallCounts.every(Number.isSafeInteger)">
+                <strong>{{ l.recallTotal }} {{ recallCounts.reduce((a,b)=>a+b,0) }} {{ l.recallUnit }}</strong>
+                <span class="form-hint">{{ recallCounts.join(' + ') }}</span>
+              </p>
+              <p class="form-hint">{{ l.rankHint }}</p>
+            </template>
             <p v-if="group==='cognition' && pid" class="form-hint">{{ l.schedule }} · {{ String(snapshot.effective.daily_run_at_hour).padStart(2,'0') }}:{{ String(snapshot.effective.daily_run_at_minute).padStart(2,'0') }}</p>
             <label v-for="k in keys" :key="k" class="param-row mem-cfg-item">
               <span class="param-label">{{ l[k] }}
@@ -508,7 +522,7 @@
                 <small v-if="k==='reflection_history_enabled'" class="form-hint">{{ l.reflectionHint }}</small>
                 <small v-if="k==='group_chat_merge_into_history'" class="form-hint">{{ l.groupHint }}</small>
                 <small v-if="k==='topic_directory_limit'" class="form-hint" style="display:block">{{ l.topicHint }}</small>
-                <small v-if="k==='recent_fact_quota'" class="form-hint" style="display:block">{{ l.rankHint }}</small>
+                <small v-if="k==='diary_recent_days'" class="form-hint" style="display:block">{{ l.recallHint }}</small>
                 <small v-if="k==='vector_enabled'" class="form-hint" style="display:block">{{ l.vectorHint }}</small>
                 <small v-if="k==='v3_auto_rebuild'" class="form-hint" style="display:block">{{ l.rebuildHint }}</small>
               </span>
