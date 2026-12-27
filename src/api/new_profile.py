@@ -24,7 +24,10 @@ def create_card(directory, profile_id, card):
         stage = Path(tmp) / profile_id
         registry = EngineRegistry(stage, profile_id)
         version = registry.initialize_new()
-        V3Store(registry, version)
+        store = V3Store(registry, version)
+        if card.get("persona_evolved"):
+            from src.memory.v3.cognition import record_initial_persona
+            record_initial_persona(store, card)
         # Backups must work even before the first chat opens the lazy store.
         with closing(ConversationStore(str(stage), max_turns=0)) as chat:
             if TurnLedger(chat).instance != version.profile_instance:

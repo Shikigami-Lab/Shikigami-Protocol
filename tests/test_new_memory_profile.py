@@ -43,6 +43,26 @@ class NewProfiles(unittest.IsolatedAsyncioTestCase):
         await settings_ext.load_existing_profile("old", self.request)
         self.assertFalse((self.root / "old").exists())
 
+    def test_initial_personality_predates_the_first_chat(self):
+        from src.memory.memory_manager import MemoryManager
+        from src.memory.source_policy import SourcePolicy
+        from src.memory.v3 import cognition
+        from src.memory.conversation_store import ConversationStore
+        card = dict(profile_id="sample", base_prompt="Curator",
+                    persona_evolved=dict(base_prompt="Night curator", core_anchor="Care for the exhibits."))
+        create_card(self.root, "sample", card)
+        home = self.root / "sample"
+        chat = ConversationStore(str(home))
+        self.addCleanup(chat.close)
+        mid = chat.append("user", "Check the east wing")
+        reg = EngineRegistry(home, "sample")
+        SourcePolicy(home, reg.inspect().profile_instance).restrict("single", mid, "deny_model")
+        manager = MemoryManager("sample", str(home), {"enabled":True, "vector_enabled":False})
+        self.addCleanup(manager.shutdown)
+        active = cognition.effective(manager, card)["persona_evolved"]
+        self.assertEqual(active["base_prompt"], "Night curator")
+        self.assertEqual(active["core_anchor"], "Care for the exhibits.")
+
     def test_import_and_collision(self):
         with patch.object(profiles_import, "PROFILES_DIR", str(self.root)):
             profiles_import._save_profile("sample", {"display_name":"Sample"})

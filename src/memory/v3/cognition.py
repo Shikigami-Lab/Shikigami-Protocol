@@ -256,6 +256,21 @@ def _append(db, kind, version, prior, draft, action, reason="", template="", job
                (kind, version + 1, _json(prior), _json(draft), action, reason, time.time(), template, job))
 
 
+def record_initial_persona(store, profile):
+    """Called only inside creation of a new, unpublished profile, before any turns."""
+    draft = _baseline(profile, "evolution", True)
+    fields = draft["fields"]
+    if not any(fields.get(key) for key in _EDIT["evolution"]):
+        return
+    # Never reclassify a migrated review as an authored starting point.
+    if fields.get("evolution_count") or fields.get("evolved_at"):
+        return
+    draft["legacy"] = False
+    with store.transaction() as db:
+        init(db)
+        _append(db, "evolution", 0, _baseline(profile, "evolution", False), draft, "manual")
+
+
 def _change(m, profile, kind, expected, *, changes=None, target=None):
     if not host.is_v3(m) or kind not in _KEYS or not _owner(m, profile):
         return {"status": "conflict"}
