@@ -206,6 +206,11 @@ def state(app, m, profile):
         entries = []
         for i, row in enumerate(rows):
             entry = dict(version=row["version"], updated_at=row["created"], triggered_by=row["action"])
+            if "partial" in row:
+                remaining = row["partial"]
+                entries.append(dict(entry, status="partial", can_rollback=False,
+                                    self_after=_body(profile, remaining), sources=remaining["refs"]))
+                continue
             if not row["usable"]:
                 entries.append(dict(entry, status="withdrawn", can_rollback=False))
                 continue

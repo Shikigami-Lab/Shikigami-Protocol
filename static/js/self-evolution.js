@@ -170,6 +170,10 @@ window.SK_COMPONENTS['self-evolution'] = {
         <details v-for="h in own.entries" :key="h.version" class="cog-fold">
           <summary>#{{h.version}} · {{dateText(h.updated_at)}} · {{h.triggered_by==='self' ? tr('By the character','角色自己') : tr('By you','你')}}</summary>
           <p v-if="h.status==='withdrawn'">{{tr('Source withdrawn. This version is no longer used.','来源已撤回，不再使用这一版。')}}</p>
+          <template v-else-if="h.status==='partial'">
+            <p class="form-hint">{{tr('Some sources were withdrawn. Only the remaining text is shown.','部分来源已撤回，仅显示仍有效的内容。')}}</p>
+            <div class="cog-text">{{h.self_after}}</div>
+          </template>
           <template v-else>
             <p v-if="h.self_before && h.self_after && h.self_before !== h.self_after" class="form-hint">{{sizeChange(h)}}</p>
             <p v-if="h.reason">{{h.reason}}</p>

@@ -330,6 +330,12 @@ class SelfEvolution(IsolatedAsyncioTestCase):
         self.policy.restrict("single", 1, "deny_model")
         self.assertNotIn("Walk slowly.", self.persona())
         self.assertIn("I prefer quiet rooms.", self.persona())
+        entry = self.state()["entries"][0]
+        self.assertEqual(entry["status"], "partial")
+        self.assertFalse(entry["can_rollback"])
+        self.assertEqual(entry["self_after"], self.state()["current"]["self"])
+        self.assertNotIn("Walk slowly.", str(entry))
+        self.assertNotIn("independent", entry)
         self.assertIn("Pause.", self.persona())
 
     async def test_reordering_manual_sections_keeps_both_independent_sources(self):
