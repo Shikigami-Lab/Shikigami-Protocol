@@ -566,12 +566,16 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
             if manual and _day_version(db, day) != version:
                 return {"status": "conflict"}
             row = db.execute(f"SELECT * FROM {table} WHERE date=?", (day,)).fetchone()
-            if manual and row and (row["status"] in ("failed", "withdrawn") or
-                                   row["fingerprint"] != _hash([row["template"], starts, layout])):
+            # Earlier checkpoints counted dialogue pages only. Reflections now
+            # follow that dialogue, so the completed prefix retains its offsets.
+            upgrading = row and row["template"] and not row["template"].startswith("day:")
+            offsets = [page["refs"] for page in _pages(m, entries)] if upgrading else layout
+            changed = row and row["fingerprint"] != _hash([row["template"], starts, offsets])
+            if manual and row and (row["status"] in ("failed", "withdrawn") or changed):
                 row = None
             if row and row["status"] not in ("partial", "paused_budget", "pending"):
                 return {"status": "idle"}
-            if row and row["fingerprint"] != _hash([row["template"], starts, layout]):
+            if row and changed:
                 db.execute("UPDATE v3_days SET status='withdrawn',parts='[]' WHERE date=?", (day,))
                 return {"status": "conflict"}
             # Freeze only the macro clock across validation and paid page resumes.
@@ -579,13 +583,18 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
             instructions = _instructions(m, app, card, day, macro_now, count)
             system, pattern, context = instructions
             inputs = ["day-record", instructions, dependencies]
-            template = _hash(inputs)
+            template = "day:" + _hash(inputs)
             fingerprint = _hash([template, starts, layout])
             parts = json.loads(row["parts"]) if row else []
             db.execute("INSERT OR IGNORE INTO v3_day_usage VALUES(?,?)", (day, len(parts)))
             calls = db.execute("SELECT calls FROM v3_day_usage WHERE date=?", (day,)).fetchone()[0]
-            if row and row["template"] != template:
+            if row and not upgrading and row["template"] != template:
                 parts = []
+            if parts:
+                # A paid draft can still depend on yesterday's text. Carry its
+                # actual references across further pauses, never into a fresh day.
+                known = {_hash(ref) for ref in refs}
+                refs.extend(ref for ref in json.loads(row["refs"]) if _hash(ref) not in known)
             db.execute(f"""INSERT OR REPLACE INTO {table}
                        (date,status,owner,updated,fingerprint,template,refs,parts,macro_at)
                        VALUES(?,'running',?,?,?,?,?,?,?)""",
@@ -596,11 +605,13 @@ async def process(app, session, m, *, ledger=None, transport=None, now=None,
 
     def valid():
         try:
+            blocked = _blocked_days(m)
             if (not bound() or not host._enabled(m, session)
                     or not m._cfg.get("day_summary_enabled")
                     or m._cfg.get("extraction_llm_preset") != preset
                     or _scope(m) != stamp or not memory_group_sources_allowed(app, session.profile_id, refs)
-                    or day in _blocked_days(m) or day not in _verified(m, {day: refs})
+                    or day in blocked or day not in _verified(m, {day: refs})
+                    or any(r.get("prior_day") in blocked for r in refs)
                     or (not manual and m.day_store.has_summary_for(day))):
                 return False
             live, current_refs = cognition.effective_with_evolution_refs(m, host._profile(session))

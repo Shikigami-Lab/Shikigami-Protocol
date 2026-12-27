@@ -560,6 +560,28 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.m._cfg["reflection_history_enabled"] = False
         self.assertEqual([record["date"] for record in diary.prompt_rows(self.m)], ["2092-02-03"])
 
+    async def test_checkpoint_from_before_paged_reflections_keeps_paid_prefix(self):
+        self.m._cfg.update(v3_page_chars=4, reflection_history_enabled=True)
+        self.turn("ABCDEFGH", at(2))
+        self.m.reflections.append("Idea", at(2, 2))
+        day = "2092-02-02"
+        with self.m.facts.transaction() as db:
+            starts = diary._settings(db)
+        _, entries = next(diary._sources(self.m, self.session, self.app, self.card, starts, at(3), set()))
+        refs = [page["refs"] for page in diary._pages(self.m, entries)]
+        template = diary._hash(["private-entry-v2"])
+        signature = diary._hash([template, starts, refs])
+        with self.m.facts.transaction() as db:
+            db.execute("""INSERT INTO v3_days(date, status, updated, template, fingerprint, refs, parts)
+                VALUES(?, 'paused_budget', ?, ?, ?, ?, ?)""",
+                (day, at(3), template, signature, json.dumps(sum(refs, [])), '[{"diary":"Earlier draft"}]'))
+        self.assertEqual(await self.tick(at(4)), "completed")
+        prompts = [c.kwargs["prompt"] for c in self.fake.await_args_list]
+        self.assertIn("Earlier draft", prompts[0])
+        self.assertNotIn("ABCD", str(prompts))
+        self.assertIn("EFGH", prompts[0])
+        self.assertIn("Idea", prompts[-1])
+
     async def test_long_message_resume_without_resending_paid_page(self):
         self.m._cfg["v3_page_chars"] = 10
         self.turn("ABCDEFGHIJ0123456789", at(2))
