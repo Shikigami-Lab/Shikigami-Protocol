@@ -126,8 +126,8 @@ window.SK_COMPONENTS['memory-cognition'] = {
     async review(anchor=false) {
       if (this.dirty || !this.scope?.editable || this.saving || this.conflict) return;
       if (!await this.ask(anchor ? this.tr('Use the memory model to extract core traits from the original persona?', '调用记忆模型，从基础人设提取核心锚点？') : this.tr(
-          'Use the memory model to review a sample of available private chat from the last 90 days? This uses your API budget. Accepted changes are saved to revision history.',
-          '调用记忆模型，从近 90 天仍可用的单聊中抽样整理？会消耗 API 额度，修改会保存至历史版本。'))) return;
+          'Use the memory model to review a sample from across your available private chat history? This uses your API budget. Accepted changes are saved to revision history.',
+          '调用记忆模型，从全部可用单聊历史中抽样整理？会消耗 API 额度，修改会保存至历史版本。'))) return;
       const {url,key,pid}=this.scope, seq=this.seq;
       this.saving=true;
       this.note=this.tr('Reviewing…','正在整理…');

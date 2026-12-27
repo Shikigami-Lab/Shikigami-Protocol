@@ -287,7 +287,56 @@ def _unique(pairs):
     return result
 
 
-def _parse(text):
+def _bind_evidence(command, rows):
+    """The model selects sources. Bind the displayed text, never search for an approximate quote."""
+    op = dict(command)
+    if "revision" in op:
+        revision = op.pop("revision")
+        if op.setdefault("expected_revision", revision) != revision:
+            raise ValueError("conflicting revision")
+    if op.get("op") in ("add", "update") and "topics" in op:
+        names = op["topics"]
+        if isinstance(names, list) and names and not op.keys() & {"topic", "related_topics"}:
+            op["topic"], op["related_topics"] = names[0], names[1:]
+            del op["topics"]
+    refs, quotes = op.get("evidence"), op.get("quotes", {})
+    if not isinstance(refs, list) or not refs or not isinstance(quotes, dict):
+        return op
+    bound, quotes = [], dict(quotes)
+    for item in refs:
+        if isinstance(item, str):
+            key = item
+        elif isinstance(item, dict):
+            source = {k:v for k,v in item.items() if k != "quote"}
+            if set(source) == {"reference"}:
+                key = source["reference"]
+            elif set(source) == {"source"}:
+                key = source["source"]
+            elif set(source) == {"source", "id"}:
+                key = f"{source['source']}:{source['id']}"
+            else:
+                raise ValueError("invalid reference")
+        else:
+            raise ValueError("invalid reference")
+        if not isinstance(key, str):
+            raise ValueError("invalid reference")
+        if isinstance(item, dict) and "quote" in item and quotes.setdefault(key, item["quote"]) != item["quote"]:
+            raise ValueError("conflicting evidence")
+        bound.append(key)
+    if op["op"] in ("add", "update"):
+        bound.extend(key for key in quotes if key not in bound)
+    if bound[0] in quotes and op.setdefault("quote", quotes[bound[0]]) != quotes[bound[0]]:
+        raise ValueError("conflicting primary evidence")
+    for i, key in enumerate(bound):
+        if key in rows:
+            (quotes if i else op).setdefault(key if i else "quote", rows[key]["content"])
+    op["evidence"] = bound
+    if quotes:
+        op["quotes"] = quotes
+    return op
+
+
+def _parse(text, rows=None):
     try:
         result = json.loads(text, object_pairs_hook=_unique)
         _json(result).encode()  # Reject non-finite numbers and unpaired surrogates.
@@ -308,26 +357,20 @@ def _parse(text):
             or not isinstance(result.get('remaining', []), (str, list))
             or type(result.get('continue', False)) is not bool):
         raise ValueError('invalid memory decision')
-    # Canonicalize redundant transport forms. Source spans, target scope
-    # and optimistic concurrency still go through the ordinary write checks.
-    for op in result["operations"]:
+    # Normalise each proposed write separately. A conflicting citation must
+    # not discard a sibling, or let half an atomic group commit.
+    errors = []
+    commands = result["operations"]
+    for index, op in enumerate(commands):
         if op.get("op") not in ("add", "update", "keep", "reinforce", "archive", "forget", "merge", "link"):
             continue
-        if "revision" in op:
-            revision = op.pop("revision")
-            if op.setdefault("expected_revision", revision) != revision:
-                raise ValueError("conflicting revision")
-        refs, quotes = op.get("evidence"), op.get("quotes")
-        if (isinstance(refs, list) and refs and isinstance(refs[0], str)
-                and isinstance(quotes, dict) and refs[0] in quotes):
-            first = quotes[refs[0]]
-            if op.setdefault("quote", first) != first:
-                raise ValueError("conflicting primary evidence")
-        # Some providers put secondary citations only in the keyed quote map.
-        # Bind those keys to this page too. _evidence validates every exact span.
-        if (op["op"] in ("add", "update") and isinstance(refs, list) and refs
-                and isinstance(quotes, dict)):
-            refs.extend(key for key in quotes if key not in refs)
+        try:
+            commands[index] = _bind_evidence(op, rows or {})
+        except ValueError as error:
+            errors.append(error)
+            commands[index] = dict(op, evidence=[])
+    if errors and len(errors) == len(commands) and not result.get("reads"):
+        raise errors[0]
     reads = result.get("reads", [])
     valid = [r for r in reads if isinstance(r, dict) and set(r) == {"name","query"}
              and r["name"] in ("history_search", "memory_search", "topic_read", "timeline", "entry_page")
@@ -535,7 +578,7 @@ def make_decider(m, profile, app, ledger, *, transport=None):
                                            admit_send=guard, **route)
         if targets:
             return _recheck_reply(response.text, recheck, targets)
-        reply = _parse(response.text)
+        reply = _parse(response.text, data["rows"])
         _bind_candidates(reply["operations"], data["candidates"])
         _resolve_topics(reply, data["topics"])
         if not user_evidence and isinstance(reply.get('cognition'), list):

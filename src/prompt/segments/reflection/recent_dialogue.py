@@ -48,6 +48,8 @@ class ReflectionRecentDialogueSegment(PromptSegment):
             # Keep both sides of the latest exchange, including any follow-up
             # messages. Never expand beyond the configured history window.
             def human(m):
+                if m.get("source", "single") == "single" and m.get("role"):
+                    return m["role"] == "user"
                 sender = (m.get("sender") or "").strip()
                 return sender == user_name or (not sender and m.get("role", "user") == "user")
 

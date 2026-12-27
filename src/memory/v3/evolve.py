@@ -6,16 +6,13 @@ Drafts share the v3_cognition table under their own kind, so the interval-based
 evolution history stays intact and takes over again when this is switched off.
 """
 import asyncio
-from collections import defaultdict
 from contextlib import closing
 from copy import deepcopy
 from . import attribution
 from datetime import datetime
 from hashlib import sha256
-from itertools import zip_longest
 import json
 import logging
-import math
 import sqlite3
 from string import Template
 import time
@@ -34,12 +31,6 @@ log = logging.getLogger(__name__)
 
 KIND = "self"
 FIELDS = ("anchor", "self")
-MAX_ABOUT = 300
-_LIMITS = {"anchor": 4000, "self": 24000}
-_ROWS = 24          # Rows the character reads.
-_FOUND = 100        # Rows the memory agent chooses from.
-_ROW_CHARS = 600
-_OUTPUT = 12000     # Chat presets often cap replies below one rewritten persona.
 _PATIENCE = 300     # Seconds. Reasoning models think before they write.
 _EMPTY = dict(fields={}, refs=[], authored="")
 
@@ -50,6 +41,8 @@ def _json(value):
 
 def init(db):
     cognition.init(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS v3_self_checkpoint(
+        id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER, authored TEXT, manifest TEXT)""")
     db.execute("""CREATE TABLE IF NOT EXISTS v3_self_runs(
         id INTEGER PRIMARY KEY, started REAL, finished REAL, origin TEXT, about TEXT,
         status TEXT, version INTEGER, reason TEXT, requests INTEGER DEFAULT 0)""")
@@ -66,7 +59,7 @@ def _enabled(m, profile):
                 and cognition._enabled(m, profile, "evolution"))
 
 
-def _versions(db, allowed, verify):
+def _versions(db, allowed, verify, scope):
     """Newest first, with the versions whose sources can still be used."""
     rows = [dict(version=r["version"], draft=json.loads(r["draft"]), prior=json.loads(r["prior"]),
                  action=r["action"], reason=r["reason"], created=r["created"], job=r["job_id"])
@@ -75,10 +68,16 @@ def _versions(db, allowed, verify):
     valid = verify(cited) if cited and allowed and verify else set()
     for row in rows:
         row["usable"] = not row["draft"]["refs"] or row["version"] in valid
-    if rows and not rows[0]["usable"] and allowed:
+        if row["draft"].get("unlinked_scope") not in (None, scope):
+            row["usable"] = False
+    if (rows and not rows[0]["usable"] and allowed
+            and rows[0]["draft"].get("unlinked_scope") in (None, scope)):
         latest = attribution.inherit_history(rows[0]["draft"], (row["prior"] for row in rows))
         partial = attribution.project(latest, verify)
-        if partial and partial["fields"].get("self", "").strip():
+        # A wholly withdrawn generated revision restores its predecessor, including
+        # the text it replaced. Independent surviving edits stay in force.
+        if (partial and partial["fields"].get("self", "").strip()
+                and (partial["refs"] or rows[0]["action"] != KIND)):
             rows[0]["partial"] = partial
     return rows
 
@@ -95,10 +94,15 @@ def _token(m, rows, current, scope):
     return sha256(_json(raw).encode()).hexdigest()
 
 
+def _source_scope(m):
+    policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
+    return policy.memory_version()
+
+
 def _read(m, db, *, stored=True):
     scope = cognition._scope(m)
     init(db)
-    rows = _versions(db, scope[2], cognition._verify(m, stored=stored))
+    rows = _versions(db, scope[2], cognition._verify(m, stored=stored), _source_scope(m))
     current = _current(rows)
     return rows, current, _token(m, rows, current, scope)
 
@@ -254,7 +258,7 @@ def _write(m, profile, expected, change):
 def edit(m, profile, changes, *, expected_revision):
     """The user confirms the starting texts or edits them later."""
     if (not isinstance(changes, dict) or not changes or not changes.keys() <= set(FIELDS)
-            or any(not isinstance(v, str) or len(v) > _LIMITS[k] for k, v in changes.items())):
+            or any(not isinstance(v, str) for v in changes.values())):
         raise ValueError("invalid_edit")
 
     def change(rows, current):
@@ -340,7 +344,7 @@ def start_review(app, session, origin, **options):
 def start(app, session, about, origin, **options):
     """Run in the background. The conversation never waits for it."""
     about = " ".join(about.split()) if isinstance(about, str) else ""
-    m = _ready(app, session, manual=origin == "manual") if 0 < len(about) <= MAX_ABOUT else None
+    m = _ready(app, session, manual=origin == "manual") if about else None
     if m is None:
         return False
     with m.facts.transaction() as db:
@@ -433,17 +437,11 @@ def _reply(text):
     return data
 
 
-def _strings(value, limit, size=80):
-    if not isinstance(value, list):
-        return []
-    items = [" ".join(v.split())[:size] for v in value if isinstance(v, str) and v.strip()]
-    return list(dict.fromkeys(items))[:limit]
-
-
-def _corpus(m, session, app, profile):
+def _corpus(m, session, app, profile, *, after=0, cutoff=None):
     """Every direct message that memory may read, oldest first, including imported history."""
     rows = []
-    for _, entries in diary._sources(m, session, app, profile, (0, 0, None), time.time(), set(), manual=True):
+    for _, entries in diary._sources(m, session, app, profile, (0, 0, None), cutoff or time.time(), set(),
+                                    manual=True, single_after=after):
         rows.extend(e for e in entries if e[0]["source"] == "single")
     return rows
 
@@ -457,48 +455,10 @@ def _thoughts(m):
         ids = [r[0] for r in db.execute("SELECT id FROM thoughts ORDER BY id DESC LIMIT 12")]
     policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
     found = visibility._verify_stream(m, policy, "reflection", ids)
-    return [_row((dict(source="reflection", id=mid, timestamp=stamp, speaker_role=role, content_hash=digest), 0, text), 0)
+    return [dict(source="reflection", id=mid, timestamp=stamp, speaker_role=role,
+                 content_hash=digest, content=text, start_char=0, end_char=len(text),
+                 quote_hash=message_hash(text))
             for mid, (stamp, role, digest, masks, text, _) in sorted(found.items()) if text and not masks]
-
-
-def _search(corpus, queries, limit):
-    """Literal matches spread over months, each with the lines around it."""
-    texts = [text.casefold() for _, _, text in corpus]
-    scores, places = defaultdict(float), {}
-    for query in queries:
-        for term in dict.fromkeys(query.casefold().split()):
-            found = [i for i, text in enumerate(texts) if term in text]
-            if not found:
-                continue
-            weight = math.log(1 + len(texts) / len(found))
-            for i in found:
-                # What the other person said is short and seldom repeats itself.
-                scores[i] += weight * (1.5 if corpus[i][0]["speaker_role"] == "user" else 1)
-                places.setdefault(i, texts[i].find(term))
-    best = sorted(scores, key=scores.get, reverse=True)
-    months = defaultdict(list)
-    for i in best:
-        months[datetime.fromtimestamp(corpus[i][0]["timestamp"]).strftime("%Y-%m")].append(i)
-    # Alternate the strongest matches overall with the strongest of each month in turn,
-    # so one intense evening cannot hide how things were earlier.
-    spread = [i for layer in zip_longest(*(months[k] for k in sorted(months))) for i in layer if i is not None]
-    chosen = {}
-    for i in (i for pair in zip(best, spread) for i in pair):
-        for j in (i, i - 1, i + 1):
-            if (0 <= j < len(corpus) and len(chosen) < limit and j not in chosen
-                    and abs(corpus[j][0]["timestamp"] - corpus[i][0]["timestamp"]) < 1800):
-                chosen[j] = places.get(j, 0)
-        if len(chosen) >= limit:
-            break
-    return chosen
-
-
-def _row(entry, at):
-    ref, offset, text = entry
-    left = 0 if len(text) <= _ROW_CHARS else min(max(0, at - _ROW_CHARS // 3), len(text) - _ROW_CHARS)
-    piece = text[left:left + _ROW_CHARS]
-    return dict(ref, start_char=offset + left, end_char=offset + left + len(piece),
-                quote_hash=message_hash(piece), content=piece)
 
 
 def _show(rows):
@@ -529,6 +489,15 @@ class _Review:
         self.head = rows[0]["version"] if rows else 0
         self.job = f"self-{run_id or 0}-{time.time_ns()}"
         self.supplied = []
+        self.reading = None
+        self.previous = {}
+        with m.facts._connection(write=False) as db:
+            trigger = db.execute("SELECT origin FROM v3_self_runs WHERE id=?", (run_id,)).fetchone()
+            self.manual = not trigger or trigger[0] == "manual"
+            row = db.execute("SELECT manifest FROM v3_self_checkpoint WHERE version=? AND authored=?",
+                             (self.head, self.authored)).fetchone()
+            if row and self.current and self.current["version"] == self.head:
+                self.previous = json.loads(row[0])
         self.remaining = None
         self.portrait_version = None
         self.activities = []
@@ -541,6 +510,8 @@ class _Review:
             return False
         profile = host._profile(self.session)
         if _authored(profile) != self.authored or not _enabled(m, profile):
+            return False
+        if self.reading and not self.reading.valid():
             return False
         if self.activities and not activity.check(m, self.session, self.app, self.activities):
             return False
@@ -555,6 +526,20 @@ class _Review:
                 and (not stored or 0 in cognition._verify(m, stored=True)({0: stored}))
                 and (not self.supplied or 0 in cognition._verify(m)({0: self.supplied})))
 
+    def checkpoint(self, db, version):
+        db.execute("INSERT OR REPLACE INTO v3_self_checkpoint VALUES(1,?,?,?)",
+                   (version, self.authored, _json(self.reading.checkpoint)))
+
+    def unchanged(self, reason):
+        if not self.valid():
+            raise _Stop("source_changed")
+        with self.m.facts.transaction() as db:
+            saved, current, _ = _read(self.m, db)
+            if current != self.current or saved[0]["version"] != self.head:
+                raise _Stop("source_changed")
+            self.checkpoint(db, self.head)
+        return dict(status="unchanged", reason=reason)
+
     async def ask(self, system, data, *, own_voice=False):
         if self.remaining is not None:
             if self.remaining <= 0:
@@ -564,7 +549,7 @@ class _Review:
             with self.m.facts.transaction() as db:
                 db.execute("UPDATE v3_self_runs SET requests=requests+1 WHERE id=?", (self.run_id,))
         # The memory model looks things up. Only the character's own model writes for the character.
-        options = dict(preset="", minimum_output=_OUTPUT, timeout=_PATIENCE) if own_voice else {}
+        options = dict(preset="", timeout=_PATIENCE) if own_voice else {}
         text = await specialist.generate(self.app, self.m, purpose="evolution", job_id=self.job, system=system,
                                          prompt=_json({"input": data}), valid=self.valid, ledger=self.ledger,
                                          transport=self.transport, **options)
@@ -575,7 +560,7 @@ class _Review:
                                  (card.get("user_persona") or {}).get("introduction") or "")
 
 
-def _apply_edits(body, edits):
+def _apply_edits(body, edits, *, changes=None):
     """Resolve every operation against the same version before applying the batch."""
     if not isinstance(edits, list) or not edits:
         raise _Stop("invalid_reply")
@@ -598,8 +583,11 @@ def _apply_edits(body, edits):
         if start < pos:
             raise _Stop("invalid_reply")
         if op == "add":
-            text = body[start:end] + "\n\n" + text
+            start = end
+            text = "\n\n" + text
             preserved = True
+        if changes is not None and text != body[start:end]:
+            changes.append((start, end, text))
         preserved = preserved or bool(body[pos:start].strip())
         parts.extend((body[pos:start], text))
         pos = end
@@ -618,10 +606,10 @@ def _independent_draft(data, rows):
 
 
 async def run(app, session, m, about, *, run_id=None, ledger=None, transport=None, limit=None):
-    """Search with the memory model, then let the character read and decide."""
+    """Draft from authorized material, read more on demand and settle against the saved persona."""
     try:
         review = _Review(app, session, m, run_id, ledger, transport)
-        review.remaining = limit
+        review.remaining = host.options(m)["max_requests"] if limit is None else limit
         if not _active(m, review.profile, review.current):
             return dict(status="failed", reason="disabled")
         locale, fields = review.locale, review.current["draft"]["fields"]
@@ -632,23 +620,23 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
                 raise _Stop("missing_template")
             return Template(text).safe_substitute(values)
 
-        corpus = await asyncio.to_thread(_corpus, m, session, app, review.profile)
-        if not corpus:
-            return dict(status="failed", reason="no_history")
-        recent = [_row(e, 0) for e in corpus[-6:]]
-        review.supplied = _refs(recent)
-        found = await review.ask(rule("find"), dict(about=about, recent=list(_show(_label(recent)).values())))
-        queries = _strings(found.get("queries"), 8)
-        hits = await asyncio.to_thread(_search, corpus, queries, _FOUND)
-        rows = _label([_row(corpus[i], at) for i, at in hits.items()])
-        if len(rows) > _ROWS:
-            review.supplied = _refs(rows.values())
-            picked = await review.ask(rule("pick"), dict(about=about, rows=_show(rows)))
-            keep = [k for k in _strings(picked.get("rows"), _ROWS) if k in rows]
-            rows = _label([rows[k] for k in (keep or list(rows)[-_ROWS:])])
-        seen = {(r["id"], r["start_char"]) for r in rows.values()}
-        rows.update(_label([r for r in recent if (r["id"], r["start_char"]) not in seen], len(rows)))
+        from .persona_reading import Reading
+        cutoff = time.time()
 
+        def history(after=0):
+            return _corpus(m, session, app, review.profile, after=after, cutoff=cutoff)
+
+        def open_book():
+            last = review.previous.get("messages", 0)
+            return Reading(m, history(last), review.previous, history if last else None, manual=review.manual)
+
+        book = review.reading = await asyncio.to_thread(open_book)
+        rows = _label(book.initial)
+        if not rows and not book.shown:
+            if review.previous:
+                return review.unchanged("没有新材料" if locale == "zh" else "No new material")
+            return dict(status="failed", reason="no_history")
+        review.supplied = _refs(rows.values())
         review.portrait_version = cognition.history(m, review.profile, "portrait")["revision"]
         card = cognition.effective(m, review.profile)
         macros = review.macros(card)
@@ -665,55 +653,62 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
                                 for row in review.activities if row["visibility"] == "visible"])
         if (card.get("user_portrait_config") or {}).get("enabled"):
             data["portrait"] = (card.get("user_portrait") or {}).get("content", "")
-        selected_ids = {r["id"] for r in rows.values()}
-        data["memories"] = [f.content for f in visibility.authorized(m, active=True)
-                            if f.kind != "address" and f.evidence
-                            and all(ref["source"] == "single" for ref in f.evidence)
-                            and any(ref["id"] in selected_ids for ref in f.evidence)]
-        if hasattr(m, "day_store"):
-            data["days"] = diary.prompt_rows(m, single_only=True)[-5:]
-        for look in (True, False):
-            system = "\n\n".join([rule("heading"), anchor, task, *([rule("write_look")] if look else []), output])
+        while True:
+            can_read = review.remaining > 2
+            system = "\n\n".join([rule("heading"), anchor, task,
+                                  *([rule("write_look")] if can_read else []), output])
             review.supplied = _refs([*rows.values(), *thoughts])
-            reply = await review.ask(system, dict(data, rows=_show(rows)), own_voice=True)
-            more = _strings(reply.get("look"), 4) if look and "draft" not in reply else []
-            if not more:
+            materials = book.context()
+            reply = await review.ask(system, dict(data, **materials, rows=_show(rows)), own_voice=True)
+            if "look" not in reply or "draft" in reply:
                 break
-            hits = await asyncio.to_thread(_search, corpus, more, _ROWS)
-            seen = {(r["id"], r["start_char"]) for r in rows.values()}
-            extra = [r for r in (_row(corpus[i], at) for i, at in hits.items())
-                     if (r["id"], r["start_char"]) not in seen]
+            if not can_read:
+                raise _Stop("invalid_reply")
+            try:
+                extra, matches = await asyncio.to_thread(book.read, reply["look"])
+            except ValueError as exc:
+                raise _Stop("invalid_reply") from exc
             rows.update(_label(extra, len(rows)))
-        independent, cited = _independent_draft(reply, rows)
+            data["last_read"] = dict(matches=matches, added_rows=len(extra))
+        evidence = {**_show(rows), **materials["memories"], **materials["days"]}
+        independent, cited = _independent_draft(reply, evidence)
         original = {k: expand_macros(review.profile.get(k) or "", macros)
                     for k in ("base_prompt", "style_constraint")}
         body = _body(review.profile, review.current["draft"])
-        material = dict(original=original, draft=independent, rows=_show(cited), current=body)
+        material = dict(original=original, draft=independent, rows=cited, current=body,
+                        previous_review=book.changes["last_review"],
+                        without_quotes=[k for k in cited if k in book.sources and not book.sources[k]])
         system = "\n\n".join([rule("heading"), anchor, rule("settle")])
         settled = await review.ask(system, material, own_voice=True)
         reason = settled.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             raise _Stop("invalid_reply")
         if settled.get("op") == "unchanged" and set(settled) == {"op", "reason"}:
-            return dict(status="unchanged", reason=reason)
+            return review.unchanged(reason)
         if set(settled) - {"edits", "reason", "let_go"}:
             raise _Stop("invalid_reply")
-        text = _apply_edits(body, settled.get("edits"))
+        changes = []
+        text = _apply_edits(body, settled.get("edits"), changes=changes)
         let_go = settled.get("let_go", [])
         if not isinstance(let_go, list) or any(not isinstance(s, str) or not s.strip() for s in let_go):
             raise _Stop("invalid_reply")
         if text == body:
-            return dict(status="unchanged", reason=reason)
+            return review.unchanged(reason)
         if not review.valid():
             return dict(status="failed", reason="source_changed")
-        refs = _refs([*cited.values(), *thoughts])
+        refs = _refs([*(rows[k] for k in cited if k in rows), *thoughts])
+        inherited = {}
+        for key in cited:
+            for ref in book.sources.get(key, []):
+                inherited[_json(ref)] = ref
+        inherited = list(inherited.values())
         with m.facts.transaction() as db:
             saved, current, _ = _read(m, db)
             if ((saved[0]["version"] if saved else 0) != review.head or current != review.current
-                    or 0 not in cognition._verify(m)({0: refs})):
+                    or 0 not in cognition._verify(m)({0: refs})
+                    or 0 not in cognition._verify(m, stored=True)({0: inherited})):
                 return dict(status="failed", reason="source_changed")
             draft = deepcopy(current["draft"])
-            draft["fields"]["self"] = text
             draft.pop("layered", None)
             draft["authored"] = review.authored
             draft["independent"] = independent
@@ -722,9 +717,12 @@ async def run(app, session, m, about, *, run_id=None, ledger=None, transport=Non
             if base.get("layered"):
                 base["fields"]["self"] = body
                 base.pop("parts", None)
-            attribution.attribute(base, draft, refs)
+            if material["without_quotes"]:
+                draft["unlinked_scope"] = _source_scope(m)
+            attribution.edited_body(base, draft, changes, refs + inherited)
             version = _append(db, saved, current, draft, KIND, reason,
                               sha256(task.encode()).hexdigest(), review.job)
+            review.checkpoint(db, version)
         return dict(status="changed", version=version, reason=reason)
     except _Stop as exc:
         return dict(status="failed", reason=str(exc))

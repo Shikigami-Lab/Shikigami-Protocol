@@ -34,7 +34,7 @@ class ReflectionPrevThoughtSegment(PromptSegment):
         topic = (prev.get("topic_anchor") or prev.get("topic_hint") or "").strip()
         # An optional review may have been declined. The candidate list
         # supplies fresh facts and the speech log records actual questions.
-        if (prev.get("chosen_topic") or {}).get("source") == "user_todo_review":
+        if (prev.get("chosen_topic") or {}).get("source") in ("user_todo_review", "user_life", "conversation_recall"):
             topic = ""
         updated_at = prev.get("updated_at") or 0
         thoughts = recent(ctx.app, ctx.session, prev, locale, include_latest=True)

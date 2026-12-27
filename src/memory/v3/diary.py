@@ -114,7 +114,7 @@ def _directory(m, db, stamp, day):
     return token, legacy, native, unchanged, blocked
 
 
-def _read(m, *, day=None, offset=0, limit=None, snapshot="", single_only=False):
+def _read(m, *, day=None, offset=0, limit=None, snapshot="", single_only=False, include_proof=False):
     if not host.is_v3(m) or not m._cfg.get("enabled"):
         if snapshot:
             raise StaleEngine("Day projection changed")
@@ -151,6 +151,10 @@ def _read(m, *, day=None, offset=0, limit=None, snapshot="", single_only=False):
             item["sources"] = [{k: ref[k] for k in ("source", "id", "timestamp", "speaker_role",
                                                     "start_char", "end_char")} for ref in evidence[key]
                                if not ref.get("prior_day") and not policy.retains(ref, detached)]
+            if include_proof:
+                # Internal consumers need the same content and span hashes we verified.
+                # Never add them to the public diary projection.
+                item["sources"] = evidence[key]
         items.append(item)
     # Legacy drafts without citations inherit only the clean migration boundary.
     # Never revive one behind a withdrawn or deleted native entry.
@@ -204,13 +208,15 @@ def prompt_rows(m, *, single_only=False):
             and (r["summary"] or r["diary"])]
 
 
-def _sources(m, session, app, profile, starts, cutoff, skipped, *, manual=False):
+def _sources(m, session, app, profile, starts, cutoff, skipped, *, manual=False, single_after=None):
     """Only closed turns with the original audience. Group replies must be our own."""
     since = min(x for x in starts[1:] if x is not None)
     zone = m._cfg.get("timezone")
     policy = SourcePolicy(m._storage_root, m.engine_version.profile_instance, profile_id=m._profile_id)
     days = {}
     for stream in memory_extraction_sources(session, app, profile):
+        if single_after is not None and stream != "single":
+            continue
         path = visibility._path(m, stream)
         if not path or path.is_symlink() or not path.is_file():
             continue
@@ -224,6 +230,8 @@ def _sources(m, session, app, profile, starts, cutoff, skipped, *, manual=False)
                 for mid, ts in db.execute(f"""SELECT id,timestamp FROM messages
                         WHERE timestamp>=? AND timestamp<? AND role IN ('user','assistant')
                         AND generation_status='completed' {exclude}""", (since, cutoff)):
+                    if single_after is not None and mid <= single_after:
+                        continue
                     day = _local_time(ts, zone).date().isoformat()
                     if day not in skipped:
                         days.setdefault(day, {}).setdefault(stream, {})[mid] = (None, "")
@@ -242,6 +250,8 @@ def _sources(m, session, app, profile, starts, cutoff, skipped, *, manual=False)
                 JOIN messages m ON m.id=e.mid WHERE m.generation_status='completed'
                 AND m.timestamp>=? AND m.timestamp<?""", (policy.instance, stream, manual, since, since, cutoff))
             for mid, ts, turn, speaker, role in rows:
+                if single_after is not None and mid <= single_after:
+                    continue
                 if role not in ("user", "assistant") or (role == "assistant" and stream.startswith("group:")
                                                          and speaker != m._profile_id):
                     continue

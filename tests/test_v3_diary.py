@@ -112,6 +112,23 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diary.get_day(self.m, day)["status"], "withdrawn")
         self.assertEqual(diary.get_day(self.m, "2092-02-04")["diary"], "Square")
 
+    @patch("time.time", return_value=at(5))
+    async def test_evolution_can_verify_a_journal_without_leaking_hashes_to_ui(self, _clock):
+        from src.memory.v3 import cognition, persona_reading
+        self.turn("Oval", at(3), at(3, 2))
+        date = "2092-02-03"
+        item = diary.preview(self.app, self.session, self.m, date, date)["items"][0]
+        result = await diary.process(self.app, self.session, self.m, ledger=self.ledger,
+                                     date=date, revision=item["revision"])
+        self.assertEqual(result["status"], "completed")
+        ui = diary.get_day(self.m, date)
+        self.assertNotIn("content_hash", ui["sources"][0])
+        book = persona_reading.Reading(self.m, [], {})
+        proof = book.sources["d"+date]
+        self.assertIn("content_hash", proof[0])
+        self.assertIn(0, cognition._verify(self.m, stored=True)({0:proof}))
+        self.assertNotIn("content_hash", str(book.context()))
+
     async def reflection_prompt(self):
         from src.core import reflection
         from src.prompt.segment_config import SegmentConfig

@@ -353,6 +353,11 @@ def _rules(m, profile, purpose, locale, *, review=False):
                  if zh else "\nWrite overview as a single 60–100 word introduction. Lead with a defining trait, connecting background and aspirations to character. Avoid itineraries and inventories. Use content to expand on it in sections. "
                  "Keep source IDs in evidence and quotes only. Do not include inline citations in any prose. "
                  "Remove old reference markers when revising.")
+        if review:
+            text += ("\n抽样只覆盖部分经历。保留仍成立的长期特征、目标和相处习惯，按新证据补充或更正。"
+                     "从互动中提炼特点，不复述亲密场景或罗列原话。"
+                     if zh else "\nThe sample is incomplete. Preserve established traits, goals and relationship patterns. "
+                     "Update them where new evidence warrants it. Describe patterns without replaying intimate scenes or listing quotes.")
         text += "\n" + get_prompt("memory_cognition.address", locale=locale)
         schema["address_forms"] = [{"form": "...", "direction": "user_to_character", "context": "...",
                                     "active": True, "evidence": ["ref1"]}]
@@ -596,9 +601,9 @@ def _candidate(reply, purpose, prior, profile, rows, *, review=False):
         prose = [s.strip() for s in fields["content"].splitlines() if s.strip()]
         evidence = dict(zip(data["evidence"], refs))
         if isinstance(cited, list) and len(prose) == len(cited):
-            for line, ids in zip(prose, cited):
+            for line, ids in enumerate(cited, 1):
                 if isinstance(ids, list) and ids and all(isinstance(k, str) and k in evidence for k in ids):
-                    lines.setdefault(line, []).extend(evidence[k] for k in ids)
+                    lines[line] = [evidence[k] for k in ids]
         _apply_address_evidence(data, rows, fields, refs, forms)
         if fields == prior["fields"]:
             return None, ""

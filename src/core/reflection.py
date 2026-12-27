@@ -989,8 +989,8 @@ class ReflectionEngine:
                 _prev_chosen = (getattr(session, "reflection_state", None) or {}).get("chosen_topic") or {}
                 consec_picks = (int(_prev_chosen.get("consec_picks", 1)) + 1
                                 if _prev_chosen.get("source") == match.source_id else 1)
-                # Do not persist untrusted web excerpts as a conversational memory.
-                anchor = match.summary if match.source_id != "web_research" else ""
+                # Mutable sources must be resolved by id when used, including after restart.
+                anchor = "" if match.source_id in ("web_research", "user_life", "conversation_recall") else match.summary
                 chosen_topic = {
                     "source": match.source_id,
                     "item_id": match.item_id,

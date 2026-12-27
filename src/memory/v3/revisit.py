@@ -71,7 +71,10 @@ def _sample_turns(pool, limit):
     """Keep both sides together and spread candidate turns over the time range."""
     units = {}
     for entry in pool:
-        units.setdefault(entry[0]["turn_id"], []).append(entry)
+        ref = entry[0]
+        turn = ref.get("turn_id")
+        key = ("message", ref["id"]) if turn in (None, "") else turn
+        units.setdefault(key, []).append(entry)
     pool = list(units.values())
     selected = []
     # Visit both ends first, then bisect the remaining intervals. A full page
@@ -95,7 +98,7 @@ def _sample_turns(pool, limit):
 def sample(m, session, app, profile, kind, cutoff):
     limit = host.options(m)["page_chars"]
     # Single-chat pre-ledger utterances can support a portrait, never invented turn IDs.
-    groups = list(diary._sources(m, session, app, profile, (0, cutoff - 90 * 86400),
+    groups = list(diary._sources(m, session, app, profile, (0, 0),
                                  cutoff, set(), manual=True))
     pool = []
     for _, entries in reversed(groups):
@@ -105,21 +108,7 @@ def sample(m, session, app, profile, kind, cutoff):
             if kind == "evolution" and not ref.get("turn_id"):
                 continue
             pool.append((ref, offset, text))
-    if kind == "evolution":
-        selected = _sample_turns(pool, limit)
-    else:
-        # Distribute the input budget across dates instead of filling it with the last evening.
-        selected = []
-        while pool and limit > 0:
-            step = max(1, len(pool) // 120)
-            for ref, offset, text in pool[::step]:
-                if len(selected) >= 200:
-                    pool = []
-                    break
-                if len(text) <= limit:
-                    selected.append((ref, offset, text))
-                    limit -= len(text)
-            pool = [row for i, row in enumerate(pool) if i % step]
+    selected = _sample_turns(pool, limit)
     rows = {}
     for ref, offset, text in sorted(selected, key=lambda x: (x[0]["timestamp"], x[1])):
         key = f"single:{ref['id']}#{offset}-{offset+len(text)}"

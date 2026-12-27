@@ -4,8 +4,14 @@ from copy import deepcopy
 _TEXT = ("self", "anchor", "content", "core_anchor", "base_prompt", "style_constraint")
 
 
-def _units(fields):
+def _units(fields, lengths=None):
     for key in _TEXT:
+        if key == "self" and lengths is not None:
+            start = 0
+            for size in lengths:
+                yield key, fields[key][start:start + size]
+                start += size
+            continue
         for line in fields.get(key, "").splitlines(keepends=True):
             yield key, line
     for item in (fields.get("address_forms") or {}).get("forms", ()):
@@ -21,7 +27,7 @@ def _same(left, right):
 def _sources(draft):
     refs = draft["refs"]
     parts = draft.get("parts")
-    for i, (key, value) in enumerate(_units(draft["fields"])):
+    for i, (key, value) in enumerate(_units(draft["fields"], draft.get("self_lengths"))):
         yield key, value, refs if parts is None else [refs[j] for j in parts[i]]
 
 
@@ -37,12 +43,57 @@ def _bind(draft, groups):
     draft.update(refs=refs, parts=parts)
 
 
+def edited_body(prior, draft, changes, evidence):
+    """Carry the sources of untouched ranges through an exact replace or insertion."""
+    body = prior["fields"]["self"]
+    old, rest = [], []
+    offset = 0
+    for key, value, refs in _sources(prior):
+        if key == "self":
+            old.append((offset, offset + len(value), refs))
+            offset += len(value)
+        else:
+            rest.append(refs)
+    pieces = []
+
+    def copy(start, stop):
+        for left, right, refs in old:
+            if left < stop and right > start:
+                pieces.append((body[max(left, start):min(right, stop)], refs))
+
+    offset = 0
+    for start, end, text in changes:
+        copy(offset, start)
+        sources = list(evidence)
+        for left, right, refs in old:
+            if left < end and start < right and refs:
+                carried = body[max(start, left):min(end, right)].strip()
+                if carried and carried in text:
+                    sources.extend(ref for ref in refs if ref not in sources)
+        pieces.append((text, sources))
+        offset = end
+    copy(offset, len(body))
+    draft["fields"]["self"] = "".join(text for text, _ in pieces)
+    draft["self_lengths"] = [len(text) for text, _ in pieces]
+    _bind(draft, [refs for _, refs in pieces] + rest)
+
+
 def attribute(prior, draft, evidence, *, lines=None, forms=None):
     """Carry unchanged units forward. Manual additions have no generated sources."""
     previous = list(_sources(prior))
     groups = []
-    for key, value in _units(draft["fields"]):
-        same = next((refs for k, v, refs in previous if k == key and _same(v, value)), None)
+    if draft["fields"].get("self") != prior["fields"].get("self"):
+        draft.pop("self_lengths", None)
+    line = 0
+    for key, value in _units(draft["fields"], draft.get("self_lengths")):
+        same = None
+        for index, (k, v, refs) in enumerate(previous):
+            if k == key and _same(v, value):
+                same = refs
+                previous.pop(index)
+                break
+        if key == "content" and value.strip():
+            line += 1
         if key != "forms" and not value.strip():
             groups.append([])
         elif same is not None:
@@ -50,7 +101,7 @@ def attribute(prior, draft, evidence, *, lines=None, forms=None):
         elif key == "forms":
             groups.append((forms or {}).get((value.get("direction"), value["form"]), evidence))
         else:
-            sources = list((lines or {}).get(value.strip(), evidence))
+            sources = list((lines or {}).get(line, evidence))
             # A verbatim passage remains tied to its sources when a model
             # expands it on the same line.
             if evidence:
@@ -100,6 +151,8 @@ def project(draft, verify):
     if "address_forms" in fields:
         fields["address_forms"]["forms"] = []
     groups = []
+    if "self_lengths" in result:
+        result["self_lengths"] = []
     for i, (key, value, refs) in enumerate(units):
         if refs and i not in valid:
             continue
@@ -107,6 +160,8 @@ def project(draft, verify):
             fields["address_forms"]["forms"].append(value)
         else:
             fields[key] += value
+            if key == "self" and "self_lengths" in result:
+                result["self_lengths"].append(len(value))
         groups.append(refs)
     if "address_forms" in fields and not (fields["address_forms"].get("forms") or fields["address_forms"].get("stopped")):
         del fields["address_forms"]
