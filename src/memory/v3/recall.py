@@ -221,12 +221,10 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
         topic_vectors = lexical.topic_hits(view.entries.values(), query, topic_vectors, matched=lexical_topics)
     settings = view.settings if chat or proactive else {}
     previous = []
-    tie_order = {}
+    # An explicit topic in the question breaks ties even with history disabled.
+    tie_order = {key: 0 for tid in lexical_topics for key in view.members[tid]}
     if context and settings.get("context_turns", 2) and not (exact or topic):
         previous = lexical.fact_hits(active, context)
-        # The current topic takes precedence over earlier context on a tie.
-        for tid in lexical_topics:
-            tie_order.update(dict.fromkeys(view.members[tid], 0))
         for rank, key in enumerate(previous, 1):
             tie_order.setdefault(key, rank)
         for tid in lexical.topic_hits(view.entries.values(), context, [], matched=lexical_topics):

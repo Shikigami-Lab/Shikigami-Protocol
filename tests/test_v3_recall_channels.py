@@ -33,6 +33,14 @@ class Channels(unittest.IsolatedAsyncioTestCase):
         _, trace = self.prompt("室内灯具色温", max_facts_override=1)
         self.assertNotIn(target.id, trace["reasons"])
 
+    def test_current_topic_breaks_a_tie_without_history(self):
+        first = self.fact("Interval 6 h", "Kilns")
+        second = self.fact("Interval 9 h", "Pumps")
+        self.m._cfg.update(context_turns=0, vector_enabled=False)
+        for query, expected in (("Pumps interval", second), ("Kilns interval", first)):
+            _, trace = self.prompt(query, max_facts_override=1)
+            self.assertEqual(expected.id, trace["chosen"][0]["id"])
+
     def test_topic_can_add_background_alongside_body_hit(self):
         self.m._cfg["recent_fact_quota"] = 0  # Count topic additions separately.
         direct = self.fact("复查釉色", "工艺")
