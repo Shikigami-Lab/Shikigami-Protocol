@@ -14,9 +14,9 @@ from src.agent.mcp_server import create_timer_mcp_app
 
 
 @asynccontextmanager
-async def connected(call_tool):
+async def connected(call_tool, *, business_tools=()):
     """Use native HTTP lifecycle/transport without opening a network listener."""
-    adapter = create_timer_mcp_app(call_tool)
+    adapter = create_timer_mcp_app(call_tool, business_tools=business_tools)
     requests = []
 
     async def record(request):
@@ -37,6 +37,20 @@ async def connected(call_tool):
 
 
 class TimerMCPTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tracking_create_uses_the_bound_definition_alongside_todos(self):
+        calls = []
+        async def call(name, args, request_id):
+            calls.append((name, args))
+            return {"ok": True}
+
+        async with connected(call, business_tools=("tracking_create", "todo_add")) as (client, *_):
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            self.assertFalse(tools["tracking_create"].annotations.readOnlyHint)
+            self.assertIn("todo_add", tools)
+            self.assertTrue((await client.call_tool("tracking_create", {"title": "Different"})).isError)
+            self.assertFalse((await client.call_tool("tracking_create", {})).isError)
+        self.assertEqual(calls, [("tracking_create", {})])
+
     def test_fresh_adapter_resolves_sdk_lifespan_annotation_without_warning(self):
         # Use a fresh interpreter: earlier SDK construction can resolve the
         # forward reference and hide this first-construction regression.

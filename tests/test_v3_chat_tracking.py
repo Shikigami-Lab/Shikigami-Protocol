@@ -28,6 +28,18 @@ class TrackingChat(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             _=[t async for t in route_chat_reply(packets(),enabled=True)]
 
+    async def test_paired_handoff_is_one_control_frame_without_character_text(self):
+        async def packets(action):
+            yield '<shikigami-task>'
+            yield json.dumps(dict(goal="Add a reminder to collect the kiln samples", tracking=action))
+            yield '</shikigami-task>'
+        create = dict(op="tracking_create", explicit_user_request=True, title="Glazes", fields=["shade"])
+        result = [part async for part in route_chat_reply(packets(create), allow_tracking=True)]
+        self.assertEqual(result, [("", ("Add a reminder to collect the kiln samples", create))])
+        for action, enabled in ((create,False), (dict(op="tracking_stop"),True)):
+            with self.assertRaises(ValueError):
+                _ = [part async for part in route_chat_reply(packets(action), allow_tracking=enabled)]
+
     async def send(self,text,action,key,*,enabled=True,deactivate=False):
         runtime=self.app.state.agent_runtime=NS()
         runtime.tools_allowed=lambda pid:enabled

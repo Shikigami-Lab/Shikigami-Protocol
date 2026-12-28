@@ -268,7 +268,7 @@ window.LOCALES = {
     agentWorkspaceEmptyFile: "此文件为空。",
     agentWorkspacePlansTab: "待办与计划",
     commitmentTitle: "长期委托",
-    commitmentHint: "可直接在单聊中要求建立、查看、更新或停止记录。角色自己的提议需要你批准。关闭聊天工具会暂停自动记录，已有内容仍可查看和导出。",
+    commitmentHint: "在单聊里说清想持续记录什么。建立后，后续进展会在整理记忆时写入。角色主动提议的委托需要你批准。关闭聊天工具会暂停自动记录。",
     commitmentRefresh: "刷新委托",
     commitmentNew: "新建委托",
     commitmentImport: "转入已有日志",
@@ -445,6 +445,7 @@ window.LOCALES = {
     agentTool_task_context: "读取任务上下文",
     agentTool_todo_list: "查看待办与计划",
     agentTool_todo_add: "新增待办或计划",
+    agentTool_tracking_create: "建立长期委托",
     agentTool_todo_update: "更新待办或计划",
     agentTool_todo_delete: "删除待办或计划",
 
@@ -2692,7 +2693,7 @@ window.LOCALES = {
     agentWorkspaceEmptyFile: "This file is empty.",
     agentWorkspacePlansTab: "To-dos & plans",
     commitmentTitle: "Long-term commitments",
-    commitmentHint: "Ask in a direct chat to start, read, update or stop a log. Character proposals need your approval. Turning off chat tools pauses automatic tracking. Your existing records remain available to view and export.",
+    commitmentHint: "Tell the character what to keep track of in a direct chat. Later updates are logged during memory processing. Character suggestions need your approval. Turning off chat tools pauses tracking.",
     commitmentRefresh: "Refresh commitments",
     commitmentNew: "New commitment",
     commitmentImport: "Import existing log",
@@ -2869,6 +2870,7 @@ window.LOCALES = {
     agentTool_task_context: "Read task context",
     agentTool_todo_list: "List tasks and plans",
     agentTool_todo_add: "Add task or plan",
+    agentTool_tracking_create: "Start ongoing log",
     agentTool_todo_update: "Update task or plan",
     agentTool_todo_delete: "Delete task or plan",
 

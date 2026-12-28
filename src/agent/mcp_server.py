@@ -79,7 +79,7 @@ def create_timer_mcp_app(
     Native names are timer_create/schedule/list/cancel. The upstream client configured
     with server key ``shikigami`` adds the ``mcp__shikigami__`` prefix.
     """
-    allowed = {"task_search", "task_context", "workspace_describe", *TODO_TOOLS,
+    allowed = {"task_search", "task_context", "workspace_describe", "tracking_create", *TODO_TOOLS,
                *(spec.name for spec in all_business_tools())}
     if (not isinstance(business_tools, tuple)
             or any(not isinstance(name, str) or name not in allowed for name in business_tools)
@@ -223,7 +223,15 @@ def create_timer_mcp_app(
         args = FileDescription(path=path, **{k: v for k, v in updates.items() if v is not None})
         return await call_tool('workspace_describe', args.model_dump(exclude_unset=True), ctx.request_id)
 
-    selected = {fn.__name__: fn for fn in (task_search, task_context, workspace_describe,
+    async def tracking_create(ctx: Context):
+        """Start the ongoing log requested in this turn, using the host-bound title and fields.
+
+        Call once alongside any other requested tools. A file or todo cannot start tracking.
+        This creates the log only. Future reports are recorded during memory processing.
+        """
+        return await call_tool("tracking_create", {}, ctx.request_id)
+
+    selected = {fn.__name__: fn for fn in (task_search, task_context, workspace_describe, tracking_create,
                                           todo_list, todo_add, todo_update, todo_delete)}
     tools = []
     entries = [
@@ -242,7 +250,7 @@ def create_timer_mcp_app(
                 raise ValueError(f"MCP wrapper for {spec.name} must keep the tool name")
             entries.append((wrapper, spec.read_only, spec.destructive, spec.idempotent, spec.open_world))
             continue
-        entries.append((selected[name], name not in ('todo_add', 'todo_update', 'todo_delete', 'workspace_describe'),
+        entries.append((selected[name], name not in ('todo_add', 'todo_update', 'todo_delete', 'workspace_describe', 'tracking_create'),
                         name == 'todo_delete', name != 'todo_add', False))
     for fn, read_only, destructive, idempotent, open_world in entries:
         tool = Tool.from_function(fn, annotations=ToolAnnotations(

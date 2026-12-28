@@ -15,17 +15,16 @@ from . import host, outbox
 from .visibility import _path, _permitted, _verify_stream
 
 
-def _confirm_create(text, title, fields):
-    """The live user must confirm the entire schema, including default fields."""
+def direct_confirmation(text, action):
+    """Compatibility shortcut for existing one-line approvals without a tool worker."""
+    title, fields = action.get("title"), action.get("fields", ["note"])
     if not isinstance(fields, list) or not fields:
-        raise ValueError("missing fields")
+        return False
     parts = [title, *fields]
-    if any(not isinstance(x, str) or not x.strip() or "|" in x or x.splitlines() != [x]
-           for x in parts):
-        raise ValueError("invalid grant")
+    if any(not isinstance(x, str) or "|" in x or x.splitlines() != [x] for x in parts):
+        return False
     scope = " | ".join(parts)
-    if text not in ("确认委托 " + scope, "confirm-track " + scope):
-        raise ValueError("unconfirmed grant")
+    return text in ("确认委托 " + scope, "confirm-track " + scope)
 
 
 class _Chat:
@@ -138,7 +137,7 @@ class _Chat:
             with self.manager.facts.transaction() as db:
                 outbox.confirm(db, intent, receipt)
 
-    def execute(self, action):
+    def execute(self, action, *, via_worker=False):
         row = self.current()
         if (type(action) is not dict or action.get("explicit_user_request") is not True
                 or action.get("quote", self.text) != self.text):
@@ -147,13 +146,14 @@ class _Chat:
         extra = action.keys() - {"op", "quote", "explicit_user_request"}
         if op == "tracking_create":
             title = action["title"]
-            if extra - {"title", "fields"}:
+            if extra - {"title", "fields"} or not (via_worker or direct_confirmation(self.text, action)):
                 raise ValueError()
             fields = action.get("fields", ["note"])
-            _confirm_create(self.text, title, fields)
             spec = dict(title=title, topic=title, instruction=title, fields=fields)
+            # The user's request can itself contain the first report. Use its
+            # verified timestamp, not the later moment the tool finishes.
             task = self.service.create(*self.owner, spec, recheck=self.current,
-                                       chat_turn=(row["turn_id"], self.mid, row["content_hash"]))
+                                       chat_turn=(row["turn_id"], self.mid, row["content_hash"], row["timestamp"]))
             return dict(status="created", commitment_id=task["id"], fields=task["fields"])
         key = action["commitment_id"]
         extra -= {"commitment_id"}
@@ -188,11 +188,11 @@ class _Chat:
         return status in ("created", "updated", "stopped") and receipt["ok"] is True
 
 
-def execute_tracking(app, session, *, action, **context):
+def execute_tracking(app, session, *, action, via_worker=False, **context):
     """Run one action and return a permission-checked internal receipt, never exception details."""
     try:
         chat = _Chat(app, session, **context)
-        receipt = dict(ok=True, **chat.execute(action))
+        receipt = dict(ok=True, **chat.execute(action, via_worker=via_worker))
         if chat.valid(receipt):
             return receipt
     except PermissionError:

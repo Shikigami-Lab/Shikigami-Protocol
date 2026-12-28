@@ -338,7 +338,7 @@ class Commitments:
         spec = _spec(definition)
         operation = source = None
         if chat_turn is not None:
-            turn_id, message_id, fingerprint = chat_turn
+            turn_id, message_id, fingerprint, requested_at = chat_turn
             operation = "chat:" + _text(turn_id)
             source = _json(["single", message_id, fingerprint])
             with self.store._database() as db:
@@ -362,7 +362,7 @@ class Commitments:
                     (id,profile,instance,spec,status,version,file_id,epoch,approved_at,operation_id,source_id)
                     VALUES(?,?,?,?,'active',1,?,?,?,?,?)""",
                     (task_id, profile_id, profile_instance, _json(spec), grant.file_id, grant.epoch,
-                     time.time(), operation, source))
+                     requested_at if chat_turn else time.time(), operation, source))
         except Exception:
             self.policy.revoke(grant)
             raise

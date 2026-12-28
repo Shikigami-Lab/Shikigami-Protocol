@@ -1348,6 +1348,19 @@ function timerRun(name = 'timer_create', result = { is_error: false }) {
   ] };
 }
 
+test('the visible log list refreshes on creation without losing an open draft', () => {
+  for (const draft of [null,{title:'Pending'}]) {
+    const {model} = harness();
+    model.agentWorkspaceOpen = true;
+    model.agentWorkspaceTab = 'commitments';
+    model.commitments = {draft};
+    let refreshes = 0;
+    model.refreshCommitments = () => { refreshes++; };
+    for (const e of timerRun('tracking_create').events) model.receiveAgentEvent(e);
+    assert.equal(refreshes, draft ? 0 : 1);
+  }
+});
+
 test('timer summaries require a completed run and its matching successful result', () => {
   const { model } = harness();
   model.locale = 'zh';

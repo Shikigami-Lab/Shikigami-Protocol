@@ -65,6 +65,30 @@ class TrackingTests(unittest.TestCase):
             self.assertFalse(self.call("update", values={"次数": value})["ok"])
         self.assertFalse(self.service.preview(*self.owner, self.key)["rows"])
 
+    def test_natural_log_is_bound_to_its_opening_turn_and_survives_replay(self):
+        self.turn("Keep a running inventory of the pigment I mix. Today I used ochre.", "mix")
+        action = dict(op="tracking_create", explicit_user_request=True, title="Pigments", fields=["name"])
+        def create():
+            return execute_tracking(self.app, self.session, action=action, via_worker=True, **self.ctx)
+        self.assertEqual(create()["status"], "created")
+        self.assertTrue(create()["ok"])
+        task, = self.service.active(*self.owner)
+        self.key = task["id"]
+        self.ctx["visible_ids"] = {self.key: task["version"]}
+        self.assertTrue(self.call("update", values={"name":"ochre"})["ok"])
+        row, = self.service.preview(*self.owner, self.key)["rows"]
+        self.assertEqual(row["values"], {"name":"ochre"})
+        self.assertEqual(row["history"][0]["source_refs"][0]["id"], self.ctx["user_message_id"])
+
+    def test_worker_cannot_expand_the_scope_or_create_a_proposal_as_a_user(self):
+        self.turn("Could we start a record later?", "maybe")
+        action = dict(op="tracking_create", title="Gallery", fields=["work"])
+        for args in (dict(explicit_user_request=False), dict(explicit_user_request=True, via_worker=True),
+                     dict(explicit_user_request=True, path="outside")):
+            receipt = execute_tracking(self.app, self.session, action=dict(action, **args), via_worker=True, **self.ctx)
+            self.assertFalse(receipt["ok"])
+        self.assertFalse(self.service.list_tasks(*self.owner))
+
     def test_creation_retains_only_title_and_fields(self):
         self.turn(GRANT + "。附注：格子编号Q91。", "extra")
         self.assertFalse(self.call()["ok"])
