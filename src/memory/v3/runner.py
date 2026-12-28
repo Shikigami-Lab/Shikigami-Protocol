@@ -115,6 +115,9 @@ def _allowed(op, visible):
 
 
 def _target(op, rows):
+    if op['op'] == 'record':
+        # The cited text is repairable; the authorized log and row are not.
+        return _digest([op.get(k) for k in ('op', 'commitment_id', 'version', 'entry_id')])
     if op['op'] in outbox.ACTIONS or op['op'] == 'skip_tracking':
         return _digest([op.get(k) for k in ('op', 'commitment_id', 'entry_id', 'evidence', 'quote')])
     if op['op'] != 'add':

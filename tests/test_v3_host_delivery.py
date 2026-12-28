@@ -99,7 +99,7 @@ class HostDelivery(IsolatedAsyncioTestCase):
             ref = next(k for k,r in page["rows"].items() if r["role"]=="user")
             return dict(operations=[
                 dict(op="add",content="I like analog gauges.",topic="Gauge",evidence=[ref]),
-                dict(op="record",commitment_id=task["id"],version=task["version"],evidence=[ref],values={"unknown":12})])
+                dict(op="record",commitment_id=task["id"],version=task["version"],evidence=["missing"],values={"value":12})])
         page = host.capture(self.m,self.s,self.app,{},reason="auto")
         result = await host.process(self.app,self.s,work=page,decide=mixed)
         self.assertEqual(result["status"],"partial",result)
