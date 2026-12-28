@@ -308,8 +308,8 @@
 .growth-panel .growth-actions {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
 .growth-panel .form-select {width:auto;max-width:100%}
 
-/* Workspace controls scale with the drawer, independently of the chat width. */
-#app .agent-workspace-drawer { container:workspace / inline-size; padding-inline:clamp(12px, 3vw, 18px) }
+/* Keep the visible drawer on its own layer so switching panels doesn't repaint the chat. */
+#app .agent-workspace-drawer { container:workspace / inline-size; padding-inline:clamp(12px, 3vw, 18px); will-change:opacity }
 #app .agent-workspace-body { padding:0 2px max(16px,env(safe-area-inset-bottom)) }
 #app .agent-workspace-tabs { padding:0; gap:2px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:thin }
 #app .agent-workspace-tabs button { flex:auto; justify-content:center; padding:10px 4px; border:0; background:transparent }

@@ -3616,6 +3616,10 @@ const App = {
       const offset = Math.max(0, this.messages.length - this.msgDisplayCount);
       return this.messages.slice(offset);
     },
+    // Drawer refreshes and timer ticks do not change the conversation.
+    displayMessageHtml() {
+      return this.displayMessages.map(msg => msg.role === 'system_notice' ? '' : this.renderMarkdown(msg.content));
+    },
     hasMoreHistory() {
       return this.messages.length > this.msgDisplayCount;
     },

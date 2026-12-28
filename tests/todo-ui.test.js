@@ -52,6 +52,31 @@ function harness(fetchImpl = async () => response([])) {
   return { model, sandbox, dispose: () => stops.forEach(stop => stop()) };
 }
 
+test('reminder refresh preserves rendered messages until their text or visible history changes', async () => {
+  const { model, dispose } = harness();
+  try {
+    model.messages = [{ role: 'user', content: 'Older' }, { role: 'assistant', content: 'Recent' }];
+    model.msgDisplayCount = 1;
+    let parses = 0;
+    model.renderMarkdown = text => { parses++; return text.toUpperCase(); };
+    const rendered = Vue.computed(() => model.displayMessageHtml);
+    const first = rendered.value;
+    assert.equal(first[0], 'RECENT');
+    model.agentWorkspaceOpen = true;
+    model.agentFetch = async () => ({ report: null, tasks: [] });
+    await model.selectAgentWorkspaceTab('reminders');
+    assert.equal(model.dailyReport.loaded, true);
+    assert.equal(rendered.value, first);
+    assert.equal(parses, 1);
+    model.messages[1].content = 'Revised';
+    assert.equal(rendered.value[0], 'REVISED');
+    model.msgDisplayCount = 2;
+    assert.deepEqual(Array.from(rendered.value), ['OLDER', 'REVISED']);
+    model.messages = [];
+    assert.equal(rendered.value.length, 0);
+  } finally { dispose(); }
+});
+
 test('chat progress refreshes only the subscribed character without a chat message', async () => {
   const { model, sandbox, dispose } = harness(async () => response([{ id: 'x', done: true }]));
   const sources = [];

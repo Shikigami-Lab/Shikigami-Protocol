@@ -13,7 +13,7 @@
 
   <link rel="stylesheet" href="css/styles.css?v=command1" />
   <link rel="stylesheet" href="css/settings.css?v=profileForms5" />
-  <link rel="stylesheet" href="css/conversation.css?v=workspaceClock1" />
+  <link rel="stylesheet" href="css/conversation.css?v=drawer1" />
   <link rel="stylesheet" href="css/preferences.css?v=state1" />
   <link rel="stylesheet" href="css/memory-settings.css?v=profileForms5" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
@@ -337,7 +337,7 @@
             <div class="bubble" :class="{ 'cmd-bubble': msg.is_command }">
               <span v-if="msg.is_command" class="cmd-badge" aria-hidden="true"><app-icon name="command" :size="14"></app-icon></span>
               <!-- P5-B: collapsed content with fade mask -->
-              <div v-html="renderMarkdown(msg.content)"
+              <div v-html="displayMessageHtml[i]"
                    class="bubble-content"
                    :class="{ 'collapsed': msg.collapsed }"></div>
               <button v-if="msg.collapsed" class="expand-btn"
@@ -6350,6 +6350,6 @@
 <script src="js/preferences.js?v=restore1"></script>
 <script src="js/self-evolution.js?v=profileForms5"></script>
 <script src="js/memory-cognition.js?v=profileForms5"></script>
-<script src="js/app.js?v=restore1"></script>
+<script src="js/app.js?v=drawer1"></script>
 </body>
 </html>
