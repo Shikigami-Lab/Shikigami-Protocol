@@ -37,19 +37,22 @@ async def connected(call_tool, *, business_tools=()):
 
 
 class TimerMCPTests(unittest.IsolatedAsyncioTestCase):
-    async def test_tracking_create_uses_the_bound_definition_alongside_todos(self):
+    async def test_tracking_tools_use_normal_arguments_alongside_todos(self):
         calls = []
         async def call(name, args, request_id):
             calls.append((name, args))
             return {"ok": True}
 
-        async with connected(call, business_tools=("tracking_create", "todo_add")) as (client, *_):
+        from src.memory.v3.tracking import TRACKING_TOOLS
+        async with connected(call, business_tools=(*TRACKING_TOOLS, "todo_add")) as (client, *_):
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             self.assertFalse(tools["tracking_create"].annotations.readOnlyHint)
             self.assertIn("todo_add", tools)
-            self.assertTrue((await client.call_tool("tracking_create", {"title": "Different"})).isError)
-            self.assertFalse((await client.call_tool("tracking_create", {})).isError)
-        self.assertEqual(calls, [("tracking_create", {})])
+            self.assertTrue(set(TRACKING_TOOLS).issubset(tools))
+            definition = {"title":"Kiln", "fields":["batch"]}
+            self.assertTrue((await client.call_tool("tracking_create", dict(definition, profile_id="other"))).isError)
+            self.assertFalse((await client.call_tool("tracking_create", definition)).isError)
+        self.assertEqual(calls, [("tracking_create", definition)])
 
     def test_fresh_adapter_resolves_sdk_lifespan_annotation_without_warning(self):
         # Use a fresh interpreter: earlier SDK construction can resolve the

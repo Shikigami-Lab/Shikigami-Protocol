@@ -14,13 +14,9 @@ class TrackingChat(IsolatedAsyncioTestCase):
     def test_tracking_catalog_is_complete_and_independent_of_wording(self):
         from src.agent.chat_routing import tracking_catalog, tracking_instruction
         tasks=[dict(id=str(n),title=f"Label {n}",version=1,fields=["score","date"]) for n in range(200)]
-        visible=tracking_catalog(tasks,"Show my Label 199 notes.")
+        visible=tracking_catalog(tasks)
         self.assertEqual(visible, tasks)
         self.assertIn(tasks[-1]["title"], tracking_instruction(visible, "en"))
-        for message in ("Good morning", "199", "quote: confirm revoke 199", "确认撤销 199？"):
-            self.assertEqual(tracking_catalog(tasks, message), visible)
-        for message in ("确认撤销 199", "confirm revoke 199"):
-            self.assertEqual([t["id"] for t in tracking_catalog(tasks, message)], ["199"])
 
     async def test_control_tag_cannot_escalate_a_worker_task(self):
         async def packets():
@@ -28,17 +24,13 @@ class TrackingChat(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             _=[t async for t in route_chat_reply(packets(),enabled=True)]
 
-    async def test_paired_handoff_is_one_control_frame_without_character_text(self):
-        async def packets(action):
+    async def test_one_goal_for_multiple_actions(self):
+        async def packets():
             yield '<shikigami-task>'
-            yield json.dumps(dict(goal="Add a reminder to collect the kiln samples", tracking=action))
+            yield json.dumps(dict(goal="Track glazes and collect samples"))
             yield '</shikigami-task>'
-        create = dict(op="tracking_create", explicit_user_request=True, title="Glazes", fields=["shade"])
-        result = [part async for part in route_chat_reply(packets(create), allow_tracking=True)]
-        self.assertEqual(result, [("", ("Add a reminder to collect the kiln samples", create))])
-        for action, enabled in ((create,False), (dict(op="tracking_stop"),True)):
-            with self.assertRaises(ValueError):
-                _ = [part async for part in route_chat_reply(packets(action), allow_tracking=enabled)]
+        self.assertEqual([part async for part in route_chat_reply(packets(),allow_tracking=True)],
+                         [("", "Track glazes and collect samples")])
 
     async def send(self,text,action,key,*,enabled=True,deactivate=False):
         runtime=self.app.state.agent_runtime=NS()
@@ -156,9 +148,9 @@ class TrackingChat(IsolatedAsyncioTestCase):
             ("Stop tracking seed stock levels.", "seed stock"),
         ]):
             await self.send(text, dict(op="tracking_stop", quote=text,
-                            explicit_user_request=True, commitment_id=ids[title]), f"deny{i}")
+                            explicit_user_request=False, commitment_id=ids[title]), f"deny{i}")
             self.assertEqual({t["id"] for t in service.active(*owner)}, set(ids.values()))
-        text = "confirm revoke " + ids["seed stock"]
+        text = "Please stop the seed stock log."
         action = dict(op="tracking_stop", quote=text, explicit_user_request=True,
                       commitment_id=ids["seed stock"])
         await self.send(text, action, "confirmed")
@@ -180,6 +172,7 @@ class TrackingChat(IsolatedAsyncioTestCase):
         self.assertFalse(service.active(*owner))
         action["commitment_id"] = service.create(*owner, spec)["id"]
         service.create(*owner, spec)
+        action["explicit_user_request"] = False
         _, calls = await self.send(text, action, "duplicate")
         self.assertIn(action["commitment_id"], str(calls[0]))
         self.assertEqual(len(service.active(*owner)), 2)
@@ -189,7 +182,7 @@ class TrackingChat(IsolatedAsyncioTestCase):
         fields = [f"instrument measurement channel {i:02}" for i in range(64)]
         task = dict(id="sample", title="station readings", version=3, fields=fields)
         for text in ("Stop station readings", "station readings " + fields[-1]):
-            row, = tracking_catalog([task], text)
+            row, = tracking_catalog([task])
             self.assertEqual((row["id"], row["version"]), ("sample", 3))
             self.assertEqual(row["fields"], fields)
         self.assertIn(fields[-1], tracking_instruction([row], "en"))

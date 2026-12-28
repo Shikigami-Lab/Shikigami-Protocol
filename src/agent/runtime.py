@@ -75,7 +75,7 @@ class _Run:
     cleanup_failed: bool = False
     worker_mount: WorkerMount | None = None
     todo_draft: object = field(default=None, repr=False)
-    tracking_create: object = field(default=None, repr=False)
+    tracking_tools: object = field(default=None, repr=False)
     file_effects: dict = field(default_factory=dict, repr=False)
     workspace_warning: str = ''
     autonomy_summary: str = ''
@@ -928,7 +928,7 @@ class AgentRuntime:
         """Completed UI state is in SQLite; do not retain whole chat snapshots in RAM."""
         self._runs.pop(run.id, None)
         run.envelope.clear()
-        run.tracking_create = None
+        run.tracking_tools = None
         run.gateway._key = ''
 
     async def _control(self, run, action, body=None):
@@ -1089,8 +1089,9 @@ class AgentRuntime:
         names = business_tools(run.access)
         if run.project:
             return [name for name in names if not name.startswith("todo_")]
-        if getattr(run, "tracking_create", None) and run.origin == "user":
-            names.append("tracking_create")
+        if getattr(run, "tracking_tools", None) and run.origin == "user":
+            from src.memory.v3.tracking import TRACKING_TOOLS
+            names.extend(TRACKING_TOOLS)
         return names
 
     async def execute_tool(self, run_id, name, args, request_id):

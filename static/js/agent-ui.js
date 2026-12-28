@@ -427,7 +427,8 @@
             event.session_id === this.currentSessionId && event.profile_id === this.currentSessionId &&
             event.type === 'tool_result' && event.is_error === false) {
           const call = updatedRuns[key]?.events.find(item => item.type === 'tool_call' && item.call_id === event.call_id);
-          if (call?.tool_name === 'mcp__shikigami__tracking_create' && this.commitmentsVisible &&
+          if (['tracking_create','tracking_update','tracking_pause','tracking_resume','tracking_stop']
+              .includes(call?.tool_name?.replace('mcp__shikigami__','')) && this.commitmentsVisible &&
               !this.commitments?.draft && !this.commitments?.preview && !this.commitments?.busy) {
             this.refreshCommitments();
           }

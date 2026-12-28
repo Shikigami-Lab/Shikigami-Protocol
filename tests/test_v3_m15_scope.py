@@ -32,7 +32,7 @@ class GrantScope(unittest.TestCase):
         )):
             with self.subTest(text=text):
                 self.turn(text, str(i))
-                self.assertEqual(self.call(title=title)["status"], "ask")
+                self.assertEqual(self.call(title=title, explicit_user_request=False)["status"], "ask")
         self.assertEqual(self.service.list_tasks(*self.owner), [])
 
     def test_router_declined_update_never_writes(self):
@@ -62,15 +62,15 @@ class RoutedGrant(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = route.TrackingChat.asyncSetUp
     send = route.TrackingChat.send
 
-    async def test_wrong_router_cannot_activate_a_deferred_grant(self):
+    async def test_profile_action_respects_deferred_and_explicit_requests(self):
         service = self.app.state.memory_commitments
         owner = ("lab", self.m.engine_version.profile_instance)
-        for key, text, status in (
-            ("deferred", "请跟踪版画数量。先不执行，等我确认。", "ask"),
-            ("direct", '确认委托 版画数量 | 数量', "created"),
+        for key, text, approved, status in (
+            ("deferred", "请跟踪版画数量。先不执行，等我确认。", False, "ask"),
+            ("direct", "今后版画印了多少请帮我记一记。", True, "created"),
         ):
             action = dict(op="tracking_create", title="版画数量", fields=["数量"],
-                          quote=text, explicit_user_request=True)
+                          quote=text, explicit_user_request=approved)
             _, calls = await self.send(text, action, key)
             self.assertEqual(len(calls), 2)
             self.assertIn('"status": "' + status + '"', str(calls[1]))

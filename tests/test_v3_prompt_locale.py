@@ -60,13 +60,15 @@ class V3PromptLocale(IsolatedAsyncioTestCase):
 
     def test_tracking_corrections_and_receipts(self):
         receipt = {"status": "denied", "ok": False, "data": "原文\nquote"}
-        frames = []
         for lang in ("zh", "en"):
             text = routing.tracking_instruction([{"id": "x", "secret": "hidden"}], lang)
             self.assertNotIn("hidden", text)
-            frames.append(json.loads(text.split(routing.OPEN)[1].split(routing.CLOSE)[0]))
+            self.assertNotIn("confirm-track", text)
+            self.assertNotIn("确认委托", text)
+            self.assertNotIn(routing.OPEN, text)
+            text = routing.tracking_worker_instruction([], lang)
             self.assertIn("禁止追加" if lang == "zh" else "Never append", text)
-            for field in ("tracking_read", "include_targets=true", "entry_id", "expected_version"):
+            for field in ("tracking_create", "tracking_read", "entry_id", "expected_version"):
                 self.assertIn(field, text)
             for formatter in (chat._tracking_result, chat._task_result):
                 result = formatter(receipt, lang)
@@ -74,7 +76,6 @@ class V3PromptLocale(IsolatedAsyncioTestCase):
                 self.assertEqual([receipt], [json.loads(s) for s in result.splitlines() if s.startswith("{")])
             self.assertIn("不再委派" if lang == "zh" else "Do not emit another handoff",
                           chat._worker_instruction(lang))
-        self.assertEqual(frames[0], frames[1])
 
     def test_cognition_rules_and_custom_anchor(self):
         for lang in ("zh", "en"):

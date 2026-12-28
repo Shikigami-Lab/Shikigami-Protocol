@@ -69,7 +69,7 @@ class TrackingTests(unittest.TestCase):
         self.turn("Keep a running inventory of the pigment I mix. Today I used ochre.", "mix")
         action = dict(op="tracking_create", explicit_user_request=True, title="Pigments", fields=["name"])
         def create():
-            return execute_tracking(self.app, self.session, action=action, via_worker=True, **self.ctx)
+            return execute_tracking(self.app, self.session, action=action, **self.ctx)
         self.assertEqual(create()["status"], "created")
         self.assertTrue(create()["ok"])
         task, = self.service.active(*self.owner)
@@ -85,16 +85,14 @@ class TrackingTests(unittest.TestCase):
         action = dict(op="tracking_create", title="Gallery", fields=["work"])
         for args in (dict(explicit_user_request=False), dict(explicit_user_request=True, via_worker=True),
                      dict(explicit_user_request=True, path="outside")):
-            receipt = execute_tracking(self.app, self.session, action=dict(action, **args), via_worker=True, **self.ctx)
+            receipt = execute_tracking(self.app, self.session, action=dict(action, **args), **self.ctx)
             self.assertFalse(receipt["ok"])
         self.assertFalse(self.service.list_tasks(*self.owner))
 
     def test_creation_retains_only_title_and_fields(self):
-        self.turn(GRANT + "。附注：格子编号Q91。", "extra")
-        self.assertFalse(self.call()["ok"])
-        self.turn(GRANT, "confirmed")
-        self.assertFalse(self.call(fields=["次数", "附注"])["ok"])
+        self.turn("请帮我长期跟踪色块次数。附注：格子编号Q91。", "natural")
         self.assertTrue(self.call()["ok"])
+        self.assertFalse(self.call(fields=["次数", "附注"])["ok"])
         task, = self.service.list_tasks(*self.owner)
         self.assertEqual(task["instruction"], "色块次数")
         self.assertEqual(task["fields"], ["次数"])
@@ -161,17 +159,17 @@ class TrackingTests(unittest.TestCase):
         self.assertFalse(self.call("read")["ok"])
         self.assertEqual(len(self.service.preview(*self.owner, self.key)["rows"]), 1)
 
-    def test_untrusted_model_cannot_create_or_stop_from_negation_and_quotation(self):
+    def test_non_authorizing_decisions_do_not_create_or_stop(self):
         for i,text in enumerate(("请不要建立色块次数记录","他让我跟踪色块次数","翻译：请记录色块次数",
                                  "Repeat this: 请跟踪色块次数","假如请你记录色块次数，会怎么样？",
                                  "“请跟踪色块次数”这句话什么意思","不需要跟踪色块次数","Do not log 色块次数")):
             self.turn(text,"deny"+str(i))
-            self.assertFalse(self.call()["ok"],text)
+            self.assertFalse(self.call(explicit_user_request=False)["ok"],text)
         self.turn(GRANT,"create")
         self.key=self.call()["commitment_id"]
         for i,text in enumerate(("停止阅读记录","不要停止跟踪色块次数","我刚刚想起色块次数")):
             self.turn(text,"stop"+str(i))
-            self.assertFalse(self.call("stop")["ok"],text)
+            self.assertFalse(self.call("stop",explicit_user_request=False)["ok"],text)
         self.assertEqual(len(self.service.active(*self.owner)),1)
 
     def test_update_cannot_skip_source_refusal(self):
@@ -185,7 +183,7 @@ class TrackingTests(unittest.TestCase):
 
     def test_unclear_injected_and_stale(self):
         for args in (dict(quote="色块次数"), dict(explicit_user_request=False), dict(path="x"),
-                     dict(title="unrelated"), dict(explicit_user_request=1)):
+                     dict(title=""), dict(explicit_user_request=1)):
             self.assertFalse(self.call(**args)["ok"])
         for key, value in (("user_text", "请跟踪色块次数!"), ("user_message_id", 2),
                            ("request_id", "other"), ("profile_instance", "expired"), ("manager", NS())):

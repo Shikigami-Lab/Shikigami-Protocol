@@ -10,7 +10,7 @@ With autonomous tools, web access, topic discovery and web research enabled, a c
 
 Chat tools and autonomous reflection tasks have separate defaults and character overrides. Explicitly turning on autonomous tasks in Settings allows reflection to use the permitted resources even when chat tools are off. A previously inactive combination stays paused until explicitly enabled. Both paths retain the original resource limits.
 
-With V3 memory and chat tools enabled, an explicit request in direct chat can start an ongoing log in the user's own words. The worker can call `tracking_create` alongside other tools. The host binds the log definition to that turn and reports its result separately. Memory processing writes entries from subsequent reports. Character proposals still need approval. The manual controls in **Workspace → Plans** and the original direct approval, read, update and stop actions work without Docker. Turning off chat tools pauses managed tracking while ordinary memory continues. Managed originals and their versions stay outside worker mounts.
+With V3 memory and chat tools enabled, ask in a direct chat to create, list, read, correct, pause, resume or stop ongoing logs. The worker can manage several logs alongside other tasks. The host checks the current turn and each visible target. Automatic updates use the existing memory cycle. Character suggestions need approval. Stopping a log ends future tracking and keeps the records for the owner. **Workspace → Plans** retains manual controls and export. Managed originals stay outside worker mounts.
 
 ## Optional personal skills and projects
 

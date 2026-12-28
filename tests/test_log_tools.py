@@ -1,0 +1,47 @@
+"""Ordinary run-bound log tools and durable user-visible records."""
+from types import SimpleNamespace as NS
+from unittest import TestCase
+from src.memory.v3.tracking import ChatLogTools
+import test_v3_tracking as fixtures
+
+
+class LogTools(TestCase):
+    setUp = fixtures.TrackingTests.setUp
+    turn = fixtures.TrackingTests.turn
+
+    def tools(self, text, request):
+        self.turn(text, request)
+        self.ctx["visible_ids"] = self.service.active(*self.owner, include_paused=True)
+        return ChatLogTools(self.app, self.session, self.ctx)
+
+    def test_two_logs_and_correction_in_longer_history(self):
+        tools = self.tools("Track workshop batches and exhibition stock separately.", "open")
+        for title in ("Batches", "Stock"):
+            args = dict(title=title, fields=["amount"])
+            first = tools("tracking_create", args)
+            self.assertEqual(first, tools("tracking_create", args))
+        self.assertEqual(len(self.service.active(*self.owner)), 2)
+        self.assertTrue(tools.valid())
+        key = dict(commitment_id=first["commitment_id"])
+        for n in (15, 26, 34):
+            tool = self.tools(f"Add {n} new pieces", str(n))
+            self.assertTrue(tool("tracking_update", dict(key, values={"amount":n}))["ok"])
+        edit = self.tools("The second entry should be 25.", "edit")
+        target = edit("tracking_read", dict(key, include_targets=True))["targets"][1]
+        self.assertTrue(edit("tracking_update", dict(key, **target, values={"amount":25}))["ok"])
+        self.assertTrue(edit.valid())
+        again = self.tools("Try changing it again", "check")
+        self.assertFalse(again("tracking_update", dict(key, **target, values={"amount":24}))["ok"])
+        self.assertEqual([r["amount"] for r in again("tracking_read", key)["rows"]], [15,25,34])
+
+    def test_pause_resume_stop_and_revocation(self):
+        create = self.tools("Follow our firing trials.", "start")
+        key = dict(commitment_id=create("tracking_create", dict(title="Kiln", fields=["load"]))["commitment_id"])
+        for op, expected in (("pause", "paused"), ("resume", "resumed"), ("stop", "stopped")):
+            tool = self.tools("Please " + op + " the kiln journal.", op)
+            tool("tracking_list", {})
+            self.assertEqual(tool("tracking_" + op, key)["status"], expected)
+            self.assertTrue(tool.valid())
+            self.assertEqual(bool(self.service.active(*self.owner)), op=="resume")
+        self.assertEqual(self.service.list_tasks(*self.owner)[0]["status"], "revoked")
+        self.assertFalse(create.valid())

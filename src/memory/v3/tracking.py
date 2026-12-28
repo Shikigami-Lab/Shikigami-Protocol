@@ -9,22 +9,15 @@ from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 
-from ...agent.chat_routing import confirmed_revoke
 from ..source_policy import SourcePolicy
 from . import host, outbox
 from .visibility import _path, _permitted, _verify_stream
 
 
-def direct_confirmation(text, action):
-    """Compatibility shortcut for existing one-line approvals without a tool worker."""
-    title, fields = action.get("title"), action.get("fields", ["note"])
-    if not isinstance(fields, list) or not fields:
-        return False
-    parts = [title, *fields]
-    if any(not isinstance(x, str) or "|" in x or x.splitlines() != [x] for x in parts):
-        return False
-    scope = " | ".join(parts)
-    return text in ("确认委托 " + scope, "confirm-track " + scope)
+TRACKING_TOOLS = ("tracking_list", "tracking_create", "tracking_read", "tracking_update",
+                  "tracking_pause", "tracking_resume", "tracking_stop")
+_TRANSITIONS = {"tracking_pause": ("pause", "paused"), "tracking_resume": ("resume", "resumed"),
+                "tracking_stop": ("revoke", "stopped")}
 
 
 class _Chat:
@@ -71,14 +64,26 @@ class _Chat:
         return dict(role="user", source="single", id=self.mid, reference=f"single:{self.mid}",
                     timestamp=record[0], turn_id=attempt[0], content_hash=record[2], content=self.text)
 
-    def task(self, key, *, created=False, stopped=False):
-        tasks = self.service.list_tasks if stopped else self.service.active
-        task = next((t for t in tasks(*self.owner) if t["id"] == key), None)
-        version = 1 if created else self.visible.get(key)
-        if (not task or type(version) is not int or task["version"] != version + int(stopped)
-                or stopped and task["status"] != "revoked"):
+    def task(self, key, *, status=None, include_paused=False):
+        if status == "stopped":
+            tasks = self.service.list_tasks(*self.owner)
+        elif include_paused or status == "paused":
+            tasks = self.service.active(*self.owner, include_paused=True)
+        else:
+            tasks = self.service.active(*self.owner)
+        task = next((t for t in tasks if t["id"] == key), None)
+        version = 1 if status == "created" else self.visible.get(key)
+        if status in ("paused", "resumed", "stopped") and version is not None:
+            version += 1
+        expected = {"paused": "paused", "stopped": "revoked", "resumed": "active"}.get(status)
+        if not task or task["version"] != version or (expected and task["status"] != expected):
             raise PermissionError()
         return task
+
+    def catalog(self):
+        return [{k: task[k] for k in ("id", "title", "status", "fields", "version")}
+                for task in self.service.active(*self.owner, include_paused=True)
+                if self.visible.get(task["id"]) == task["version"]]
 
     def read(self, task, *, include_targets=False):
         view = self.service.preview(*self.owner, task["id"], active_version=task["version"])
@@ -109,13 +114,8 @@ class _Chat:
         targets = []
         if "entry_id" in action or "expected_version" in action:
             op.update(entry_id=action["entry_id"], expected_version=action["expected_version"])
-            # A standalone replacement has no row selector in the user's
-            # text. Never let a model choose among multiple or hidden rows.
             view = self.read(task, include_targets=True)
-            if view["truncated"] or len(view["targets"]) != 1:
-                raise ValueError("ambiguous correction")
-            target, = view["targets"]
-            targets = [[task["id"], target["entry_id"], target["expected_version"]]]
+            targets = [[task["id"], r["entry_id"], r["expected_version"]] for r in view["targets"]]
         intent = outbox.prepare(op, work, targets=targets)
         outbox.check_statement(self.manager, work, intent)
 
@@ -137,16 +137,18 @@ class _Chat:
             with self.manager.facts.transaction() as db:
                 outbox.confirm(db, intent, receipt)
 
-    def execute(self, action, *, via_worker=False):
+    def execute(self, action):
         row = self.current()
         if (type(action) is not dict or action.get("explicit_user_request") is not True
                 or action.get("quote", self.text) != self.text):
             raise ValueError()
         op = action["op"]
         extra = action.keys() - {"op", "quote", "explicit_user_request"}
+        if op == "tracking_list" and not extra:
+            return dict(status="listed", tasks=self.catalog())
         if op == "tracking_create":
             title = action["title"]
-            if extra - {"title", "fields"} or not (via_worker or direct_confirmation(self.text, action)):
+            if extra - {"title", "fields"}:
                 raise ValueError()
             fields = action.get("fields", ["note"])
             spec = dict(title=title, topic=title, instruction=title, fields=fields)
@@ -154,20 +156,19 @@ class _Chat:
             # verified timestamp, not the later moment the tool finishes.
             task = self.service.create(*self.owner, spec, recheck=self.current,
                                        chat_turn=(row["turn_id"], self.mid, row["content_hash"], row["timestamp"]))
-            return dict(status="created", commitment_id=task["id"], fields=task["fields"])
+            return dict(status="created", commitment_id=task["id"], title=task["title"], fields=task["fields"])
         key = action["commitment_id"]
         extra -= {"commitment_id"}
-        if op == "tracking_stop" and not extra:
-            if not confirmed_revoke(self.text, key):
-                raise ValueError("unconfirmed stop")
+        if op in _TRANSITIONS and not extra:
+            change, status = _TRANSITIONS[op]
             try:
-                task = self.task(key)
+                task = self.task(key, include_paused=True)
             except PermissionError:
-                self.task(key, stopped=True)
+                self.task(key, status=status)
             else:
                 self.current()
-                self.service.transition(*self.owner, key, "revoke", task["version"])
-            return dict(status="stopped", commitment_id=key)
+                self.service.transition(*self.owner, key, change, task["version"])
+            return dict(status=status, commitment_id=key)
         task = self.task(key)
         if op == "tracking_read" and not extra - {"include_targets"}:
             # task() already requires a visible ID, live grant and exact version.
@@ -181,18 +182,50 @@ class _Chat:
     def valid(self, receipt):
         self.current()
         status = receipt["status"]
-        task = self.task(receipt["commitment_id"], created=status == "created", stopped=status == "stopped")
+        if status == "listed":
+            return receipt["tasks"] == self.catalog()
+        task = self.task(receipt["commitment_id"], status=status)
         if status == "read":
             return receipt == dict(ok=True, status=status, commitment_id=task["id"], **self.read(
                 task, include_targets="targets" in receipt))
-        return status in ("created", "updated", "stopped") and receipt["ok"] is True
+        return status in ("created", "updated", "paused", "resumed", "stopped") and receipt["ok"] is True
 
 
-def execute_tracking(app, session, *, action, via_worker=False, **context):
+class ChatLogTools:
+    """A worker receives log tools for one authorized chat turn, never a profile selector."""
+    def __init__(self, app, session, context):
+        self.app, self.session = app, session
+        self.context = dict(context, visible_ids={t["id"]:t["version"] for t in context["visible_ids"]})
+        self.receipts = []
+        self.checks = {}
+
+    def __call__(self, name, args):
+        action = dict(args, op=name, explicit_user_request=True)
+        visible = self.context["visible_ids"]
+        result = execute_tracking(self.app, self.session, action=action, **self.context)
+        if result["ok"]:
+            key = result.get("commitment_id")
+            # Only the latest state of each log can be revalidated. A successful
+            # edit or transition supersedes the earlier read in this same run.
+            self.checks[key] = (result, self.context)
+            status = result["status"]
+            if status in ("created", "paused", "resumed", "stopped"):
+                self.checks.pop(None, None)
+                version = 1 if status == "created" else visible[key] + 1
+                self.context = dict(self.context, visible_ids={**visible, key: version})
+        self.receipts.append(result)
+        return result
+
+    def valid(self):
+        return all(tracking_receipt_valid(self.app, self.session, receipt, **context)
+                   for receipt, context in self.checks.values())
+
+
+def execute_tracking(app, session, *, action, **context):
     """Run one action and return a permission-checked internal receipt, never exception details."""
     try:
         chat = _Chat(app, session, **context)
-        receipt = dict(ok=True, **chat.execute(action, via_worker=via_worker))
+        receipt = dict(ok=True, **chat.execute(action))
         if chat.valid(receipt):
             return receipt
     except PermissionError:

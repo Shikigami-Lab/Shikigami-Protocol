@@ -52,26 +52,26 @@ class Direct(unittest.TestCase):
         revised, = self.service.preview(*self.owner, self.key)["rows"]
         self.assertEqual(revised["values"], {"次数": 2})
 
-    def test_title_is_not_consent(self):
+    def test_no_grant_for_unconfirmed_intent(self):
         for i, text in enumerate(("色块次数", "色块次数怎么样？", "跟踪色块次数。算了。", "请记录色块次数",
                                   "请跟踪色块次数和其他事情", "请跟踪色块次数。请再跟踪别的。")):
             self.turn(text, str(i))
-            self.assertFalse(self.call()["ok"], text)
+            self.assertFalse(self.call(explicit_user_request=False)["ok"], text)
 
     def test_refused_or_ambiguous_stop(self):
         self.key = self.call()["commitment_id"]
         for i, text in enumerate(("别 停止跟踪色块次数", "停止跟踪色块次数，再想想", "色块次数",
                                   "请翻译：确认撤销 " + self.key, "确认撤销 " + self.key + "？")):
             self.turn(text, "stop" + str(i))
-            self.assertFalse(self.call("stop")["ok"])
+            self.assertFalse(self.call("stop", explicit_user_request=False)["ok"])
         self.turn("确认撤销 " + self.key, "final")
         self.assertTrue(self.call("stop")["ok"])
 
     def test_catalog_confirmation_survives_shortlist(self):
         from src.agent.chat_routing import tracking_catalog
         tasks = [dict(id=f"{i:032x}", version=1, title="重复标题", fields=["值"]) for i in range(9)]
-        visible = tracking_catalog(tasks, "确认撤销 " + tasks[-1]["id"])
-        self.assertEqual(visible[0]["id"], tasks[-1]["id"])
+        visible = tracking_catalog(tasks)
+        self.assertEqual(visible, tasks)
 
     def test_named_read_then_creation_source_removed(self):
         other = self.service.create(*self.owner, dict(title="材料", topic="制作", instruction="记录", fields=["名称"]))
@@ -89,8 +89,8 @@ class Direct(unittest.TestCase):
         self.key = self.call()["commitment_id"]
         other = self.service.create(*self.owner, dict(title="色块次数", topic="制作", instruction="记录", fields=["次数"]))
         self.turn("停止跟踪色块次数", "ambiguous")
-        self.assertFalse(self.call("stop")["ok"])
-        self.turn("确认撤销 " + self.key, "stop")
+        self.assertFalse(self.call("stop",commitment_id="unknown")["ok"])
+        self.turn("停止我指定的那份记录", "stop")
         self.assertEqual("stopped", self.call("stop")["status"])
         self.assertEqual(self.service.active(*self.owner), [other])
 

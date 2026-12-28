@@ -287,15 +287,15 @@ class Commitments:
                 "SELECT * FROM commitments WHERE profile=? AND instance=? ORDER BY rowid",
                 (profile_id, profile_instance))]
 
-    def active(self, profile_id, profile_instance):
+    def active(self, profile_id, profile_instance, *, include_paused=False):
         with self.store._database() as db:
             if not self.policy._registered(db):
                 return []
             rows = db.execute("""SELECT c.* FROM commitments c
                 JOIN managed_files f ON f.file_id=c.file_id AND f.commitment=c.id
                 AND f.profile=c.profile AND f.instance=c.instance AND f.epoch=c.epoch
-                WHERE c.profile=? AND c.instance=? AND c.status='active' AND f.revoked=0
-                ORDER BY c.rowid""", (profile_id, profile_instance)).fetchall()
+                WHERE c.profile=? AND c.instance=? AND (c.status='active' OR (? AND c.status='paused')) AND f.revoked=0
+                ORDER BY c.rowid""", (profile_id, profile_instance, include_paused)).fetchall()
         chats = {r["id"]: r for r in rows if (r["operation_id"] or "").startswith("chat:")}
         visible = self._visible_creations(profile_id, profile_instance, chats.values())
         return [_task(r) for r in rows if r["id"] not in chats or r["id"] in visible]
@@ -319,9 +319,12 @@ class Commitments:
                         JOIN v3_identity i ON i.instance=a.instance AND i.singleton=1
                         WHERE t.turn_id=? AND a.instance=? AND t.source='single'
                         AND m.role='user' AND m.generation_status='completed'""",
-                        (row["operation_id"].removeprefix("chat:"), instance)).fetchone()
+                        (row["operation_id"].split(":", 2)[1], instance)).fetchone()
                     if source and source[1] and source[0] not in view.masks:
-                        if row["source_id"] == _json(["single", source[0], message_hash(source[1])]):
+                        identity = ["single", source[0], message_hash(source[1])]
+                        if row["operation_id"].count(":") == 2:
+                            identity.append(row["operation_id"].split(":", 2)[2])
+                        if row["source_id"] == _json(identity):
                             visible.add(row["id"])
         except (sqlite3.Error, OSError, ValueError):
             return set()
@@ -339,8 +342,11 @@ class Commitments:
         operation = source = None
         if chat_turn is not None:
             turn_id, message_id, fingerprint, requested_at = chat_turn
-            operation = "chat:" + _text(turn_id)
-            source = _json(["single", message_id, fingerprint])
+            # Multiple independent logs can originate in one turn. Retries of
+            # the same log keep the original receipt and schema.
+            slot = _digest(spec["title"].casefold().encode())
+            operation = f"chat:{_text(turn_id)}:{slot}"
+            source = _json(["single", message_id, fingerprint, slot])
             with self.store._database() as db:
                 prior = db.execute("""SELECT * FROM commitments WHERE profile=? AND instance=?
                     AND operation_id=?""", (profile_id, profile_instance, operation)).fetchone()

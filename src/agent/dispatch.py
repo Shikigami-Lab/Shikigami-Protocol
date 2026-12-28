@@ -23,10 +23,8 @@ async def dispatch(runtime, run, name, args, request_id):
     spec = get_business_tool(name)
     if spec and spec.run_handler:
         result = await spec.run_handler(runtime, run, name, spec.args_model.model_validate(args), request_id)
-    elif name == 'tracking_create':
-        if args:
-            raise ValueError("Use the log definition already bound to this turn")
-        result = run.tracking_create()
+    elif name.startswith("tracking_"):
+        result = run.tracking_tools(name, args)
     elif name == 'task_context':
         result = runtime.task_context(run.session, args.get('run_id', ''), access=run.access,
                                    timers=run.timer_enabled)
