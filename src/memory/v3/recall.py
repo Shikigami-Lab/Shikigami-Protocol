@@ -73,9 +73,9 @@ def _neighbors(db, facts, seeds, trace, verify=None, *, seed_limit=3, link_limit
             return
 
 
-def _select_events(facts, scores, exact, limit, trace):
+def _select_events(facts, scores, exact, limit, trace, tie_order):
     seen, chosen = set(), []
-    for key in sorted(scores, key=lambda k: (k not in exact, -scores[k], k)):
+    for key in sorted(scores, key=lambda k: (k not in exact, -scores[k], tie_order.get(k, float("inf")), k)):
         if len(chosen) >= limit:
             break
         f = facts[key]
@@ -214,7 +214,6 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
     direct, semantic, topic_vectors = [], [], []
     lexical_topics = set()
     if not exact and topic is None:
-        direct = lexical.fact_hits(active, query)
         semantic, topic_vectors = _semantic(
             manager, view, active, query, chat, proactive, limit, preview, allow_remote, trace, pins, separate_pins)
         if view.settings.get("vector_enabled") and not preview and not view.current(manager, verify=True):
@@ -222,13 +221,26 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
         topic_vectors = lexical.topic_hits(view.entries.values(), query, topic_vectors, matched=lexical_topics)
     settings = view.settings if chat or proactive else {}
     previous = []
+    tie_order = {}
     if context and settings.get("context_turns", 2) and not (exact or topic):
         previous = lexical.fact_hits(active, context)
+        # The current topic takes precedence over earlier context on a tie.
+        for tid in lexical_topics:
+            tie_order.update(dict.fromkeys(view.members[tid], 0))
+        for rank, key in enumerate(previous, 1):
+            tie_order.setdefault(key, rank)
         for tid in lexical.topic_hits(view.entries.values(), context, [], matched=lexical_topics):
+            for key in view.members[tid]:
+                tie_order.setdefault(key, len(previous) + 1)
             # Context-only topics belong to prompt expansion. A standalone
             # search expands only topics returned by its own query.
             if separate_pins and tid not in topic_vectors:
                 topic_vectors.append(tid)
+    if not (exact or topic):
+        # BM25 is stable. Prior matches break equal scores, never outrank a stronger match.
+        if tie_order:
+            active.sort(key=lambda f: tie_order.get(f.id, float("inf")))
+        direct = lexical.fact_hits(active, query)
     seeds = list(dict.fromkeys([*_rrf_merge(direct, semantic), *previous]))
     current_topics = [topic] if topic else topic_vectors
     # Earlier turns extend the local lexical result, without an extra vote
@@ -251,7 +263,7 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
     result = _rank_channels(facts, exact, direct, semantic, current_topics, view,
                             not query and not context,
                             limit, details, proactive, trace, view.settings, lexical_topics,
-                            for_prompt=separate_pins)
+                            tie_order=tie_order, for_prompt=separate_pins)
     if not view.current(manager, verify=bool(trace["links"])):
         return [], [], dict(invalidated=True)
     result[2]["reasons"].update(dict.fromkeys(exact_pins, "exact"))
@@ -297,7 +309,7 @@ def _semantic(manager, view, active, query, chat, proactive, limit, preview, all
 
 
 def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
-                   limit, details, proactive, trace, settings, lexical_topics, *, for_prompt=False):
+                   limit, details, proactive, trace, settings, lexical_topics, *, tie_order, for_prompt=False):
     chat = details and not proactive
     scores = Counter()
     reasons = trace["reasons"]
@@ -359,7 +371,7 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
     for k in exact:
         scores.setdefault(k, 0)
         reasons[k] = "exact"
-    selected = _select_events(facts, scores, exact, limit, trace)
+    selected = _select_events(facts, scores, exact, limit, trace, tie_order)
     return _result(selected, summaries, scores, reasons, channels, trace)
 
 
