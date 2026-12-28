@@ -4,7 +4,7 @@ The existing chat, Settings and timer UI connect to the pinned full Harness SDK 
 
 ## Optional public discoveries
 
-With autonomous tools, web access, topic discovery and web research enabled, a character can choose an approved public topic before deciding to speak. The isolated researcher receives the topic and web tools only. It can ask a specific question within that topic. A reflection can use the saved sources in a private task without granting that task direct web access. Pending findings can coexist for up to 24 hours. A discovery reserves up to four model requests within existing limits. Sharing requires a recorded source link. If a proactive lookup cannot proceed, the speaker can make one ordinary reply attempt or stay silent.
+With autonomous tools, web access, topic discovery and web research enabled, the character chooses a specific public question. The isolated researcher gets that question and web tools, without chat history, the persona card or workspace files. It can refine search terms to investigate the question. The character should omit private details from the question itself. A reflection can use the saved sources in a private task without granting that task direct web access. Pending findings can coexist for up to 24 hours. Research uses the configured task and hourly request budgets. Sharing requires a recorded source link. If a proactive lookup cannot proceed, the speaker can make one ordinary reply attempt or stay silent.
 
 ## Chat, reflection and memory permissions
 

@@ -15,9 +15,9 @@ _DISPATCH = """[Optional public topic research]
 You are deciding what to say in this proactive turn, using its full context.
 Speak naturally or stay silent as usual if research would not help. If you
 genuinely want to discover something public to share, output only:
-<shikigami-task>{"goal":"your local reason to explore"}</shikigami-task>
-The isolated researcher chooses its own public question. Your reason stays local.
-Do not include personal details. Never claim a search in an ordinary reply.
+<shikigami-task>{"goal":"your specific public question"}</shikigami-task>
+Choose the question yourself. The researcher investigates that question only.
+Leave out private details, conversation excerpts and file contents. Never claim a search in an ordinary reply.
 """
 _URL = re.compile(r"""https?://[^\s<>()\[\]"'，。]+""", re.IGNORECASE)
 

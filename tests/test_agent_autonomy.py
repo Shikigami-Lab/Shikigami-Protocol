@@ -213,7 +213,7 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(run.timer_enabled)
             self.assertEqual([k for k,v in run.access.items() if v], ["web_enabled"])
             self.assertEqual(self.runtime._business_tools(run), ["web_search"])
-            self.assertNotIn("Public aquarium exhibits", str(run.envelope))
+            self.assertEqual(run.envelope["messages"][-1]["content"], "Public aquarium exhibits")
             result = {"ok":True,"results":[{"title":"Aquarium exhibition","url":"https://example.test/exhibit",
                                              "snippet":"A new public exhibition is open."}]}
             with patch("src.agent.business_tools.call_business_tool", return_value=result) as search:

@@ -9,7 +9,7 @@ import json
 import logging
 import uuid
 
-from src.agent.public_topics import is_public_query, public_subject
+from src.agent.public_topics import public_subject, topic_key
 
 logger = logging.getLogger(__name__)
 
@@ -217,16 +217,8 @@ class AutonomyRunner:
                 return None
         if proactive:
             topic_id = goal.strip()
-            if self.public_topics is None:
-                if not is_public_query(topic_id):
-                    return None
-                # Local deduplication only. Never pass a private model's wording to research.
-                topic_id = str(uuid.uuid5(uuid.NAMESPACE_URL, topic_id))
-            else:
-                goal = public_subject(topic_id, self.public_topics)
-            if topic_id in self.runtime.store.recent_public_topics(session.profile_id):
-                return None
-            if not goal:
+            goal = public_subject(topic_id, self.public_topics)
+            if not goal or topic_key(topic_id, self.public_topics) in self.runtime.store.recent_public_topics(session.profile_id):
                 return None
         if session.id in getattr(runtime.app.state, 'chat_streaming_sessions', set()):
             return None

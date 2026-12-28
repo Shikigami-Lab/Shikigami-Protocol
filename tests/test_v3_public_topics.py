@@ -361,20 +361,21 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
         store.invalidate(owner)
         self.assertEqual(store.pending_discoveries(owner), [])
 
-    async def test_private_motivation_never_becomes_the_research_question(self):
+    async def test_reflection_question_reaches_research_without_private_context(self):
         self.runner.public_topics = None
-        messages = [{"content": ""}]
+        messages = [{"content": PRIVATE}]
         self.assertTrue(_add_exploration_option(messages, self.runner, self.session, "zh"))
-        reason = "How do terraced salt pans crystallize? " + PRIVATE
+        question = "How do terraced salt pans crystallize?"
         sent = []
         async def drive(run):
-            sent.append((run.public_topic_id, str(run.envelope)))
+            sent.append(run.envelope.copy())
             await self.finish(run)
         with patch.object(self.runtime, "_drive", side_effect=drive):
-            self.assertTrue(await self.runner.start(self.session, "explore:" + reason, "reflection"))
+            self.assertTrue(await self.runner.start(self.session, "explore:" + question, "reflection"))
             await asyncio.gather(*self.runner.tasks)
         self.assertNotIn(PRIVATE, str(sent))
-        self.assertIn("Choose your own public question", sent[0][1])
+        self.assertEqual(sent[0]["messages"], research_messages(question))
+        self.assertNotIn(question, self.runtime.store.recent_public_topics(self.session.profile_id))
 
     async def finish(self, run):
         await self.runtime._publish(run, {"type": "completed"})

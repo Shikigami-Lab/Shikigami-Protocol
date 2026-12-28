@@ -16,7 +16,7 @@ import uuid
 import httpx
 
 from src.agent.context import build_turn_context
-from src.agent.public_topics import public_subject, is_public_query, model_searches, research_body, research_messages
+from src.agent.public_topics import public_subject, is_public_query, model_searches, research_body, research_messages, topic_key
 from src.agent.container_identity import container_identity
 from src.agent.link_store import LinkStore
 from src.agent.model_gateway import ModelGateway, ModelRequestLimitReached, model_route
@@ -341,7 +341,7 @@ class AgentRuntime:
                          "direct" if access.get("web_enabled") else "disabled")
             self.store.begin_run(run_id, session.profile_id, run_id, origin=origin,
                                  profile_instance=profile_instance(self.app.state, session.profile_id),
-                                 public_topic_id=public_topic_id,
+                                 public_topic_id=topic_key(public_topic_id, self.autonomy.public_topics),
                                  web_scope=web_scope, discovery_id=discovery_id)
             if continue_run_id:
                 self.store.set_parent(run_id, continue_run_id)
