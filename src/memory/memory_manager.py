@@ -1414,16 +1414,11 @@ class MemoryManager:
             logger.warning("[MemoryManager] Could not save extraction cadence: %s", error)
         return current
 
-    def shutdown(self) -> None:
-        """Best-effort release resources for profile deletion.
-
-        主目标：尽量释放向量库（ChromaDB）的持久化客户端文件句柄，
-        避免 Windows 上删除 profile 目录时 chroma_db 仍被占用而残留。
-        """
-        self.v3_vector_policy = None
+    def release_legacy_vectors(self, *, reopen=True) -> None:
+        """Close existing handles without opening providers or dropping loaded stores."""
         with self._vector_open_lock:
-            self._defer_vectors = False
             indexes = self._vectors, self._offline_index
+            self._defer_vectors = reopen and (self._defer_vectors or any(i is not None for i in indexes))
             self._vectors = self._offline_index = None
         for index in indexes:
             try:
@@ -1431,6 +1426,10 @@ class MemoryManager:
                     index.close()
             except Exception as error:
                 logger.debug("[MemoryManager] shutdown vectors failed (ignored): %s", error)
+
+    def shutdown(self) -> None:
+        self.v3_vector_policy = None
+        self.release_legacy_vectors(reopen=False)
 
 
 def _msg_date(msg) -> str:

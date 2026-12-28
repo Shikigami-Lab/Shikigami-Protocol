@@ -166,9 +166,11 @@ def _inventory(root, version, m, state):
         sources["v3"] = active/"memory.sqlite3"
     else:
         active = engine.legacy_root(m.engine_registry, version)
-        optional("facts", active/"long_term_facts.json", required=m.facts._disk_stamp is not None)
+        # Refreshing the settings page can empty the cache after a file goes
+        # missing. A previously opened store still belongs in the restore point.
+        optional("facts", active/"long_term_facts.json", required=m.facts.file_initialized)
         optional("vectors", active/"chroma_db/chroma.sqlite3", disabled=not m._cfg["vector_enabled"])
-    optional("diary", active/"day_summaries.json", required=bool(m.day_store._summaries))
+    optional("diary", active/"day_summaries.json", required=m.day_store.file_initialized)
     skip = {"memory_v3", "memory_legacy"}
     if active != home:
         skip.update(_LEGACY)

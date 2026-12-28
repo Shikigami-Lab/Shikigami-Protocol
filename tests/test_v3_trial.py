@@ -216,6 +216,34 @@ class RoundTrip(IsolatedAsyncioTestCase):
         client.reset.assert_not_called()
         client.close.assert_called_once()
 
+    async def test_missing_loaded_facts_cannot_be_upgraded_as_an_empty_library(self):
+        manager = memory.get_or_create_manager_for_session(self.app, self.s)
+        self.assertEqual(manager.facts.count(), 1)
+        self.facts.unlink()
+        self.assertEqual(manager.facts.count(), 0)
+        plan = await self.op("migration/preview", mode="migrate")
+        await self.op("migration/upgrade", code=409, confirm=True, review=plan["upgrade"]["review"])
+        self.assertEqual(self.reg.inspect().engine, "classic")
+        self.assertFalse(self.reg.inspect().profile_instance)
+
+    async def test_loaded_sources_stay_required_when_creating_a_recovery_point(self):
+        self.reg.ensure()
+        self.token = (await self.http.get("/memory/demo/version")).headers["X-Memory-Version"]
+        manager = memory.get_or_create_manager_for_session(self.app, self.s)
+        manager.day_store.add_summary("2025-03-04", "Tile samples arrived.")
+        self.assertEqual(manager.day_store.count(), 1)
+        for path in (self.facts, self.facts.parent / "day_summaries.json"):
+            original = path.read_bytes()
+            path.unlink()
+            # Opening memory settings refreshes both caches before the action.
+            manager.facts.count()
+            manager.day_store.count()
+            await self.op("recovery-points/create", code=409)
+            self.assertIs(self.app.state.memory_managers["demo"], manager)
+            path.write_bytes(original)
+        result = await self.op("recovery-points/create")
+        self.assertTrue(result["restore_point"]["id"])
+
     async def test_file_in_use_during_snapshot_is_not_a_version_conflict(self):
         from src.memory.v3 import snapshot
         self.reg.ensure()

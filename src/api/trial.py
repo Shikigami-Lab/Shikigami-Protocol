@@ -164,10 +164,17 @@ def _plan(app,session,m,mode,locale,authoritative=False,estimate=False):
     return view,point,report
 
 
-def _release_manager(app, session):
-    cached=getattr(app.state, "memory_managers", {}).pop(session.profile_id, None)
+def _bind_legacy(app, session, registry):
+    # Enrollment replaces the unbound manager. Do not lose the recovery
+    # point's required sources if a loaded file disappeared in the meantime.
+    cached = getattr(app.state, "memory_managers", {}).get(session.profile_id)
     if cached:
-        cached.shutdown()
+        for store in (cached.facts, cached.day_store):
+            if store.file_initialized:
+                os.stat(store._path)
+    version = registry.ensure()
+    _reset(app, session)
+    return version
 
 
 def _legacy_reader(app, session):
@@ -177,7 +184,10 @@ def _legacy_reader(app, session):
     from src.memory.memory_manager import MemoryManager
     # A warm Chroma client holds the index files open for writing on Windows.
     # Release it inside the writer barrier before copying the legacy store.
-    _release_manager(app,session)
+    cached = getattr(app.state, "memory_managers", {}).get(session.profile_id)
+    if cached:
+        cached.release_legacy_vectors()
+        return cached
     return MemoryManager(session.profile_id, session.storage_root,
                          _profile_memory_config(session.profile_id),
                          app.state.config.get_memory_config(), open_legacy_vectors=False)
@@ -185,7 +195,9 @@ def _legacy_reader(app, session):
 
 def _reset(app,session):
     from src.core.session import expire_chat_context
-    _release_manager(app,session)
+    cached=app.state.memory_managers.pop(session.profile_id,None)
+    if cached:
+        cached.shutdown()
     expire_chat_context(app,session.profile_id)
 
 
@@ -293,8 +305,7 @@ async def transition(profile_id:str,action:str,body:dict,request:Request,respons
             if action!="preview" and receipt in cache:
                 raise StaleEngine()
             if action=="create" and not version.profile_instance:
-                version=registry.ensure()
-                _reset(app,session)
+                version=_bind_legacy(app,session,registry)
             if action in ("preview","upgrade") and version.engine!="v3":
                 from src.api.memory import _profile_memory_config
                 from src.config.memory_v3 import resolve_settings
@@ -323,8 +334,7 @@ async def transition(profile_id:str,action:str,body:dict,request:Request,respons
                     raise StaleEngine()
                 _vault(app.state,True)
                 if not version.profile_instance:
-                    version=registry.ensure()
-                    _reset(app,session)
+                    version=_bind_legacy(app,session,registry)
                 m = _legacy_reader(app, session)
                 if m.engine_version != version:
                     raise StaleEngine()

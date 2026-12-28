@@ -30,6 +30,7 @@ class DaySummaryStore:
         from .engine import projection_root
         self._path = os.path.join(projection_root(storage_root), "day_summaries.json")
         self._summaries: List[Dict] = []
+        self.file_initialized = False
         self._load()
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -119,6 +120,7 @@ class DaySummaryStore:
             return
         try:
             with open(self._path, "r", encoding="utf-8") as fp:
+                self.file_initialized = True
                 data = json.load(fp)
                 stat = os.fstat(fp.fileno())
                 self._stamp = stat.st_ino, stat.st_size, stat.st_mtime_ns
@@ -139,6 +141,7 @@ class DaySummaryStore:
             with open(tmp, "w", encoding="utf-8") as fp:
                 json.dump({"summaries": self._summaries}, fp, ensure_ascii=False, indent=2)
             os.replace(tmp, self._path)
+            self.file_initialized = True
         except Exception as e:
             self._load()
             logger.error("[DaySummaryStore] 保存失败: %s", e)

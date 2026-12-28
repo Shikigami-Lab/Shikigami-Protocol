@@ -360,6 +360,7 @@ class LongTermStore:
         self._curation: dict = {}
         self._revision = 0
         self._disk_stamp = None
+        self.file_initialized = False
         self._load()
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -721,6 +722,7 @@ class LongTermStore:
     def _load(self):
         try:
             with open(self._path, "r", encoding="utf-8") as fp:
+                self.file_initialized = True
                 data = json.load(fp)
                 stamp = _disk_stamp(os.fstat(fp.fileno()))
             offsets = _valid_source_offsets(data.get("source_offsets"))
@@ -777,6 +779,7 @@ class LongTermStore:
                     pass
             return False
         self._disk_stamp = stamp
+        self.file_initialized = True
         self._facts = facts
         self._cursors = dict(cursors)
         self._offsets = deepcopy(offsets)
