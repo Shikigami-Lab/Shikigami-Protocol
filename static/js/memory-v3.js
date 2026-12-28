@@ -92,6 +92,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
     already_undone:['已撤销','Already undone'],incomplete_receipt:['回执不完整','Incomplete receipt'],job_not_ready:['任务未就绪','Run not ready'],
     stale_revision:['内容已更新','Revision changed'],conflict:['有冲突','Conflict'],unknownValue:['未知','Unknown'],
     stale:['版本或内容已变化，请刷新后重新操作。','Memory changed. Refresh before trying again.'],
+    file_in_use:['记忆文件正被占用。请关闭占用文件的程序，刷新后重试。','A memory file is in use. Close the app using it, then refresh and try again.'],
     denied:['未获授权或内容不可用。','Access denied or content unavailable.'],
     offline:['连不上 Shikigami 后台程序，可能没有运行。请重新打开应用，再点刷新。记忆没有丢失。','Shikigami is not responding and may not be running. Reopen the app, then refresh. Your memories are safe.'],
     unavailable:['暂时无法核验结果，请刷新。','Cannot verify the result. Please refresh.'],
@@ -736,11 +737,12 @@ const MemoryV3 = window.MemoryV3 = (() => {
           }
           outcome='completed';
         } catch(e) {
-          outcome=['stale','denied','invalid'].includes(e.message)?e.message:'unavailable';
+          outcome=['stale','denied','invalid','file_in_use'].includes(e.message)?e.message:'unavailable';
         } finally {
           this.saving=this.busy=false;
           const ok=switched && outcome==='completed';
-          const message=ok ? this.lang('已切换至 V3，所选步骤已完成。','Switched to V3. Selected steps completed.') :
+          const message=outcome==='file_in_use' ? this.label(outcome) :
+            ok ? this.lang('已切换至 V3，所选步骤已完成。','Switched to V3. Selected steps completed.') :
             (switched ? this.lang('已切换至 V3，未完成的步骤请在维护继续。','Switched to V3. Continue unfinished steps in Maintenance.'):
               this.lang('升级未确认，请刷新并核对引擎和恢复点。','Upgrade unconfirmed. Refresh and check the engine and restore point.'))+' '+this.label(outcome);
           invalidate(pid,{upgrade:true,message,type:ok?'success':'warning'});
@@ -756,7 +758,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
           method:'POST',cache:'no-store',signal,headers:{[header]:key,'Content-Type':'application/json'},
           body:JSON.stringify(body)
         });
-        if (!res.ok) throw Error(({403:'denied',409:'stale',422:'invalid'})[res.status] || 'unavailable');
+        if (!res.ok) throw Error(({403:'denied',409:'stale',422:'invalid',423:'file_in_use'})[res.status] || 'unavailable');
         if (res.headers.get(header)!==key) throw Error('stale');
         const data=await res.json();
         if (path==='migration/upgrade') return data;
@@ -809,7 +811,7 @@ const MemoryV3 = window.MemoryV3 = (() => {
       },
       async trialError(error,signal,mode,receipt) {
         if (!this.current(signal)) return;
-        const reason=['denied','stale','invalid'].includes(error.message)?error.message:'unavailable';
+        const reason=['denied','stale','invalid','file_in_use'].includes(error.message)?error.message:'unavailable';
         this.migration={mode,error:reason,receipt,vectors:this.migration?.vectors};
         if (reason==='stale') {
           try {

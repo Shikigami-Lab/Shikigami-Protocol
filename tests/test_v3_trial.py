@@ -174,6 +174,63 @@ class RoundTrip(IsolatedAsyncioTestCase):
         await self.op("migration/upgrade", code=409, confirm=True, review=plan["upgrade"]["review"])
         self.assertEqual(self.initial, self.facts.read_bytes())
 
+    async def test_first_upgrade_uses_existing_completed_turns_in_preview(self):
+        from src.memory.v3.turns import TurnLedger
+        chat = self.s.conversation_store
+        turns = TurnLedger(chat)
+        turn = turns.accept("single", [turns.instance], None, {"message": "Skylight"})
+        chat.append("user", "Skylight", turn=turn)
+        chat.append("assistant", "Noted", turn=turn, speaker="demo", final_status="completed")
+        plan = await self.op("migration/preview", mode="migrate")
+        self.assertFalse(self.reg.inspect().profile_instance)
+        result = await self.op("migration/upgrade", confirm=True, review=plan["upgrade"]["review"])
+        self.assertTrue(result["restore_point"]["verified"])
+        self.assertEqual(result["version"]["profile_instance"], turns.instance)
+        manager = self.app.state.memory_managers["demo"]
+        with manager.facts._connection(write=False) as db:
+            row = db.execute("SELECT committed,sealed FROM v3_frontiers WHERE source='single'").fetchone()
+            self.assertEqual(tuple(row), (1, 1))
+
+    async def test_upgrade_preserves_open_legacy_index(self):
+        from src.memory.vector_store import VectorMemoryStore
+        from unittest.mock import Mock
+        self.reg.ensure()
+        self.token = (await self.http.get("/memory/demo/version")).headers["X-Memory-Version"]
+        manager = memory.get_or_create_manager_for_session(self.app, self.s)
+        client = Mock()
+        with patch.object(VectorMemoryStore, "_init"):
+            store = VectorMemoryStore(self.s.storage_root, {})
+        store._client = client
+        manager.vectors = store
+        plan = await self.op("migration/preview", mode="migrate")
+        client.close.assert_not_called()
+        from src.memory.v3 import snapshot
+        create = snapshot.create
+        def capture(*args):
+            client.close.assert_called_once()
+            return create(*args)
+        with patch.object(snapshot, "create", side_effect=capture):
+            result = await self.op("migration/upgrade", confirm=True, review=plan["upgrade"]["review"])
+        self.assertTrue(result["restore_point"]["verified"])
+        client.delete_collection.assert_not_called()
+        client.reset.assert_not_called()
+        client.close.assert_called_once()
+
+    async def test_file_in_use_during_snapshot_is_not_a_version_conflict(self):
+        from src.memory.v3 import snapshot
+        self.reg.ensure()
+        self.token = (await self.http.get("/memory/demo/version")).headers["X-Memory-Version"]
+        plan = await self.op("migration/preview", mode="migrate")
+        busy = PermissionError("private file path")
+        busy.winerror = 32
+        with patch.object(snapshot, "_scan", side_effect=busy):
+            error = await self.op("migration/upgrade", code=423, confirm=True, review=plan["upgrade"]["review"])
+        self.assertNotIn("private file path", str(error))
+        self.assertEqual(self.reg.inspect().engine, "classic")
+        self.assertEqual(self.facts.read_bytes(), self.initial)
+        result = await self.op("migration/upgrade", confirm=True, review=plan["upgrade"]["review"])
+        self.assertTrue(result["restore_point"]["verified"])
+
     async def test_upgrade_drill_failure_stays_legacy_and_can_retry(self):
         from src.memory.v3 import snapshot
         plan = await self.op("migration/preview", mode="migrate")

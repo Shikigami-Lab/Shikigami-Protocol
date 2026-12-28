@@ -206,30 +206,14 @@ class VectorMemoryStore:
             return 0
 
     def close(self) -> None:
-        """Best-effort close/release resources for safe filesystem deletion.
-
-        ChromaDB PersistentClient 在某些平台（尤其 Windows）可能会保持文件句柄，
-        需要在删除 profile 目录前尽力释放引用并触发 GC。
-        """
-        try:
-            if self._client is not None:
-                # 先删除 collection，触发 ChromaDB 释放内部写锁
-                try:
-                    self._client.delete_collection("memories")
-                except Exception:
-                    pass
-                # 部分版本提供 reset()，可关闭内部 SQLite 连接
-                reset_fn = getattr(self._client, "reset", None)
-                if callable(reset_fn):
-                    try:
-                        reset_fn()
-                    except Exception:
-                        pass
-        except Exception as e:
-            logger.debug("[VectorStore] close failed (ignored): %s", e)
-        finally:
-            self._collection = None
-            self._client = None
-            self._embed_fn = None
-            self._available = False
+        """Release this client's handles without altering the persistent index."""
+        client, self._client = self._client, None
+        self._collection = self._embed_fn = None
+        self._available = False
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+        elif client is not None:
+            # Older Chroma clients only release references on collection.
+            del client
             gc.collect()

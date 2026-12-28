@@ -45,6 +45,23 @@ test('the primary memory surface opens the topic directory and preserves filters
   assert.match(url,/emotional=true/);
 });
 
+test('an occupied recovery file reports one actionable upgrade message in either language',async()=>{
+  for(const [locale,hint] of [['zh',/文件.*占用/],['en',/file.*in use/i]]) {
+    const {view,win,calls}=harness(()=>reply({},'k',423));
+    const notices=[];
+    win.addEventListener('memory-v3-invalidated',e=>notices.push(e.detail.receipt));
+    view.locale=locale;
+    view.scope.version={...view.scope.version,engine:'classic'};
+    view.migration={key:'k',mode:'migrate',vectors:false,data:{
+      simulation:false,legacy_vector_authoritative:false,blockers:[],upgrade:{review:'ok'}}};
+    await view.upgrade(view.migration);
+    assert.equal(calls.length,1);
+    assert.equal(notices.length,1);
+    assert.match(notices[0].message,hint);
+    assert.doesNotMatch(notices[0].message,/内容已变化|Memory changed/);
+  }
+});
+
 test('confirmation labels preserve mixed-case action names',()=>{
   const {view}=harness();
   assert.equal(view.label('undoRun'),'Undo run');

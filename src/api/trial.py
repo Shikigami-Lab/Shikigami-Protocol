@@ -164,11 +164,20 @@ def _plan(app,session,m,mode,locale,authoritative=False,estimate=False):
     return view,point,report
 
 
+def _release_manager(app, session):
+    cached=getattr(app.state, "memory_managers", {}).pop(session.profile_id, None)
+    if cached:
+        cached.shutdown()
+
+
 def _legacy_reader(app, session):
     # A recovery operation must never start a legacy embedding provider.
     # Read existing index files directly, without opening or caching a vector client.
     from src.api.memory import _profile_memory_config
     from src.memory.memory_manager import MemoryManager
+    # A warm Chroma client holds the index files open for writing on Windows.
+    # Release it inside the writer barrier before copying the legacy store.
+    _release_manager(app,session)
     return MemoryManager(session.profile_id, session.storage_root,
                          _profile_memory_config(session.profile_id),
                          app.state.config.get_memory_config(), open_legacy_vectors=False)
@@ -176,9 +185,7 @@ def _legacy_reader(app, session):
 
 def _reset(app,session):
     from src.core.session import expire_chat_context
-    cached=app.state.memory_managers.pop(session.profile_id,None)
-    if cached:
-        cached.shutdown()
+    _release_manager(app,session)
     expire_chat_context(app,session.profile_id)
 
 
@@ -299,7 +306,7 @@ async def transition(profile_id:str,action:str,body:dict,request:Request,respons
                 m=SimpleNamespace(engine_version=version,engine_registry=registry,
                     _profile_id=profile_id,_storage_root=str(registry.root),
                     _global_memory_cfg=global_cfg, _cfg=cfg)
-            elif version.engine != "v3" and profile_id not in getattr(app.state, "memory_managers", {}):
+            elif version.engine != "v3" and (action != "backup" or profile_id not in getattr(app.state, "memory_managers", {})):
                 m = _legacy_reader(app, session)
             else:
                 m=get_or_create_manager_for_session(app,session)
@@ -356,5 +363,8 @@ async def transition(profile_id:str,action:str,body:dict,request:Request,respons
             response.headers[HEADER]=key
             response.headers["Cache-Control"]="no-store"
             return data
-    except (StaleEngine,RecoveryError,PermissionError,ValueError,sqlite3.Error,OSError):
+    except (StaleEngine,RecoveryError,PermissionError,ValueError,sqlite3.Error,OSError) as exc:
+        # Snapshot verification wraps filesystem errors. Do not expose the file path.
+        if getattr(exc.__cause__ or exc, "winerror", None) in (32, 33):
+            raise HTTPException(423, "Memory file in use") from None
         raise HTTPException(409,"Refresh memory and verify the recovery point") from None

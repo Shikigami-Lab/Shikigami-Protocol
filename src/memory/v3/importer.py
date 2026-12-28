@@ -64,6 +64,10 @@ def _frontiers(m, instance):
                 if not row or (stream == "single" and instance and row[0] != instance):
                     raise StaleEngine("Wrong conversation instance")
                 identity = row[0]
+                if stream == "single":
+                    # Read the same audience that EngineRegistry.ensure() will
+                    # adopt, including for the group streams visited next.
+                    instance = identity
             if "v3_turns" in tables:
                 if not identity or db.execute("SELECT 1 FROM v3_attempts WHERE ended IS NULL LIMIT 1").fetchone():
                     raise StaleEngine("Unsettled conversation")
