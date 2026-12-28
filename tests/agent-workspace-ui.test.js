@@ -1173,7 +1173,7 @@ test('expanded task details render the recorded web scope in both languages', ()
   const paragraph = details.match(/<p class="form-hint agent-web-scope">.*?<\/p>/)[0];
   const render = realVue.compile(paragraph, { decodeEntities: value => value });
   for (const [scope, zh, en] of [
-    ['isolated_public', /隔离检索.*公开主题.*不接收私聊/, /Isolated.*approved public topic.*without private chat/],
+    ['isolated_public', /独立选题.*不接收.*聊天记录/, /chooses a topic independently.*without.*chat history/],
     ['disabled', /未开放联网工具.*授权复用/, /disabled.*with permission/],
     ['direct', /允许使用联网工具.*实际调用/, /allowed.*actual calls/],
     [null, /未记录/, /not recorded/],
