@@ -26,13 +26,15 @@ class LogTools(TestCase):
         for n in (15, 26, 34):
             tool = self.tools(f"Add {n} new pieces", str(n))
             self.assertTrue(tool("tracking_update", dict(key, values={"amount":n}))["ok"])
-        edit = self.tools("The second entry should be 25.", "edit")
-        target = edit("tracking_read", dict(key, include_targets=True))["targets"][1]
+        edit = self.tools("The first entry should be 16, the second 25.", "edit")
+        targets = edit("tracking_read", dict(key, include_targets=True))["targets"]
+        target = targets[1]
         self.assertTrue(edit("tracking_update", dict(key, **target, values={"amount":25}))["ok"])
+        self.assertTrue(edit("tracking_update", dict(key, **targets[0], values={"amount":16}))["ok"])
         self.assertTrue(edit.valid())
         again = self.tools("Try changing it again", "check")
         self.assertFalse(again("tracking_update", dict(key, **target, values={"amount":24}))["ok"])
-        self.assertEqual([r["amount"] for r in again("tracking_read", key)["rows"]], [15,25,34])
+        self.assertEqual([r["amount"] for r in again("tracking_read", key)["rows"]], [16,25,34])
 
     def test_pause_resume_stop_and_revocation(self):
         create = self.tools("Follow our firing trials.", "start")

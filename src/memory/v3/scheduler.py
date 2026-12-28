@@ -324,10 +324,16 @@ def prepare(db, session, app, profile, *, config, reason, now):
                 rows = _hydrate(retry["refs"], readers)
             except _ChangedText:
                 return None
-            if not rows or _key(retry["window"], rows, [], {}) != target:
+            active = _active(config)
+            mandates = [active[k] for k in retry.get("mandates", ()) if k in active]
+            previous = retry.get("previous", [])
+            state = _context(previous, readers)
+            if not rows or _key(retry["window"], rows, mandates, state) != target:
                 return None
-            return dict(window=retry["window"], key=target, rows=rows, mandates=[], state={},
-                        day=retry["day"], reason=reason, _previous=[], retry=True, remaining=1)
+            return dict(window=retry["window"], key=target, rows=rows, mandates=mandates, state=state,
+                        tracking_enabled=retry.get("tracking_enabled", False),
+                        tracking_since=retry.get("tracking_since", 0),
+                        day=retry["day"], reason=reason, _previous=previous, retry=True, remaining=1)
     if target is None:
         _seal(db, readers, session.profile_id, config, reason, now)
     active = _active(config)

@@ -224,7 +224,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.work['state'] = {'activities': [{'id':'notice', 'content':'sample K4'}]}
         with patch('src.memory.v3.topics.directory', return_value=[]):
             decide = make_decider(self.m, {}, app, ledger, transport=httpx.MockTransport(send))
-            await decide(self.work, {})
+            await decide(self.work, {"reads":[dict(entry_page=1,commitment_id=TASK["id"])]})
         messages = json.loads(send.call_args.args[0].content)['messages']
         data = json.loads(messages[-1]['content'])
         self.assertIn('propose_tracking', messages[0]['content'])
@@ -292,7 +292,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                               history=[dict(source_refs=[dict(source='single', id=3)])]))
         verify = Mock(return_value=set())
         tasks = [deepcopy(TASK)]
-        _recent_entries(self.service, self.m.engine_version, tasks, verify)
+        _recent_entries(self.service, self.m.engine_version, tasks, verify, [dict(entry_page=1,commitment_id=TASK["id"])])
         self.assertEqual(tasks[0]['recent_entries'], [])
         verify.assert_called_once()
 

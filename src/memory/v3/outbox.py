@@ -21,6 +21,9 @@ _PROPOSAL = {'title', 'topic', 'instruction', 'fields'}
 
 def _window_scope(manager, work):
     """All versions frozen for this source, including already covered pages."""
+    if work.get("retry"):
+        # Rehydration verifies the original key against the live log versions.
+        return {m["id"]: m["version"] for m in work["mandates"]}
     with manager.facts._connection(write=False) as db:
         row = db.execute("SELECT pages FROM v3_windows WHERE id=? AND issued=?",
                          (work['window'], work['key'])).fetchone()
@@ -138,7 +141,10 @@ def prepare(op, work, targets=()):
 
 def _span(intent):
     ref, = intent['source_refs']
-    key = _hash([intent.get('commitment_id'), ref['source'], ref['id'], ref['content_hash']])
+    scope = [intent.get('commitment_id'), ref['source'], ref['id'], ref['content_hash']]
+    if intent.get('entry_id'):
+        scope.append(intent['entry_id'])
+    key = _hash(scope)
     return key, ref['start_char'], ref['end_char']
 
 
@@ -212,7 +218,7 @@ def _check_target(rows, intent):
             if (not _positive(change.get('version')) or change['version'] != index
                     or not _text(change.get('source_id'))):
                 raise ValueError('entry_conflict')
-            if change['source_id'] != source:
+            if change['source_id'] != source or (current is not None and row is not current and index > 1):
                 continue
             if (recovered or row is not current or index != expected + 1
                     or _hash(change.get('values')) != _hash(intent['values'])):

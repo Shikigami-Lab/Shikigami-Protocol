@@ -148,13 +148,9 @@ def capability_context(access, *, origin='user'):
                  'Mark done only after actual completion. '
                  'Do not turn every casual remark or notebook sentence into a task.')
         if origin == 'user':
-            text += (' When the user states a specific future commitment or scheduled personal activity '
-                     '(for example "tonight I will..." or "I have an online interview tonight"), '
-                     'delegate todo_add with owner=user before replying, without waiting for an explicit '
-                     'request to remember it; use todo_list first when needed to avoid duplicates. '
-                     'Do not create todos for pure feelings, already completed events or vague casual '
-                     'conversation. For an old item, '
-                     'ask about at most one at a natural moment: completed, postponed, cancelled or kept. '
+            text += (' Use the user’s intent and context to decide whether a todo would help. '
+                     'Use owner=user for their tasks and check todo_list to avoid duplicates. '
+                     'A future event alone does not require a todo. '
                      'Act on explicit progress reports even without a request to tick items. '
                      'Follow the chat progress protocol when provided, without delegating the same update. '
                      'Use todo_update(done=true) only after the user explicitly confirms completion, and '

@@ -125,6 +125,7 @@ class ObservationStory(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         import httpx
 
+        self.budget = background.BudgetLedger(self.home/"budget.db",background.Limits(global_calls=4),strict=False)
         clock = self.enterContext(patch("src.memory.conversation_store.time"))
         clock.time.return_value = time.time() + 1
         self.app.state.agent_runtime = SimpleNamespace(tools_allowed=lambda _: True)
@@ -158,6 +159,10 @@ class ObservationStory(unittest.IsolatedAsyncioTestCase):
             users = {row["content"]: ref for ref, row in body["rows"].items() if row["role"] == "user"}
             observed.append(list(users))
             order = dict(commitment_id=task["id"], version=task["version"])
+            if correction in users and not task["entry_page"]:
+                reply = dict(operations=[], reads=[dict(name="entry_page", query=key+":1")])
+                return httpx.Response(200,json={"usage":{"prompt_tokens":400,"completion_tokens":20,
+                    "total_tokens":420},"choices":[{"message":{"content":json.dumps(reply)}}]})
             if correction in users:
                 previous, = task["recent_entries"]
                 order.update(op="record", evidence=[users[correction]], quote=correction,

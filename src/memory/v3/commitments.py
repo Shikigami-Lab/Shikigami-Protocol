@@ -759,14 +759,17 @@ class Commitments:
         # event, target and actual patch must agree, including JSON types.
         payload = [source, target, intent.get("expected_version"), intent["quote"], values]
         digest = hashlib.sha256(_json(payload).encode()).hexdigest()
-        matches = [e for e in events if e["operation_id"] == operation or e["source_id"] == source]
+        # One statement can correct distinct existing rows. Appends still
+        # share a single source span so rephrasing cannot duplicate an entry.
+        related = [e for e in events if not target or e["entry_version"] == 1 or e["entry_id"] == target]
+        matches = [e for e in related if e["operation_id"] == operation or e["source_id"] == source]
         if matches:
             if (len(matches) != 1 or matches[0]["digest"] != digest
                     or matches[0]["version"] != task["version"]):
                 raise WorkspaceChangedError("Conflicting replay")
             event = matches[0]
         else:
-            if any(_overlap(e["source_refs"], intent["source_refs"]) for e in events):
+            if any(_overlap(e["source_refs"], intent["source_refs"]) for e in related):
                 raise WorkspaceChangedError("Ambiguous source overlap")
             if target and (target not in rows or rows[target]["version"] != intent["expected_version"]):
                 raise WorkspaceChangedError("Missing or stale row")

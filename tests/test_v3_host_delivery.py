@@ -90,6 +90,34 @@ class HostDelivery(IsolatedAsyncioTestCase):
         await host.process(self.app, self.s, decide=done)
         self.assertNotEqual(done.await_args.args[0]["key"], denied.await_args.args[0]["key"])
 
+    async def test_unsubmitted_record_leaves_review_and_retry_after_next_batch(self):
+        self.app.state.agent_runtime = NS(tools_allowed=lambda _: True)
+        task = (await self.http.post(self.base,json=dict(
+            title="Temperature", topic="Gauge", instruction="Readings", fields=["value"]))).json()
+        self.turn("Reading 12. I like analog gauges.")
+        async def mixed(page, context):
+            ref = next(k for k,r in page["rows"].items() if r["role"]=="user")
+            return dict(operations=[
+                dict(op="add",content="I like analog gauges.",topic="Gauge",evidence=[ref]),
+                dict(op="record",commitment_id=task["id"],version=task["version"],evidence=[ref],values={"unknown":12})])
+        page = host.capture(self.m,self.s,self.app,{},reason="auto")
+        result = await host.process(self.app,self.s,work=page,decide=mixed)
+        self.assertEqual(result["status"],"partial",result)
+        self.assertTrue(result["review"][0]["unsubmitted"])
+        self.assertFalse(self.app.state.memory_commitments.preview("lab",self.turns.instance,task["id"])["rows"])
+        self.turn("The room is quiet.")
+        skip = dict(op="skip_tracking",commitment_id=task["id"],version=task["version"],reason="unrelated")
+        self.assertEqual((await host.process(self.app,self.s,decide=AsyncMock(return_value=dict(operations=[skip]))))["status"], "completed")
+        async def repair(work, context):
+            self.assertEqual(work["key"],page["key"])
+            ref = next(k for k,r in work["rows"].items() if r["role"]=="user")
+            return dict(operations=[dict(op="record",commitment_id=task["id"],version=task["version"],
+                evidence=[ref],values={"value":12},resolves=context["unresolved"][0]["operation_id"])])
+        fixed = await host.process(self.app,self.s,reason="manual",expected_job=page["key"],decide=repair)
+        self.assertEqual(fixed["status"],"completed",fixed)
+        row, = self.app.state.memory_commitments.preview("lab",self.turns.instance,task["id"])["rows"]
+        self.assertEqual(row["values"],{"value":12})
+
     async def test_auto_skips_budget_denial_after_reflection(self):
         from src.memory.v3.budget import BudgetDenied
         self.turn("triangle")
@@ -287,6 +315,11 @@ class HostDelivery(IsolatedAsyncioTestCase):
         def respond(request):
             body = json.loads(json.loads(request.content)["messages"][-1]["content"])
             task, = body["mandates"]
+            if correction and not task["entry_page"]:
+                self.assertFalse(task["recent_entries"])
+                read = dict(name="entry_page", query=task["id"] + ":1")
+                return httpx.Response(200, json={"usage":{"prompt_tokens":400,"completion_tokens":20,
+                    "total_tokens":420},"choices":[{"message":{"content":json.dumps(dict(operations=[],reads=[read]))}}]})
             if correction:
                 preview, = task["recent_entries"]
                 self.assertEqual(preview["entry_id"],correction["entry_id"])
@@ -378,13 +411,16 @@ class HostDelivery(IsolatedAsyncioTestCase):
             mandate, = data["mandates"]
             page = mandate["entry_page"]
             pages.append(page)
-            if page < 2:
+            if not page:
+                self.assertFalse(mandate["recent_entries"])
+                decision = dict(operations=[],reads=[dict(name="entry_page",query=task["id"]+":1")])
+            elif mandate["has_older_entries"]:
                 self.assertNotIn("truncated", mandate["recent_entries"][0])
                 self.assertEqual(mandate["recent_entries"][0]["values"]["note"], "a"*600)
                 self.assertIn("size", mandate["recent_entries"][0]["values"])
                 decision = dict(operations=[],reads=[dict(name="entry_page",query=task["id"]+":"+str(page+1))])
             else:
-                first, = mandate["recent_entries"]
+                first = mandate["recent_entries"][0]
                 ref, row = next((k,v) for k,v in data["rows"].items() if v["role"]=="user")
                 decision = dict(operations=[dict(op="record",commitment_id=task["id"],version=task["version"],
                      entry_id=first["entry_id"],expected_version=first["version"],evidence=[ref],
@@ -400,7 +436,7 @@ class HostDelivery(IsolatedAsyncioTestCase):
         self.assertEqual([r["values"]["size"] for r in rows],[14,*range(2,12)])
         self.assertEqual(rows[0]["values"]["note"],"a"*600)
 
-    async def test_correct_first_entry_beyond_the_five_recent_rows(self):
+    async def test_read_more_than_five_entries_in_one_requested_page(self):
         self.app.state.agent_runtime = NS(tools_allowed=lambda _: True)
         task = (await self.http.post(self.base,json=dict(
             title="Trial log", topic="Trial",instruction="Keep measured sizes.", fields=["size"]))).json()
@@ -414,13 +450,14 @@ class HostDelivery(IsolatedAsyncioTestCase):
             calls.append(row["content"])
             mandate, = data["mandates"]
             if len(calls)==7:
-                self.assertEqual([item["values"]["size"] for item in mandate["recent_entries"]],[2,3,4,5,6])
+                self.assertEqual(mandate["recent_entries"], [])
                 decision = dict(operations=[],reads=[query])
             else:
                 operation = dict(op="record",commitment_id=task["id"],version=task["version"],
                                  evidence=[ref], quote=row["content"], values={"size":len(calls)})
                 if len(calls)==8:
-                    first, = mandate["recent_entries"]
+                    self.assertEqual([r["values"]["size"] for r in mandate["recent_entries"]], list(range(1,7)))
+                    first = mandate["recent_entries"][0]
                     self.assertEqual(first["values"],{"size":1})
                     operation.update(entry_id=first["entry_id"],expected_version=first["version"])
                 decision = dict(operations=[operation])

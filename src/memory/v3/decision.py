@@ -425,10 +425,12 @@ def _recent_entries(service, version, mandates, verify, reads=()):
             raise PermissionError('changed mandate')
         page = next((r["entry_page"] for r in reads if "entry_page" in r
                      and r.get("commitment_id") == task["id"]), 0)
-        end = max(0, len(view["rows"]) - page * 5)
-        rows = view["rows"][max(0, end-5):end]
         task["entry_page"] = page
-        task["has_older_entries"] = end > 5
+        task["recent_entries"] = []
+        task["has_older_entries"] = bool(view["rows"])
+        if not page:
+            continue
+        rows = view["rows"]
         if verify is not None:
             # An updated row may still contain fields from every earlier revision.
             evidence, imported = {}, set()
@@ -454,11 +456,23 @@ def _recent_entries(service, version, mandates, verify, reads=()):
                     evidence[row['entry_id']] = [dict(r, speaker_role='user') for r in refs]
             allowed = verify(evidence) if evidence else set()
             rows = [r for r in rows if r['entry_id'] in allowed or r['entry_id'] in imported]
-        task['recent_entries'] = [
-            dict(entry_id=row['entry_id'], version=row['version'],
-                 values=_select(row['values'], current['fields']))
-            for row in rows
-        ]
+        # Read backwards in complete rows. A large entry occupies a page of its own.
+        from ..extraction_batches import MAX_SLICE_CHARS
+        used, number = 0, 1
+        task["has_older_entries"] = False
+        for row in reversed(rows):
+            entry = dict(entry_id=row['entry_id'], version=row['version'],
+                         values=_select(row['values'], current['fields']))
+            cost = len(_json(entry)) + 2
+            if used and used + cost > MAX_SLICE_CHARS:
+                used, number = 0, number + 1
+            if number > page:
+                task["has_older_entries"] = True
+                break
+            if number == page:
+                task["recent_entries"].append(entry)
+            used += cost
+        task["recent_entries"].reverse()
 
 
 def _recheck_targets(manager, context, refs):

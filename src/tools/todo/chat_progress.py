@@ -9,6 +9,7 @@ from src.prompt.segment_config import effective_segment_enabled, load_segment_co
 from src.tools.todo.review_reply import record_progress
 from src.tools.todo.segment import TodosSegment
 from src.tools.todo.store import TodoStore
+from .context import prompt_rows
 
 logger = logging.getLogger(__name__)
 _OPEN = "<todo-progress>"
@@ -28,8 +29,7 @@ def prepare_progress(runtime, session, review=None):
         return None
     try:
         items = TodoStore(session.storage_root).get_pending(owner="user")
-        rows, snapshot = [], {}
-        remaining = 6000
+        candidates, snapshot = [], {}
         for item in items:
             if review and item.id == review.todo_id:
                 continue
@@ -40,14 +40,12 @@ def prepare_progress(runtime, session, review=None):
                 row["progress"] = item.progress
             if item.planned_for:
                 row["planned"] = item.planned_for
-            encoded = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
-            if len(encoded) > remaining:
-                continue  # Never infer completion from a truncated task.
-            rows.append(encoded)
-            remaining -= len(encoded)
+            candidates.append(row)
             snapshot[item.id] = item
+        rows = list(prompt_rows(candidates))
         if rows:
-            return ChatProgress(session.profile_id, snapshot, rows, review is not None)
+            return ChatProgress(session.profile_id, {r["id"]: snapshot[r["id"]] for r in rows},
+                                [json.dumps(r, ensure_ascii=False) for r in rows], review is not None)
     except (OSError, ValueError, OverflowError, TypeError):
         logger.warning("Could not read the pending todo snapshot for %s", session.profile_id)
     return None

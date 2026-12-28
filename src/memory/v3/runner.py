@@ -178,7 +178,8 @@ def _can_set_aside(issues, *, final_auto_decision=False):
     return bool(issues) and all(
         not r.get('grouped') and r.get('status') in ('invalid', 'blocked')
         and (not r.get('outside_scope') or (final_auto_decision and r['status'] == 'invalid'))
-        and r.get('op') not in (*outbox.ACTIONS, 'check_mandate', 'skip_tracking')
+        and r.get('op') not in ('check_mandate', 'skip_tracking')
+        and (r.get('op') not in outbox.ACTIONS or r.get('unsubmitted'))
         for r in issues)
 
 
@@ -300,6 +301,13 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
         elif op['op'] in outbox.ACTIONS:
             try:
                 intent = outbox.prepare(op, work, batch.get('entry_targets'))
+            except ValueError as error:
+                # No reservation or file operation exists for this proposal.
+                issues[oid] = dict(operation_id=oid, target=_target(op, work["rows"]),
+                                   op=op["op"], id=op.get("commitment_id"), status="invalid",
+                                   reason=str(error), unsubmitted=True)
+                continue
+            try:
                 prior = outbox.previous(db, intent)
                 if prior is None:
                     outbox.check_statement(manager, work, intent)
@@ -365,6 +373,8 @@ def _apply(db, work, state, batch, allow_forget, deliveries, manager):
     # Queued entries cannot ack until their individual receipts are verified.
     covered = {r['id'] for r in results.values() if r['op'] in ('record', 'skip_tracking')}
     covered.update(op['commitment_id'] for op in deliveries.values() if op['op'] == 'record')
+    covered.update(r["id"] for r in issues.values() if r.get("unsubmitted")
+                   and r["op"] == "record" and isinstance(r["id"], str))
     for task, version in tasks.items():
         if task not in covered:
             oid = _digest([work['key'], 'check_mandate', task, version])
@@ -455,8 +465,11 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
         status, reason = ('partial', 'items_for_review') if checkpoint.get('review') else ('completed', 'completed')
         if checkpoint.get('deferred'):
             status, reason = 'partial', 'work_deferred'
-        if status == "partial" and not mandates and "window" in work:
+        if status == "partial" and "window" in work:
             checkpoint["retry"] = dict(window=work["window"], day=work.get("day"),
+                mandates=[m["id"] for m in mandates], previous=work.get("_previous", []),
+                tracking_enabled=work.get("tracking_enabled", False),
+                tracking_since=work.get("tracking_since", 0),
                 refs=[{k:v for k,v in row.items() if k != "content"} for row in work["rows"].values()])
         else:
             checkpoint.pop("retry", None)
@@ -732,7 +745,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 if ((status == 'paused_no_progress' or work.get("retry") and updated['no_progress_count'])
                         and not batch['more'] and updated.get('results')
                         and not updated['reads'] and not updated['remaining']
-                        and not deliveries and not updated.get('has_mandates')
+                        and not deliveries
                         and (automatic or not any(_reviewable(r) for r in updated['unresolved']))
                         and _can_set_aside(updated['unresolved'], final_auto_decision=automatic)):
                     _park_rejections(updated)

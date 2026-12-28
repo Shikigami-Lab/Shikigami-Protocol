@@ -210,7 +210,11 @@ class ChatLogTools:
             self.checks[key] = (result, self.context)
             status = result["status"]
             if status in ("created", "paused", "resumed", "stopped"):
-                self.checks.pop(None, None)
+                # Keep checking all other listed logs, even after our own transition.
+                if None in self.checks:
+                    listing, scope = self.checks[None]
+                    self.checks[None] = (dict(listing, tasks=[t for t in listing["tasks"] if t["id"] != key]),
+                                         dict(scope, visible_ids={k:v for k,v in scope["visible_ids"].items() if k != key}))
                 version = 1 if status == "created" else visible[key] + 1
                 self.context = dict(self.context, visible_ids={**visible, key: version})
         self.receipts.append(result)
