@@ -286,6 +286,26 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.execute(retry))['status'], 'completed')
         self.assertEqual(self.effects(), ['red', 'blue', 'ack:page'])
 
+    async def test_auto_parks_invalid_evidence_without_accepting_the_proposal(self):
+        bad = dict(B, evidence=["missing"])
+        decide = AsyncMock(return_value={"operations": [A, bad]})
+        result = await self.execute(decide, 5, automatic=True)
+        self.assertEqual((result["status"], result["reason"]), ("partial", "items_for_review"))
+        self.assertEqual([r["status"] for r in result["review"]], ["invalid"])
+        self.assertEqual(self.effects(), ["red", "ack:page"])
+
+    async def test_auto_keeps_unauthorized_targets_and_atomic_groups_paused(self):
+        self.work["visible_ids"] = []
+        denied = dict(op="update", id="hidden", evidence=["r"], expected_revision="current")
+        for bad in (denied, dict(B, evidence=["missing"], group="pair")):
+            self.work["key"] += "x"
+            decide = AsyncMock(return_value={"operations": [A, bad]})
+            result = await self.execute(decide, 5, automatic=True)
+            self.assertEqual(result["status"], "paused_no_progress")
+            self.assertEqual(len(result["unresolved"]), 1)
+            self.assertEqual((await self.execute(decide, 5, automatic=True))["requests"], 0)
+        self.assertEqual(self.effects(), ["red", "red"])
+
     def refusing(self, reasons):
         """Reject the named contents or links the way the operation layer does."""
         def refuse(db, ops, rows, **kwargs):

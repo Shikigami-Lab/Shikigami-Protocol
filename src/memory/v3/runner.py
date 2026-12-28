@@ -172,18 +172,22 @@ def _reviewable(issue):
     }
 
 
-def _can_set_aside(issues):
+def _can_set_aside(issues, *, final_auto_decision=False):
+    # Older checkpoints mark both invalid evidence and denied targets as
+    # outside_scope. Only the former can be parked after the last decision.
     return bool(issues) and all(
-        not r.get('grouped') and not r.get('outside_scope') and r.get('status') in ('invalid', 'blocked')
+        not r.get('grouped') and r.get('status') in ('invalid', 'blocked')
+        and (not r.get('outside_scope') or (final_auto_decision and r['status'] == 'invalid'))
         and r.get('op') not in (*outbox.ACTIONS, 'check_mandate', 'skip_tracking')
         for r in issues)
 
 
 def detachable(state):
     """Only an evaluated page with durable receipts can leave the main queue."""
+    final = state.get('more') is False and not state.get('reads') and not state.get('remaining')
     return (bool(state.get('results')) and not state.get('has_mandates')
             and not state.get('specializing') and not state.get('manual_only')
-            and _can_set_aside(state.get('unresolved')))
+            and _can_set_aside(state.get('unresolved'), final_auto_decision=final))
 
 
 def _park_rejections(state):
@@ -730,7 +734,7 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                         and not updated['reads'] and not updated['remaining']
                         and not deliveries and not updated.get('has_mandates')
                         and (automatic or not any(_reviewable(r) for r in updated['unresolved']))
-                        and _can_set_aside(updated['unresolved'])):
+                        and _can_set_aside(updated['unresolved'], final_auto_decision=automatic)):
                     _park_rejections(updated)
                 if not (deliveries or batch['more'] or updated['unresolved']
                         or updated['reads'] or updated['remaining']):

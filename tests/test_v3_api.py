@@ -706,6 +706,45 @@ class CenterTests(IsolatedAsyncioTestCase):
     async def test_auto_detaches_old_page_and_can_retry_after_frontier_advances(self):
         await self.check_partial_page(True, pending=True, recover=True)
 
+    async def test_old_invalid_reference_keeps_retry_and_does_not_replay_success(self):
+        from src.memory.v3.turns import TurnLedger
+        chat = self.session.conversation_store
+        turns = TurnLedger(chat)
+        message = "Mars and Neptune"
+        turn = turns.accept("single", [turns.instance], None, {"message": message})
+        chat.append("user", message, turn=turn)
+        chat.append("assistant", "OK", turn=turn, speaker="fixture", final_status="completed")
+        with patch.object(host, "_profile", return_value={}):
+            work = host.capture(self.m, self.session, self.app, {}, reason="manual")
+            ref = next(k for k, row in work["rows"].items() if row["content"] == message)
+            good = dict(op="add", content="Mars", quote="Mars", topic="Sky", evidence=[ref])
+            bad = dict(good, content="Neptune", quote="Neptune", evidence=["missing"])
+
+            async def propose(page, context):
+                return {"operations": [good, bad]}
+
+            stalled = await host.process(self.app, self.session, reason="manual", work=work, decide=propose)
+            self.assertEqual(stalled["status"], "paused_no_progress")
+            result = await host.process(self.app, self.session, decide=propose)
+            self.assertEqual((result["status"], result["requests"]), ("partial", 0))
+            self.assertEqual(result["results"], stalled["results"])
+            self.assertEqual(result["review"], stalled["unresolved"])
+            self.assertEqual(result["review"][0]["reason"], "unknown_reference")
+            path = "jobs/" + work["key"]
+            job = await self.call(path)
+            self.assertEqual((job["applied_count"], job["review_count"], job["can_resume"]), (1, 1, True))
+
+            async def correct(page, context):
+                issue, = context["unresolved"]
+                return {"operations": [dict(bad, evidence=[ref], resolves=issue["operation_id"])]}
+
+            with patch("src.memory.v3.decision.make_decider", return_value=correct), \
+                    patch.object(host, "_ledger", return_value=None):
+                done = await self.call(path + "/resume", self.write(job))
+            self.assertEqual(done["status"], "completed")
+            self.assertEqual((await self.call(path))["applied_count"], 2)
+            self.assertEqual((await self.call("facts"))["total"], 2)
+
     async def check_partial_page(self, legacy, pending=False, repeat=False, recover=False):
         from contextlib import nullcontext
         from src.memory.long_term_store import fact_action_revision
