@@ -223,7 +223,7 @@ const impact = { ...source, format: 'csv', size: 70, fields: task.fields, row_co
   impacts: ['remove_workspace_file', 'archive_versions', 'end_pinned_access', 'protect_original', 'authorize_append_and_correction'] };
 const imported = { ...active, imported: true };
 async function importForm(...responses) {
-  const files = [source.path, 'data.JSON', 'skip.txt', '../unsafe.csv', '/path.json'].map(path => ({ path }));
+  const files = [source.path, 'data.JSON', 'notes.txt', 'journal.md', 'skip.bin', '../unsafe.csv', '/path.json'].map(path => ({ path }));
   const h = harness(version(), reply({ tasks: [] }), reply({ files }), ...responses);
   await openPlans(h.model);
   const view = h.model.commitments;
@@ -233,11 +233,24 @@ async function importForm(...responses) {
   return { ...h, view };
 }
 
+test('text files require model preview and show the proposed rows before authorization', async () => {
+  const path = 'journal.md';
+  const rows = [{ amount: 0 }, { amount: 3 }];
+  const { model, calls, view } = await importForm(reply({ ...impact, path, format: 'md', rows }));
+  view.draft.path = path;
+  assert.equal(calls.length, 3);
+  await model.previewCommitmentImport(view);
+  assert.equal(calls[3].url, '/memory/a/v3/commitments/import/interpret');
+  assert.deepEqual(view.draft.impact.rows, rows);
+  assert.equal(calls.length, 4);
+  assert.equal(view.tasks.length, 0);
+});
+
 test('only inventory logs are offered, preview never writes, one explicit confirmation consumes its token', async () => {
   const { model, calls, view } = await importForm(reply(impact), reply(imported), reply({ files: [] }),
     version(), reply({ tasks: [imported] }));
   assert.equal(calls[2].url, '/api/agent/workspace/files?profile_id=a');
-  assert.deepEqual(Array.from(view.draft.files), [source.path, 'data.JSON']);
+  assert.deepEqual(Array.from(view.draft.files), [source.path, 'data.JSON', 'notes.txt', 'journal.md']);
   view.draft.path = 'unknown.csv';
   await model.previewCommitmentImport(view);
   await model.commitmentAction(view, 'create');

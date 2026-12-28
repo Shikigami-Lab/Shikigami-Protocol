@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=tracking2"></script>
+  <script src="js/i18n.js?v=log-import"></script>
   <link rel="stylesheet" href="css/app-dialog.css" />
 </head>
 <body>
@@ -1122,6 +1122,14 @@
             <p>{{ t('commitmentRows') }} · {{ commitments.draft.impact.row_count }}<br>
                {{ t('commitmentHistory') }} · {{ commitments.draft.impact.versions_count }}</p>
             <p>{{ t('commitmentColumns') }} · <bdi v-for="field in commitments.draft.impact.fields" :key="field">{{ field }}</bdi></p>
+            <div v-if="commitments.draft.impact.rows" class="commitment-preview">
+              <p>{{ t('commitmentCheckRows') }}</p>
+              <ol>
+                <li v-for="(row, index) in commitments.draft.impact.rows" :key="index">
+                  <div v-for="field in commitments.draft.impact.fields" :key="field">{{ field }} · {{ Object.hasOwn(row, field) ? row[field] : '—' }}</div>
+                </li>
+              </ol>
+            </div>
             <p class="form-hint">{{ t('commitmentFileVersion') }} · {{ commitments.draft.impact.version }}<br>
               SHA-256 · <code>{{ commitments.draft.impact.sha256 }}</code></p>
             <p class="agent-warning">{{ t('commitmentImportImpact') }}</p>
@@ -1147,6 +1155,7 @@
                 <bdi v-if="commitments.draft.path">{{ commitments.draft.path }}</bdi>
                 <p v-if="commitments.draft.truncated" class="form-hint">{{ t('agentWorkspaceListPartial') }}</p>
                 <p class="form-hint">{{ t('commitmentFormat') }}</p>
+                <p v-if="commitmentTextLog(commitments.draft.path)" class="agent-warning">{{ t('commitmentModelNotice') }}</p>
               </template>
               <label>{{ t('commitmentName') }}<input class="form-input" required v-model="commitments.draft.title"></label>
               <label>{{ t('commitmentTopic') }}<input class="form-input" required v-model="commitments.draft.topic"></label>
@@ -1157,7 +1166,7 @@
               </template>
               <div class="agent-actions">
                 <button type="submit" class="s-btn s-btn-small s-btn-primary" :disabled="commitments.draft.files && !commitments.draft.path">
-                  {{ t(commitments.draft.files ? 'commitmentReview' : 'commitmentCreate') }}
+                  {{ t(!commitments.draft.files ? 'commitmentCreate' : commitmentTextLog(commitments.draft.path) ? 'commitmentInterpret' : 'commitmentReview') }}
                 </button>
                 <button type="button" class="s-btn s-btn-small s-btn-secondary"
                         @click="commitments.draft = null; commitments.error = ''">{{ t('scheduleCancel') }}</button>
@@ -6331,7 +6340,7 @@
 <script src="js/memory-history.js?v=summary2"></script>
 <script src="js/memory-journal.js?v=restore1"></script>
 <script src="js/memory-v3.js?v=restore2"></script>
-<script src="js/agent-ui.js?v=tracking2"></script>
+<script src="js/agent-ui.js?v=log-import"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>
 <script src="js/voice.js?v=voicechunks1"></script>

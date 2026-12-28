@@ -889,7 +889,7 @@
             { cache: 'no-store', headers: { [memoryHeader]: view.key } });
           if (!this.commitmentsCurrent(view)) return;
           const files = data.files.map(file => this.agentArtifactPath(file?.path))
-            .filter(path => /\.(csv|json)$/i.test(path));
+            .filter(path => /\.(csv|json)$/i.test(path) || this.commitmentTextLog(path));
           view.draft = { title: '', topic: '', instruction: '', files, path: '', impact: null,
             truncated: data.truncated === true };
         } catch {
@@ -897,6 +897,9 @@
         } finally {
           if (this.commitmentsCurrent(view)) view.busy = false;
         }
+      },
+      commitmentTextLog(path) {
+        return /\.(md|markdown|txt|log)$/i.test(path);
       },
       async previewCommitmentImport(view) {
         if (!this.commitmentsCurrent(view) || !view.key || view.busy || view.blocked) return;
@@ -911,9 +914,13 @@
         view.busy = true;
         view.error = '';
         try {
-          const response = await commitmentRequest(view, '/import/preview', body);
+          const interpret = this.commitmentTextLog(body.path);
+          const response = await commitmentRequest(view, interpret ? '/import/interpret' : '/import/preview', body);
           const p = await response.json();
           if (!this.commitmentsCurrent(view) || draft !== view.draft) return;
+          if (interpret && (!Array.isArray(p.rows) || !p.rows.length || p.rows.length !== p.row_count)) {
+            throw new Error('422');
+          }
           if (!matchesImport(draft, p) || !matchesImport(body, p) ||
               !Array.isArray(p.impacts) || p.impacts.length !== importImpacts.length ||
               !importImpacts.every(effect => p.impacts.includes(effect)) ||
@@ -926,7 +933,7 @@
         } catch (error) {
           if (!this.commitmentsCurrent(view) || draft !== view.draft) return;
           view.error = error.message === '409' ? 'commitmentImportConflict' : error.message === '403'
-            ? 'commitmentDenied' : 'commitmentPreviewError';
+            ? 'commitmentDenied' : error.message === '503' ? 'commitmentModelError' : 'commitmentPreviewError';
         } finally {
           if (this.commitmentsCurrent(view)) view.busy = false;
         }
@@ -1000,7 +1007,7 @@
             if (!/^attachment\b/i.test(disposition)) throw new Error();
             const blob = await response.blob();
             if (!this.commitmentsCurrent(view) || !view.tasks.includes(task)) return;
-            const ext = disposition.match(/\.(csv|json)\b/i)?.[1] || 'bin';
+            const ext = disposition.match(/\.(csv|json|md|markdown|txt|log)\b/i)?.[1] || 'bin';
             downloadCommitment(blob, 'commitment-' + task.id + '-original.' + ext);
             return;
           }

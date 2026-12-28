@@ -19,6 +19,7 @@ from ..extraction_batches import message_hash
 from ..source_policy import SourcePolicy, V3Extraction
 
 
+_TEXT_LOGS = {"md", "markdown", "txt", "log"}
 _SPEC = {"title", "topic", "instruction", "fields"}
 _COMMON = {"op", "operation_id", "source_id", "source_refs", "evidence", "quote"}
 _RECORD = {"commitment_id", "version", "entry_id", "expected_version", "values"}
@@ -58,6 +59,11 @@ def _overlap(previous, current):
     return False
 
 
+def _description(data):
+    return dict(title=_text(data["title"]), topic=_text(data["topic"]),
+                instruction=_text(data["instruction"], 4096))
+
+
 def _spec(data):
     if type(data) is not dict or data.keys() != _SPEC:
         raise ValueError("Invalid task definition")
@@ -67,8 +73,7 @@ def _spec(data):
     names = [_text(k, 128).strip() for k in fields]
     if len(set(names)) != len(names) or "_events" in names:
         raise ValueError("Duplicate or reserved field")
-    return dict(title=_text(data["title"]), topic=_text(data["topic"]),
-                instruction=_text(data["instruction"], 4096), fields=names)
+    return dict(_description(data), fields=names)
 
 
 def _task(row):
@@ -254,10 +259,20 @@ class Commitments:
                         identity = self.policy.identity(info)
                         if identity != intent["identity"] or stream.read(MAX_FILE_BYTES + 1) != raw:
                             raise WorkspaceChangedError("Displaced transfer original")
-                fields, rows = _parse_log(raw, path.rsplit(".", 1)[-1].lower())
-                if (fields != json.loads(intent["spec"])["fields"]
-                        or self.policy._load(row) != _import_columns(fields, rows, task_id, raw)):
-                    raise WorkspaceChangedError("Unverified transfer log")
+                fmt = path.rsplit(".", 1)[-1].lower()
+                columns = self.policy._load(row)  # verifies the managed file digest
+                if fmt in _TEXT_LOGS:
+                    # Recover the approved extraction, never reinterpret the original.
+                    fields = json.loads(intent["spec"])["fields"]
+                    rows = json.loads(columns["_events"])
+                    if (set(columns) != {*fields, "_events", "_original"}
+                            or columns["_original"] != base64.b64encode(raw).decode("ascii")):
+                        raise WorkspaceChangedError("Unverified transfer log")
+                else:
+                    fields, rows = _parse_log(raw, fmt)
+                    if (fields != json.loads(intent["spec"])["fields"]
+                            or columns != _import_columns(fields, rows, task_id, raw)):
+                        raise WorkspaceChangedError("Unverified transfer log")
                 archived = {}
                 for r in db.execute("SELECT * FROM commitment_backups WHERE task=? AND snapshot<>''", (task_id,)):
                     if _digest(r["content"]) != r["digest"]:
@@ -374,7 +389,7 @@ class Commitments:
             raise
         return dict(spec, id=task_id, version=1, status="active", has_file=True, imported=False)
 
-    def _inspect_import(self, profile_id, definition, task_id):
+    def _import_source(self, profile_id, definition, formats):
         if self.store.migration_allowed and not self.store.migration_allowed(profile_id):
             raise WorkspaceChangedError("Workspace is busy")
         if type(definition) is not dict or definition.keys() != (_SPEC - {"fields"}) | {"path"}:
@@ -382,13 +397,32 @@ class Commitments:
         path = _text(definition["path"], 1024)
         target = self.store._path(profile_id, path)
         fmt = target.suffix.lower()[1:]
-        if fmt not in ("csv", "json"):
-            raise ValueError("Expected CSV or JSON")
+        if fmt not in formats:
+            raise ValueError("Unsupported log format for this preview")
         inventory = self.store.inventory(profile_id)
         if inventory["truncated"] or not any(item["path"] == path for item in inventory["files"]):
             raise WorkspaceChangedError("Not an ordinary workspace file")
         raw, stamp = self.store._migration_bytes(target)
-        fields, rows = _parse_log(raw, fmt)
+        return path, target, fmt, raw, stamp
+
+    def text_source(self, profile_id, profile_instance, definition):
+        with self.store._lock:
+            with self.store._database() as db:
+                self.policy.check_instance(db, profile_id, profile_instance)
+            _, _, _, raw, stamp = self._import_source(profile_id, definition, _TEXT_LOGS)
+            _description(definition)  # Validate the request before a billable preview.
+            return (_digest(raw), stamp), raw.decode("utf-8-sig")
+
+    def _inspect_import(self, profile_id, definition, task_id, extraction):
+        path, target, fmt, raw, stamp = self._import_source(
+            profile_id, definition, _TEXT_LOGS if extraction else ("csv", "json"))
+        if extraction:
+            source, candidate = extraction
+            if source != (_digest(raw), stamp):
+                raise WorkspaceChangedError("Source changed during preview")
+            fields, rows = _parse_log(candidate, "json")
+        else:
+            fields, rows = _parse_log(raw, fmt)
         spec = _spec({**{k: definition[k] for k in _SPEC - {"fields"}}, "fields": fields})
         columns = _import_columns(fields, rows, task_id, raw)
         with self.store._database() as db:
@@ -402,22 +436,24 @@ class Commitments:
                     pinned=any(item["pinned"] for item in pins),
                     impacts=["remove_workspace_file", "archive_versions", "end_pinned_access",
                              "protect_original", "authorize_append_and_correction"])
+        if extraction:
+            plan["rows"] = rows
         return plan, target, stamp, raw, history, columns
 
-    def preview_import(self, profile_id, profile_instance, definition, *, engine_key=None):
+    def preview_import(self, profile_id, profile_instance, definition, *, engine_key=None, extraction=None):
         """Keep only a short-lived confirmation, never an unapproved file copy."""
         owner = validate_profile_id(profile_id), validate_profile_id(profile_instance)
         with self.store._lock:
             with self.store._database() as db:
                 self.policy.check_instance(db, *owner)
             task_id = uuid.uuid4().hex
-            plan, *_ = self._inspect_import(profile_id, definition, task_id)
+            plan, *_ = self._inspect_import(profile_id, definition, task_id, extraction)
             now = time.monotonic()
             self._previews = {k: v for k, v in self._previews.items() if v[0] > now}
             if len(self._previews) >= 128:
                 del self._previews[next(iter(self._previews))]
             token = uuid.uuid4().hex
-            self._previews[token] = (now + 300, owner, engine_key, task_id, dict(definition), plan["version"])
+            self._previews[token] = (now + 300, owner, engine_key, task_id, dict(definition), plan["version"], extraction)
             return dict(plan, preview_token=token)
 
     def confirm_import(self, profile_id, profile_instance, body, *, engine_key=None):
@@ -431,14 +467,14 @@ class Commitments:
             pending = self._previews.get(token)
             if not pending or pending[0] <= time.monotonic() or pending[2] != engine_key:
                 raise WorkspaceChangedError("Refresh import preview")
-            _, owner, _, task_id, definition, version = pending
+            _, owner, _, task_id, definition, version, extraction = pending
             if owner != (profile_id, profile_instance):
                 raise PermissionError("Wrong import owner")
             del self._previews[token]
             with self.store._database() as db:
                 self.policy.check_instance(db, *owner)
             try:
-                plan, target, stamp, raw, history, columns = self._inspect_import(profile_id, definition, task_id)
+                plan, target, stamp, raw, history, columns = self._inspect_import(profile_id, definition, task_id, extraction)
             except (OSError, ValueError) as exc:
                 raise WorkspaceChangedError("Source unavailable") from exc
             if plan["version"] != version:
@@ -574,7 +610,7 @@ class Commitments:
             backup = db.execute("SELECT path,digest,content FROM commitment_backups WHERE task=? AND snapshot=''",
                                 (task_id,)).fetchone()
             fmt = backup["path"].rsplit(".", 1)[-1].lower() if backup else None
-            if fmt not in ("csv", "json") or _digest(backup["content"]) != backup["digest"]:
+            if fmt not in {"csv", "json", *_TEXT_LOGS} or _digest(backup["content"]) != backup["digest"]:
                 raise WorkspaceChangedError("Unverified original")
             return (fmt, backup["content"]) if with_format else backup["content"]
 
