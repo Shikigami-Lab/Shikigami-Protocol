@@ -391,15 +391,14 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Full proactive context",calls[0][0]["content"])
         self.assertIn("https://example.test/a",calls[1][0]["content"])
         runtime.autonomy.research.assert_awaited_once()
-        from src.agent.public_topics import public_catalog
-        self.assertEqual(public_catalog()[runtime.autonomy.research.call_args.args[1]], "Public aquarium exhibits")
+        self.assertEqual(runtime.autonomy.research.call_args.args[1], "new public aquarium exhibits")
         self.assertEqual(self.stored,[("assistant",spoken)])
         self.assertEqual(self._streamed_text(),spoken)
         runtime.store.bind_messages.assert_called_once_with("web-run",assistant_message_id=41)
         self.assertEqual(self.engine._state["p1"]["proactive_log"][-1]["source"],"web_research")
 
-    async def test_unmapped_question_allows_ordinary_speech_without_egress(self):
-        research = mock.AsyncMock()
+    async def test_new_question_without_results_allows_ordinary_speech(self):
+        research = mock.AsyncMock(return_value=None)
         self.engine._app.state.agent_runtime = SimpleNamespace(
             autonomy=SimpleNamespace(research_enabled=lambda _: True, research=research))
         calls = []
@@ -414,11 +413,11 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
 
         await self._speak(provider=Provider())
         self.assertEqual(len(calls), 2)
-        self.assertIn("动物行为", str(calls[0]))
+        self.assertIn("public question", str(calls[0]))
         self.assertNotIn("候鸟", str(calls[1]))
         self.assertIn("natural reply", str(calls[1]))
         self.assertEqual(self.stored, [("assistant", "我想安静坐 5 分钟，陪陪你。")])
-        research.assert_not_awaited()
+        self.assertEqual(research.await_args.args[1], "候鸟为什么夜间迁徙")
 
     async def test_no_evidence_accepts_only_declared_personal_chat_or_silence(self):
         import json
@@ -486,7 +485,7 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
                     yield "Source: https://example.test/invented"
 
         await self._speak(provider=Provider())
-        self.assertIn(topic + " Optics", str(calls[0]))
+        self.assertNotIn(topic, str(calls[0]))
         research.assert_awaited_once()
         self.assertEqual(research.call_args.args[1], topic)
         self.assertEqual(len(calls), 2)
@@ -557,21 +556,21 @@ class SpeakSilenceTests(unittest.IsolatedAsyncioTestCase):
         research.assert_not_awaited()
         self.assertEqual(self.stored,[])
 
-    async def test_researched_message_with_a_price_absent_from_sources_is_not_sent(self):
+    async def test_paraphrased_price_and_two_verified_sources(self):
         self.engine._app.state.agent_runtime = SimpleNamespace(
             autonomy=SimpleNamespace(research_enabled=lambda _:True,research=mock.AsyncMock(
                 return_value={"run_id":"fixture","sources":[{"title":"Aquarium","url":"https://example.test/a",
-                                                            "snippet":"An exhibit has opened."}]})))
+                                                            "snippet":"Admission is thirty yuan."},
+                                        {"title":"Hours","url":"https://example.test/b","snippet":"Open on Sundays."}]})))
         class Provider:
             count = 0
             async def stream_chat(inner, messages):
                 inner.count += 1
                 yield ('<shikigami-task>{"goal":"new public aquarium exhibits"}</shikigami-task>' if inner.count==1
-                       else "票价30元。[展览](https://example.test/a)")
+                       else "票价30元。[展览](source:1) [周日开放](source:2)")
         await self._speak(provider=Provider())
         self.engine._app.state.agent_runtime.autonomy.research.assert_awaited_once()
-        self.assertEqual(self.stored,[])
-        self.assertEqual(self._streamed_text(),"")
+        self.assertEqual(self._streamed_text(), "票价30元。[展览](https://example.test/a) [周日开放](https://example.test/b)")
 
     async def test_history_revision_change_discards_a_partial_proactive_bubble(self):
         revision = 0

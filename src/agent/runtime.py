@@ -16,7 +16,7 @@ import uuid
 import httpx
 
 from src.agent.context import build_turn_context
-from src.agent.public_topics import is_public_query, model_searches, research_body, research_messages
+from src.agent.public_topics import public_subject, is_public_query, model_searches, research_body, research_messages
 from src.agent.container_identity import container_identity
 from src.agent.link_store import LinkStore
 from src.agent.model_gateway import ModelGateway, ModelRequestLimitReached, model_route
@@ -184,7 +184,7 @@ class AgentRuntime:
                                  or not self.store.pending_discovery(run.profile_id, run.discovery_id)):
             return False
         if run.origin == 'proactive':
-            subject = self.autonomy.public_topics.get(run.public_topic_id)
+            subject = public_subject(run.public_topic_id, self.autonomy.public_topics)
             if (not is_public_query(subject)
                     or (not run.terminal and run.envelope.get("messages") != research_messages(subject))
                     or not self.autonomy.research_enabled(run.session)):
@@ -285,10 +285,10 @@ class AgentRuntime:
                              or not self.store.pending_discovery(session.profile_id, discovery_id)):
             raise ValueError("Research source unavailable")
         if origin == 'proactive':
-            subject = self.autonomy.public_topics.get(public_topic_id)
+            subject = public_subject(public_topic_id, self.autonomy.public_topics)
             if (messages is not None or continue_run_id or scheduled or not is_public_query(subject)
                     or not self.autonomy.research_enabled(session)):
-                raise ValueError('Proactive research requires an approved public topic and no prior context')
+                raise ValueError('Proactive research requires a public question and no prior context')
             messages = research_messages(subject)
             # A preset can carry arbitrary provider fields, including user metadata.
             preset = {k: v for k, v in preset.items() if k != "extra_body"}

@@ -387,7 +387,9 @@ class TestGeminiSDKWire(unittest.IsolatedAsyncioTestCase):
                                                 max_tokens=8192, temperature=.2, unsupported_params=["top_p"])
                 try:
                     with self.subTest(base=base), mock.patch.object(genai, "Client", side_effect=make_client):
-                        self.assertEqual(await provider.chat([{"role": "user", "content": "hi"}], max_tokens=256), "fixture")
+                        meta = {}
+                        self.assertEqual(await provider.chat([{"role": "user", "content": "hi"}], max_tokens=256, response_meta=meta), "fixture")
+                        self.assertEqual(meta, {"finish_reason":"STOP"})
                         self.assertEqual("".join([t async for t in provider.stream_chat(
                             [{"role": "user", "content": "hi"}], max_tokens=128)]), "fixture")
                     self.assertEqual(len(sent), 2)

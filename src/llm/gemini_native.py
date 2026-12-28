@@ -256,7 +256,7 @@ class GeminiNativeProvider(LLMProvider):
         """Use the existing retry for speech, never for another tool call."""
         return await self.chat(messages, reply_only=True)
 
-    async def chat(self, messages: List[Dict[str, str]], **kwargs) -> str:
+    async def chat(self, messages: List[Dict[str, str]], *, response_meta=None, **kwargs) -> str:
         try:
             _, types = _lazy_import()
             client = self._get_client()
@@ -272,6 +272,9 @@ class GeminiNativeProvider(LLMProvider):
                     config=config,
                 )
                 meter.observe(result)
+                if response_meta is not None and getattr(result, "candidates", None):
+                    reason = getattr(result.candidates[0], "finish_reason", None)
+                    response_meta["finish_reason"] = getattr(reason, "name", reason)
                 if getattr(result, "function_calls", None):
                     log_debug("llm_unexpected_function_call", model=self.model, streaming=False)
                     if merged.get("reply_only"):

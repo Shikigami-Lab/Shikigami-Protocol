@@ -51,9 +51,7 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
 
         def provider(request):
             sent.append(json.loads(request.content))
-            if len(sent) == 3:
-                return httpx.Response(200, text="data: [DONE]\n\n")
-            args = json.dumps({"query": FOCUSED if len(sent) == 1 else REFINED})
+            args = json.dumps({"query": [FOCUSED, REFINED, SUBJECT][len(sent) - 1]})
             fragments = [{"name": "mcp__shikigami__web_search", "arguments": args[:15]},
                          {"arguments": args[15:]}]
             frames = [json.dumps({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": fn}]}}]})
@@ -84,7 +82,7 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
                                     "metadata": {"path": "/workspace/" + PRIVATE}, "stream": True,
                                     "stream_options": {"include_usage": True, "extra": PRIVATE}}}
                 await self.runtime._relay_model(run, request, AsyncMock())
-                for forged in (FOCUSED + PRIVATE, PRIVATE, "Glaciology", self.topic):
+                for forged in (FOCUSED + PRIVATE, PRIVATE, "Glaciology", self.topic, SUBJECT):
                     with self.assertRaises(ValueError):
                         await ask(forged)
                 result = await ask(FOCUSED)
@@ -102,8 +100,7 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
                     await ask("exsolution lamellae " + PRIVATE)
                 await ask(REFINED)
                 await self.runtime._relay_model(run, request, AsyncMock())
-                with self.assertRaises(ValueError):
-                    await ask(SUBJECT)
+                await ask(SUBJECT)
             finally:
                 await self.runtime._publish(run, {"type": "completed"})
                 await run.queue.put(None)
@@ -113,13 +110,13 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict("os.environ", {"WEBSEARCH_SERPER_API_KEY": ""}), \
                     patch("src.tools.websearch.searcher._search_ddg", new=search), \
                     patch.object(self.runtime, "_drive", side_effect=drive) as worker:
-                evidence = await self.runner.research(self.session, PRIVATE + " Mineralogy", "cycle-private")
+                evidence = await self.runner.research(self.session, self.topic, "cycle-private")
                 await worker.await_args.args[0].task  # Surface assertions in the background worker.
         from src.api.agent import _public_run
         row = self.runtime.store.get_run(evidence["run_id"], self.session.profile_id)
         self.assertEqual(_public_run(self.runtime, row)["web_scope"], "isolated_public")
-        self.assertEqual(len(evidence["sources"]), 6)
-        self.assertEqual([row[0] for row in searches], [FOCUSED, REFINED])
+        self.assertEqual(len(evidence["sources"]), 15)
+        self.assertEqual([row[0] for row in searches], [FOCUSED, REFINED, SUBJECT])
         self.assertEqual(len(sent), 3)
         self.assertEqual(sent[0]["messages"][-1], {"role": "user", "content": SUBJECT})
         for body in sent:
@@ -188,7 +185,7 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
             request = [{"content":""}]
             self.assertTrue(_add_exploration_option(request,self.runner,self.session,language))
             self.assertIn("web_research:pending",request[0]["content"])
-            self.assertIn(new,request[0]["content"])
+            self.assertNotIn(new,request[0]["content"])
             self.assertNotIn(self.topic,request[0]["content"])
         with patch.object(self.runtime, "_drive", side_effect=self.finish):
             self.assertFalse(await self.runner.start(self.session, "explore:" + self.topic, "duplicate"))
@@ -364,16 +361,20 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
         store.invalidate(owner)
         self.assertEqual(store.pending_discoveries(owner), [])
 
-    async def test_reflection_short_menu_and_selection(self):
-        self.runner.public_topics = approved_subjects(f"Public subject {i}" for i in range(50))
+    async def test_private_motivation_never_becomes_the_research_question(self):
+        self.runner.public_topics = None
         messages = [{"content": ""}]
         self.assertTrue(_add_exploration_option(messages, self.runner, self.session, "zh"))
-        shown = [key for key in self.runner.public_topics if key in messages[0]["content"]]
-        self.assertEqual(len(shown), 5)
-        with patch.object(self.runtime, "_drive", side_effect=self.finish) as worker:
-            self.assertTrue(await self.runner.start(self.session, "explore:" + shown[0], "reflection"))
+        reason = "How do terraced salt pans crystallize? " + PRIVATE
+        sent = []
+        async def drive(run):
+            sent.append((run.public_topic_id, str(run.envelope)))
+            await self.finish(run)
+        with patch.object(self.runtime, "_drive", side_effect=drive):
+            self.assertTrue(await self.runner.start(self.session, "explore:" + reason, "reflection"))
             await asyncio.gather(*self.runner.tasks)
-        self.assertEqual(worker.await_args.args[0].public_topic_id, shown[0])
+        self.assertNotIn(PRIVATE, str(sent))
+        self.assertIn("Choose your own public question", sent[0][1])
 
     async def finish(self, run):
         await self.runtime._publish(run, {"type": "completed"})

@@ -126,7 +126,9 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
             provider.client = AsyncOpenAI(api_key="offline", base_url="https://example.invalid/v1",
                                           max_retries=1, http_client=client)
             with scope('east', 'chat'):
-                self.assertEqual(await provider.chat([{"role":"user", "content":"private body"}]), "Spectrum measurement: 481 nm")
+                meta = {}
+                self.assertEqual(await provider.chat([{"role":"user", "content":"private body"}], response_meta=meta), "Spectrum measurement: 481 nm")
+                self.assertEqual(meta, {"finish_reason":"stop"})
         self.store.queue.join()
         app = FastAPI()
         app.state.usage = self.store

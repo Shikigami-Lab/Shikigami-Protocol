@@ -145,7 +145,7 @@ class OpenAICompatProvider(LLMProvider):
             log_debug("llm_stream_error", model=self.model, error=err_msg)
             yield f"[LLM Error: {e}]"
 
-    async def chat(self, messages: List[Dict[str, str]], **kwargs) -> str:
+    async def chat(self, messages: List[Dict[str, str]], *, response_meta=None, **kwargs) -> str:
         merged = self._generation_options(kwargs)
         if self._extra_body:
             merged["extra_body"] = self._extra_body
@@ -165,6 +165,8 @@ class OpenAICompatProvider(LLMProvider):
                     log_debug("llm_chat_error", model=self.model, error=err)
                     return f"[LLM Error: {err}]"
                 choice = result.choices[0]
+                if response_meta is not None:
+                    response_meta["finish_reason"] = getattr(choice, "finish_reason", None)
                 message = getattr(choice, "message", None)
                 if message is None:
                     meter.failed = True

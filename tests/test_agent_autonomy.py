@@ -158,7 +158,7 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.runner.start(self.current, "explore: /workspace/example.txt", "secret"))
         self.assertTrue(_add_exploration_option([{"content": ""}], self.runner, self.current, "en"))
         async def drive(run):
-            self.assertLessEqual(run.gateway.max_requests, 4)
+            self.assertLessEqual(run.gateway.max_requests, self.config.agent["autonomy_max_requests_per_hour"])
             self.assertEqual(run.envelope["origin"], "proactive")
             self.assertNotIn("private.txt", str(run.envelope))
             result = {"ok": True, "results": [{"title": "Optics",
@@ -166,13 +166,13 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
             with patch("src.agent.business_tools.call_business_tool", return_value=result) as search:
                 async def ask(q):
                     await self.runtime.execute_tool(run.id, "web_search", {"query":q}, "search")
+                run.model_queries.update(("Telescope designs", "Telescope geometry", "Telescope mirrors", "  TELESCOPE  designs "))
                 await ask("Telescope designs")
                 with self.assertRaises(ValueError):
                     await ask("  TELESCOPE  designs ")
                 await ask("Telescope geometry")
-                with self.assertRaises(ValueError):
-                    await ask("Telescope mirrors")
-                self.assertEqual(search.await_count, 2)
+                await ask("Telescope mirrors")
+                self.assertEqual(search.await_count, 3)
             await self.runtime._publish(run, {"type":"completed"})
             await run.queue.put(None)
         with patch.object(self.runtime, "_drive", side_effect=drive), \
@@ -213,13 +213,14 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(run.timer_enabled)
             self.assertEqual([k for k,v in run.access.items() if v], ["web_enabled"])
             self.assertEqual(self.runtime._business_tools(run), ["web_search"])
-            self.assertEqual(run.envelope["messages"][-1]["content"], "Public aquarium exhibits")
+            self.assertNotIn("Public aquarium exhibits", str(run.envelope))
             result = {"ok":True,"results":[{"title":"Aquarium exhibition","url":"https://example.test/exhibit",
                                              "snippet":"A new public exhibition is open."}]}
             with patch("src.agent.business_tools.call_business_tool", return_value=result) as search:
                 with self.assertRaisesRegex(ValueError, "public query"):
                     await self.runtime.execute_tool(run.id,"web_search",{"query":"phone +1 234 567 8910"},"private")
                 search.assert_not_awaited()
+                run.model_queries.add("Public aquarium exhibits")
                 await self.runtime.execute_tool(run.id,"web_search",{"query":"Public aquarium exhibits"},"search")
                 self.assertEqual(run.research_fetch_urls, {"https://example.test/exhibit"})
             await self.runtime._publish(run, {"type":"reply_delta","text":"A new public exhibition opened."})

@@ -9,7 +9,7 @@ import json
 import logging
 import uuid
 
-from src.agent.public_topics import public_catalog, select_topic
+from src.agent.public_topics import is_public_query, public_subject
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ def _reflection_handoff(messages):
 class AutonomyRunner:
     def __init__(self, runtime, *, public_topics=None):
         self.runtime = runtime
-        self.public_topics = public_catalog() if public_topics is None else public_topics
+        self.public_topics = public_topics
         self.tasks = set()
         self._group_view = False
         self.view_revision = 0
@@ -216,10 +216,16 @@ class AutonomyRunner:
             if not finding or not finding.get("sources"):
                 return None
         if proactive:
-            topic_id = select_topic(goal, self.public_topics)
+            topic_id = goal.strip()
+            if self.public_topics is None:
+                if not is_public_query(topic_id):
+                    return None
+                # Local deduplication only. Never pass a private model's wording to research.
+                topic_id = str(uuid.uuid5(uuid.NAMESPACE_URL, topic_id))
+            else:
+                goal = public_subject(topic_id, self.public_topics)
             if topic_id in self.runtime.store.recent_public_topics(session.profile_id):
                 return None
-            goal = self.public_topics.get(topic_id)
             if not goal:
                 return None
         if session.id in getattr(runtime.app.state, 'chat_streaming_sessions', set()):
@@ -239,7 +245,7 @@ class AutonomyRunner:
         admission = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{session.profile_id}:{origin}:{cycle_id}"))
         allowance = runtime.store.claim_autonomy(admission, session.profile_id, goal,
             settings['autonomy_interval_seconds'], settings['autonomy_max_requests_per_hour'],
-            min(4, settings['max_model_requests']) if discovery else settings['max_model_requests'],
+            settings['max_model_requests'],
             discovery_id=discovery_id)
         if not allowance:
             return None

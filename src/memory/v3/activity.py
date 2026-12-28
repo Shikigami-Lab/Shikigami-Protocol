@@ -58,13 +58,19 @@ def _live(rt, session, instance):
         yield "project", p, event, p["last_run"], visibility
     if not access.get("web_enabled") or not rt.autonomy.research_enabled(session):
         return
+    from src.agent.public_topics import public_subject
     for run, source in sources.items():
         expires = source["expires"]
-        title = rt.autonomy.public_topics.get(source["public_topic_id"])
+        catalog = rt.autonomy.public_topics
+        title = public_subject(source["public_topic_id"], catalog) if catalog is not None else "Public research"
+        if catalog is None and source["pending"]:
+            evidence = rt.store.pending_discovery(session.profile_id, run)
+            if evidence and evidence.get("sources"):
+                title = evidence["sources"][0].get("title") or title
         if not title or not expires or expires <= time.time():
             continue
         shared = bool(source["assistant_message_id"])
-        # Only an approved catalog subject; sharing is tied to this exact run.
+        # Sharing is tied to this exact public research run.
         if shared or source["pending"]:
             row = dict(id=run, version=2 if shared else 1, updated=expires-86400, title=title,
                        state="shared" if shared else "curious", expires=expires)

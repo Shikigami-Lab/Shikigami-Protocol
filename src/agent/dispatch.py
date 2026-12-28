@@ -2,23 +2,25 @@
 import asyncio
 
 from src.agent.projection import safe_text, remember_result
-from src.agent.public_topics import is_public_query, search_query
+from src.agent.public_topics import public_subject, is_public_query
 from src.agent.tool_registry import get_business_tool
 from src.usage.context import scope
 
 
 async def dispatch(runtime, run, name, args, request_id):
     if name == 'web_search' and run.envelope.get('origin') == 'proactive':
-        subject = runtime.autonomy.public_topics.get(run.public_topic_id)
-        if not isinstance(args, dict) or set(args) != {"query"} or not is_public_query(subject):
+        subject = public_subject(run.public_topic_id, runtime.autonomy.public_topics)
+        if not isinstance(args, dict) or set(args) != {"query"} or not subject:
             raise ValueError('Proactive web search requires a public query')
-        query = search_query(subject, args["query"], run.research_sources.values(), run.model_queries)
-        if not query:
-            raise ValueError('Proactive web search requires a source-backed public query')
+        # Only the isolated research model can originate a search. Neither a
+        # private selector nor arbitrary text from a search result is a tool call.
+        query = args["query"]
+        if not is_public_query(query) or query not in run.model_queries:
+            raise ValueError('Proactive web search requires a model-issued public query')
         args = {"query": query}
         query_key = " ".join(query.casefold().split())
-        if query_key in run.research_queries or len(run.research_queries) >= 2:
-            raise ValueError("Search already attempted or limit reached. Finish with available sources.")
+        if query_key in run.research_queries:
+            raise ValueError("Search already attempted. Use its results or refine the query.")
         run.research_queries.add(query_key)
     spec = get_business_tool(name)
     if spec and spec.run_handler:
@@ -82,9 +84,7 @@ async def dispatch(runtime, run, name, args, request_id):
             if row.get("title"):
                 source = {"title": row["title"], "url": url, "snippet": row.get("snippet", "")[:700]}
                 sources.append(source)
-                if len(run.research_sources) < 6:
-                    run.research_sources[url] = source
-        # Keep both result batches even if the six-source sharing limit is reached.
+                run.research_sources[url] = source
         run.research_batches.append({"query": args["query"], "results": sources})
     remember_result(run, name, result)
     return result

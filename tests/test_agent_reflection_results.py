@@ -196,8 +196,9 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch("src.llm.registry.get_provider", side_effect=[failed, self.provider]) as provider:
             await self.reflect()
         self.assertEqual(provider.call_args_list, [mock.call(primary), mock.call(active)])
-        for chat in (failed.chat, self.provider.chat):
-            self.assertEqual(chat.await_args.kwargs, {"temperature": 0.3, "max_tokens": 420})
+        settings = {"temperature": 0.3, "max_tokens": 420}
+        self.assertEqual(failed.chat.await_args.kwargs, dict(settings, response_meta={}))
+        self.assertEqual(self.provider.chat.await_args.kwargs, settings)
         self.assertEqual(self.session.reflection_state["thought"], "The tea timer finished.")
 
     async def test_pending_character_plans_are_reflection_data_not_user_todos(self):
@@ -345,6 +346,19 @@ class ReflectionResultTests(unittest.IsolatedAsyncioTestCase):
         await self.reflect()
         self.runtime.acknowledge_reflection_results.assert_not_called()
         self.assertEqual(1, len(self.rows))
+
+    async def test_retry_uses_provider_status_instead_of_length(self):
+        for raw, reason, calls in (("", "stop", 1), ("{" * 150, "stop", 1),
+                                   ("", "length", 2), ("{" * 150, "MAX_TOKENS", 2),
+                                   ('{"thought":"Ready."}', "stop", 1)):
+            async def respond(*args, response_meta=None, **kwargs):
+                if response_meta is not None:
+                    response_meta["finish_reason"] = reason
+                return raw
+            self.provider.chat.reset_mock()
+            self.provider.chat.side_effect = respond
+            await self.reflect()
+            self.assertEqual(self.provider.chat.await_count, calls, reason)
 
     async def test_empty_and_invalid_outputs_leave_pending(self):
         for raw in ("", "not json", "{}", '{"thought":""}', '{"thought":null}', '{"thought":[]}'):
