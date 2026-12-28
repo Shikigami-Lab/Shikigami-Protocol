@@ -1,5 +1,4 @@
 """Ordinary run-bound log tools and durable user-visible records."""
-from types import SimpleNamespace as NS
 from unittest import TestCase
 from src.memory.v3.tracking import ChatLogTools
 import test_v3_tracking as fixtures
@@ -13,6 +12,12 @@ class LogTools(TestCase):
         self.turn(text, request)
         self.ctx["visible_ids"] = self.service.active(*self.owner, include_paused=True)
         return ChatLogTools(self.app, self.session, self.ctx)
+
+    def test_native_tools_do_not_promote_false_consent_to_true(self):
+        tools = self.tools("Do not keep a log.", "decline")
+        args = dict(title="Trials", fields=["count"], explicit_user_request=False)
+        self.assertFalse(tools("tracking_create", args)["ok"])
+        self.assertFalse(self.service.list_tasks(*self.owner))
 
     def test_two_logs_and_correction_in_longer_history(self):
         tools = self.tools("Track workshop batches and exhibition stock separately.", "open")

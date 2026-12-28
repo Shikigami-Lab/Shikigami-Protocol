@@ -139,11 +139,10 @@ class _Chat:
 
     def execute(self, action):
         row = self.current()
-        if (type(action) is not dict or action.get("explicit_user_request") is not True
-                or action.get("quote", self.text) != self.text):
+        if action.get("quote", self.text) != self.text:
             raise ValueError()
         op = action["op"]
-        extra = action.keys() - {"op", "quote", "explicit_user_request"}
+        extra = action.keys() - {"op", "quote"}
         if op == "tracking_list" and not extra:
             return dict(status="listed", tasks=self.catalog())
         if op == "tracking_create":
@@ -200,9 +199,9 @@ class ChatLogTools:
         self.checks = {}
 
     def __call__(self, name, args):
-        action = dict(args, op=name, explicit_user_request=True)
+        action = dict(args, op=name)
         visible = self.context["visible_ids"]
-        result = execute_tracking(self.app, self.session, action=action, **self.context)
+        result = _execute(self.app, self.session, action=action, **self.context)
         if result["ok"]:
             key = result.get("commitment_id")
             # Only the latest state of each log can be revalidated. A successful
@@ -226,6 +225,13 @@ class ChatLogTools:
 
 
 def execute_tracking(app, session, *, action, **context):
+    """Adapt the old direct-action format. Native tools never synthesize this flag."""
+    if type(action) is not dict or action.get("explicit_user_request") is not True:
+        return dict(ok=False, status="ask")
+    return _execute(app, session, action={k:v for k,v in action.items() if k != "explicit_user_request"}, **context)
+
+
+def _execute(app, session, *, action, **context):
     """Run one action and return a permission-checked internal receipt, never exception details."""
     try:
         chat = _Chat(app, session, **context)
