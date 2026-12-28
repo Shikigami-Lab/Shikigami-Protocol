@@ -418,8 +418,9 @@ def reflection_context(ctx, manager):
         if any(f.kind == "address" for f in view.allowed) and getattr(profile, "memory_engine", None) != "v3":
             from .v3.cognition import effective
             profile = effective(manager, profile)
-        facts, summaries, trace = _prompt_recall(manager, view, profile, query, prior,
-                                                 manager._cfg.get("max_facts_in_prompt", 8))
+        facts, summaries, trace = _prompt_recall(
+            manager, view, profile, query, prior, manager._cfg.get("max_facts_in_prompt", 8),
+            exclude=ctx.injected_fact_ids)
         if trace.get("invalidated"):
             return "", trace, None
         trace.update(chosen=[], estimated_tokens=0)
@@ -434,6 +435,7 @@ def reflection_context(ctx, manager):
     if not result:
         return ""
     text, ctx.memory_trace, stamp = result
+    ctx.injected_fact_ids.update(r["id"] for r in ctx.memory_trace.get("chosen", ()))
     if stamp and ctx.session is not None:
         ctx.session._reflection_recall = (stamp, manager._cfg.get("max_facts_in_prompt", 8),
                                          {r["id"]:r["reason"] for r in ctx.memory_trace["chosen"]})

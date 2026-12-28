@@ -79,6 +79,7 @@ def build_reflection_messages(profile_id: str, ctx: ReflectionBuildContext) -> l
     from src.prompt.registry import get_registered
 
     seg_cfg = load_segment_config(profile_id)
+    ctx.injected_fact_ids.clear()
 
     # Gather all registered reflection segments
     all_segs = [cls for cls in get_registered() if targets_reflection(cls.inject_into)]

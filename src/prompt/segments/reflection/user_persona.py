@@ -41,7 +41,8 @@ class ReflectionUserPersonaSegment(PromptSegment):
 
         addresses = []
         if address_facts_allowed(profile) and manager and manager._cfg.get("enabled"):
-            addresses = [f for f in manager.get_address_facts() if address_facts_allowed(profile, f)]
+            addresses = [f for f in manager.get_address_facts()
+                         if f.id not in ctx.injected_fact_ids and address_facts_allowed(profile, f)]
 
         usage = ""
         if portrait_enabled and portrait_cfg.get("address_forms_enabled", True):
@@ -60,6 +61,7 @@ class ReflectionUserPersonaSegment(PromptSegment):
         if addresses:
             lines.append("Address preferences and context" if ctx.locale == "en" else "称呼偏好与适用情境")
             lines.extend(fact.content for fact in addresses)
+            ctx.injected_fact_ids.update(f.id for f in addresses)
 
         if portrait_text:
             lines.append("")

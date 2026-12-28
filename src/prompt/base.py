@@ -273,3 +273,4 @@ class ReflectionBuildContext:
     topic_discovery_cfg: Dict[str, Any] = field(default_factory=dict)
     session: Optional[Any] = None
     app: Optional[Any] = None
+    injected_fact_ids: set[str] = field(default_factory=set, init=False)

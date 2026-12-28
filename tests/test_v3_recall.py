@@ -79,17 +79,33 @@ class Recall(unittest.IsolatedAsyncioTestCase):
         messages = pipeline.build_messages(self.session, q, self.chat, app=self.app, out_extras=extras, **kw)
         return "\n".join(m["content"] for m in messages if m["role"] == "system"), extras.get("memory_trace", {})
 
-    def reflect(self, q, *previous):
+    def reflect(self, q, *previous, include_persona=False):
         from src.core import reflection
         from src.prompt.segments.reflection.memory_facts import ReflectionMemoryFactsSegment
+        from src.prompt.segments.reflection.user_persona import ReflectionUserPersonaSegment
+        segments = [ReflectionMemoryFactsSegment]
+        if include_persona:
+            segments.append(ReflectionUserPersonaSegment)
         ctx = ReflectionBuildContext("sample", self.card, [{"role": "user", "content": t} for t in (*previous, q)],
             None, None, None, "Sample", "", None, None, [], None, None,
             app=self.app, memory_manager=self.m, session=self.session)
-        with patch("src.prompt.registry.get_registered", return_value=[ReflectionMemoryFactsSegment]), \
+        with patch("src.prompt.registry.get_registered", return_value=segments), \
                 patch.object(reflection, "load_segment_config", return_value=self.segments):
             messages = reflection.build_reflection_messages("sample", ctx)
             self.reflection_trace = getattr(ctx, "memory_trace", {})
             return messages[0]["content"]
+
+    def test_reflection_renders_each_address_once_across_segments(self):
+        address = self.fact("Use the nickname Copperwing", kind="address", pinned=True)
+        other = self.fact("Copperwing designed a glider", pinned=True)
+        for priority, enabled in ((1, True), (90, True), (1, False)):
+            with self.subTest(priority=priority, enabled=enabled):
+                self.segments.set_meta(SegmentMeta("reflection_user_persona", priority=priority, enabled=enabled))
+                text = self.reflect("glider", include_persona=True)
+                self.assertEqual(text.count(address.content), 1)
+                self.assertEqual(text.count(other.content), 1)
+                recalled = [item["id"] for item in self.reflection_trace["chosen"]]
+                self.assertEqual(address.id in recalled, not enabled or priority > 70)
 
     def test_exact_fact_survives_pin_on_same_event(self):
         pin = self.fact("Press setup", pinned=True)
