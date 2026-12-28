@@ -350,9 +350,7 @@ const SettingsMixin = {
       screenPoll: null, screenSequence: 0,
       // ── Engines Config (P4) ──
       enginesForm: { emotion_enabled: true, emotion_freq: 5, emotion_decay_enabled: true, emotion_decay_full_secs: 14400, emotion_decay_skip_if_active: 300, emotion_neutral: 'calm', affinity_enabled: true, affinity_freq: 5, affinity_delta_clamp: 15, energy_enabled: true, energy_interval: 300 },
-      enginesSaving: false,
       _enginesFormLoaded: false,
-      _enginesSaveTimer: null,
       _analysisSaveTimer: null,
       // ── 主角（用户）全局设定 ──
       userPersonaForm: { name: '', introduction: '' },
@@ -877,6 +875,10 @@ const SettingsMixin = {
         '1200': this.t('affinityLvlEternal'),
       };
     },
+    engineEmotionOptions() {
+      const keys = this.emotionStandardKeys.length ? this.emotionStandardKeys : ['calm', 'gentle', 'thoughtful'];
+      return [...new Set([...keys, this.enginesForm.emotion_neutral])];
+    },
     emotionKeyList() {
       const standard = (this.emotionStandardKeys && this.emotionStandardKeys.length)
         ? this.emotionStandardKeys
@@ -949,8 +951,7 @@ const SettingsMixin = {
       deep: true,
       handler() {
         if (!this._enginesFormLoaded) return;
-        clearTimeout(this._enginesSaveTimer);
-        this._enginesSaveTimer = setTimeout(() => this.saveEnginesConfig(true), 800);
+        this.saveEnginesConfig();
       },
     },
     analysisModelEnabled() {
@@ -2854,6 +2855,8 @@ const SettingsMixin = {
       this.profileEnginesFormProfileId = '';
       this.profileEngineGlobalDefaults = null;
       try {
+        const globalSave = this.flushSettingsWrite('engines');
+        if (globalSave) await globalSave;
         const pending = this.flushSettingsWrite(`profile-engine:${profileId}`);
         if (pending) await pending;
         if (!current()) return;
@@ -2903,6 +2906,7 @@ const SettingsMixin = {
         return `${t('optOn')} · ${t('lblFreqEveryN')} ${freq} ${t('lblFreqMsgs')} · Δ≤${dc}`;
       }
       if (part === 'energy') {
+        if (g.energy_enabled === false) return t('optOff');
         const sec = g.energy_interval ?? 300;
         return `${sec} ${t('lblEnergyIntervalUnit')}`;
       }
@@ -4126,12 +4130,26 @@ const SettingsMixin = {
 
     /* ─────────────── Engines & Analysis Model (P4) ─────────────── */
 
+    engineDuration(seconds) {
+      const units = this.locale === 'en' ? ['h', 'min', 's'] : ['小时', seconds % 60 ? '分' : '分钟', '秒'];
+      const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+      return parts.map((n, i) => n ? `${n} ${units[i]}` : '').filter(Boolean).join(' ');
+    },
+
     async loadEnginesConfig() {
-      this._enginesFormLoaded = false;
       try {
+        const pending = this.flushSettingsWrite('engines');
+        const current = this.beginSettingsRead('engines');
+        if (pending && (await pending) === false) return;
+        if (!current()) return;
         const res = await fetch(getBaseUrl() + API_PATHS.settingsEngines());
         if (!res.ok) return;
         const data = await res.json();
+        if (!current()) return;
+        this._enginesFormLoaded = false;
+        this.enginesForm.emotion_enabled              = data.emotion_enabled              ?? true;
+        this.enginesForm.affinity_enabled             = data.affinity_enabled             ?? true;
+        this.enginesForm.energy_enabled               = data.energy_enabled               ?? true;
         this.enginesForm.emotion_freq                 = data.emotion_freq                 ?? 5;
         this.enginesForm.emotion_decay_enabled        = data.emotion_decay_enabled        ?? true;
         this.enginesForm.emotion_decay_full_secs      = data.emotion_decay_full_secs      ?? 14400;
@@ -4160,35 +4178,33 @@ const SettingsMixin = {
       this.$nextTick(() => { this._enginesFormLoaded = true; });
     },
 
-    async saveEnginesConfig(silent = false) {
-      if (this.enginesSaving) return;
-      this.enginesSaving = true;
-      if (silent) this.setAutoSaveState('engines', 'saving');
-      try {
-        const res = await fetch(getBaseUrl() + API_PATHS.settingsEngines(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            emotion_freq:                 parseInt(this.enginesForm.emotion_freq, 10) || 5,
-            emotion_decay_enabled:        !!this.enginesForm.emotion_decay_enabled,
-            emotion_decay_full_secs:      Math.max(0, parseInt(this.enginesForm.emotion_decay_full_secs, 10) || 0),
-            emotion_decay_skip_if_active: Math.max(0, parseInt(this.enginesForm.emotion_decay_skip_if_active, 10) || 0),
-            emotion_neutral:              (this.enginesForm.emotion_neutral || 'calm').toString(),
-            affinity_freq:        parseInt(this.enginesForm.affinity_freq, 10) || 5,
-            affinity_delta_clamp: parseFloat(this.enginesForm.affinity_delta_clamp) || 15,
-            energy_interval:      parseInt(this.enginesForm.energy_interval, 10) || 300,
-          }),
-        });
-        const data = await res.json();
-        if (res.ok && data.ok) { if (silent) this.setAutoSaveState('engines', 'saved'); else this.showToastKey('toastEnginesSaved', 'success'); }
-        else if (silent) this.setAutoSaveState('engines', 'error');
-        else this.showToastKey('uiSaveFailed', 'error', `: ${data.error || ''}`);
-      } catch (e) {
-        if (silent) this.setAutoSaveState('engines', 'error');
-        this.showToastKey('uiSaveFailed', 'error', `: ${e.message}`);
-      } finally {
-        this.enginesSaving = false;
-      }
+    saveEnginesConfig() {
+      const form = this.enginesForm;
+      const body = {
+        ...form,
+        emotion_freq: parseInt(form.emotion_freq, 10) || 5,
+        emotion_decay_full_secs: Math.max(0, parseInt(form.emotion_decay_full_secs, 10) || 0),
+        emotion_decay_skip_if_active: Math.max(0, parseInt(form.emotion_decay_skip_if_active, 10) || 0),
+        affinity_freq: parseInt(form.affinity_freq, 10) || 5,
+        affinity_delta_clamp: parseFloat(form.affinity_delta_clamp) || 15,
+        energy_interval: parseInt(form.energy_interval, 10) || 300,
+      };
+      const latest = this.beginSettingsRead('engines-save');
+      this.setAutoSaveState('engines', 'saving');
+      return this.queueSettingsWrite('engines', async () => {
+        let ok = false;
+        try {
+          const res = await fetch(getBaseUrl() + API_PATHS.settingsEngines(), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          });
+          ok = res.ok && (await res.json()).ok === true;
+          if (ok && this.profileEngineGlobalDefaults) Object.assign(this.profileEngineGlobalDefaults, body);
+        } catch {
+          ok = false;
+        }
+        if (latest()) this.setAutoSaveState('engines', ok ? 'saved' : 'error');
+        return ok;
+      }, true);
     },
 
     async loadUserPersona() {

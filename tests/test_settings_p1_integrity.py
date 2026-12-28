@@ -46,6 +46,28 @@ class SettingsIntegrityTests(unittest.TestCase):
         self.config = self.app.state.config = AppConfig()
         self.client = stack.enter_context(TestClient(self.app, base_url="http://127.0.0.1:7788"))
 
+    def test_global_state_switches_survive_restart_and_partial_clients(self):
+        path = "/settings/engines"
+        flags = {"emotion_enabled": False, "affinity_enabled": True, "energy_enabled": False}
+        defaults = self.client.get(path).json()
+        self.assertTrue(all(defaults[k] for k in flags))
+        card = self.profiles / "studio.json"
+        card.write_text(json.dumps({"engine_overrides": {"emotion": {"enabled": True}}}), encoding="utf-8")
+        params = dict(emotion_freq=12, affinity_delta_clamp=6, energy_interval=600, emotion_decay_full_secs=1000)
+        self.assertEqual(self.client.post(path, json=params).status_code, 200)
+        self.assertEqual(self.client.post(path, json=flags).status_code, 200)
+        self.assertFalse(self.config.get_engine_config("emotion")["enabled"])
+        self.assertEqual(self.client.post(path, json={"affinity_freq": 7}).status_code, 200)
+        self.app.state.config = AppConfig.load(str(self.yaml))
+        result = self.client.get(path).json()
+        self.assertEqual({k: result[k] for k in flags}, flags)
+        self.assertEqual(result["affinity_freq"], 7)
+        self.assertEqual({k: result[k] for k in params}, params)
+        profile = self.client.get("/profiles/studio/engine_config").json()
+        self.assertTrue(profile["emotion_enabled"])
+        self.assertIsNone(profile["energy_enabled"])
+        self.assertEqual({k: profile["global_defaults"][k] for k in flags}, flags)
+
     def test_saved_builtin_hint_follows_language_but_custom_copy_does_not(self):
         from src.prompt.segments.ase.morning_greeting import AseMorningGreetingSegment as hint
         from src.prompt.segment_text import default_hint, hint_override

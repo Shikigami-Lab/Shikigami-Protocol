@@ -35,6 +35,82 @@ function harness(fetch) {
   } };
 }
 
+test('global state saves the latest switches during a slow write and before reloading', async () => {
+  const writes = [];
+  let release;
+  let stored = {emotion_enabled:false, affinity_enabled:true, energy_enabled:false};
+  const {model, watch, runDebounce} = harness(async (_, options) => {
+    if (!options) return response(stored);
+    const body = JSON.parse(options.body);
+    writes.push(body);
+    if (writes.length === 1) await new Promise(resolve => {release=resolve;});
+    stored = body;
+    return response({ok:true});
+  });
+  await model.loadEnginesConfig();
+  for (const [key, flag] of Object.entries(stored)) assert.equal(model.enginesForm[key], flag);
+  const change = fields => {
+    Object.assign(model.enginesForm, fields);
+    watch.enginesForm.handler.call(model);
+  };
+  change({emotion_enabled:true,emotion_freq:17});
+  runDebounce();
+  await tick();
+  change({affinity_enabled:false,emotion_freq:28});
+  runDebounce();
+  assert.equal(writes.length,1);
+  release();
+  await tick();
+  change({energy_enabled:true});
+  await model.loadEnginesConfig();
+  assert.deepEqual(writes.map(w=>[w.emotion_freq,w.affinity_enabled,w.energy_enabled]),
+                   [[17,true,false],[28,false,false],[28,false,true]]);
+  assert.equal(model.enginesForm.emotion_enabled,true);
+  assert.equal(model.enginesForm.emotion_freq,28);
+  assert.equal(model.settingsSaveState('engines'),'saved');
+});
+
+test('a late global state read does not replace an edit', async () => {
+  let release;
+  const {model, watch, runDebounce} = harness(async (_, options) => {
+    if (options) return response({ok:true});
+    return new Promise(resolve => {release=()=>resolve(response({energy_enabled:true}));});
+  });
+  model._enginesFormLoaded = true;
+  const read = model.loadEnginesConfig();
+  await tick();
+  model.enginesForm.energy_enabled=false;
+  watch.enginesForm.handler.call(model);
+  release();
+  await read;
+  runDebounce();
+  await tick();
+  assert.equal(model.enginesForm.energy_enabled,false);
+  assert.equal(model.settingsSaveState('engines'),'saved');
+});
+
+test('a failed state write leaves the inherited value alone until a later successful edit', async () => {
+  let online = false;
+  const {model,watch} = harness(async () => {
+    if (!online) throw new TypeError('offline');
+    return response({ok:true});
+  });
+  model._enginesFormLoaded = true;
+  model.profileEngineGlobalDefaults = {energy_enabled:true,energy_interval:360};
+  model.enginesForm.energy_enabled = false;
+  watch.enginesForm.handler.call(model);
+  await model.flushSettingsWrite('engines');
+  assert.equal(model.settingsSaveState('engines'),'error');
+  assert.equal(model.profileEngineGlobalDefaults.energy_enabled,true);
+  online = true;
+  model.enginesForm.energy_interval = 240;
+  watch.enginesForm.handler.call(model);
+  await model.flushSettingsWrite('engines');
+  assert.equal(model.engineGlobalDefaultLine('energy'),'optOff');
+  assert.equal(model.profileEngineGlobalDefaults.energy_interval,240);
+  assert.equal(model.settingsSaveState('engines'),'saved');
+});
+
 test('reflection extraction preserves on, off and inherited persona selection', async () => {
   const writes = [];
   const {model} = harness(async (url, options) => {

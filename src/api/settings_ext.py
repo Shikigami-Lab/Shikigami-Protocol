@@ -2366,6 +2366,9 @@ async def get_engines_config(request: Request):
     sec = config.secondary_models.get("analysis", {})
     em_cfg = engines.get("emotion", {})
     return {
+        "emotion_enabled":       em_cfg.get("enabled", True),
+        "affinity_enabled":      engines.get("affinity", {}).get("enabled", True),
+        "energy_enabled":        engines.get("energy", {}).get("enabled", True),
         "emotion_freq":          em_cfg.get("classification_frequency", 5),
         "emotion_decay_enabled":         em_cfg.get("decay_enabled", True),
         "emotion_decay_full_secs":       em_cfg.get("decay_full_secs", 14400),
@@ -2385,14 +2388,17 @@ async def get_engines_config(request: Request):
 
 
 class EnginesConfigBody(BaseModel):
-    emotion_freq:                 int   = 5
+    emotion_enabled:              Optional[bool] = None
+    affinity_enabled:             Optional[bool] = None
+    energy_enabled:               Optional[bool] = None
+    emotion_freq:                 Optional[int] = None
     emotion_decay_enabled:        Optional[bool] = None
     emotion_decay_full_secs:      Optional[int]  = None
     emotion_decay_skip_if_active: Optional[int]  = None
     emotion_neutral:              Optional[str]  = None
-    affinity_freq:        int   = 5
-    affinity_delta_clamp: float = 15.0
-    energy_interval:      int   = 300
+    affinity_freq:        Optional[int]   = None
+    affinity_delta_clamp: Optional[float] = None
+    energy_interval:      Optional[int]   = None
 
 
 @router.post("/settings/engines")
@@ -2408,7 +2414,11 @@ async def save_engines_config(request: Request, body: EnginesConfigBody):
     af = data["engines"].setdefault("affinity", {})
     en = data["engines"].setdefault("energy",   {})
 
-    em["classification_frequency"] = body.emotion_freq
+    for engine, enabled in ((em, body.emotion_enabled), (af, body.affinity_enabled), (en, body.energy_enabled)):
+        if enabled is not None:
+            engine["enabled"] = enabled
+    if body.emotion_freq is not None:
+        em["classification_frequency"] = body.emotion_freq
     if body.emotion_decay_enabled is not None:
         em["decay_enabled"] = bool(body.emotion_decay_enabled)
     if body.emotion_decay_full_secs is not None:
@@ -2417,9 +2427,12 @@ async def save_engines_config(request: Request, body: EnginesConfigBody):
         em["decay_skip_if_active_secs"] = max(0, int(body.emotion_decay_skip_if_active))
     if body.emotion_neutral:
         em["neutral_emotion"] = str(body.emotion_neutral)
-    af["llm_adjust_frequency"]     = body.affinity_freq
-    af["delta_clamp"]              = body.affinity_delta_clamp
-    en["refresh_interval"]         = body.energy_interval
+    if body.affinity_freq is not None:
+        af["llm_adjust_frequency"] = body.affinity_freq
+    if body.affinity_delta_clamp is not None:
+        af["delta_clamp"] = body.affinity_delta_clamp
+    if body.energy_interval is not None:
+        en["refresh_interval"] = body.energy_interval
 
     _save_yaml(y, data)
 

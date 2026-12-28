@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="css/styles.css?v=command1" />
   <link rel="stylesheet" href="css/settings.css?v=profileForms5" />
   <link rel="stylesheet" href="css/conversation.css?v=workspaceClock1" />
-  <link rel="stylesheet" href="css/preferences.css?v=restore1" />
+  <link rel="stylesheet" href="css/preferences.css?v=state1" />
   <link rel="stylesheet" href="css/memory-settings.css?v=profileForms5" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
   <link rel="stylesheet" href="css/memory-v3.css?v=scopeNav" />
@@ -23,7 +23,7 @@
   <!-- P3: local libs (offline-capable, required for Electron) -->
   <script src="libs/vue.global.prod.js"></script>
   <script src="libs/marked.min.js"></script>
-  <script src="js/i18n.js?v=restore1"></script>
+  <script src="js/i18n.js?v=state1"></script>
   <link rel="stylesheet" href="css/app-dialog.css" />
 </head>
 <body>
@@ -1436,6 +1436,7 @@
           <div v-if="!isMemoryBrowser" class="pref-heading">
             <h2>{{ prefPage.text }}<small v-if="!prefPage.app && !['personal','screen'].includes(prefPage.id)" class="scope-caption">{{ prefGlobal ? t('navGlobalScope') : t('navCharacterScope').replace('{name}', () => prefName) }}</small></h2>
             <settings-save-status v-if="prefPage.id === 'personal'" :state="settingsSaveState('myProfile')"></settings-save-status>
+            <settings-save-status v-if="prefPage.id === 'emotion' && prefGlobal" :state="settingsSaveState('engines')"></settings-save-status>
             <button v-if="prefSegments.length" class="detail-link" type="button" @click="openPrefPopup('segments')"><app-icon name="eye" :size="16"></app-icon>{{ t('layoutPreview') }}</button>
             <button v-if="prefToolRows.length" type="button" class="detail-link" :aria-pressed="prefOnlyOverrides" @click="prefOnlyOverrides=!prefOnlyOverrides">
               <app-icon :name="prefOnlyOverrides ? 'check' : 'sliders-horizontal'" :size="15"></app-icon>{{ t('layoutLocal') }}
@@ -4452,79 +4453,91 @@
           </div>
         </div>
 
-        <!-- ── 情绪 sub-tab ── -->
-        <div v-if="behaviorSubTab === 'emotion'">
-          <div class="s-card">
-            <div class="s-card-title"><pref-fold></pref-fold>{{ locale === 'en' ? 'Engine Defaults' : '引擎全局默认值' }} <settings-save-status :state="settingsSaveState('engines')"></settings-save-status></div>
-            <p class="form-hint" style="margin-bottom:14px;">{{ locale === 'en' ? 'Global defaults. Each profile can override these in Profile → Behavior.' : '全局默认值，各人格可在人格→行为页单独覆盖。' }}</p>
-
-            <div class="section-divider">{{ locale === 'en' ? 'Emotion Engine' : '情绪引擎' }}</div>
-            <toggle-row :label="locale === 'en' ? 'Enable' : '启用'" v-model="enginesForm.emotion_enabled"></toggle-row>
-            <template v-if="enginesForm.emotion_enabled">
-              <div class="param-row">
-                <span class="param-label">{{ locale === 'en' ? 'Classification frequency' : '情绪分类频率' }}</span>
-                <input type="number" class="seg-num-input" min="1" max="100" v-model="enginesForm.emotion_freq" style="width:56px;" />
-                <span style="font-size:12px;color:var(--text-secondary);">{{ locale === 'en' ? 'msgs' : '条/次' }}</span>
-              </div>
-              <p class="form-hint">{{ locale === 'en' ? 'Classify the emotional tone of each message. Run once every N messages to save API calls.' : '每 N 条消息对情绪基调做一次分类，可减少 API 消耗。' }}</p>
-
-              <toggle-row style="margin-top:14px;" :label="locale === 'en' ? 'Auto decay to neutral' : '情绪自动衰减'" v-model="enginesForm.emotion_decay_enabled"></toggle-row>
-              <p class="form-hint">{{ locale === 'en' ? 'After a long silence, reset the emotion back to a neutral state instead of keeping the last classified mood forever.' : '长时间未对话时，把情绪整体重置回中性状态，避免上次分类的情绪被永久保留。' }}</p>
-
+        <!-- Character state · global defaults -->
+        <div v-if="behaviorSubTab === 'emotion'" class="state-defaults">
+          <section class="s-card">
+            <div class="s-card-title">
+              <pref-fold></pref-fold>
+              <toggle-row :label="t('stateEmotion')" v-model="enginesForm.emotion_enabled"></toggle-row>
+            </div>
+            <div class="state-options" v-if="enginesForm.emotion_enabled">
+              <label class="state-row">
+                <span>{{ t('stateEmotionFrequency') }}<small>{{ t('stateEmotionHint') }}</small></span>
+                <span class="state-value">
+                  {{ t('stateEvery') }}
+                  <input type="number" min="1" max="100" :aria-label="t('stateEmotionFrequency')" v-model="enginesForm.emotion_freq" />
+                  {{ t(enginesForm.emotion_freq === 1 ? 'stateMessage' : 'stateMessages') }}
+                </span>
+              </label>
+              <toggle-row class="state-row" :label="t('stateAutoReset')" v-model="enginesForm.emotion_decay_enabled"></toggle-row>
               <template v-if="enginesForm.emotion_decay_enabled">
-                <div class="param-row">
-                  <span class="param-label">{{ locale === 'en' ? 'Reset after silence' : '静默多久后重置' }}</span>
-                  <input type="number" class="seg-num-input" min="60" max="86400" step="300" v-model="enginesForm.emotion_decay_full_secs" style="width:80px;" />
-                  <span style="font-size:12px;color:var(--text-secondary);">{{ locale === 'en' ? 'sec' : '秒' }}</span>
-                  <span style="font-size:12px;color:var(--text-secondary);margin-left:8px;">≈ {{ ((enginesForm.emotion_decay_full_secs || 0) / 3600).toFixed(1) }} {{ locale === 'en' ? 'h' : '小时' }}</span>
-                </div>
-                <p class="form-hint">{{ locale === 'en' ? 'If no user message has arrived for this many seconds since the last emotion update, reset to the neutral emotion.' : '距上次情绪改写超过此秒数仍无用户消息时，重置为下方中性情绪。' }}</p>
-
-                <div class="param-row">
-                  <span class="param-label">{{ locale === 'en' ? 'Skip if active within' : '活跃期跳过' }}</span>
-                  <input type="number" class="seg-num-input" min="0" max="3600" step="30" v-model="enginesForm.emotion_decay_skip_if_active" style="width:72px;" />
-                  <span style="font-size:12px;color:var(--text-secondary);">{{ locale === 'en' ? 'sec' : '秒' }}</span>
-                </div>
-                <p class="form-hint">{{ locale === 'en' ? 'If the user has spoken within this window, skip decay this tick.' : '此窗口内有用户消息时，本轮 tick 不衰减。' }}</p>
-
-                <div class="param-row" style="margin-bottom:0;">
-                  <span class="param-label">{{ locale === 'en' ? 'Neutral emotion' : '中性情绪' }}</span>
-                  <select class="seg-num-input" v-model="enginesForm.emotion_neutral" style="width:140px;">
-                    <option v-for="k in (emotionStandardKeys && emotionStandardKeys.length ? emotionStandardKeys : ['calm','gentle','thoughtful'])" :key="k" :value="k">{{ k }}</option>
+                <label class="state-row">
+                  <span>{{ t('stateResetDelay') }}
+                    <small v-if="enginesForm.emotion_decay_full_secs > 0">{{ t('stateResetHint').replace('{time}', engineDuration(enginesForm.emotion_decay_full_secs)) }}</small>
+                  </span>
+                  <span class="state-value">
+                    <input type="number" min="60" max="86400" :aria-label="t('stateResetDelay')" v-model="enginesForm.emotion_decay_full_secs" />
+                    {{ t('stateSeconds') }}
+                  </span>
+                </label>
+                <label class="state-row">
+                  <span>{{ t('stateHold') }}<small>{{ t('stateHoldHint') }}</small></span>
+                  <span class="state-value">
+                    <input type="number" min="0" max="3600" :aria-label="t('stateHold')" v-model="enginesForm.emotion_decay_skip_if_active" />
+                    {{ t('stateSeconds') }}
+                  </span>
+                </label>
+                <label class="state-row">
+                  <span>{{ t('stateNeutral') }}</span>
+                  <select class="state-value" :aria-label="t('stateNeutral')" v-model="enginesForm.emotion_neutral">
+                    <option v-for="key in engineEmotionOptions" :key="key" :value="key">{{ layoutEmotion(key) }}</option>
                   </select>
-                </div>
-                <p class="form-hint" style="margin-bottom:0;">{{ locale === 'en' ? 'Which emotion to fall back to. Default: calm.' : '衰减后归位的中性情绪，默认 calm。' }}</p>
+                </label>
               </template>
-            </template>
+            </div>
+          </section>
 
-            <div class="section-divider">{{ locale === 'en' ? 'Affinity Engine' : '好感度引擎' }}</div>
-            <toggle-row :label="locale === 'en' ? 'Enable' : '启用'" v-model="enginesForm.affinity_enabled"></toggle-row>
-            <template v-if="enginesForm.affinity_enabled">
-              <div class="param-row">
-                <span class="param-label">{{ locale === 'en' ? 'Adjust frequency' : '调整频率' }}</span>
-                <input type="number" class="seg-num-input" min="1" max="100" v-model="enginesForm.affinity_freq" style="width:56px;" />
-                <span style="font-size:12px;color:var(--text-secondary);">{{ locale === 'en' ? 'msgs' : '条/次' }}</span>
-              </div>
-              <p class="form-hint">{{ locale === 'en' ? 'Recalculate affinity score once every N messages.' : '每 N 条消息重新计算一次好感度分数。' }}</p>
-              <div class="param-row">
-                <span class="param-label">{{ locale === 'en' ? 'Max delta / adjustment' : '单次变化上限' }}</span>
-                <input type="number" class="seg-num-input" min="1" max="100" v-model="enginesForm.affinity_delta_clamp" style="width:56px;" />
-              </div>
-              <p class="form-hint">{{ locale === 'en' ? 'Cap the affinity change per adjustment to avoid large swings.' : '限制每次好感度调整的最大变化量，防止剧烈波动。' }}</p>
-            </template>
+          <section class="s-card">
+            <div class="s-card-title">
+              <pref-fold></pref-fold>
+              <toggle-row :label="t('stateAffinity')" v-model="enginesForm.affinity_enabled"></toggle-row>
+            </div>
+            <div class="state-options" v-if="enginesForm.affinity_enabled">
+              <label class="state-row">
+                <span>{{ t('stateAffinityFrequency') }}</span>
+                <span class="state-value">
+                  {{ t('stateEvery') }}
+                  <input type="number" min="1" max="100" :aria-label="t('stateAffinityFrequency')" v-model="enginesForm.affinity_freq" />
+                  {{ t(enginesForm.affinity_freq === 1 ? 'stateMessage' : 'stateMessages') }}
+                </span>
+              </label>
+              <label class="state-row">
+                <span>{{ t('stateLimit') }}<small>{{ t('stateLimitHint') }}</small></span>
+                <span class="state-value">
+                  <input type="number" min="1" max="100" :aria-label="t('stateLimit')" v-model="enginesForm.affinity_delta_clamp" />
+                  {{ t(enginesForm.affinity_delta_clamp === 1 ? 'statePoint' : 'statePoints') }}
+                </span>
+              </label>
+            </div>
+          </section>
 
-            <div class="section-divider">{{ locale === 'en' ? 'Energy System' : '能量系统' }}</div>
-            <toggle-row :label="locale === 'en' ? 'Enable' : '启用'" v-model="enginesForm.energy_enabled"></toggle-row>
-            <template v-if="enginesForm.energy_enabled">
-              <div class="param-row" style="margin-bottom:0;">
-                <span class="param-label">{{ locale === 'en' ? 'Recovery interval' : '恢复间隔' }}</span>
-                <input type="number" class="seg-num-input" min="60" max="3600" v-model="enginesForm.energy_interval" style="width:72px;" />
-                <span style="font-size:12px;color:var(--text-secondary);">{{ locale === 'en' ? 'sec' : '秒' }}</span>
-              </div>
-              <p class="form-hint" style="margin-bottom:0;">{{ locale === 'en' ? 'Energy passively recovers over time. This controls how often the recovery tick runs.' : 'AI 的能量会随时间被动恢复，此参数控制恢复 tick 的间隔。' }}</p>
-            </template>
-
-          </div>
+          <section class="s-card">
+            <div class="s-card-title">
+              <pref-fold></pref-fold>
+              <toggle-row :label="t('stateEnergy')" v-model="enginesForm.energy_enabled"></toggle-row>
+            </div>
+            <div class="state-options" v-if="enginesForm.energy_enabled">
+              <label class="state-row">
+                <span>{{ t('stateRecovery') }}
+                  <small v-if="enginesForm.energy_interval > 0">{{ t('stateEnergyHint').replace('{time}', engineDuration(enginesForm.energy_interval)) }}</small>
+                </span>
+                <span class="state-value">
+                  <input type="number" min="60" max="3600" :aria-label="t('stateRecovery')" v-model="enginesForm.energy_interval" />
+                  {{ t('stateSeconds') }}
+                </span>
+              </label>
+            </div>
+          </section>
         </div>
 
       </div><!-- end 行为 tab -->
@@ -6313,7 +6326,7 @@
 <script src="js/growth.js"></script>
 <script src="js/memory-v3-settings.js?v=profileForms5"></script>
 <script src="js/reflection-prompt.js?v=fold2"></script>
-<script src="js/settings.js?v=cognition4"></script>
+<script src="js/settings.js?v=state1"></script>
 <script src="js/memory-entries.js?v=restore1"></script>
 <script src="js/memory-history.js?v=summary2"></script>
 <script src="js/memory-journal.js?v=restore1"></script>

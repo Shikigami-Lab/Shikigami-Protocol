@@ -149,6 +149,56 @@
 #app .settings-body .pref-fold[aria-expanded=false] svg { transform:rotate(-90deg) }
 #app .settings-body .s-card:has(> .s-card-title > .pref-fold[aria-expanded=false]) > :not(.s-card-title) { display:none!important }
 #app .settings-body .s-card-title:has(.pref-fold[aria-expanded=false]) { margin-bottom:0 }
+
+/* Character state: aligned controls, with the switch in each foldable heading. */
+.state-defaults { container-type:inline-size; --state-inset:31px; --state-value:178px }
+#app .settings-body .state-defaults .s-card { padding:18px 0 }
+#app .settings-body .state-defaults .s-card:first-child { padding-top:0 }
+#app .settings-body .state-defaults .s-card-title { margin:0; letter-spacing:normal; text-transform:none }
+.state-defaults .s-card-title .param-row { flex:1; justify-content:space-between; min-height:32px; margin:0 }
+#app .state-defaults .param-label { width:auto; flex:1; font-size:inherit; color:inherit }
+#app .state-defaults .s-card-title .param-label { font-size:16px; font-weight:600 }
+.state-options { margin:6px 0 0 var(--state-inset) }
+#app .settings-body .state-row {
+  display:flex; align-items:center; justify-content:space-between; gap:10px 22px;
+  padding:12px 0; margin:0; font-size:var(--set-fs-label); color:var(--text-primary); line-height:1.5;
+}
+.state-row + .state-row { border-top:1px solid color-mix(in srgb,var(--line) 60%,transparent) }
+.state-row > span:first-child { font-weight:500 }
+#app .settings-body .state-row:last-child { padding-bottom:2px }
+.state-row small { display:block; margin-top:3px; font-size:var(--set-fs-hint); font-weight:400; color:var(--text-secondary); line-height:1.55 }
+.state-value {
+  display:inline-flex; flex:none; align-items:center; justify-content:center; gap:7px;
+  box-sizing:border-box; height:36px; width:var(--state-value); max-width:100%; padding:0 10px;
+  color:var(--text-secondary); font:inherit; font-size:var(--set-fs-hint); white-space:nowrap;
+  border:1px solid var(--line); border-radius:9px; background:var(--bg-app)
+}
+.state-value:focus-within { outline:2px solid var(--accent); outline-offset:1px }
+.state-value input {
+  min-width:0; width:100%; height:100%; border:0; padding:0;
+  background:transparent; color:var(--text-primary); font:inherit; font-size:var(--set-fs-body);
+  text-align:center; font-variant-numeric:tabular-nums; font-weight:550
+}
+.state-value:hover { border-color:color-mix(in srgb,var(--accent) 44%,var(--line)) }
+.state-value input:focus { outline:none }
+select.state-value { color:var(--text-primary); font-size:var(--set-fs-body); cursor:pointer; text-transform:capitalize }
+@container (max-width:500px) {
+  .state-options { margin-left:0 }
+  #app .settings-body .state-row { column-gap:10px }
+  .state-row small { line-height:1.45 }
+}
+@container (max-width:450px) {
+  #app .settings-body label.state-row {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; row-gap:5px; font-weight:500
+  }
+  .state-row > span:first-child { display:contents }
+  .state-row small { grid-column:1/-1; grid-row:2; margin:0 }
+  .state-value { grid-column:2; grid-row:1; width:156px; padding:0 7px; gap:4px; font-weight:400 }
+}
+@container (max-width:315px) {
+  #app .settings-body label.state-row { display:flex; flex-direction:column; align-items:stretch }
+  .state-value { width:100% }
+}
 #app .pref-index button { gap:7px }
 #app .pref-index button small { max-width:80px }
 #app .pref-info .persona-avatar-block .persona-avatar-name { grid-column:2;grid-row:1 }
