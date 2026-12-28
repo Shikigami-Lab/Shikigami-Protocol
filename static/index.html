@@ -13,7 +13,7 @@
 
   <link rel="stylesheet" href="css/styles.css?v=command1" />
   <link rel="stylesheet" href="css/settings.css?v=profileForms5" />
-  <link rel="stylesheet" href="css/conversation.css?v=drawer1" />
+  <link rel="stylesheet" href="css/conversation.css?v=panels2" />
   <link rel="stylesheet" href="css/preferences.css?v=state1" />
   <link rel="stylesheet" href="css/memory-settings.css?v=profileForms5" />
   <link rel="stylesheet" href="css/memory-entries.css?v=factLibrary1" />
@@ -992,7 +992,7 @@
               @click="selectAgentWorkspaceTab('tasks')">{{ t('agentWorkspaceTasksTab') }}<span v-if="agentActiveTaskCount" class="agent-task-count">{{ agentActiveTaskCount }}</span></button>
     </div>
     <div class="agent-workspace-body">
-      <div v-show="agentWorkspaceTab === 'files'" id="agent-files-panel" role="tabpanel" aria-labelledby="agent-files-tab" tabindex="0" class="agent-workspace-details">
+      <div :inert="agentWorkspaceTab !== 'files'" id="agent-files-panel" role="tabpanel" aria-labelledby="agent-files-tab" tabindex="0" class="agent-workspace-details">
         <div v-if="!agentWorkspaceSelected" class="agent-file-browser">
           <p ref="agentWorkspaceFileList" tabindex="-1" class="form-hint">{{ t('agentWorkspaceHint') }}</p>
           <div class="agent-actions file-actions">
@@ -1080,7 +1080,7 @@
           </details>
         </div>
       </div>
-      <div v-show="agentWorkspaceTab === 'plans'" id="agent-plans-panel" role="tabpanel" aria-labelledby="agent-plans-tab" tabindex="0">
+      <div :inert="agentWorkspaceTab !== 'plans'" id="agent-plans-panel" role="tabpanel" aria-labelledby="agent-plans-tab" tabindex="0">
         <todo-list :t="t" :owner="todoOwner" :todos="visibleTodos" v-model:draft="newTodoText"
                      :artifact-path="todoArtifactPath" @update:owner="selectTodoOwner" @add="addTodo"
                      @toggle="toggleTodo" @delete="deleteTodo" @clear="clearDoneTodos"
@@ -1089,21 +1089,22 @@
           :key="currentSessionId" :profile="currentSessionId" :locale="locale"
           @changed="refreshTodos()" @artifact="openAgentArtifact"></growth-panel>
       </div>
-      <div v-show="agentWorkspaceTab === 'commitments'" id="agent-commitments-panel" role="tabpanel" aria-labelledby="agent-commitments-tab" tabindex="0">
-        <section v-if="commitmentsCurrent(commitments)" :key="commitments.key || commitments.profile"
-                 class="agent-commitments" aria-labelledby="commitment-title">
+      <div :inert="agentWorkspaceTab !== 'commitments'" id="agent-commitments-panel" role="tabpanel" aria-labelledby="agent-commitments-tab" tabindex="0">
+        <section class="agent-commitments" aria-labelledby="commitment-title">
           <div class="schedule-heading">
             <h3 id="commitment-title"><app-icon name="lock" :size="15"></app-icon> {{ t('commitmentTitle') }}</h3>
-            <button type="button" class="detail-icon" :disabled="commitments.busy || (!!commitments.draft && !commitments.blocked)"
+            <button v-if="commitmentsCurrent(commitments)" type="button" class="detail-icon"
+                    :disabled="(commitments.busy && !commitments.listRequest) || (!!commitments.draft && !commitments.blocked)"
                     :title="t('commitmentRefresh')" :aria-label="t('commitmentRefresh')" @click="refreshCommitments">
               <app-icon name="refresh-cw" :size="16"></app-icon>
             </button>
           </div>
+          <template v-if="commitmentsCurrent(commitments)">
           <p v-if="commitments.unsupported" class="form-hint">{{ t('commitmentNeedsV3') }}</p>
           <p v-else class="form-hint">{{ t('commitmentHint') }}</p>
           <p v-if="commitments.error" class="agent-error" role="alert">{{ t(commitments.error) }}</p>
-          <p v-if="commitments.busy" role="status" class="form-hint">{{ t('loading') }}</p>
-          <template v-if="commitments.key">
+          <p v-if="commitments.busy && !commitments.tasks.length" role="status" class="form-hint">{{ t('loading') }}</p>
+          <template v-if="commitments.key" :key="commitments.key">
           <p v-if="!commitments.busy && !commitments.error && !commitments.tasks.length && !commitments.draft" class="form-hint">{{ t('commitmentStartHint') }}</p>
           <fieldset v-if="!commitments.draft" class="agent-actions" :disabled="commitments.busy || commitments.blocked">
             <button type="button" class="s-btn s-btn-small s-btn-secondary"
@@ -1217,9 +1218,10 @@
             </div>
           </details>
           </template>
+          </template>
         </section>
       </div>
-      <div v-show="agentWorkspaceTab === 'reminders'" id="agent-reminders-panel" role="tabpanel" aria-labelledby="agent-reminders-tab" tabindex="0">
+      <div :inert="agentWorkspaceTab !== 'reminders'" id="agent-reminders-panel" role="tabpanel" aria-labelledby="agent-reminders-tab" tabindex="0">
         <section class="timer-section" aria-labelledby="timer-heading">
           <h3 id="timer-heading"><app-icon name="timer" :size="18"></app-icon>{{ t('timerHeading') }}</h3>
           <div v-for="timer in countdowns" :key="timer.id" class="timer-entry">
@@ -1350,7 +1352,7 @@
           </details>
         </section>
       </div>
-      <div v-show="agentWorkspaceTab === 'tasks'" id="agent-tasks-panel" role="tabpanel" aria-labelledby="agent-tasks-tab" tabindex="0" class="agent-workspace-tasks">
+      <div :inert="agentWorkspaceTab !== 'tasks'" id="agent-tasks-panel" role="tabpanel" aria-labelledby="agent-tasks-tab" tabindex="0" class="agent-workspace-tasks">
         <form class="agent-task-search" role="search" @submit.prevent="searchAgentTasks">
           <input type="search" class="form-input" v-model="agentTaskQuery" maxlength="500"
                  :placeholder="t('agentTaskSearch')" :aria-label="t('agentTaskSearch')" />
@@ -6340,7 +6342,7 @@
 <script src="js/memory-history.js?v=summary2"></script>
 <script src="js/memory-journal.js?v=restore1"></script>
 <script src="js/memory-v3.js?v=restore2"></script>
-<script src="js/agent-ui.js?v=log-import"></script>
+<script src="js/agent-ui.js?v=panels2"></script>
 <script src="js/compose-assist.js?v=20261102trisync1"></script>
 <script src="js/voice-setup.js?v=1"></script>
 <script src="js/voice.js?v=voicechunks1"></script>

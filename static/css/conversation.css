@@ -155,7 +155,6 @@
 #app .agent-workspace-header .toolbar-btn { margin-left:auto; border:none }
 .work-owner { display:inline-flex; gap:6px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; align-items:center; color:var(--text-secondary) }
 .work-owner img { border-radius:50%;width:23px;height:23px;object-fit:cover }
-#app .agent-workspace-drawer [role=tabpanel] { padding:14px 0 24px }
 #app .file-actions { display:flex; gap:6px; flex-wrap:nowrap }
 .file-actions .layout-search { flex:1 }
 #app .file-actions .agent-upload { padding:7px; border-radius:9px }
@@ -310,7 +309,16 @@
 
 /* Keep the visible drawer on its own layer so switching panels doesn't repaint the chat. */
 #app .agent-workspace-drawer { container:workspace / inline-size; padding-inline:clamp(12px, 3vw, 18px); will-change:opacity }
-#app .agent-workspace-body { padding:0 2px max(16px,env(safe-area-inset-bottom)) }
+/* All five tabs occupy one stable viewport. Only the active panel can receive focus. */
+#app .agent-workspace-body {
+  flex:1; display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr);
+  overflow:hidden; contain:layout paint; padding:0;
+}
+#app .agent-workspace-body > [role=tabpanel] {
+  grid-area:1 / 1; min-height:0; min-width:0; overflow-y:auto; overscroll-behavior:contain;
+  padding:14px 2px max(24px,env(safe-area-inset-bottom));
+}
+#app .agent-workspace-body > [role=tabpanel][inert] { visibility:hidden; pointer-events:none }
 #app .agent-workspace-tabs { padding:0; gap:2px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:thin }
 #app .agent-workspace-tabs button { flex:auto; justify-content:center; padding:10px 4px; border:0; background:transparent }
 #app .agent-workspace-tabs button:hover { background:var(--layout-hover) }

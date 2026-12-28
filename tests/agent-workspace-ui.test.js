@@ -446,9 +446,10 @@ test('drawer retains focus wrap, Escape close and opener restoration with Plans 
   const focused = [], first = { tabIndex: 0, getClientRects: () => [1], focus: () => focused.push('close') };
   const last = { tabIndex: 0, getClientRects: () => [1], focus: () => focused.push('add') };
   const hidden = { tabIndex: 0, getClientRects: () => [] };
+  const inactive = { tabIndex: 0, inert: true, getClientRects: () => [1] };
   model.$refs = { agentWorkspaceDrawer: { querySelectorAll(selector) {
     assert.match(selector, /input:not\(:disabled\)/, 'fieldset-disabled metadata inputs must stay out of focus wrap');
-    return [first, last, hidden];
+    return [first, last, hidden, inactive, { ...last, parentElement: inactive }];
   }, contains: element => [first, last].includes(element) } };
   let prevented = 0;
   sandbox.document.activeElement = first;
@@ -463,7 +464,8 @@ test('drawer retains focus wrap, Escape close and opener restoration with Plans 
   assert.match(html, /@keydown\.esc\.stop\.prevent="closeAgentWorkspace"/);
   assert.match(html, /@keydown\.tab="trapAgentWorkspaceFocus"/);
   assert.match(html, /role="tablist"[^>]*@keydown="navigateAgentWorkspaceTabs"/);
-  for (const tab of ['files', 'plans', 'reminders', 'tasks']) {
+  for (const tab of ['files', 'plans', 'commitments', 'reminders', 'tasks']) {
+    assert.ok(html.includes(`:inert="agentWorkspaceTab !== '${tab}'" id="agent-${tab}-panel"`));
     assert.match(html, new RegExp('id="agent-' + tab + '-tab"[^>]*role="tab"[^>]*:aria-selected="agentWorkspaceTab === \'' + tab + '\''));
     assert.match(html, new RegExp('id="agent-' + tab + '-panel" role="tabpanel" aria-labelledby="agent-' + tab + '-tab"'));
   }

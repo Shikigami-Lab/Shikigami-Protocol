@@ -31,6 +31,7 @@
   async function commitmentRequest(view, suffix = '', body) {
     const headers = { [memoryHeader]: view.key };
     const options = { headers, cache: 'no-store' };
+    if (!suffix && !body) options.signal = view.listRequest?.signal;
     if (body) {
       headers['Content-Type'] = 'application/json';
       options.method = 'POST';
@@ -201,13 +202,14 @@
         flush: 'sync',
         handler(visible) {
           if (visible) this.refreshCommitments();
-          else this.commitments = null;
+          else this.clearCommitmentView();
         },
       },
       currentSessionId() { this.syncAgentView(true); this.agentViewChanged(); },
       currentGroupId() { this.syncAgentView(true); this.agentViewChanged(); },
     },
     mounted() {
+      root.addEventListener?.('memory-v3-invalidated', this.invalidateCommitmentView);
       if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
         this._agentDrawerMedia = window.matchMedia('(max-width: 1000px)');
         this._agentDrawerMediaChanged = event => {
@@ -232,6 +234,7 @@
       this.agentPollTimer = setInterval(() => { this.syncAgentView(); this.refreshAgentRuns(); }, 2500);
     },
     unmounted() {
+      root.removeEventListener?.('memory-v3-invalidated', this.invalidateCommitmentView);
       if (this._agentViewSync) this._agentViewSync.closed = true;
       clearInterval(this.agentPollTimer);
       this._agentDrawerMedia?.removeEventListener('change', this._agentDrawerMediaChanged);
@@ -429,7 +432,7 @@
           const call = updatedRuns[key]?.events.find(item => item.type === 'tool_call' && item.call_id === event.call_id);
           if (['tracking_create','tracking_update','tracking_pause','tracking_resume','tracking_stop']
               .includes(call?.tool_name?.replace('mcp__shikigami__','')) && this.commitmentsVisible &&
-              !this.commitments?.draft && !this.commitments?.preview && !this.commitments?.busy) {
+              !this.commitments?.draft && !this.commitments?.preview && (!this.commitments?.busy || this.commitments.listRequest)) {
             this.refreshCommitments();
           }
           const action = timerAction(call?.tool_name);
@@ -845,6 +848,16 @@
         if (tab === 'reminders') return this.refreshAgentReminders();
         if (tab === 'files') return this.refreshAgentWorkspace();
       },
+      clearCommitmentView() {
+        this.commitments?.listRequest?.abort();
+        this.commitments = null;
+      },
+      invalidateCommitmentView({ detail }) {
+        if (this.commitmentsVisible && detail.profileId === this.currentSessionId) {
+          this.clearCommitmentView();
+          return this.refreshCommitments();
+        }
+      },
       commitmentsCurrent(view) {
         return !!view && this.commitments === view && this.commitmentsVisible &&
           this.agentWorkspaceIsCurrent(view);
@@ -853,30 +866,42 @@
         const context = this.agentWorkspaceContext();
         if (!this.commitmentsVisible) return;
         const url = getBaseUrl() + '/memory/' + encodeURIComponent(context.profile);
-        this.commitments = { ...context, base: url + '/v3/commitments', key: '', busy: true,
-          tasks: [], draft: null, preview: null, error: '', blocked: false };
+        const previous = this.commitmentsCurrent(this.commitments) ? this.commitments : null;
+        previous?.listRequest?.abort();
+        const listRequest = new AbortController();
+        this.commitments = { ...context, base: url + '/v3/commitments', listRequest, busy: true,
+          key: previous?.key || '', tasks: previous?.tasks || [], draft: null, preview: null, error: '', blocked: false };
         const view = this.commitments;
         try {
-          const response = await fetch(url + '/version', { cache: 'no-store' });
+          const response = await fetch(url + '/version', { cache: 'no-store', signal: listRequest.signal });
           if (!response.ok) throw new Error();
           const { version } = await response.json();
           if (!this.commitmentsCurrent(view)) return;
           if (version?.profile_id !== view.profile) throw new Error();
+          const key = response.headers.get(memoryHeader);
+          if (version.engine !== 'v3' || key !== view.key) {
+            view.key = '';
+            view.tasks = [];
+          }
           if (version.engine !== 'v3') { view.unsupported = true; return; }
-          if (!version.profile_instance) throw new Error();
-          view.key = response.headers.get(memoryHeader);
-          if (!view.key) throw new Error();
+          if (!version.profile_instance || !key) throw new Error();
+          view.key = key;
           const list = await commitmentRequest(view);
           const { tasks } = await list.json();
           if (!Array.isArray(tasks)) throw new Error();
           if (this.commitmentsCurrent(view)) view.tasks = tasks;
         } catch (error) {
           if (this.commitmentsCurrent(view)) {
+            view.tasks = [];
+            view.key = '';
             view.blocked = true;
             view.error = error.message === '409' ? 'commitmentConflict' : 'commitmentLoadError';
           }
         } finally {
-          if (this.commitmentsCurrent(view)) view.busy = false;
+          if (this.commitmentsCurrent(view)) {
+            view.listRequest = null;
+            view.busy = false;
+          }
         }
       },
       async startCommitmentImport(view) {
@@ -1178,10 +1203,11 @@
         if (!drawer) return;
         const controls = [...drawer.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex]:not([tabindex="-1"])')]
           .filter(element => {
-            if (!element.getClientRects().length || element.tabIndex < 0) return false;
+            if (element.inert || !element.getClientRects().length || element.tabIndex < 0) return false;
             // Closed details can retain layout boxes in Chromium. Their hidden
             // restore buttons must not become a keyboard-wrap destination.
             for (let ancestor = element.parentElement; ancestor && ancestor !== drawer; ancestor = ancestor.parentElement) {
+              if (ancestor.inert) return false;
               if (ancestor.tagName === 'DETAILS' && !ancestor.open &&
                   !ancestor.querySelector(':scope > summary')?.contains(element)) return false;
             }

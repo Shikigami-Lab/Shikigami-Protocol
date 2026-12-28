@@ -23,7 +23,7 @@ async function openPlans(model) {
 
 function harness(...responses) {
   const calls = [], downloads = [], confirmations = [];
-  const context = { getBaseUrl: () => '', Blob, setTimeout: fn => fn(),
+  const context = { getBaseUrl: () => '', Blob, AbortController, setTimeout: fn => fn(),
     URL: { createObjectURL: blob => blob, revokeObjectURL() {} },
     document: { body: { appendChild() {} }, createElement: () => ({
       click() { downloads.push(this.href); }, remove() {},
@@ -79,6 +79,67 @@ test('reselecting the open tab preserves the draft, leaving discards it even in 
   assert.equal(model.commitments.draft, null);
   assert.ok(!model.commitments.key);
   assert.equal(calls.length, 3);
+});
+
+test('a stalled list can be refreshed without clearing the last verified rows or accepting a late result', async () => {
+  const revoked = { ...active, status: 'revoked', version: active.version + 1 };
+  const pending = Promise.withResolvers();
+  const { model, calls } = harness(version(), reply({ tasks: [active] }),
+    version(), pending.promise, version(), reply({ tasks: [revoked] }));
+  await openPlans(model);
+  const first = model.refreshCommitments();
+  await settle();
+  assert.equal(model.commitments.tasks[0].id, active.id);
+  assert.equal(model.commitments.busy, true);
+  await model.refreshCommitments();
+  assert.equal(calls[3].signal.aborted, true);
+  pending.resolve(reply({ tasks: [active] }));
+  await first;
+  assert.equal(model.commitments.tasks[0].status, 'revoked');
+  assert.equal(model.commitments.busy, false);
+});
+
+test('leaving while waiting for the version cancels the read and does not load old records', async () => {
+  const pending = Promise.withResolvers();
+  const { model, calls } = harness(pending.promise);
+  await openPlans(model);
+  model.selectAgentWorkspaceTab('tasks');
+  assert.equal(calls[0].signal.aborted, true);
+  pending.resolve(version());
+  await settle();
+  assert.equal(calls.length, 1);
+  assert.equal(model.commitments, null);
+});
+
+test('a changed version or failed refresh drops the previous records', async () => {
+  const pending = Promise.withResolvers();
+  const { model } = harness(version(), reply({ tasks: [active] }),
+    version('a','v3','generation-B'), pending.promise);
+  await openPlans(model);
+  const loading = model.refreshCommitments();
+  await settle();
+  assert.equal(model.commitments.tasks.length, 0);
+  pending.resolve(reply({}, 409));
+  await loading;
+  assert.equal(model.commitments.blocked, true);
+  assert.equal(model.commitments.tasks.length, 0);
+});
+
+test('a memory rebind invalidates a pending preview even if the session id stays the same', async () => {
+  const late = Promise.withResolvers();
+  const { model, calls } = harness(version(), reply({ tasks: [active] }), late.promise,
+    version('a', 'v3', 'generation-B'), reply({ tasks: [] }, 200, 'generation-B'));
+  await openPlans(model);
+  const view = model.commitments;
+  const preview = model.commitmentAction(view, 'preview', view.tasks[0]);
+  await model.invalidateCommitmentView({ detail: { profileId: 'b' } });
+  assert.equal(calls.length, 3);
+  await model.invalidateCommitmentView({ detail: { profileId: 'a' } });
+  late.resolve(reply({ task: active, rows: [row] }));
+  await preview;
+  assert.equal(model.commitments.key, 'generation-B');
+  assert.equal(model.commitments.preview, null);
+  assert.equal(model.commitments.tasks.length, 0);
 });
 
 test('new protected log requires explicit approval of its scope, and sends only those fields', async () => {
