@@ -116,7 +116,9 @@ def create_timer_mcp_app(
         days: list[Annotated[int, Field(strict=True, ge=1, le=7)]] | None = None,
         kind: Literal["report", "agent"] | None = None,
     ) -> dict[str, Any]:
-        """Manage this character's recurring scheduled tasks on explicit user request only.
+        """Manage work the user explicitly wants run on a schedule.
+
+        An ongoing log updated from chat needs no timer. Ask for missing scheduling details.
 
         action=create adds a NEW task with name, host-local HH:MM time, instructions,
         days (ISO weekdays 1 Monday to 7 Sunday, default every day), kind=report
@@ -229,7 +231,7 @@ def create_timer_mcp_app(
         return await call_tool("tracking_list", {}, ctx.request_id)
 
     async def tracking_create(title: str, fields: list[str], ctx: Context):
-        """Start one ongoing log explicitly requested by the user. The host manages its file."""
+        """Start one user-requested ongoing log. Later chat updates are recorded without a timer."""
         return await call_tool("tracking_create", dict(title=title, fields=fields), ctx.request_id)
 
     async def tracking_read(commitment_id: str, ctx: Context):
@@ -238,7 +240,9 @@ def create_timer_mcp_app(
 
     async def tracking_update(commitment_id: str, values: dict[str, Any], ctx: Context,
                               entry_id: str | None = None, expected_version: int | None = None):
-        """Append reported values or correct the identified row using both target fields from tracking_read."""
+        """Record facts from the current user message, not a historical import.
+        To correct a row, pass both target fields from tracking_read.
+        """
         params = dict(commitment_id=commitment_id, values=values)
         if entry_id is not None or expected_version is not None:
             params.update(entry_id=entry_id, expected_version=expected_version)

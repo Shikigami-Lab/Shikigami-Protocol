@@ -58,6 +58,15 @@ class V3PromptLocale(IsolatedAsyncioTestCase):
             self.assertIn("consolidate", system["content"])
             self.assertEqual([1, 1], [r["event_group"] for r in json.loads(data["content"])["records"]])
 
+    def test_recording_and_scheduling_are_separate_at_both_handoffs(self):
+        for lang in ("zh", "en"):
+            for render in (routing.tracking_instruction, routing.tracking_worker_instruction):
+                instructions, catalog = render([], lang).rsplit("\n", 1)
+                self.assertIn("tracking_create", instructions)
+                self.assertIn("无需约定时间" if lang == "zh" else "needs no schedule", instructions)
+                self.assertIn("分别办理" if lang == "zh" else "handle them separately", instructions)
+                self.assertEqual(json.loads(catalog), [])
+
     def test_tracking_corrections_and_receipts(self):
         receipt = {"status": "denied", "ok": False, "data": "原文\nquote"}
         for lang in ("zh", "en"):

@@ -155,7 +155,8 @@ class _Chat:
             # verified timestamp, not the later moment the tool finishes.
             task = self.service.create(*self.owner, spec, recheck=self.current,
                                        chat_turn=(row["turn_id"], self.mid, row["content_hash"], row["timestamp"]))
-            return dict(status="created", commitment_id=task["id"], title=task["title"], fields=task["fields"])
+            return dict(status="created", commitment_id=task["id"], title=task["title"], fields=task["fields"],
+                        visible_entries=len(self.read(task)["rows"]))
         key = action["commitment_id"]
         extra -= {"commitment_id"}
         if op in _TRANSITIONS and not extra:

@@ -24,6 +24,7 @@ class LogTools(TestCase):
         for title in ("Batches", "Stock"):
             args = dict(title=title, fields=["amount"])
             first = tools("tracking_create", args)
+            self.assertEqual(first["visible_entries"], 0)
             self.assertEqual(first, tools("tracking_create", args))
         self.assertEqual(len(self.service.active(*self.owner)), 2)
         self.assertTrue(tools.valid())

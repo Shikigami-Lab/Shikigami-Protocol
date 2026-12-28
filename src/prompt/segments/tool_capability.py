@@ -87,7 +87,9 @@ class ToolCapabilitySegment(PromptSegment):
                      'using the local time above. Ask if the intended duration, date, time or zone '
                      'needed for the request is unclear. Use timer_list and timer_cancel for both types. '
                      'For a user-requested daily report or its pause, delegate to timer_daily_report. '
-                     'Delegate recurring tasks, including weekly schedules, to timer_daily_report. '
+                     'Use timer_daily_report for work the user wants run on a recurring schedule. '
+                     'Keeping an ongoing record as updates arrive does not imply a schedule. '
+                     'If a requested schedule needs a time, ask the user rather than choosing one. '
                      'Use action=create for each new named task, local HH:MM, ISO weekdays 1-7, instructions, '
                      'kind=agent for actual tool work or report for local summaries. List first for changes, '
                      'pause/resume or deletion by ID. Do not execute scheduled work now.')
