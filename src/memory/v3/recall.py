@@ -225,19 +225,15 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
     if context and settings.get("context_turns", 2) and not (exact or topic):
         previous = lexical.fact_hits(active, context)
         for tid in lexical.topic_hits(view.entries.values(), context, [], matched=lexical_topics):
-            if tid not in topic_vectors:
+            # Context-only topics belong to prompt expansion. A standalone
+            # search expands only topics returned by its own query.
+            if separate_pins and tid not in topic_vectors:
                 topic_vectors.append(tid)
     seeds = list(dict.fromkeys([*_rrf_merge(direct, semantic), *previous]))
     current_topics = [topic] if topic else topic_vectors
-    prior = _context_scores(context, seeds, current_topics[:limit], view, facts) if (chat or proactive) and not exact else {}
-    # Previous turns contribute an independent, lower-ranked channel even
-    # with weak current hits. Never give that channel a remote embedding.
-    prior_candidates = set(previous[:limit])
-    if previous:
-        prior = dict(prior)
-        for key in previous[:limit]:
-            if key in facts and key not in pins:
-                prior.setdefault(key, 1.0)
+    # Earlier turns extend the local lexical result, without an extra vote
+    # for a fact also found by the current query or a second embedding call.
+    direct = list(dict.fromkeys([*direct, *previous]))
     if seeds and settings.get("linked_fact_limit", 2) and settings.get("link_seed_limit", 3):
         with manager.facts._connection(write=False) as db:
             _neighbors(db, facts, seeds, trace, getattr(view.original, "verify", None),
@@ -254,7 +250,7 @@ def _ranked(manager, query, *, limit, context="", proactive=False, details=False
         semantic = [k for k in semantic if k not in pins]
     result = _rank_channels(facts, exact, direct, semantic, current_topics, view,
                             not query and not context,
-                            limit, details, proactive, trace, view.settings, prior, lexical_topics, prior_candidates,
+                            limit, details, proactive, trace, view.settings, lexical_topics,
                             for_prompt=separate_pins)
     if not view.current(manager, verify=bool(trace["links"])):
         return [], [], dict(invalidated=True)
@@ -300,29 +296,8 @@ def _semantic(manager, view, active, query, chat, proactive, limit, preview, all
     return hits, topic_vectors
 
 
-def _context_scores(context, seeds, topics_hit, view, facts):
-    """Rank only current evidence and members of current topics. No history leaves this process."""
-    if not context or not view.settings.get("context_turns", 2) or not (seeds or topics_hit):
-        return {}
-    pool = set(seeds)
-    for tid in topics_hit:
-        pool.update(view.members[tid] & facts.keys())
-    if not pool:
-        return {}
-    labels = {}
-    for tid, members in view.members.items():
-        for key in pool & members:
-            labels.setdefault(key, []).append(view.entries[tid]["name"])
-    documents = ((k, " ".join([facts[k].content, *labels.get(k, ())])) for k in sorted(pool))
-    matches = lexical.scored_hits(documents, context)
-    if not matches:
-        return {}
-    best = matches[0][1]
-    return {key: score / best for key, score in matches}
-
-
 def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
-                   limit, details, proactive, trace, settings, prior, lexical_topics, prior_candidates=(), *, for_prompt=False):
+                   limit, details, proactive, trace, settings, lexical_topics, *, for_prompt=False):
     chat = details and not proactive
     scores = Counter()
     reasons = trace["reasons"]
@@ -340,19 +315,10 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
     fuse(semantic, "vector")
     fuse(direct, "bm25")
     body = set(scores)
-    # Keep prior-turn matches distinct from evidence for the current query.
-    for rank, (key, strength) in enumerate(prior.items(), 1):
-        if key in facts and key not in body and key in prior_candidates:
-            scores[key] += .15 * strength / (rrf_offset + rank)
-            reasons[key] = "context"
-            channels.setdefault(key, {})["context"] = rank
-        elif key in body:
-            scores[key] += .15 * strength / (rrf_offset + 1)
-            channels[key]["context"] = rank
     member_limit = min(limit, settings.get("topic_member_limit", DEFAULTS["topic_member_limit"]) if chat or proactive else 3)
     topic_rank = {}
     def member_order(key):
-        return -prior.get(key, 0), -facts[key].updated_at, key
+        return -facts[key].updated_at, key
 
     summaries = []
     for rank, tid in enumerate(topic_hits[:limit], 1):
@@ -365,26 +331,22 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
             # The same fact may belong to several topics. Reuse its query score
             # and the best matching topic without another vector request.
             if body and tid not in lexical_topics:
-                pool &= prior.keys() | body
+                pool &= body
             for key in pool:
                 topic_rank.setdefault(key, rank)
         elif not body:
             representatives = sorted(pool, key=member_order)
             fuse(representatives[:member_limit], "member", 1 / rank)
-        elif (chat or proactive) and member_limit:
-            # A topic embedding alone can be broad. Require corroboration from
-            # the conversation before adding non-matching members as background.
-            extra = pool - scores.keys()
-            if tid not in lexical_topics:
-                extra &= prior.keys()
-            ordered = sorted(extra, key=member_order)
-            fuse(ordered[:member_limit], "member", .35 / rank)
     if for_prompt and member_limit:
         ordered = sorted(topic_rank, key=lambda k: (-scores[k], topic_rank[k], member_order(k)))
+        # Linked facts can fill unused expansion slots, never outrank search hits.
+        ordered.extend(k for k in trace["links"] if k not in topic_rank)
         view.topic_candidates = [facts[k] for k in ordered]
-    for k in trace["links"]:
-        if k not in scores:
-            scores[k], reasons[k] = .009, "linked"
+    elif not for_prompt:
+        for key in trace["links"]:
+            if key not in scores:
+                scores[key] = 0
+                reasons[key] = "linked"
     if proactive and unprompted and not details:
         fuse(sorted(facts, key=lambda k: (-facts[k].updated_at, k))[:limit], "recent")
     # Preserve provenance and plan labels without interpreting the question.
@@ -395,7 +357,7 @@ def _rank_channels(facts, exact, direct, semantic, topic_hits, view, unprompted,
                 role and r.get("speaker_role", r.get("role")) == role for r in f.evidence)):
             reasons[k] = "related"
     for k in exact:
-        scores[k] += .02
+        scores.setdefault(k, 0)
         reasons[k] = "exact"
     selected = _select_events(facts, scores, exact, limit, trace)
     return _result(selected, summaries, scores, reasons, channels, trace)

@@ -29,20 +29,13 @@ class UserLifeTopicSource(TopicSource):
                 return []
             if managed:
                 from src.memory.v3.recall import RecallView, guarded
-                from src.memory.recall_service import cached_facts, _prompt_recall
+                from src.memory.recall_service import topic_facts
 
                 def read():
                     view = RecallView(mm, details=True, proactive=True)
-                    cache = getattr(ctx.session, "_reflection_recall", None)
-                    if resolve:
-                        rows = [f for f in view.allowed if not f.archived and f.kind != "address"]
-                    elif cache and cache[0] == view.stamp:
-                        rows = cached_facts(view, cache[2])
-                    else:
-                        rows, _, _ = _prompt_recall(mm, view, ctx.profile, ctx.reflection_thought, "",
-                                                     mm._cfg.get("max_facts_in_prompt", 8))
+                    rows = view.allowed if resolve else topic_facts(ctx, view)
                     return [dict(content=f.content, date=f.event_date, id=f.id)
-                            for f in rows if f.kind != "address"]
+                            for f in rows if not f.archived and f.kind != "address"]
                 return guarded(mm, read, session=ctx.session, app=ctx.app) or []
             facts = mm.get_reflection_context_facts(max_count=8, user_life_only=True)
             return facts or []

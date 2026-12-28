@@ -398,6 +398,17 @@ def cached_facts(view, reasons):
     return [active[k] for k in reasons if k in active]
 
 
+def topic_facts(ctx, view):
+    """Use the same authorized selection as the current reflection."""
+    cache = getattr(ctx.session, "_reflection_recall", None)
+    if cache and cache[0] == view.stamp:
+        return cached_facts(view, cache[2])
+    manager = ctx.memory_manager
+    rows, _, _ = _prompt_recall(manager, view, ctx.profile, ctx.reflection_thought, "",
+                                 manager._cfg.get("max_facts_in_prompt", 8))
+    return rows
+
+
 def reflection_context(ctx, manager):
     from .v3.recall import guarded, RecallView
     ctx.memory_trace = {}

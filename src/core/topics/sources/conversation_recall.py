@@ -1,4 +1,4 @@
-"""Proactive topics backed by original single-chat user statements."""
+"""Proactive topics backed by original single-chat statements with speaker attribution."""
 
 import logging
 import re
@@ -118,13 +118,17 @@ def _cached_store(ctx: TopicSourceContext) -> Optional[ConversationStore]:
     return store
 
 
-def _active(manager):
+def _active(manager, ctx=None):
     if is_v3(manager):
         # Reuse proactive permissions (including project isolation), not
         # ordinary chat visibility. Recheck after resolving the source span.
         from src.memory.v3.recall import RecallView
-        view = RecallView(manager, details=False, proactive=True)
-        return view.allowed, lambda: view.current(manager, verify=True)
+        from src.memory.recall_service import topic_facts
+        view = RecallView(manager, details=True, proactive=True)
+        rows = view.allowed
+        if ctx is not None and (ctx.reflection_thought or getattr(ctx.session, "_reflection_recall", None)):
+            rows = topic_facts(ctx, view)
+        return rows, lambda: view.current(manager, verify=True)
     facts = getattr(manager, "facts", None)
     version = getattr(manager, "engine_version", None)
     try:
@@ -164,8 +168,8 @@ def _safe_experience(fact, managed):
     if fact is None or fact.kind not in ("experience", "event"):
         return False
     unconfirmed_quote = fact.kind == "experience" and not fact.event_status
-    if (fact.subject != "user" or (fact.event_status != "completed" and not unconfirmed_quote)
-            or not fact.is_active() or fact.expires_at is not None or fact.merged_into
+    if ((fact.event_status != "completed" and not unconfirmed_quote)
+            or not fact.is_active() or fact.merged_into
             or fact.timeline.get("hidden") or fact.timeline.get("project_id")
             or not isinstance(fact.content, str) or not fact.content.strip()):
         return False
@@ -195,20 +199,21 @@ def _framed(text, fact, managed):
     return f"{label} · {text}"
 
 
-def _user_refs(fact):
-    for ref in fact.evidence[:_MAX_REFS_PER_FACT]:
+def _speaker_refs(fact, managed):
+    for ref in (fact.evidence if managed else fact.evidence[:_MAX_REFS_PER_FACT]):
         if not isinstance(ref, dict) or ref.get("source") != "single":
             continue
         message_id = ref.get("id")
         if (type(message_id) is int and 0 < message_id <= 2**63 - 1
-                and ref.get("speaker_role", ref.get("role")) == "user"
-                and ref.get("assertion", "self_statement") == "self_statement"
+                and (managed or (ref.get("speaker_role", ref.get("role")) == "user"
+                                 and ref.get("assertion", "self_statement") == "self_statement"))
                 and isinstance(ref.get("content_hash"), str) and ref["content_hash"]):
             yield ref
 
 
 def _linked_excerpt(row, ref, managed):
-    if (row is None or row["role"] != "user" or row["generation_status"] != "completed"
+    if (row is None or row["role"] != ref.get("speaker_role", ref.get("role"))
+            or row["role"] not in ("user", "assistant") or row["generation_status"] != "completed"
             or not isinstance(row["content"], str) or len(row["content"]) > MAX_DIALOGUE_CHARS):
         return None
     excerpt = memory_source_excerpt(row, ref)
@@ -217,7 +222,7 @@ def _linked_excerpt(row, ref, managed):
     content, start, end = excerpt
     if not managed and (_UNSUITABLE.search(content) or _LINKED_UNSUITABLE.search(content)):
         return None
-    if not _quotable(content[start:end]):
+    if not managed and not _quotable(content[start:end]):
         return None
     if ref.get("quote_hash") and message_hash(content[start:end]) != ref["quote_hash"]:
         return None
@@ -230,9 +235,9 @@ class ConversationRecallTopicSource(TopicSource):
     label = "对话回忆"
     label_en = "Conversation Recall"
     enabled_by_default = True
-    framing_hint = ("把素材当作用户以前说过的原话，日期是发言日期。自然聊起这段经历，"
+    framing_hint = ("区分双方原话，日期是发言日期。自然聊起这段经历，"
                     "只引用原话支持的细节。")
-    framing_hint_en = ("Treat the material as something the user said earlier, dated by when "
+    framing_hint_en = ("Respect who said each line and the date when "
                        "they wrote it. Revisit it naturally and stick to details their words support.")
 
     def _used_origins(self, ctx):
@@ -247,12 +252,14 @@ class ConversationRecallTopicSource(TopicSource):
         earliest = _day_start(today - timedelta(days=_MAX_AGE_DAYS))
         latest = _day_start(today - timedelta(days=_MIN_AGE_DAYS - 1))
         candidates = []
-        for fact in nlargest(_MAX_FACTS_CHECKED, experiences, key=lambda fact: (fact.updated_at, fact.id)):
+        if not managed:
+            experiences = nlargest(_MAX_FACTS_CHECKED, experiences, key=lambda fact: (fact.updated_at, fact.id))
+        for fact in experiences:
             if not re.fullmatch(_FACT_ID, fact.id):
                 continue
-            for ref in _user_refs(fact):
+            for ref in _speaker_refs(fact, managed):
                 timestamp = ref.get("timestamp")
-                if type(timestamp) not in (int, float) or not earliest <= timestamp < latest:
+                if type(timestamp) not in (int, float) or (not managed and not earliest <= timestamp < latest):
                     continue
                 message_id = ref["id"]
                 row = store.get_memory_source_message(message_id)
@@ -261,10 +268,11 @@ class ConversationRecallTopicSource(TopicSource):
                     continue
                 day = datetime.fromtimestamp(timestamp).date()
                 origin = _item_id(ctx.profile_id, day, message_id, row["timestamp"], row["content"])
-                if origin not in used_origins and day not in occupied_days:
+                if origin not in used_origins and (managed or day not in occupied_days):
                     quote, start, end = excerpt
                     item_id = f"{origin}.exp.{fact.id}.{_version(fact, ctx.memory_manager)}.{start}-{end}"
-                    summary = _framed(_preview(day, quote), fact, managed)
+                    who = row["role"] + " · " if managed else ""
+                    summary = who + _framed(_preview(day, quote), fact, managed)
                     candidates.append(TopicCandidate(self.source_id, item_id, summary))
                     used_origins.add(origin)
                     occupied_days.add(day)
@@ -305,10 +313,10 @@ class ConversationRecallTopicSource(TopicSource):
             managed = is_v3(ctx.memory_manager)
             cap = _MAX_CANDIDATES
             if managed:
-                cap = min(cap, int(ctx.config.get("candidate_cap", cap)))
+                cap = int(ctx.config.get("candidate_cap", ctx.memory_manager._cfg.get("max_facts_in_prompt", cap)))
                 if cap <= 0:
                     return []
-            facts, current = _active(ctx.memory_manager)
+            facts, current = _active(ctx.memory_manager, ctx)
             used, days = self._used_origins(ctx), set()
             candidates = self._linked_candidates(ctx, store, facts, cap if managed else _MAX_LINKED,
                                                  used, days)
@@ -340,10 +348,11 @@ class ConversationRecallTopicSource(TopicSource):
             return None
         try:
             day = date.fromisoformat(match["date"])
-            if not _MIN_AGE_DAYS <= (date.today() - day).days <= _MAX_AGE_DAYS:
+            managed = is_v3(ctx.memory_manager)
+            if not managed and not _MIN_AGE_DAYS <= (date.today() - day).days <= _MAX_AGE_DAYS:
                 return None
             row = store.get_memory_source_message(message_id)
-            if row is None or row["role"] != "user" or row["generation_status"] != "completed":
+            if row is None or (not managed and row["role"] != "user") or row["generation_status"] != "completed":
                 return None
             timestamp, content = row["timestamp"], row["content"]
             if (not _day_start(day) <= timestamp < _day_start(day + timedelta(days=1))
@@ -352,7 +361,6 @@ class ConversationRecallTopicSource(TopicSource):
             if _item_id(ctx.profile_id, day, message_id, timestamp, content) != match["origin"]:
                 return None
             meta = {"date": day.isoformat(), "source": "single", "message_id": message_id}
-            managed = is_v3(ctx.memory_manager)
             if not match["fact"]:
                 if not managed and _legacy_eligible_text(content) and _cached_store(ctx) is store:
                     return TopicMaterial(self.source_id, item_id, f"{day} · “{content}”", meta=meta)
@@ -362,13 +370,16 @@ class ConversationRecallTopicSource(TopicSource):
             if not _safe_experience(fact, managed) or _version(fact, ctx.memory_manager) != match["version"]:
                 return None
             expected_span = (int(match["start"]), int(match["end"]))
-            for ref in _user_refs(fact):
+            for ref in _speaker_refs(fact, managed):
                 excerpt = _linked_excerpt(row, ref, managed) if ref["id"] == message_id else None
                 if (excerpt is not None and excerpt[1:] == expected_span
                         and current() and _cached_store(ctx) is store):
                     if managed:
                         meta["event_status"] = fact.event_status or "unknown"
                     material = _framed(f"{day} · “{excerpt[0]}”", fact, managed)
+                    if managed:
+                        meta["speaker_role"] = row["role"]
+                        material = f"{row['role']} · {material}"
                     return TopicMaterial(self.source_id, item_id, material, meta={**meta, "experience_id": fact.id})
             return None
         except (StaleEngine, sqlite3.Error, OSError, ValueError, TypeError):

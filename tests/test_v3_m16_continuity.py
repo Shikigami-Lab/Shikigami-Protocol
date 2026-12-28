@@ -249,14 +249,24 @@ class GroundedTopics(unittest.TestCase):
         self.chat.save_all([self.message(22, "Changed.", message_id=1)])
         self.assertIsNone(self.source.resolve(candidate.item_id, self.ctx))
 
-    def test_bounds_age_and_respects_configured_candidate_cap(self):
+    def test_own_and_shared_statements_share_a_day_and_keep_speaker(self):
+        mine = self.message(0, "I assembled a small telescope.", role="assistant", message_id=1)
+        shared = self.message(0, "We aligned the mirrors.", message_id=2)
+        self.chat.save_all([mine, shared])
+        first = self.experience(mine, subject="self", event_status="completed")
+        first.evidence[0].update(speaker_role="assistant")
+        self.save_facts(first, self.experience(shared, subject="shared", event_status="completed"))
+        values = [self.source.resolve(c.item_id, self.ctx) for c in self.source.get_candidates(self.ctx)]
+        self.assertEqual({v.meta["speaker_role"] for v in values}, {"assistant","user"})
+
+    def test_all_ages_respect_configured_candidate_cap(self):
         rows = [self.message(days, f"Plate {i} cooled.", message_id=i)
                 for i, days in enumerate((1, 2, 180, 181), 1)]
         self.chat.save_all(rows)
         self.save_facts(*(self.experience(row, event_status="completed") for row in rows))
         candidates = self.source.get_candidates(self.ctx)
         ids = {self.source.resolve(item.item_id, self.ctx).meta["message_id"] for item in candidates}
-        self.assertEqual(ids, {2, 3})
+        self.assertEqual(ids, {1, 2, 3, 4})
         self.ctx.config["candidate_cap"] = 1
         self.assertEqual(len(self.source.get_candidates(self.ctx)), 1)
         self.ctx.config["sources"] = {"conversation_recall": {"enabled": False}}
