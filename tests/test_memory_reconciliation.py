@@ -154,8 +154,12 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
         a,b = await self.run_once([plan,dict(plan, content="面试已去", event_status="completed")])
         self.assertEqual((a.status_on(),b.status_on()),("unconfirmed","completed"))
         self.assertEqual(len(self.store.get_active()),2)
-        self.assertIn("结果未确认",self.recall("面试"))
-        self.assertIn("已发生",self.recall("面试"))
+        text = self.recall("面试")
+        for fact in (a, b):
+            self.assertIn(fact.content, text)
+        self.assertEqual(text.count(plan["event_date"]), 2)
+        self.assertNotIn("结果未确认", text)
+        self.assertNotIn("已发生", text)
 
     async def test_three_unpinned_experiences_and_one_pin_reach_chat(self):
         ops = []

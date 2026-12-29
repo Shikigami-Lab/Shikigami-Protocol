@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 import httpx
+from sdk_transport import sdk_http
 
 from src.api.usage import router
 from src.usage import recorder
@@ -78,11 +79,11 @@ class Inspection(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(provider.client.close)
         async def reply(req):
             self.assertIn('fixture-private-header',req.headers['authorization'])
-            return httpx.Response(200,request=req,json=dict(id='unit',created=10,model='offline',
+            return sdk_http.Response(200,request=req,json=dict(id='unit',created=10,model='offline',
                 object='chat.completion',usage=dict(prompt_tokens=12, completion_tokens=3),
                 choices=[dict(index=0,finish_reason='stop',
                     message=dict(role='assistant',content='visible answer',reasoning_content='hidden note'))]))
-        transport = httpx.MockTransport(reply)
+        transport = sdk_http.MockTransport(reply)
         messages=[dict(role='system',content='sample system'),dict(role='user',content='test password=private-value')]
         with patch.object(provider.client._client,'_transport_for_url',return_value=transport):
             with scope('sample','reflection'):

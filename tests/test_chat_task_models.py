@@ -627,8 +627,9 @@ class ChatTaskModelTests(unittest.IsolatedAsyncioTestCase):
             frames = await self.send(message=original_message)
 
         prompt = json.loads(self.calls[0][1])[0]["content"]
-        self.assertIn("specific future commitment", prompt)
-        self.assertIn("without waiting for an explicit request to remember it", prompt)
+        self.assertIn("owner=user", prompt)
+        self.assertIn("todo_list", prompt)
+        self.assertIn("A future event alone does not require a todo", prompt)
         self.assertIn("When a real tool operation is needed, delegate first", prompt)
         items = TodoStore(self.temp.name).get_all()
         self.assertEqual([(item.owner, item.content, item.done) for item in items],

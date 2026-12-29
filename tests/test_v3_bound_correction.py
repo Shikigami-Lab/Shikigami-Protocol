@@ -40,12 +40,22 @@ class BoundCorrection(unittest.TestCase):
         self.assertEqual((row["version"], row["values"]), (2, {"次数": 2}))
         self.assertEqual(row["history"][0]["values"], {"次数": 3})
 
-    def test_model_cannot_pick_between_two_rows(self):
+    def test_multiple_rows_require_a_bound_target_and_revision(self):
         self.key = self.call()["commitment_id"]
         for count in (3, 4):
             self.turn(f"今天{count}次", str(count))
             self.assertTrue(self.call("update", values={"次数": count})["ok"])
         self.turn("改为2次", "ambiguous")
-        self.assertFalse(self.call("update", values={"次数": 2},
-                                   entry_id=self.rows()[0]["entry_id"], expected_version=1)["ok"])
+        targets = self.call("read", include_targets=True)["targets"]
+        self.assertEqual(len(targets), 2)
+        self.assertFalse(self.call("update", values={"次数": 2}, explicit_user_request=False,
+                                   **targets[0])["ok"])
         self.assertEqual([row["version"] for row in self.rows()], [1, 1])
+        self.turn("第二条改为2次", "selected")
+        target = self.call("read", include_targets=True)["targets"][1]
+        self.assertFalse(self.call("update", values={"次数": 2}, expected_version=1)["ok"])
+        self.assertFalse(self.call("update", values={"次数": 2}, entry_id=target["entry_id"],
+                                   expected_version=target["expected_version"] + 1)["ok"])
+        self.assertEqual([row["version"] for row in self.rows()], [1, 1])
+        self.assertTrue(self.call("update", values={"次数": 2}, **target)["ok"])
+        self.assertEqual([(r["version"], r["values"]["次数"]) for r in self.rows()], [(1, 3), (2, 2)])

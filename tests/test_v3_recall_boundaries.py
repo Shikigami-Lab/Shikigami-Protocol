@@ -61,19 +61,24 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         SourcePolicy(self.root).restrict("single", rows[1].evidence[0]["id"], "deny_model")
         self.assertEqual({rows[0].id: "vector"}, self.chosen("第一次排练"))
 
-    def test_unrelated_cardinal_never_selects_prior_topics(self):
+    def test_topic_expansion_respects_history_setting_and_prioritizes_current_body(self):
         self.m._cfg["recent_fact_quota"] = 0  # Test context-only retrieval.
         self.fact("换纸", "绘图")
         self.fact("上釉", "陶艺")
         common = self.fact("采购材料", "绘图")
         with self.m.facts.transaction() as db:
             topics.assign(db, common, "绘图", ["陶艺"])
+        new = self.fact("光学仪器校准", "实验")
         self.chat.append("user", "绘图")
         self.chat.append("user", "陶艺")
+        self.assertEqual(list(self.chosen("光学仪器", max_facts_override=1)), [new.id])
+        earlier = {f.id for f in self.rows if f.id != new.id}
+        self.assertEqual(set(self.chosen("后来呢")), earlier)
+        self.m._cfg["context_turns"] = 0
         for q in ("介绍二氧化碳", "推荐两本科幻小说"):
             with self.subTest(q=q):
                 self.assertFalse(self.chosen(q))
-        self.assertEqual(set(self.chosen("绘图与陶艺")), {f.id for f in self.rows})
+        self.assertEqual(set(self.chosen("绘图与陶艺")), earlier)
 
     def test_pair_wording_does_not_expand_previous_topics(self):
         left = self.fact("校准滑轨", "测绘")

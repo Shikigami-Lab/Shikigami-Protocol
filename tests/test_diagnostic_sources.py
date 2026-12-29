@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-import httpx
+from sdk_transport import sdk_http
 
 from src.usage import recorder
 from src.usage.context import attributed_stream, diagnostics_excluded, exclude_diagnostics, scope
@@ -70,12 +70,12 @@ class DiagnosticSources(unittest.IsolatedAsyncioTestCase):
         sent = []
         def reply(request):
             sent.append(request)
-            return httpx.Response(200, json=dict(id="one", created=1, model="fixture-model",
+            return sdk_http.Response(200, json=dict(id="one", created=1, model="fixture-model",
                 object="chat.completion", usage=dict(prompt_tokens=4, completion_tokens=1),
                 choices=[dict(index=0, finish_reason="stop",
                               message=dict(role="assistant", content="a caption"))]))
         def client(**kwargs):
-            obj = _HttpClient(transport=httpx.MockTransport(reply), trust_env=False, **kwargs)
+            obj = _HttpClient(transport=sdk_http.MockTransport(reply), trust_env=False, **kwargs)
             self.addAsyncCleanup(obj.aclose)
             return obj
         preset = dict(model="fixture-model", api_key="fixture", base_url="https://example.invalid/v1")

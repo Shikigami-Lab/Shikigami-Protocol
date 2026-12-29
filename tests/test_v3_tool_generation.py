@@ -25,7 +25,7 @@ class ToolGenerationTests(unittest.IsolatedAsyncioTestCase):
             await gateway.relay(dict(method="POST", path=path, body=body), AsyncMock())
         return sent[0]
 
-    async def test_worker_cannot_supply_or_reduce_limit(self):
+    async def test_neither_worker_nor_preset_caps_tool_output(self):
         for field in ("max_tokens", "max_completion_tokens", "maxOutputTokens"):
             google = field == "maxOutputTokens"
             for value in (None, "", False, 0, -1, 262145):
@@ -34,17 +34,17 @@ class ToolGenerationTests(unittest.IsolatedAsyncioTestCase):
                     body = {"generationConfig": raw} if google else raw
                     out = await self.send(body, google=google, max_tokens=value)
                     params = out["generationConfig"] if google else out
-                    self.assertEqual({k: v for k, v in params.items() if k.startswith("max")},
-                                     {field: value} if value == 262145 else {})
+                    self.assertFalse(any(k.startswith("max") for k in params))
+                    self.assertNotIn(field, out)
 
     async def test_disabled_sampling_and_duplicate_limits(self):
         out = await self.send(dict(max_completion_tokens=4096, max_tokens=7, temperature=2),
                               unsupported_params=["temperature"], max_tokens=99999)
         self.assertNotIn("temperature", out)
-        self.assertEqual(out["max_completion_tokens"], 99999)
+        self.assertNotIn("max_completion_tokens", out)
         self.assertNotIn("max_tokens", out)
 
-    async def test_public_search_defers_limits_to_gateway(self):
+    async def test_public_search_drops_output_caps_through_gateway(self):
         messages = [dict(role="system", content="test"), dict(role="user", content="test")]
         for field in ("max_tokens", "max_completion_tokens", "maxOutputTokens"):
             google = field == "maxOutputTokens"
@@ -55,8 +55,8 @@ class ToolGenerationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("32768", json.dumps(body))
                 out = await self.send(body, google=google, max_tokens=limit)
                 params = out["generationConfig"] if google else out
-                self.assertEqual({k: v for k, v in params.items() if k.startswith("max")},
-                                 {field: limit} if limit else {})
+                self.assertFalse(any(k.startswith("max") for k in params))
+                self.assertNotIn(field, out)
 
     async def test_unsupported_and_extra_body_cannot_reintroduce_limits(self):
         for google in (True, False):

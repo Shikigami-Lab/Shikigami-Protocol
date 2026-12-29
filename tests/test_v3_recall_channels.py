@@ -130,10 +130,17 @@ class Channels(unittest.IsolatedAsyncioTestCase):
         SourcePolicy(self.root).restrict("single", common.evidence[0]["id"], "deny_model")
         self.assertFalse(search(question))
 
-    def test_context_does_not_resurrect_unrelated_turn(self):
-        self.fact("Restored a mural", "Conservation")
-        rows, _, _ = recall.ranked(self.m, "thermodynamics", context="mural", details=True, limit=3)
-        self.assertFalse(rows)
+    def test_current_fact_precedes_context_and_disabling_history_removes_it(self):
+        prior = self.fact("Restored a mural", "Conservation")
+        current = self.fact("Studied thermodynamics", "Physics")
+        def hits(query):
+            rows, _, _ = recall.ranked(self.m, query, context="mural", details=True, limit=3)
+            return [row.id for row in rows]
+        self.assertEqual(hits("thermodynamics"), [current.id, prior.id])
+        self.assertEqual(hits("what happened next?"), [prior.id])
+        self.m._cfg["context_turns"] = 0
+        self.assertEqual(hits("thermodynamics"), [current.id])
+        self.assertEqual(hits("what happened next?"), [])
 
     def test_reported_actor_and_plan_are_not_confirmations(self):
         fixture.vector_fixture(self)

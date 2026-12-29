@@ -16,6 +16,7 @@ Wrapper factories live with the tool and import the MCP SDK lazily, so the
 data/dispatch layer stays importable in environments without ``mcp``.
 """
 from dataclasses import dataclass
+from importlib import import_module
 from typing import Any, Awaitable, Callable, Optional
 
 from pydantic import BaseModel
@@ -53,6 +54,10 @@ class BusinessToolSpec:
 
 
 _REGISTRY: dict[str, BusinessToolSpec] = {}
+_BUILTIN_ORDER = {name: index for index, name in enumerate((
+    "src.agent.business_tools", "src.agent.skills.tools", "src.agent.diary_tools",
+    "src.agent.memory_tools", "src.agent.screen_tool", "src.agent.calendar_tool",
+))}
 _builtins_loaded = False
 
 
@@ -76,7 +81,10 @@ def get_business_tool(name: str) -> Optional[BusinessToolSpec]:
 
 def all_business_tools() -> tuple[BusinessToolSpec, ...]:
     ensure_builtin_tools()
-    return tuple(_REGISTRY.values())
+    # An API may import an argument model before the runtime loads the tools.
+    # Keep registration order within each module and among external tools.
+    return tuple(sorted(_REGISTRY.values(), key=lambda spec:
+                        _BUILTIN_ORDER.get(spec.args_model.__module__, len(_BUILTIN_ORDER))))
 
 
 def ensure_builtin_tools() -> None:
@@ -84,10 +92,6 @@ def ensure_builtin_tools() -> None:
     global _builtins_loaded
     if _builtins_loaded:
         return
+    for name in _BUILTIN_ORDER:
+        import_module(name)
     _builtins_loaded = True
-    import src.agent.business_tools  # noqa: F401  (registers the built-in specs)
-    import src.agent.skills.tools  # noqa: F401
-    import src.agent.diary_tools  # noqa: F401
-    import src.agent.memory_tools  # noqa: F401
-    import src.agent.screen_tool  # noqa: F401
-    import src.agent.calendar_tool  # noqa: F401

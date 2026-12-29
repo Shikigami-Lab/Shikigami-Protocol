@@ -421,8 +421,7 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
         reply_sequence = [order[i % len(order)] for i in range(reply_count)]
         yield f"data: {json.dumps(dict(identity, message_id=user_message_id, message_role='user'))}\n\n"
         failed = False
-        prev_sender: Optional[str] = None
-        prev_content: Optional[str] = None
+        previous_reply = None
         for participant in reply_sequence:
             profile_id = participant.get("profile_id") or ""
             if not valid_member(profile_id):
@@ -442,8 +441,9 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
             if system_hint:
                 extra_system = system_hint + "\n\n" + extra_system
             last_override = None
-            if prev_sender is not None and prev_content is not None:
-                previous = (policy.filter_content(channel, assistant_message_id, prev_content, purpose="current")
+            if previous_reply is not None:
+                prev_id, prev_sender, prev_content = previous_reply
+                previous = (policy.filter_content(channel, prev_id, prev_content, purpose="current")
                             if policy else prev_content)
                 if previous:
                     last_override = {"role": "user", "content": f"[{prev_sender}]: {previous}"}
@@ -582,8 +582,7 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                             _fire_memory_tasks(session, store, request.app, group_id=group_id, user_message_id=user_message_id)
                     except Exception as mem_err:
                         logger.warning("[group_chat] _fire_memory_tasks 失败: %s", mem_err)
-                    prev_sender = display_name
-                    prev_content = full_response
+                    previous_reply = assistant_message_id, display_name, full_response
                     yield f"data: {json.dumps({'token': '', 'done': True, 'sender': display_name, 'message_id': assistant_message_id, 'message_role': 'assistant'})}\n\n"
             except (GeneratorExit, asyncio.CancelledError):
                 logger.info("[group_chat] 流被客户端中断，停止后续回复")

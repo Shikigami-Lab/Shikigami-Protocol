@@ -1,3 +1,4 @@
+import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -308,10 +309,17 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         (self.folder/"older.txt").write_text("unrelated")
         p = projects.create(self.session, Decision(op="create", title="Gallery",
             intent="Organize the gallery", step="Start an index"))
-        run = self.start()
-        run.project = (p["id"], 1, 0)
-        (self.folder/"index.txt").write_text("existing")
-        await self.rt._publish(run, dict(type="failed"))
+        # Kernel file times can lag the Python wall clock. Place the write
+        # inside the run's interval without relying on scheduler timing.
+        start = int((self.folder/"older.txt").stat().st_mtime) + 1
+        with patch("src.agent.link_store.time") as clock:
+            clock.time.return_value = start
+            run = self.start()
+            run.project = (p["id"], 1, 0)
+            (self.folder/"index.txt").write_text("existing")
+            os.utime(self.folder/"index.txt", (start + 1, start + 1))
+            clock.time.return_value = start + 2
+            await self.rt._publish(run, dict(type="failed"))
         row, = projects.list(self.pid)
         self.assertEqual(row["state"],"paused")
         self.assertIn("index.txt", row["files"])

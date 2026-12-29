@@ -128,7 +128,12 @@ class FixedReviewTests(TestCase):
         messages = review.review_messages([subject], review_prompt="KEEP SHORT NOTES ONLY IN THE ARCHIVE")
         system = messages[0]["content"]
         self.assertIn("KEEP SHORT NOTES ONLY IN THE ARCHIVE", system)
-        self.assertIn("evidence_quote", system)
+        self.assertNotIn("evidence_quote", system)
+        decision = proposal(subject)
+        del decision["evidence_quote"]
+        result, = review.validate_review([subject], [decision])
+        self.assertEqual(result["evidence_quote"], subject.content)
+        self.assertEqual(result["fact_id"], subject.id)
         self.assertIn("fact_id", system)
         self.assertIn("archive_reason", system)
         self.assertIn("unsupported_inference", system)

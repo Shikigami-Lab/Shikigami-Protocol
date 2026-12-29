@@ -457,9 +457,9 @@ store.policy.update(grant, {"count": 6})
         snapshot = self.store.snapshot
         read = UploadFile.read
 
-        def record(*args):
+        def record(*args, **kwargs):
             workers.append(threading.get_ident())
-            return snapshot(*args)
+            return snapshot(*args, **kwargs)
 
         async def retire(file, size=-1):
             session.retired = True

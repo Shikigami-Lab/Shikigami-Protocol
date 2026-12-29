@@ -5,6 +5,7 @@ from copy import copy
 import base64
 from dataclasses import dataclass, field
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -28,6 +29,7 @@ from src.agent.workspace import WORKSPACE_REPAIR, WorkspaceLimitError, Workspace
 from src.agent.worker_mount import PublicationDenied, WorkerMount
 from src.agent.projection import project_arguments, safe_text, artifact_preview
 
+logger = logging.getLogger(__name__)
 HARNESS_IMAGE = "shikigami-harness:workspace-0.2.1rc2"
 
 
