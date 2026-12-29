@@ -237,7 +237,7 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(other,s)
                 self.assertIn("expected_revision",s)
                 self.assertIn("maintenance.compare_ids",s)
-                for needle in (tracking,"skip_tracking","entry_page","expected_version"):
+                for needle in (tracking,"skip_tracking","entry_page","next_read","expected_version"):
                     self.assertEqual(needle in s,bool(enabled and records))
                 if not enabled:
                     self.assertNotIn("propose_tracking",s)

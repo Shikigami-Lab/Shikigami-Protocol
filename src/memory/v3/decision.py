@@ -265,8 +265,13 @@ def _materials(m, profile, work, context, now, zone, service=None):
         _recent_entries(service, m.engine_version, mandates, verify_entries, context.get('reads', []))
     work['_entry_targets'] = [[task['id'], row['entry_id'], row['version']]
                               for task in mandates for row in task.get('recent_entries', ())]
-    work['_next_pages'] = [f"{task['id']}:{task['entry_page']+1}" for task in mandates
-                           if task.get('has_older_entries')]
+    # Offer exactly the read the runner will count as page progress.
+    work['_next_pages'] = []
+    for task in mandates:
+        if task.get('has_older_entries'):
+            query = f"{task['id']}:{task['entry_page'] + 1}"
+            task['next_read'] = dict(name="entry_page", query=query)
+            work['_next_pages'].append(query)
     return dict(now=now.isoformat(), portrait=portrait.get('content', ''),
                 state=work.get('state', ''), topics=directory, candidates=candidates, rows=rows,
                 maintenance=review,

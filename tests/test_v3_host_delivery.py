@@ -393,6 +393,31 @@ class HostDelivery(IsolatedAsyncioTestCase):
         result = await host.process(self.app,self.s,reason="manual",decide=skip)
         self.assertEqual(result["status"], "paused_no_progress", result)
 
+    async def test_unknown_log_page_is_a_read_result_not_a_failed_batch(self):
+        self.app.state.agent_runtime = NS(tools_allowed=lambda _: True)
+        task = (await self.http.post(self.base, json=dict(
+            title="Samples", topic="Materials", instruction="Track mass", fields=["mass"]))).json()
+        self.turn("Weighed the sample this morning.")
+        calls = []
+        def respond(request):
+            data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+            calls.append(data)
+            log, = data["mandates"]
+            if len(calls) == 1:
+                answer = dict(operations=[], reads=[dict(name="entry_page", query="missing:2")])
+            else:
+                self.assertEqual(data["context"]["reads"][0]["error"], "unknown_log_page")
+                self.assertEqual(log["recent_entries"], [])
+                self.assertNotIn("next_read", log)
+                answer = dict(operations=[dict(op="skip_tracking", commitment_id=task["id"],
+                                               version=task["version"], reason="insufficient_evidence")])
+            return httpx.Response(200, json={"usage":{"prompt_tokens":400, "completion_tokens":20,
+                "total_tokens":420}, "choices":[{"message":{"content":json.dumps(answer)}}]})
+        result = await host.process(self.app, self.s, reason="auto", ledger=self.budget,
+                                    transport=httpx.MockTransport(respond))
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(len(calls), 2)
+
     async def test_correct_import_after_two_older_pages(self):
         import threading
         self.app.state.agent_runtime = NS(workspaces=self.workspace,_state_lock=threading.RLock(),_runs={},
@@ -413,13 +438,14 @@ class HostDelivery(IsolatedAsyncioTestCase):
             pages.append(page)
             if not page:
                 self.assertFalse(mandate["recent_entries"])
-                decision = dict(operations=[],reads=[dict(name="entry_page",query=task["id"]+":1")])
+                decision = dict(operations=[], reads=[mandate["next_read"]])
             elif mandate["has_older_entries"]:
                 self.assertNotIn("truncated", mandate["recent_entries"][0])
                 self.assertEqual(mandate["recent_entries"][0]["values"]["note"], "a"*600)
                 self.assertIn("size", mandate["recent_entries"][0]["values"])
-                decision = dict(operations=[],reads=[dict(name="entry_page",query=task["id"]+":"+str(page+1))])
+                decision = dict(operations=[], reads=[mandate["next_read"]])
             else:
+                self.assertNotIn("next_read", mandate)
                 first = mandate["recent_entries"][0]
                 ref, row = next((k,v) for k,v in data["rows"].items() if v["role"]=="user")
                 decision = dict(operations=[dict(op="record",commitment_id=task["id"],version=task["version"],

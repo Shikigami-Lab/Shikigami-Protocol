@@ -49,10 +49,10 @@ memory_v3:
   mandate_protocol:
     zh: |
       逐项处理本页委托。已有 context.results 回执不重复。每项独立返回 record 或 skip_tracking，复制 commitment_id 和 version，不带 group。skip_tracking.reason 仅用 unrelated 或 insufficient_evidence。补读期间可暂缓。
-      record 须用本页一个 single 用户原话键作 evidence，values 仅含 fields 中可由原话核实的值。更正复制 entry_id 和行版本 expected_version，仅给变化字段。不默认附历史。需要查阅或更正时用 reads 从第 1 页读取 recent_entries，继续时按 entry_page 加一。请求示例 {"name":"entry_page","query":"委托ID:1"}，has_older_entries=false 停止。无法定位则跳过。
+      record 须用本页一个 single 用户原话键作 evidence，values 仅含 fields 中可由原话核实的值。更正复制 entry_id 和行版本 expected_version，仅给变化字段。委托历史按需读取。核对或更正时，将该委托的 next_read 对象原样放进 reads 数组。下一轮该委托的 entry_page 显示页码，recent_entries 列出该页记录。还需更早的历史时复制新的 next_read，没有该字段就已读完。对照已有记录，只补缺漏或更正有变化的内容。无法定位则跳过。
     en: |
       Handle every shown mandate. Skip completed context.results. Return record or skip_tracking individually with commitment_id and version, no group. Use unrelated or insufficient_evidence for skip_tracking.reason. Defer only for a necessary read.
-      Each record requires one single user row in evidence. Supply only supported values within fields. For corrections copy entry_id and row version as expected_version and change only affected fields. History is on demand. For review or correction request recent_entries from page 1, then increment entry_page for older pages using reads {"name":"entry_page","query":"mandateID:1"}. Stop at has_older_entries=false. Skip ambiguous targets.
+      Each record requires one single user row in evidence. Supply only supported values within fields. For corrections copy entry_id and row version as expected_version and change only affected fields. History is on demand. To review or correct a log, copy its next_read object unchanged into the reads array. The next turn shows the page number in entry_page and the rows in recent_entries. For older rows use its new next_read, if present. Compare against existing entries and add only missing information or correct changes. Skip ambiguous targets.
   proposal_protocol:
     zh: 若用户有持续记录意向且没有匹配委托，可用独立的 propose_tracking 提议，给 title、topic、instruction、fields 数组及本页一条 single 用户原话的 evidence。不得自行批准、指定路径或宣称已执行。
     en: For a continuing tracking intention without a matching mandate, propose_tracking may suggest a log with title, topic, instruction, a fields array and evidence from one single user row. Never approve, choose paths or claim success.

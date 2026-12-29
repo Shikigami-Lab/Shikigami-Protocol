@@ -151,11 +151,11 @@ def memory_read(manager, session, request, *, work=None):
         raise ValueError("Memory unavailable")
     name = request.get("name")
     q = request.get("query")
-    if name == "entry_page" and work and isinstance(q, str) and len(q) <= 160:
+    if name == "entry_page" and work and isinstance(q, str):
         task, sep, index = q.rpartition(":")
         if (not sep or not index.isascii() or not index.isdecimal() or len(index) > 6
                 or task not in {item["id"] for item in work["mandates"]}):
-            raise ValueError("Unknown log page")
+            return {"error": "unknown_log_page"}
         # Return only coordinates. The decision builder must re-read authorized
         # rows from the host after restart or a membership change.
         return {"entry_page": int(index), "commitment_id": task}
