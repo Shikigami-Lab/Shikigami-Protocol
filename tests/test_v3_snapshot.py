@@ -241,6 +241,13 @@ class SnapshotTests(unittest.TestCase):
         point = self.verified()
         for key in ("file_versions", "applied_skills", "paused_projects", "denied", "known_query"):
             self.assertEqual(point["checks"][key], 1, key)
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder)
+            _, manifest = snapshot._check(snapshot._context(*self.args), self.args[2], state,
+                                          snapshot.latest(*self.args), dest)
+            copy_store = type(ws)((dest / manifest["entries"]["versions"]["path"]).parent)
+            self.assertEqual(copy_store.policy.export("sample", instance, grant.file_id), {"count": 2})
+            self.assertEqual(ws.policy.export("sample", instance, grant.file_id), {"count": 2})
         sealed = next(self.vault.rglob("growth.sqlite3"))
         with closing(sqlite3.connect(sealed.as_uri()+"?immutable=1", uri=True)) as copy:
             self.assertEqual(copy.execute("SELECT DISTINCT profile FROM journal").fetchall(), [("sample",)])

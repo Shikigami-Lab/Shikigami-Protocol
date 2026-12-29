@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import uuid
 
 from src.agent.workspace import _directory, _linked, _open_file, _regular
+from src.agent.workspace_policy import WorkspacePolicy
 from src.memory import engine, recovery as r
 from src.memory.conversation_store import unopened_group
 from src.memory.recovery import _require
@@ -412,6 +413,23 @@ def _load(ctx, point):
     return package, manifest
 
 
+def _bind_restored_files(folder, entries, version):
+    """Copying a verified file changes its OS identity. Bind only the new copy."""
+    path = folder / entries["versions"]["path"]
+    policy = WorkspacePolicy(SimpleNamespace(root=path.parent))
+    with closing(sqlite3.connect(path)) as db, db:
+        db.row_factory = sqlite3.Row
+        for row in db.execute("SELECT * FROM managed_files").fetchall():
+            target = policy._original(row)
+            _require(row["profile"] == version.profile_id and row["instance"] == version.profile_instance
+                     and target == folder / entries["managed." + row["file_id"]]["path"],
+                     "Wrong managed file owner or path")
+            db.execute("UPDATE managed_files SET identity=? WHERE file_id=?",
+                       (policy.identity(target.stat()), row["file_id"]))
+            # Read through the normal policy, including revoked owner exports.
+            policy._load(policy._owner(db, version.profile_id, version.profile_instance, row["file_id"]))
+
+
 def _check(ctx, m, state, point, restore=None):
     root, version, base, key = ctx
     package, manifest = _load(ctx, point)
@@ -429,6 +447,8 @@ def _check(ctx, m, state, point, restore=None):
     _require(set(_walk(content)) == expected, "Unexpected recovery files")
     _require(_scan(root, version, m, state)["source_digest"] == manifest["source_digest"], "Changed recovery sources")
     version.validate(m.engine_registry.inspect())
+    if restore and manifest["entries"]["versions"]["rows"].get("managed_files"):
+        _bind_restored_files(restore, manifest["entries"], version)
     return package, manifest
 
 
