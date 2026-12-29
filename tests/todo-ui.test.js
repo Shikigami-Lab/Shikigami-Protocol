@@ -78,6 +78,32 @@ test('delayed microphone results stay with the recording view and preserve edits
   }
 });
 
+test('group history and subscription follow the latest visit, even on a return', async () => {
+  const reads = [], subscriptions = [];
+  const { model, sandbox, dispose } = harness(() => {
+    const pending = deferred();
+    reads.push(value => pending.resolve({ ok: true, json: async () => ({
+      messages: [{ role: 'assistant', content: value }],
+    }) }));
+    return pending.promise;
+  });
+  sandbox.requestAnimationFrame = () => {};
+  model.setStatus = model.fetchStatus = model.fetchUserActivity = () => {};
+  model.subscribeEvents = key => subscriptions.push(key);
+  try {
+    const visits = ['west', 'east', 'west'].map(group_id => model.switchToGroup({ group_id }));
+    for (const i of [2, 0, 1]) { reads[i](String(i)); await visits[i]; }
+    assert.equal(model.messages[0].content, '2');
+    assert.deepEqual(subscriptions, ['group:west']);
+    const pending = model.switchToGroup({ group_id: 'east' });
+    model.currentGroupId = null;
+    model.currentSessionId = 'a';
+    reads[3]('late');
+    await pending;
+    assert.deepEqual(subscriptions, ['group:west']);
+  } finally { dispose(); }
+});
+
 test('reminder refresh preserves rendered messages until their text or visible history changes', async () => {
   const { model, dispose } = harness();
   try {

@@ -1098,18 +1098,23 @@ const App = {
       this.setStatus('statusGroupEntered', { name: group.display_name || group.group_id });
       this.selectedStatusProfileId = (group.participants && group.participants[0]) ? group.participants[0].profile_id : null;
       this.selectedCadenceProfileId = (group.participants && group.participants[0]) ? group.participants[0].profile_id : null;
+      const epoch = this.workspaceProfileEpoch;
       await this.loadGroupHistory(group.group_id);
+      if (epoch !== this.workspaceProfileEpoch || group.group_id !== this.currentGroupId) return;
       this.subscribeEvents('group:' + group.group_id);
       if (this.sidebarMobile && this.sidebarOpen) this.closeSidebar();
       if (this.selectedStatusProfileId) this.fetchStatus();
       if (this.selectedCadenceProfileId) this.fetchUserActivity();
     },
     async loadGroupHistory(groupId, controller = null) {
+      const sequence = ++this.agentHistorySequence;
+      const current = () => groupId === this.currentGroupId && sequence === this.agentHistorySequence &&
+        (!controller || this._groupChatAbortController === controller);
       try {
         const res = await fetch(getBaseUrl() + API_PATHS.groupHistory(groupId, 200), { signal: controller?.signal });
         if (!res.ok) return;
         const data = await res.json();
-        if (groupId !== this.currentGroupId || (controller && this._groupChatAbortController !== controller)) return;
+        if (!current()) return;
         const msgs = (data.messages || [])
           .filter(m => m.role === 'user' || m.role === 'assistant')
           .map(m => ({ id: m.id, role: m.role, content: m.content, timestamp: m.timestamp, sender: m.sender || '' }));
@@ -1117,7 +1122,7 @@ const App = {
         this.msgDisplayCount = 60;
         this.messages = msgs;
         await this.$nextTick();
-        requestAnimationFrame(() => this.scrollToBottom());
+        requestAnimationFrame(() => { if (current()) this.scrollToBottom(); });
       } catch (e) {
         if (!controller?.signal.aborted) console.warn('[group] loadGroupHistory failed');
       }
