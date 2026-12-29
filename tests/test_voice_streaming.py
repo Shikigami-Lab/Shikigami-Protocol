@@ -226,8 +226,8 @@ class VoiceTests(unittest.TestCase):
                 self.assertEqual(ws.receive_json(), {"type": "final", "text": "停！"})
                 self.assertEqual(len(decode.call_args.args[0]), 6 * 512)
         self.assertEqual(stt._filter_noise("。", 1), "")
-        self.assertEqual(stt._filter_noise("典", 1), "典")
-        self.assertEqual(stt._filter_noise("典", 2), "")
+        self.assertEqual(stt._filter_noise("桥", 1), "桥")
+        self.assertEqual(stt._filter_noise("桥", 2), "")
 
 
     def test_half_launcher_writes_only_derived_cuda_config(self):

@@ -315,8 +315,7 @@
   --red: #f1909c;
 }
 
-/* ── 墨曜（洞天）— 式神典配色，左下深紫宫灯大光晕 ── */
-/* 主色：墨染曜黑  强调：鎏金暗金  点缀：狐火磷青 */
+/* Velvet theme: dark background with gold and teal accents. */
 [data-theme="velvet"] {
   --bg-app: #211f20;
   --bg-panel: #2d2a2b;
