@@ -346,6 +346,19 @@ class AutonomyTests(unittest.IsolatedAsyncioTestCase):
         with patch('src.agent.link_store.time.time', return_value=14000):
             self.assertEqual(store.claim_autonomy('six', 'c', 'other', 60, 12, 6), 6)
 
+    async def test_schedule_occurrences_share_budget_but_not_goal_cooldown(self):
+        store = self.runtime.store
+        def claim(key):
+            return store.claim_autonomy(key, "a", "Check the latest draft", 3600, 4, 2, calendar=True)
+        with patch("src.agent.link_store.time.time", return_value=10004):
+            self.assertEqual(claim("first-day"), 2)
+            self.assertFalse(claim("first-day"))
+            self.assertEqual(claim("another-task"), 2)
+            self.assertEqual(claim("no-budget"), 0)
+        with patch("src.agent.link_store.time.time", return_value=10001 + 86400):
+            self.assertEqual(claim("next-day"), 2)
+            self.assertFalse(claim("first-day"))
+
     async def test_duplicate_busy_and_global_budget_are_durable(self):
         self.config.agent['autonomy_max_requests_per_hour'] = 2
         self.assertTrue(await self.runner.start(self.current, 'write a note', 'cycle-1'))

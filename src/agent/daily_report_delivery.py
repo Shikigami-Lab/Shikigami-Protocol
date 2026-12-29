@@ -67,7 +67,9 @@ async def run_daily_report(runtime, profile_id, instructions, still_current):
     scheduled = isinstance(instructions, dict)
     if scheduled:
         goal = instructions["instructions"]
-        result = await runtime.autonomy.scheduled(session, goal, still_current)
+        result = await runtime.autonomy.scheduled(session, goal, still_current, occurrence=instructions.get("occurrence"))
+        if isinstance(result, str):
+            return result
         if result is None or not still_current():
             return "skipped"
         data = {"local_time": now.isoformat(), "scheduled_result": result}

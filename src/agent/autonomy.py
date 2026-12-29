@@ -62,13 +62,14 @@ class AutonomyRunner:
                 and not getattr(session, 'retired', False) and self.runtime.autonomy_allowed(session.profile_id)
                 and loaded_report_session(self.runtime.app.state.session_manager, session.profile_id) is session)
 
-    async def scheduled(self, session, goal, still_current):
+    async def scheduled(self, session, goal, still_current, *, occurrence=None):
         """Run a user-scheduled job without switching the foreground character."""
         from src.usage.context import diagnostic_scope
         with diagnostic_scope():
-            run = await self._admit(session, goal, uuid.uuid4().hex, "reflection", scheduled=True)
-        if run is None:
-            return None
+            run = await self._admit(session, goal, occurrence or uuid.uuid4().hex, "reflection",
+                                    scheduled=True, calendar=bool(occurrence))
+        if run is None or isinstance(run, str):
+            return run
         try:
             async with aclosing(self.runtime.stream(run)) as stream:
                 async for _ in stream:
@@ -200,7 +201,8 @@ class AutonomyRunner:
         return {"run_id":run.id, "summary":"" if partial else run.autonomy_summary,
                 "sources":list(run.research_sources.values())}
 
-    async def _admit(self, session, goal, cycle_id, origin, *, discovery=False, scheduled=False, discovery_id=""):
+    async def _admit(self, session, goal, cycle_id, origin, *, discovery=False, scheduled=False,
+                     calendar=False, discovery_id=""):
         runtime = self.runtime
         proactive = origin == 'proactive'
         allowed = self.research_enabled if proactive else self.enabled
@@ -220,15 +222,13 @@ class AutonomyRunner:
             goal = public_subject(topic_id, self.public_topics)
             if not goal or topic_key(topic_id, self.public_topics) in self.runtime.store.recent_public_topics(session.profile_id):
                 return None
-        if session.id in getattr(runtime.app.state, 'chat_streaming_sessions', set()):
-            return None
         # Do not compete with another task of this character, or start several
         # autonomous workers that monopolize the global foreground slots.
-        if any(not r.terminal and (r.profile_id == session.profile_id
-                or r.envelope.get('origin') in ('reflection','proactive')) for r in runtime._runs.values()):
-            return None
-        if sum(not r.terminal for r in runtime._runs.values()) >= 2:
-            return None
+        running = [r for r in runtime._runs.values() if not r.terminal]
+        if (session.id in getattr(runtime.app.state, 'chat_streaming_sessions', set()) or len(running) >= 2
+                or any(r.profile_id == session.profile_id or r.envelope.get('origin') in ('reflection','proactive')
+                       for r in running)):
+            return "busy" if calendar else None
         settings = runtime.settings
         try:
             preset = runtime.tool_model_preset()
@@ -238,9 +238,9 @@ class AutonomyRunner:
         allowance = runtime.store.claim_autonomy(admission, session.profile_id, goal,
             settings['autonomy_interval_seconds'], settings['autonomy_max_requests_per_hour'],
             settings['max_model_requests'],
-            discovery_id=discovery_id)
+            discovery_id=discovery_id, calendar=calendar)
         if not allowance:
-            return None
+            return "budget" if calendar and allowance == 0 else None
         run = None
         try:
             # Build is synchronous: no UI switch can interleave admission and

@@ -234,6 +234,8 @@ class DailyReportStore:
                         claim_id=?, claim_deadline=? WHERE profile_id=? AND task_id=?""",
                     (next_day, day.isoformat(), now, claim_id, now + timeout, profile_id, row["task_id"]))
                 payload = _configuration(row) if row["kind"] == "agent" else row["instructions"]
+                if isinstance(payload, dict):
+                    payload["occurrence"] = f"schedule:{row['task_id']}:{day.isoformat()}"
                 claims.append((profile_id, claim_id, payload))
         return claims
 
@@ -285,7 +287,7 @@ class DailyReportStore:
                                          return_when=asyncio.FIRST_COMPLETED)
             if work in done and not work.cancelled():
                 result = work.result()
-                if result in ("completed", "skipped"):
+                if result in ("completed", "skipped", "busy", "budget"):
                     status = result
         finally:
             # Revoke publication before delivering cancellation, even if the

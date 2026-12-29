@@ -284,7 +284,8 @@ class LinkStore:
                             for event in reversed(events)]
         return result
 
-    def claim_autonomy(self, admission_id, profile_id, goal, interval, hourly_limit, request_limit, *, discovery_id=""):
+    def claim_autonomy(self, admission_id, profile_id, goal, interval, hourly_limit, request_limit, *,
+                       discovery_id="", calendar=False):
         """Atomically reserve a rolling-hour request allowance before any work.
 
         Failed/unused reservations are conservative: not refunded on crashes.
@@ -301,17 +302,21 @@ class LinkStore:
         if discovery_id:
             # Preserve exact source identity while retaining normalization for the work itself.
             intent = json.dumps([_id(discovery_id), intent])
-        digest = hashlib.sha256(intent.encode()).hexdigest()
+        digest = admission_id if calendar else hashlib.sha256(intent.encode()).hexdigest()
         now = time.time()
         with self._transaction(write=True) as db:
             if db.execute('SELECT 1 FROM autonomy_admissions WHERE admission_id=?', (admission_id,)).fetchone():
-                return 0
-            latest = db.execute('SELECT max(created_at) FROM autonomy_admissions WHERE profile_id=?', (profile_id,)).fetchone()[0]
-            if latest is not None and now - latest < interval:
-                return 0
-            if db.execute('SELECT 1 FROM autonomy_admissions WHERE profile_id=? AND intent_hash=? AND created_at>?',
-                          (profile_id, digest, now - 86400)).fetchone():
-                return 0
+                return None if calendar else 0
+            # Calendar occurrences already have a unique identity. Only
+            # spontaneous actions use elapsed-time and repeated-goal cooldowns.
+            if not calendar:
+                latest = db.execute('SELECT max(created_at) FROM autonomy_admissions WHERE profile_id=?',
+                                    (profile_id,)).fetchone()[0]
+                if latest is not None and now - latest < interval:
+                    return 0
+                if db.execute('SELECT 1 FROM autonomy_admissions WHERE profile_id=? AND intent_hash=? AND created_at>?',
+                              (profile_id, digest, now - 86400)).fetchone():
+                    return 0
             spent = db.execute('SELECT coalesce(sum(request_limit),0) FROM autonomy_admissions WHERE created_at>?', (now - 3600,)).fetchone()[0]
             allowance = min(request_limit, max(0, hourly_limit - spent))
             if allowance:
