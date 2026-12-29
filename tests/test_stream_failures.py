@@ -48,6 +48,35 @@ class InterruptedReplyTests(unittest.IsolatedAsyncioTestCase):
             "model": "fake", "base_url": "http://127.0.0.1:1/v1"})
         return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=config, **state)))
 
+    async def test_deferred_group_callbacks_use_each_speakers_own_session(self):
+        store = FakeStore()
+        names = ["pine", "elm", "fir"]
+        members = [dict(profile_id=k, name=k) for k in names]
+        sessions = {k: SimpleNamespace(id=k, profile_id=k, save_runtime_state=Mock()) for k in names}
+        manager = SimpleNamespace(get_group=lambda _: dict(participants=members, orchestrator="fixed"),
+                                  get_conversation_store=lambda _: store)
+        calls = []
+        async def apply(session, recent, app):
+            calls.append(session.id)
+        request = self.app(group_manager=manager, session_manager=SimpleNamespace(get_by_id=sessions.get),
+                           affinity_engine=SimpleNamespace(increment_interaction=Mock(), maybe_llm_adjust=apply),
+                           emotion_engine=SimpleNamespace(apply_message_cost=Mock(), maybe_classify=apply))
+        callbacks = []
+        async def defer(fn, name):
+            callbacks.append(fn)
+        with patch.object(groups, "get_provider", return_value=FakeModel(*[[n] for n in names])), \
+                patch.object(groups, "build_messages", return_value=[]), \
+                patch.object(groups, "get_effective_max_history_turns", return_value=5), \
+                patch.object(groups, "_participant_display_name", side_effect=lambda p: p["name"]), \
+                patch.object(groups, "_fire_task", defer), patch.object(chat, "_fire_memory_tasks"), \
+                patch("src.config.effective_config.get_effective_engine_config", return_value={}):
+            await frames(await groups.group_chat("g", request, groups.GroupChatRequest(message="Hello")))
+            await asyncio.sleep(0)
+        for fn in reversed(callbacks):
+            await fn()
+        await callbacks[0]()
+        self.assertEqual(calls, ["fir", "fir", "elm", "elm", "pine", "pine", "pine"])
+
     async def test_group_discards_only_the_interrupted_reply(self):
         store = FakeStore()
         members = [{"profile_id": name, "name": name} for name in ("ash", "birch")]

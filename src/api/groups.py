@@ -16,6 +16,7 @@ import time
 import traceback
 from contextlib import nullcontext
 from dataclasses import asdict
+from functools import partial
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -554,7 +555,7 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                         freq = get_effective_engine_config(request.app, profile_id, "affinity").get("llm_adjust_frequency", 5)
                         recent_turns = reader.get_recent(freq)
                         asyncio.create_task(_fire_task(
-                            lambda: affinity_engine.maybe_llm_adjust(session, recent_turns, request.app),
+                            partial(affinity_engine.maybe_llm_adjust, session, recent_turns, request.app),
                             "group_affinity_adjust",
                         ))
                     emotion_engine = getattr(request.app.state, "emotion_engine", None)
@@ -570,7 +571,7 @@ async def group_chat(group_id: str, request: Request, body: GroupChatRequest):
                             emotion_engine.apply_message_cost(session, cost=cost)
                         recent_ai = reader.get_recent_ai_messages(3)
                         asyncio.create_task(_fire_task(
-                            lambda: emotion_engine.maybe_classify(session, recent_ai, request.app),
+                            partial(emotion_engine.maybe_classify, session, recent_ai, request.app),
                             "group_emotion_classify",
                         ))
                     # 群聊也触发记忆提取：该人格的 fact/向量写入（recent_turns 来自本群 store）
