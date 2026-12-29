@@ -6,6 +6,7 @@ import sqlite3
 import time
 
 from src.agent.business_tools import read_task_message
+from src.agent.capabilities import profile_instance
 from src.agent.projection import safe_text
 from src.agent.chat_routing import speech_only
 from src.core.broadcast import broadcast
@@ -127,11 +128,12 @@ async def run_daily_report(runtime, profile_id, instructions, still_current):
 
         message_id = session.conversation_store.append("assistant", content, sender=session.display_name)
         notice = {"message_id": message_id, "timestamp": time.time()}
+        instance = profile_instance(state, profile_id)
         session.last_proactive_message = notice
         session.save_runtime_state()
     await broadcast.push(session.id, {"type": "new_message", **notice, "role": "assistant",
                                       "content": content, "sender": session.display_name,
                                       "client_id": "", "source": "daily_report"})
     await broadcast.push_all({"type": "proactive_message", "session_id": session.id,
-                              "source": "daily_report", **notice})
+                              "source": "daily_report", "profile_instance": instance, **notice})
     return "completed"

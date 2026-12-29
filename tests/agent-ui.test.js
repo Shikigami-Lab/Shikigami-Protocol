@@ -961,7 +961,20 @@ test('countdowns and daily reports also request system notifications', () => {
   event({ type: 'timer_expired', kind: 'timer', session_id: 'p2', timer_id: 'countdown-1', label: 'tea' });
   event({ type: 'proactive_message', source: 'daily_report', session_id: 'p2', message_id: 8, timestamp: 20 });
   event({ type: 'proactive_message', source: 'ase', session_id: 'p2', message_id: 9, timestamp: 21 });
-  assert.deepEqual(notices, [['countdown-1', 'tea'], ['daily-report-8', 'Daily report']]);
+  assert.deepEqual(notices, [['countdown-1', 'tea'], ['daily-report-p2:20:8', 'Daily report']]);
+});
+
+test('report notifications deduplicate per role and profile lifetime', () => {
+  const { model, sandbox } = harness();
+  const notices = [];
+  sandbox.electronAPI = { showReminderNotification: notice => notices.push(notice.id) };
+  model.showToastKey = () => {};
+  const send = connectMessages(model, sandbox);
+  for (const [session_id, profile_instance] of [['a','one'], ['b','two'], ['a','one'], ['a','three']]) {
+    send({ type: 'proactive_message', source: 'daily_report', session_id, profile_instance,
+      message_id: 9, timestamp: 30 });
+  }
+  assert.deepEqual(notices, ['daily-report-a:one:9', 'daily-report-b:two:9', 'daily-report-a:three:9']);
 });
 
 test('a daily report stays separate from an overlapping proactive stream', () => {

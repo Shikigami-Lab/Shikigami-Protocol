@@ -1551,7 +1551,8 @@ const App = {
           if (data.type === 'proactive_message') {
             this.receiveProactiveNotice(data.session_id, data);
             if (data.source === 'daily_report') {
-              this.notifyDatedReminder(`daily-report-${data.message_id}`, this.t('dailyReportTitle'));
+              const owner = data.profile_instance || data.timestamp;
+              this.notifyDatedReminder(`daily-report-${data.session_id}:${owner}:${data.message_id}`, this.t('dailyReportTitle'));
             }
             return;
           }
