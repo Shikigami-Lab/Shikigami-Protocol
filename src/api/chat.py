@@ -572,6 +572,9 @@ async def chat_endpoint(request: Request, body: ChatRequest):
 
                 # Only the router and the worker see instructions to use tools.
                 # The reply and its single recovery share the same frozen turns.
+                grants = None
+                if isinstance(goal, tuple):
+                    goal, grants = goal
                 direct = isinstance(goal, dict) and tracking is not None
                 task_messages = [dict(m) for m in messages] if not direct and (goal or body.continue_run_id) else None
                 if "reply_system" in prompt_extras and not user_msg.startswith("/"):
@@ -581,20 +584,23 @@ async def chat_endpoint(request: Request, body: ChatRequest):
 
                 log_tools = None
                 if direct:
-                    from src.memory.v3.tracking import execute_tracking, tracking_receipt_valid
+                    from src.memory.v3.tracking import announce_grant, execute_tracking, tracking_receipt_valid
                     receipt=execute_tracking(request.app,session,action=goal,**tracking)
                     if receipt.get("ok") and not tracking_receipt_valid(request.app,session,receipt,**tracking):
                         receipt={"status":"denied","ok":False}
+                    await announce_grant(session.id, receipt)
                     _inject_context(messages, _tracking_result(receipt, get_locale()))
                 elif task_messages is not None:
                     if tracking is not None:
                         from src.agent.chat_routing import tracking_worker_instruction
                         from src.memory.v3.tracking import ChatLogTools
                         _inject_context(task_messages, tracking_worker_instruction(tasks, get_locale()))
-                        log_tools = ChatLogTools(request.app, session, tracking)
+                        log_tools = ChatLogTools(request.app, session, tracking, grants)
+                    handoff = {'goal': goal} if goal else {'continue_prior_task': True}
+                    if grants:
+                        handoff['log_grants'] = grants
                     _inject_context(task_messages, _worker_instruction(get_locale())
-                                    + json.dumps({'goal': goal} if goal else {'continue_prior_task': True},
-                                                 ensure_ascii=False))
+                                    + json.dumps(handoff, ensure_ascii=False))
                     agent_run = agent_runtime.prepare(session, task_messages, agent_runtime.tool_model_preset(),
                         client_id=body.client_id, request_id=body.request_id, continue_run_id=body.continue_run_id)
                     if log_tools:

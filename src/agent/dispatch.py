@@ -26,7 +26,9 @@ async def dispatch(runtime, run, name, args, request_id):
     if spec and spec.run_handler:
         result = await spec.run_handler(runtime, run, name, spec.args_model.model_validate(args), request_id)
     elif name.startswith("tracking_"):
+        from src.memory.v3.tracking import announce_grant
         result = run.tracking_tools(name, args)
+        await announce_grant(run.session_id, result)
     elif name == 'task_context':
         result = runtime.task_context(run.session, args.get('run_id', ''), access=run.access,
                                    timers=run.timer_enabled)

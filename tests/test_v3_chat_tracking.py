@@ -24,6 +24,16 @@ class TrackingChat(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             _=[t async for t in route_chat_reply(packets(),enabled=True)]
 
+    async def test_mixed_task_keeps_scoped_log_request_on_first_handoff(self):
+        grants = {"create": ["Specimens"], "resume": ["log-id"]}
+        async def packets():
+            yield '<shikigami-task>' + json.dumps(dict(goal="Add a todo and track samples",
+                                                       log_grants=grants)) + '</shikigami-task>'
+        self.assertEqual([item async for item in route_chat_reply(packets(), allow_tracking=True)],
+                         [("", ("Add a todo and track samples", grants))])
+        with self.assertRaises(ValueError):
+            _ = [item async for item in route_chat_reply(packets(), allow_tracking=False)]
+
     async def test_one_goal_for_multiple_actions(self):
         async def packets():
             yield '<shikigami-task>'

@@ -8,10 +8,18 @@ class LogTools(TestCase):
     setUp = fixtures.TrackingTests.setUp
     turn = fixtures.TrackingTests.turn
 
-    def tools(self, text, request):
+    def tools(self, text, request, grants=None):
         self.turn(text, request)
         self.ctx["visible_ids"] = self.service.active(*self.owner, include_paused=True)
-        return ChatLogTools(self.app, self.session, self.ctx)
+        return ChatLogTools(self.app, self.session, self.ctx, grants)
+
+    def test_ordinary_task_cannot_gain_recording_rights(self):
+        for i, text in enumerate(("Do not keep a log.", "Translate 'start a log'.", "Would a log help?")):
+            worker = self.tools(text, f"task-{i}")
+            self.assertNotIn("tracking_create", worker.names)
+            self.assertNotIn("tracking_resume", worker.names)
+            self.assertFalse(worker("tracking_create", dict(title="Firing", fields=["count"]))["ok"])
+        self.assertFalse(self.service.list_tasks(*self.owner))
 
     def test_native_tools_do_not_promote_false_consent_to_true(self):
         tools = self.tools("Do not keep a log.", "decline")
@@ -20,7 +28,9 @@ class LogTools(TestCase):
         self.assertFalse(self.service.list_tasks(*self.owner))
 
     def test_two_logs_and_correction_in_longer_history(self):
-        tools = self.tools("Track workshop batches and exhibition stock separately.", "open")
+        tools = self.tools("Track workshop batches and exhibition stock separately.", "open",
+                           {"create": ["Batches", "Stock"]})
+        self.assertFalse(tools("tracking_create", dict(title="Other", fields=["amount"]))["ok"])
         for title in ("Batches", "Stock"):
             args = dict(title=title, fields=["amount"])
             first = tools("tracking_create", args)
@@ -43,7 +53,7 @@ class LogTools(TestCase):
         self.assertEqual([r["amount"] for r in again("tracking_read", key)["rows"]], [16,25,34])
 
     def test_distinct_appends_in_one_turn_reuse_their_own_receipts(self):
-        setup = self.tools("Keep a list of tiles", "tiles")
+        setup = self.tools("Keep a list of tiles", "tiles", {"create": ["Tiles"]})
         key = setup("tracking_create", dict(title="Tiles", fields=["color", "area"]))["commitment_id"]
         add = self.tools("White 4, blue 6", "inventory")
         for values in (dict(color="white", area=4), dict(color="blue", area=6), dict(area=4, color="white")):
@@ -56,10 +66,14 @@ class LogTools(TestCase):
         self.assertEqual([r["area"] for r in edit("tracking_read", args)["rows"]], [4, 7])
 
     def test_pause_resume_stop_and_revocation(self):
-        create = self.tools("Follow our firing trials.", "start")
+        create = self.tools("Follow our firing trials.", "start", {"create": ["Kiln"]})
         key = dict(commitment_id=create("tracking_create", dict(title="Kiln", fields=["load"]))["commitment_id"])
         for op, expected in (("pause", "paused"), ("resume", "resumed"), ("stop", "stopped")):
-            tool = self.tools("Please " + op + " the kiln journal.", op)
+            if op == "resume":
+                denied = self.tools("Show the paused journal.", "view")
+                self.assertFalse(denied("tracking_resume", key)["ok"])
+            tool = self.tools("Please " + op + " the kiln journal.", op,
+                              {"resume": [key["commitment_id"]]} if op == "resume" else None)
             tool("tracking_list", {})
             self.assertEqual(tool("tracking_" + op, key)["status"], expected)
             self.assertTrue(tool.valid())

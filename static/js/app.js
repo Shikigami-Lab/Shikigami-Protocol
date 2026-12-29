@@ -1507,6 +1507,12 @@ const App = {
             return;
           }
           if (source !== this._sseSource) return;
+          if (data.type === 'commitment_started') {
+            if (!this.currentGroupId && this.currentSessionId === sessionId) {
+              this.showToastKey('commitmentStarted', 'success', '', { title: data.title });
+            }
+            return;
+          }
           if (data.type === 'todos_changed') {
             if (!this.currentGroupId && this.currentSessionId === sessionId) this.refreshTodos();
             return;

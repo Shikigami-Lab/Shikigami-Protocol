@@ -164,11 +164,11 @@ class _Chat:
             try:
                 task = self.task(key, include_paused=True)
             except PermissionError:
-                self.task(key, status=status)
+                task = self.task(key, status=status)
             else:
                 self.current()
                 self.service.transition(*self.owner, key, change, task["version"])
-            return dict(status=status, commitment_id=key)
+            return dict(status=status, commitment_id=key, title=task["title"])
         task = self.task(key)
         if op == "tracking_read" and not extra - {"include_targets"}:
             # task() already requires a visible ID, live grant and exact version.
@@ -193,13 +193,22 @@ class _Chat:
 
 class ChatLogTools:
     """A worker receives log tools for one authorized chat turn, never a profile selector."""
-    def __init__(self, app, session, context):
+    def __init__(self, app, session, context, grants=None):
         self.app, self.session = app, session
+        self.grants = grants or {}
         self.context = dict(context, visible_ids={t["id"]:t["version"] for t in context["visible_ids"]})
         self.receipts = []
         self.checks = {}
 
+    @property
+    def names(self):
+        return [name for name in TRACKING_TOOLS
+                if name not in ("tracking_create", "tracking_resume") or self.grants.get(name.removeprefix("tracking_"))]
+
     def __call__(self, name, args):
+        if ((name == "tracking_create" and args.get("title") not in self.grants.get("create", ()))
+                or (name == "tracking_resume" and args.get("commitment_id") not in self.grants.get("resume", ()))):
+            return dict(ok=False, status="ask")
         action = dict(args, op=name)
         visible = self.context["visible_ids"]
         result = _execute(self.app, self.session, action=action, **self.context)
@@ -223,6 +232,12 @@ class ChatLogTools:
     def valid(self):
         return all(tracking_receipt_valid(self.app, self.session, receipt, **context)
                    for receipt, context in self.checks.values())
+
+
+async def announce_grant(session_id, receipt):
+    if receipt.get("ok") and receipt["status"] in ("created", "resumed"):
+        from src.core.broadcast import broadcast
+        await broadcast.push(session_id, {"type": "commitment_started", "title": receipt["title"]})
 
 
 def execute_tracking(app, session, *, action, **context):

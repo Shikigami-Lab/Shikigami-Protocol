@@ -1104,8 +1104,7 @@ class AgentRuntime:
         if run.project:
             return [name for name in names if not name.startswith("todo_")]
         if getattr(run, "tracking_tools", None) and run.origin == "user":
-            from src.memory.v3.tracking import TRACKING_TOOLS
-            names.extend(TRACKING_TOOLS)
+            names.extend(run.tracking_tools.names)
         return names
 
     async def execute_tool(self, run_id, name, args, request_id):
