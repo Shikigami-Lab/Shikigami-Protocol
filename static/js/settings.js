@@ -303,8 +303,9 @@ const SettingsMixin = {
       promptAutofillShowDebug: false,
       specialDates: [],
       newSpecialDate: { date: '', label: '' },
-      _specialDatesLoaded: false,
-      _specialDatesSaveTimer: null,
+      specialDatesOwner: '',
+      specialDatesLoadError: false,
+      specialDatesPending: new Map(),
 
       // ── Inline action confirmation (avoids Electron focus loss) ──
       confirmingAction: null,  // { key, label, data }
@@ -1013,14 +1014,6 @@ const SettingsMixin = {
       handler() {
         if (!this._profileEnginesFormLoaded) return;
         this.saveProfileEngineConfig({ skipToast: true, debounce: true });
-      },
-    },
-    specialDates: {
-      deep: true,
-      handler() {
-        if (!this._specialDatesLoaded || !this.profileForm.profile_id) return;
-        clearTimeout(this._specialDatesSaveTimer);
-        this._specialDatesSaveTimer = setTimeout(() => this.saveSpecialDates({ skipToast: true }), 800);
       },
     },
     profilePromptForm: {
@@ -3034,36 +3027,63 @@ const SettingsMixin = {
     },
 
     async loadSpecialDates(profileId) {
-      this._specialDatesLoaded = false;
+      const latest = this.beginSettingsRead('special-dates');
+      const current = () => latest() && this.profileForm.profile_id === profileId;
+      this.specialDatesOwner = '';
+      this.specialDatesLoadError = false;
+      this.specialDates = [];
+      this.newSpecialDate = { date: '', label: '' };
+      const pending = this.specialDatesPending.get(profileId);
+      if (pending) {
+        this.specialDates = pending.dates.slice();
+        this.specialDatesOwner = profileId;
+        return;
+      }
       try {
         const r = await fetch(getBaseUrl() + API_PATHS.profileSpecialDates(profileId));
-        const d = await r.json();
-        this.specialDates = d.dates || [];
-      } catch (_) { this.specialDates = []; }
-      this.$nextTick(() => { this._specialDatesLoaded = true; });
+        if (!r.ok) throw new Error(r.statusText);
+        const data = await r.json();
+        if (!current()) return;
+        this.specialDates = data.dates;
+        this.specialDatesOwner = profileId;
+      } catch {
+        if (current()) this.specialDatesLoadError = true;
+      }
     },
     addSpecialDate() {
       if (!this.newSpecialDate.date || !this.newSpecialDate.label) return;
       this.specialDates.push({ ...this.newSpecialDate });
       this.newSpecialDate = { date: '', label: '' };
+      return this.saveSpecialDates({ skipToast: true });
     },
-    removeSpecialDate(idx) { this.specialDates.splice(idx, 1); },
-    async saveSpecialDates(opts = {}) {
-      const profileId = this.profileForm?.profile_id;
-      if (!profileId) return;
-      const skipToast = opts.skipToast === true;
-      try {
-        const r = await fetch(
-          getBaseUrl() + API_PATHS.profileSpecialDates(profileId),
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ dates: this.specialDates }),
-          }
-        );
-        if (r.ok) { if (!skipToast) this.showToastKey('toastSpecialDatesSaved', 'success'); }
-        else { if (!skipToast) this.showToastKey('uiSaveFailed', 'error'); }
-      } catch (e) { if (!skipToast) this.showToast(`${e.message}`, 'error'); }
+    removeSpecialDate(idx) {
+      this.specialDates.splice(idx, 1);
+      return this.saveSpecialDates({ skipToast: true });
+    },
+    saveSpecialDates(opts = {}) {
+      const profileId = this.specialDatesOwner;
+      if (!profileId || profileId !== this.profileForm.profile_id) return;
+      const snapshot = Object.freeze({ dates: this.specialDates.slice() });
+      this.specialDatesPending.set(profileId, snapshot);
+      this.setAutoSaveState('dates', 'saving', profileId);
+      return this.queueSettingsWrite(`special-dates:${profileId}`, async () => {
+        let ok = false;
+        try {
+          const r = await fetch(getBaseUrl() + API_PATHS.profileSpecialDates(profileId), {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(snapshot),
+          });
+          ok = r.ok;
+        } catch { /* Keep the unsaved list available for retry. */ }
+        if (this.specialDatesPending.get(profileId) === snapshot) {
+          if (ok) this.specialDatesPending.delete(profileId);
+          this.setAutoSaveState('dates', ok ? 'saved' : 'error', profileId);
+        }
+        if (!opts.skipToast && profileId === this.specialDatesOwner) {
+          this.showToastKey(ok ? 'toastSpecialDatesSaved' : 'uiSaveFailed', ok ? 'success' : 'error');
+        }
+        return ok;
+      });
     },
 
     async onAvatarFileChange(event, profileId) {
@@ -3213,6 +3233,7 @@ const SettingsMixin = {
         if (res.ok && data.ok) {
           this.profileWriteSnapshots.delete(profileId);
           if (this.memoryProfileId === profileId) this.selectMemoryProfile('');
+          this.specialDatesPending.delete(profileId);
           await this.loadProfiles();
           if (this.selectedProfileId === profileId) {
             this.clearPortraitHistory();

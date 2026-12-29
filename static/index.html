@@ -2771,6 +2771,11 @@
                 <div class="s-card">
                   <div class="s-card-title"><pref-fold></pref-fold>{{ t('secSpecialDates') }}</div>
                   <p class="form-hint" style="margin-bottom:10px;">{{ t('hintSpecialDates') }}</p>
+                  <button v-if="specialDatesLoadError" type="button" class="s-btn s-btn-secondary" @click="loadSpecialDates(profileForm.profile_id)">{{ t('agentRetry') }}</button>
+                  <p v-else-if="specialDatesOwner !== profileForm.profile_id" class="form-hint">{{ t('loading') }}</p>
+                  <template v-else>
+                  <settings-save-status :state="settingsSaveState('dates', specialDatesOwner)"></settings-save-status>
+                  <button v-if="settingsSaveState('dates', specialDatesOwner) === 'error'" type="button" class="s-btn s-btn-secondary" @click="saveSpecialDates()">{{ t('agentRetry') }}</button>
                   <div v-for="(entry, idx) in specialDates" :key="idx" style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
                     <span style="font-size:13px;min-width:52px;">{{ entry.date }}</span>
                     <span style="font-size:13px;flex:1;">{{ entry.label }}</span>
@@ -2781,6 +2786,7 @@
                     <input class="form-input" style="flex:1;" :placeholder="t('phDateLabel')" v-model="newSpecialDate.label" />
                     <button type="button" class="s-btn s-btn-secondary" style="font-size:12px;padding:4px 10px;" @click="addSpecialDate">{{ t('btnAddDate') }}</button>
                   </div>
+                  </template>
                 </div>
 
 

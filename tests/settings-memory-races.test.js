@@ -9,6 +9,46 @@ const source = fs.readFileSync(path.join(__dirname, '../static/js/settings.js'),
 const response = (data, ok = true) => ({ ok, status: ok ? 200 : 500, json: async () => data, text: async () => 'failed' });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('late dates, failed reads and pending edits keep the original profile owner', async () => {
+  const writes = [];
+  let releaseRead, releaseWrite;
+  const { model } = harness(async (url, opts) => {
+    if (opts) {
+      writes.push([url, JSON.parse(opts.body).dates.map(d => d.label)]);
+      if (writes.length === 1) await new Promise(resolve => { releaseWrite = resolve; });
+      return response({}, writes.length !== 2);
+    }
+    if (url.endsWith('/a')) await new Promise(resolve => { releaseRead = resolve; });
+    return response({ dates: [{ date: '06-01', label: url.slice(-1) }] }, !url.endsWith('/c'));
+  });
+  const open = id => {
+    model.profileForm.profile_id = id;
+    return model.loadSpecialDates(id);
+  };
+  const first = open('a');
+  await open('b');
+  releaseRead();
+  await first;
+  assert.equal(model.specialDates[0].label, 'b');
+  model.newSpecialDate = { date: '12-05', label: 'extra' };
+  const add = model.addSpecialDate();
+  const remove = model.removeSpecialDate(0);
+  await open('c');
+  await model.saveSpecialDates();
+  assert.equal(model.specialDatesLoadError, true);
+  assert.equal(writes.length, 1);
+  await open('b');
+  assert.equal(model.specialDates[0].label, 'extra');
+  releaseWrite();
+  await Promise.all([add, remove]);
+  assert.equal(model.settingsSaveState('dates', 'b'), 'error');
+  await open('b');
+  await model.saveSpecialDates({ skipToast: true });
+  assert.deepEqual(writes, [['profileSpecialDates/b', ['b', 'extra']],
+    ['profileSpecialDates/b', ['extra']], ['profileSpecialDates/b', ['extra']]]);
+  assert.equal(model.specialDatesPending.size, 0);
+});
+
 function harness(fetch) {
   const toasts = [];
   const timers = new Map();
