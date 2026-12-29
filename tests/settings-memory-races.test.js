@@ -163,6 +163,20 @@ test('a failed state write leaves the inherited value alone until a later succes
   assert.equal(model.settingsSaveState('engines'),'saved');
 });
 
+test('clearing an energy interval explicitly restores the inherited schedule', async () => {
+  const writes = [];
+  const { model } = harness(async (url, options) => {
+    writes.push(JSON.parse(options.body));
+    return response({ ok: true });
+  });
+  model.profileEnginesFormProfileId = model.selectedProfileId = 'studio';
+  for (const value of ['60', '']) {
+    model.profileEnginesForm.energy_interval = value;
+    await model.saveProfileEngineConfig({ skipToast: true });
+  }
+  assert.deepEqual(writes.map(row => row.energy_interval), [60, null]);
+});
+
 test('reflection extraction preserves on, off and inherited persona selection', async () => {
   const writes = [];
   const {model} = harness(async (url, options) => {

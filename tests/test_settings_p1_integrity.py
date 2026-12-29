@@ -73,6 +73,22 @@ class SettingsIntegrityTests(unittest.TestCase):
                                 (datetime(2027, 2, 28), "Leap", False)):
             self.assertEqual(any(label in n for n in _check_special_dates(now, card, "zh")), due)
 
+    def test_energy_interval_change_wakes_scheduler_and_clear_restores_inheritance(self):
+        signal = Mock()
+        self.app.state.session_manager = SimpleNamespace(engine_schedule_changed=signal)
+        (self.profiles / "sample.json").write_text("{}", encoding="utf-8")
+        api = "/profiles/sample/engine_config"
+        self.assertEqual(self.client.post("/settings/engines", json={"energy_interval": 3600}).status_code, 200)
+        signal.set.assert_called_once()
+        signal.reset_mock()
+        self.assertEqual(self.client.put(api, json={"energy_interval": 60}).status_code, 200)
+        signal.set.assert_called_once()
+        self.assertEqual(self.client.get(api).json()["energy_interval"], 60)
+        self.assertEqual(self.client.put(api, json={"energy_interval": None}).status_code, 200)
+        result = self.client.get(api).json()
+        self.assertIsNone(result["energy_interval"])
+        self.assertEqual(result["global_defaults"]["energy_interval"], 3600)
+
     def test_global_state_switches_survive_restart_and_partial_clients(self):
         path = "/settings/engines"
         flags = {"emotion_enabled": False, "affinity_enabled": True, "energy_enabled": False}

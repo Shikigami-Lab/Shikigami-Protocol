@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ class SessionManager:
         self._sessions: Dict[str, Session] = {}
         self._selected_id: Optional[str] = None
         self.view_revision = 0
+        self.engine_schedule_changed = asyncio.Event()
 
     @property
     def _current_id(self):
@@ -141,6 +143,7 @@ class SessionManager:
             # group-chat/background use without appearing in the sidebar.
             if card.get("load_into_chat", True):
                 self._sessions[session_id] = session
+                self.engine_schedule_changed.set()
                 if session_id not in self._profile_order:
                     self._profile_order.append(session_id)
             logger.info("[SessionManager] on-demand loaded session=%s (persistent=%s)",
@@ -169,6 +172,7 @@ class SessionManager:
         """Register a session for a newly created profile."""
         session = Session.from_profile(profile_id, display_name)
         self._sessions[session.id] = session
+        self.engine_schedule_changed.set()
         if profile_id not in self._profile_order:
             self._profile_order.append(profile_id)
         self._save_meta()
@@ -183,6 +187,7 @@ class SessionManager:
             except Exception:
                 pass
         self._sessions.pop(profile_id, None)
+        self.engine_schedule_changed.set()
         if self._current_id == profile_id:
             self._current_id = next(iter(self._sessions), None)
         self._save_meta()
@@ -209,6 +214,7 @@ class SessionManager:
                 logger.warning("[SessionManager] could not rebuild last_user_message_time for %s: %s",
                                profile_id, e)
         self._sessions[session.id] = session
+        self.engine_schedule_changed.set()
         if profile_id not in self._profile_order:
             self._profile_order.append(profile_id)
         self._save_meta()
@@ -224,6 +230,7 @@ class SessionManager:
             except Exception:
                 pass
         self._sessions.pop(session_id, None)
+        self.engine_schedule_changed.set()
         if session_id in self._profile_order:
             self._profile_order.remove(session_id)
         if self._current_id == session_id:

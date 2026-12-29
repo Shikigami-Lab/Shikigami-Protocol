@@ -1,7 +1,7 @@
 """EmotionEngine — 管理 profiles/<id>/emotion_state.json（情绪 + 能量）。
 
 三条触发路径：
-  - 后台 EnergyRefreshTask（每 5 分钟）：apply_time_recovery() + apply_emotion_decay()
+  - 后台 EnergyRefreshTask（按角色间隔）：apply_time_recovery() + apply_emotion_decay()
   - Chat 流完成后 fire-and-forget：maybe_classify()
 """
 from src.usage.context import attributed
@@ -75,7 +75,8 @@ class EmotionEngine:
             state = dict(_DEFAULT_STATE)
             now = time.time()
             state["last_updated"] = now
-            state["last_energy_recalc"] = now
+            # Re-reading a new session must not restart its recovery clock.
+            state["last_energy_recalc"] = getattr(session, "created_at", now)
             return state
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -139,8 +140,8 @@ class EmotionEngine:
         refresh_interval: int = 300,
         recovery_gain_per_300s: Optional[float] = None,
         full_recovery_secs: Optional[float] = None,
-    ) -> None:
-        """按离线时长线性恢复能量。由 EnergyRefreshTask 定期调用。
+    ) -> float:
+        """按离线时长线性恢复能量，返回下一次可恢复的时间戳。
 
         线性速率：recovery_gain_per_300s 点 / 300s（未达 full_recovery_secs 时）。
         离线超过 full_recovery_secs 直接恢复至 100。
@@ -150,22 +151,14 @@ class EmotionEngine:
         refresh_interval：仅当 elapsed >= refresh_interval 时才执行恢复（人格级可配置）。
         """
         now = time.time()
-        if skip_if_active_secs > 0:
-            last_msg = getattr(session, "last_user_message_time", 0.0)
-            silent_secs = now - last_msg
-            if silent_secs < skip_if_active_secs:
-                logger.debug(
-                    "[EmotionEngine] skip time_recovery (active %.0fs ago) session=%s",
-                    silent_secs, session.id,
-                )
-                return
-
         state = self.load_state(session)
-        elapsed = now - state.get("last_energy_recalc", now)
-        if elapsed < 60:
-            return   # 不足 1 分钟，跳过
-        if elapsed < refresh_interval:
-            return   # 未达该人格配置的恢复间隔，跳过
+        last = state["last_energy_recalc"]
+        due = last + refresh_interval
+        if skip_if_active_secs > 0:
+            due = max(due, session.last_user_message_time + skip_if_active_secs)
+        if now < due:
+            return due
+        elapsed = now - last
 
         gain_per_300s = recovery_gain_per_300s if recovery_gain_per_300s is not None else _ENERGY_RECOVERY_PER_300S
         full_secs = full_recovery_secs if full_recovery_secs is not None else _ENERGY_FULL_RECOVERY_SECS
@@ -184,6 +177,7 @@ class EmotionEngine:
             "[EmotionEngine] time_recovery session=%s energy=%.1f elapsed=%.0fs",
             session.id, energy, elapsed,
         )
+        return now + refresh_interval
 
     def apply_emotion_decay(
         self,

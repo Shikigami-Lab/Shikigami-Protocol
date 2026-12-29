@@ -3011,7 +3011,7 @@ const SettingsMixin = {
       const body = { ...this.profileEnginesForm };
       for (const key of ['emotion_freq', 'affinity_freq', 'affinity_delta_clamp', 'energy_interval']) {
         const value = key === 'affinity_delta_clamp' ? parseFloat(body[key]) : parseInt(body[key], 10);
-        body[key] = Number.isFinite(value) ? value : undefined;
+        body[key] = Number.isFinite(value) ? value : (key === 'energy_interval' ? null : undefined);
       }
       return this.queueSettingsWrite(`profile-engine:${profileId}`,
         () => this.writeProfileEngineSnapshot(profileId, body, skipToast), opts.debounce);

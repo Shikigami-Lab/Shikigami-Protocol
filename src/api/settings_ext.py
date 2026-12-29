@@ -2402,6 +2402,12 @@ class EnginesConfigBody(BaseModel):
     energy_interval:      Optional[int]   = None
 
 
+def _refresh_engine_schedule(request: Request):
+    manager = getattr(request.app.state, "session_manager", None)
+    if manager is not None:
+        manager.engine_schedule_changed.set()
+
+
 @router.post("/settings/engines")
 async def save_engines_config(request: Request, body: EnginesConfigBody):
     """Persist engine params to app.yaml and hot-reload."""
@@ -2443,6 +2449,7 @@ async def save_engines_config(request: Request, body: EnginesConfigBody):
         "affinity": dict(af),
         "energy":   dict(en),
     }
+    _refresh_engine_schedule(request)
     return {"ok": True}
 
 
@@ -2736,7 +2743,7 @@ class ProfileEngineConfigBody(BaseModel):
 
 
 @router.put("/profiles/{profile_id}/engine_config")
-async def save_profile_engine_config(profile_id: str, body: ProfileEngineConfigBody):
+async def save_profile_engine_config(profile_id: str, body: ProfileEngineConfigBody, request: Request):
     """更新该人格的引擎覆盖项（仅写入非 None 字段；enabled=None 表示删除覆盖、恢复全局继承）。"""
     path = os.path.join(_PROFILES_DIR, f"{profile_id}.json")
     if not os.path.exists(path):
@@ -2770,11 +2777,13 @@ async def save_profile_engine_config(profile_id: str, body: ProfileEngineConfigB
         ov.setdefault("affinity", {})["llm_adjust_frequency"] = max(1, min(100, body.affinity_freq))
     if body.affinity_delta_clamp is not None:
         ov.setdefault("affinity", {})["delta_clamp"] = max(0.5, min(100, float(body.affinity_delta_clamp)))
-    if body.energy_interval is not None:
-        ov.setdefault("energy", {})["refresh_interval"] = max(60, min(3600, body.energy_interval))
+    if "energy_interval" in body.model_fields_set:
+        seconds = body.energy_interval
+        _set("energy", "refresh_interval", None if seconds is None else max(60, min(3600, seconds)))
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(card, f, ensure_ascii=False, indent=2)
+    _refresh_engine_schedule(request)
     return {"ok": True}
 
 
