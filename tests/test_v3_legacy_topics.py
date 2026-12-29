@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import test_v3_migration as migration
 from src.memory.engine import StaleEngine
-from src.memory.event_storage import encode
+from src.memory.event_storage import decode, encode
 from src.memory.long_term_store import LongTermFact
 from src.memory.v3 import importer, legacy_topics, return_path, store, topics, visibility
 
@@ -18,6 +18,18 @@ class LegacyTopics(unittest.TestCase):
     fact = migration.Migration.fact
     write = migration.Migration.write
     activate = migration.Migration.activate
+
+    def test_manual_topic_round_trip_independent_of_category(self):
+        rows = [dict(id=str(i), category=category, content="Glaze samples",
+                     timeline={"topic": "Kiln"}) for i, category in enumerate(("other", "art"))]
+        for _ in range(2):
+            state = encode(rows, {})
+            decode(rows, state)
+            self.assertEqual([row["timeline"] for row in rows], [{"topic": "Kiln"}] * 2)
+        state = encode(rows, {})
+        rows[0]["content"] = "Different material"
+        decode(rows, state)
+        self.assertNotIn("timeline", rows[0])
 
     def old_trial(self):
         self.write(self.fact("arc", category="old"), self.fact("ring", category="shape"),

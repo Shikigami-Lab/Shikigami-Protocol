@@ -29,9 +29,11 @@ def decode(rows, state):
         if not isinstance(saved, dict) or saved.get("version") != _fingerprint(row):
             continue
         event = saved.get("timeline")
-        if isinstance(event, dict) and all(isinstance(event.get(k), str) for k in ("id","topic","activity")):
+        if isinstance(event, dict) and isinstance(event.get("topic"), str):
+            # A manually assigned topic does not require a structured event.
+            row["timeline"] = {"topic": event["topic"]}
             metrics = event.get("metrics")
-            if isinstance(metrics, list) and all(
+            if all(isinstance(event.get(k), str) for k in ("id", "activity")) and isinstance(metrics, list) and all(
                 isinstance(m,dict) and isinstance(m.get("name"),str) and isinstance(m.get("unit"),str)
                 and type(m.get("value")) in (int,float) for m in metrics
             ):
