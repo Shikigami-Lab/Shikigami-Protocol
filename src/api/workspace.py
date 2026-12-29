@@ -1,5 +1,5 @@
 """Same-origin host workspace controls. The parent app includes this router."""
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from urllib.parse import quote
 import uuid
 
@@ -194,9 +194,10 @@ def _file_operation(request, profile_id):
 def _versioned_write(store, profile_id, path, data, operation, *, snapshot_before):
     """Caller holds the runtime mutation lock through both snapshots and write."""
     operation_id = operation + '-' + uuid.uuid4().hex
-    before_id = store.snapshot(profile_id, operation_id + '-before') if snapshot_before else None
-    before = store.snapshot_manifest(profile_id, before_id) if before_id else None
-    result = store.write_file(profile_id, path, data)
+    undo = store.before_overwrite(profile_id, operation_id + '-before') if snapshot_before else nullcontext()
+    with undo as before_id:
+        before = store.snapshot_manifest(profile_id, before_id) if before_id else None
+        result = store.write_file(profile_id, path, data)
     after_id = store.snapshot(profile_id, operation_id + '-after')
     after = store.snapshot_manifest(profile_id, after_id)
     partial = not after['complete'] or (before is not None and not before['complete'])
@@ -253,7 +254,6 @@ async def restore(request: Request, body: Restore):
         perform = _file_operation(request, body.profile_id)
 
         def write(store):
-            # Pin the bytes before the before-snapshot prunes old versions.
             data = store.read_version(body.profile_id, body.path, body.version_id)
             return _versioned_write(store, body.profile_id, body.path, data,
                                     'restore', snapshot_before=True)

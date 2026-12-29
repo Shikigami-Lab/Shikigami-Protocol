@@ -603,7 +603,7 @@ class WorkspaceStore:
             finally:
                 del local.profile, local.base, local.db
 
-    def snapshot(self, profile_id, run_id, *, copy_file=None, before_commit=None, rollback_paths=()):
+    def snapshot(self, profile_id, run_id, *, copy_file=None, before_commit=None, rollback_paths=(), prune=True):
         """Save a bounded subset; inspect snapshot_manifest for explicit omissions.
 
         Scan/size limits produce explicit incomplete manifests so a worker can
@@ -648,15 +648,16 @@ class WorkspaceStore:
                         "truncation_reasons": inventory["truncation_reasons"]}
             snapshot_id = uuid.uuid4().hex
             db.execute("BEGIN IMMEDIATE")
-            existing = db.execute("SELECT id FROM snapshots WHERE profile=? ORDER BY created DESC, rowid DESC",
-                                  (profile_id,)).fetchall()
-            for old in existing[MAX_SNAPSHOTS - 1:]:
-                db.execute("DELETE FROM snapshots WHERE id=?", (old["id"],))
-            while True:
-                count, size = db.execute("SELECT count(*), coalesce(sum(size), 0) FROM snapshots").fetchone()
-                if count < MAX_GLOBAL_SNAPSHOTS and size + total <= MAX_VERSION_BYTES:
-                    break
-                db.execute("DELETE FROM snapshots WHERE id=(SELECT id FROM snapshots ORDER BY created, rowid LIMIT 1)")
+            if prune:
+                existing = db.execute("SELECT id FROM snapshots WHERE profile=? ORDER BY created DESC, rowid DESC",
+                                      (profile_id,)).fetchall()
+                for old in existing[MAX_SNAPSHOTS - 1:]:
+                    db.execute("DELETE FROM snapshots WHERE id=?", (old["id"],))
+                while True:
+                    count, size = db.execute("SELECT count(*), coalesce(sum(size), 0) FROM snapshots").fetchone()
+                    if count < MAX_GLOBAL_SNAPSHOTS and size + total <= MAX_VERSION_BYTES:
+                        break
+                    db.execute("DELETE FROM snapshots WHERE id=(SELECT id FROM snapshots ORDER BY created, rowid LIMIT 1)")
             db.execute("INSERT INTO snapshots (id,profile,run_id,created,size,manifest) VALUES (?, ?, ?, ?, ?, ?)",
                        (snapshot_id, profile_id, run_id, time.time(), total, json.dumps(manifest)))
             db.executemany("INSERT INTO files VALUES (?, ?, ?, ?, ?)",
@@ -664,6 +665,18 @@ class WorkspaceStore:
             if before_commit is not None:
                 before_commit(manifest)
             return snapshot_id
+
+    @contextmanager
+    def before_overwrite(self, profile_id, run_id):
+        """Keep a durable undo copy. Only the successful after-snapshot prunes history."""
+        with self._lock:
+            sid = self.snapshot(profile_id, run_id, prune=False)
+            try:
+                yield sid
+            except Exception:
+                with self._database() as db:
+                    db.execute("DELETE FROM snapshots WHERE id=?", (sid,))
+                raise
 
     def remove_versions(self, profile_id, profile_instance=""):
         """The caller holds the deletion barrier. Never resolve an old cleanup by name."""

@@ -393,6 +393,21 @@ class WorkspaceAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recovered.status_code, 200, recovered.text)
         self.assertEqual(self.store.read_bytes("alpha", "report.txt"), b"second")
 
+    async def test_failed_overwrite_keeps_oldest_version_available_for_retry(self):
+        with patch.object(self.module, "MAX_SNAPSHOTS", 2):
+            self.store.write_file("alpha", "report.txt", b"old")
+            oldest = self.store.snapshot("alpha", "first")
+            self.store.write_file("alpha", "report.txt", b"new")
+            self.store.snapshot("alpha", "last")
+            versions = self.store.versions("alpha", "report.txt")
+            body = dict(profile_id="alpha", path="report.txt", version_id=oldest)
+            with patch.object(self.store, "write_file", side_effect=self.module.WorkspaceChangedError("busy")):
+                self.assertEqual((await self.request("POST", "/restore", json=body)).status_code, 409)
+                self.assertEqual((await self.upload(content=b"replacement")).status_code, 409)
+            self.assertEqual(self.store.versions("alpha", "report.txt"), versions)
+            self.assertEqual((await self.request("POST", "/restore", json=body)).status_code, 200)
+            self.assertEqual(self.store.read_bytes("alpha", "report.txt"), b"old")
+
     async def test_restore_reads_selected_version_before_retention_evicts_it(self):
         self.store.write_file("alpha", "report.txt", b"selected")
         with patch.object(self.module, "MAX_SNAPSHOTS", 2):
@@ -561,9 +576,9 @@ class WorkspaceAPITests(unittest.IsolatedAsyncioTestCase):
             observe_lock()
             return original_write(*args)
 
-        def snapshot(*args):
+        def snapshot(*args, **kwargs):
             observe_lock()
-            return original_snapshot(*args)
+            return original_snapshot(*args, **kwargs)
 
         with patch.object(self.store, "write_file", side_effect=write), \
                 patch.object(self.store, "snapshot", side_effect=snapshot):
