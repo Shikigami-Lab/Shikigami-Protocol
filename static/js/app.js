@@ -328,6 +328,7 @@ const App = {
 
       // SSE broadcast subscription (multi-client sync)
       _sseSource: null,
+      historyRefreshPending: false,
       _sseSessionId: null,  // 当前已订阅的 sessionId，用于幂等：同一 session 不重复建连
 
       // ASE proactive speech streaming state (tokens arrive via SSE broadcast)
@@ -578,9 +579,11 @@ const App = {
     // 多端对齐：切回本页时以服务端当前会话为准（群聊时不做切换，避免最小化恢复后回到单聊）
     this._visibilityHandler = () => {
       if (document.visibilityState !== 'visible') return;
-      if (this.currentGroupId) return;
+      if (this.currentGroupId || this.isStreaming || this.pendingEdit) return this.refreshVisibleHistory();
       const prevId = this.currentSessionId;
       this.loadSessions().then(() => {
+        if (this.currentGroupId) return;
+        if (this.currentSessionId === prevId) return this.refreshVisibleHistory();
         if (this.currentSessionId && this.currentSessionId !== prevId) {
           this.loadHistory(this.currentSessionId);
           this.subscribeEvents(this.currentSessionId);
@@ -1106,21 +1109,23 @@ const App = {
       if (this.selectedStatusProfileId) this.fetchStatus();
       if (this.selectedCadenceProfileId) this.fetchUserActivity();
     },
-    async loadGroupHistory(groupId, controller = null) {
+    async loadGroupHistory(groupId, controller = null, refresh = false) {
       const sequence = ++this.agentHistorySequence;
       const current = () => groupId === this.currentGroupId && sequence === this.agentHistorySequence &&
         (!controller || this._groupChatAbortController === controller);
       try {
-        const res = await fetch(getBaseUrl() + API_PATHS.groupHistory(groupId, 200), { signal: controller?.signal });
+        const res = await fetch(getBaseUrl() + API_PATHS.groupHistory(groupId, 200), { signal: controller?.signal, cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         if (!current()) return;
+        if (refresh && this.deferHistoryRefresh()) return;
         const msgs = (data.messages || [])
           .filter(m => m.role === 'user' || m.role === 'assistant')
           .map(m => ({ id: m.id, role: m.role, content: m.content, timestamp: m.timestamp, sender: m.sender || '' }));
         this._historyOffset = Math.max(0, (data.total || msgs.length) - msgs.length);
-        this.msgDisplayCount = 60;
         this.messages = msgs;
+        if (refresh) return;
+        this.msgDisplayCount = 60;
         await this.$nextTick();
         requestAnimationFrame(() => { if (current()) this.scrollToBottom(); });
       } catch (e) {
@@ -1441,7 +1446,18 @@ const App = {
 
     /* ─────────────────── History & Live Sync ─────────────────── */
 
-    async loadHistory(sessionId) {
+    deferHistoryRefresh() {
+      this.historyRefreshPending = !!(this.isStreaming || this.pendingEdit || this._aseStreaming);
+      return this.historyRefreshPending;
+    },
+
+    refreshVisibleHistory() {
+      if (this.deferHistoryRefresh()) return;
+      if (this.currentGroupId) return this.loadGroupHistory(this.currentGroupId, null, true);
+      if (this.currentSessionId) return this.loadHistory(this.currentSessionId, true);
+    },
+
+    async loadHistory(sessionId, refresh = false) {
       const viewVersion = this.agentViewVersion, sequence = ++this.agentHistorySequence;
       const before = this.messages.map(message => ({ ...message }));
       try {
@@ -1449,6 +1465,7 @@ const App = {
         if (!res.ok) return;
         const data = await res.json();
         if (sessionId !== this.currentSessionId || this.currentGroupId || viewVersion !== this.agentViewVersion || sequence !== this.agentHistorySequence) return;
+        if (refresh && this.deferHistoryRefresh()) return;
         const msgs = (data.messages || [])
           .filter(m => m.role === 'user' || m.role === 'assistant')
           .map(m => ({ id: m.id, role: m.role, content: m.content, timestamp: m.timestamp, sender: m.sender || '',
@@ -1459,21 +1476,22 @@ const App = {
         // Store the offset so bubble-delete ops can compute the correct store index
         this._historyOffset = Math.max(0, total - msgs.length);
         // A broadcast/local partial can arrive while this history snapshot is in flight.
-        // Keep only request-tagged messages from this exact chat; reconcile by saved ID.
-        for (const live of this.messages.filter(m => m.request_id && m.session_id === sessionId)) {
-          const saved = msgs.find(m => m.role === live.role && ((live.id != null && m.id === live.id) || m.request_id === live.request_id));
+        for (const live of this.messages.filter(m => (m.request_id || m.id != null) && m.session_id === sessionId)) {
+          const same = m => m.role === live.role && ((live.id != null && m.id === live.id) ||
+            (live.request_id && m.request_id === live.request_id));
+          const saved = msgs.find(same);
+          const previous = before.find(same);
+          const arrived = !previous || previous.content !== live.content ||
+            previous.generation_status !== live.generation_status || previous.partial !== live.partial || previous.id !== live.id;
           if (saved) {
-            const previous = before.find(m => m.role === live.role && m.request_id === live.request_id);
             // A broadcast received after this GET began is newer than its snapshot.
-            if (live._serverConfirmed && (!previous || previous.content !== live.content ||
-                previous.generation_status !== live.generation_status || previous.partial !== live.partial || previous.id !== live.id)) {
+            if (live._serverConfirmed && arrived) {
               Object.assign(saved, live);
             }
             if (!saved.request_id) saved.request_id = live.request_id;
-          } else msgs.push(live);
+          } else if (arrived || (live.id == null && !live._serverConfirmed)) msgs.push(live);
         }
-        // Always reset display count so we start from the bottom
-        this.msgDisplayCount = 60;
+        if (!refresh) this.msgDisplayCount = 60;
         if (total > msgs.length) {
           this.messages = [
             { role: 'system_notice', notice: { key: 'noticeRecentMessages', params: { count: msgs.length, total } } },
@@ -1482,6 +1500,7 @@ const App = {
         } else {
           this.messages = msgs;
         }
+        if (refresh) return;
         // Double-tick + rAF to ensure browser has painted before scrolling
         await this.$nextTick();
         await this.$nextTick();
@@ -1503,6 +1522,7 @@ const App = {
       const url = getBaseUrl() + API_PATHS.events(sessionId);
       const source = new EventSource(url);
       this._sseSource = source;
+      let connected = false;
 
       source.onmessage = (event) => {
         try {
@@ -1522,8 +1542,10 @@ const App = {
             if (!this.currentGroupId && this.currentSessionId === sessionId) this.refreshTodos();
             return;
           }
-          if (data.type === 'connected' && data.proactive_notices) {
-            this.reconcileProactiveNotices(data.proactive_notices);
+          if (data.type === 'connected') {
+            if (data.proactive_notices) this.reconcileProactiveNotices(data.proactive_notices);
+            if (connected) this.refreshVisibleHistory();
+            connected = true;
             return;
           }
           if (data.type === 'proactive_message') {
@@ -1640,7 +1662,11 @@ const App = {
       };
 
       source.onerror = () => {
-        // EventSource auto-reconnects; no manual action needed
+        // A broken SSE stream cannot deliver the end of its proactive reply.
+        if (source !== this._sseSource || !this._aseStreaming) return;
+        this._aseStreaming = false;
+        this._aseStreamBuf = '';
+        this.messages = this.messages.filter(message => !message._streaming);
       };
     },
 
@@ -3449,11 +3475,14 @@ const App = {
   },
 
   watch: {
+    historyRefreshReady(ready) {
+      if (ready) this.refreshVisibleHistory();
+    },
     unreadProactiveCount(count) {
       document.title = count ? `(${count}) Shikigami Protocol` : 'Shikigami Protocol';
     },
     // Synchronous invalidation also covers A -> B -> A within one Vue tick.
-    workspaceProfileKey: { flush: 'sync', handler() { this.resetWorkspaceProfile(); } },
+    workspaceProfileKey: { flush: 'sync', handler() { this.historyRefreshPending = false; this.resetWorkspaceProfile(); } },
     timerClockNeeded: {
       flush: 'sync',
       handler(visible) {
@@ -3511,6 +3540,7 @@ const App = {
     timerClockNeeded() { return this.agentRemindersVisible || this.countdowns.length > 0; },
     timerDuration() { return Number(this.newTimerMinutes) * 60 + Number(this.newTimerSeconds); },
     unreadProactiveCount() { return this.sessions.filter(session => this.hasUnreadProactive(session.id)).length; },
+    historyRefreshReady() { return this.historyRefreshPending && !this.isStreaming && !this.pendingEdit && !this._aseStreaming; },
     workspaceProfileKey() { return JSON.stringify([this.currentSessionId, this.currentGroupId]); },
     visibleTodos() {
       return this.currentGroupId ? [] : this.todos.filter(item => (item.owner ?? 'user') === this.todoOwner);

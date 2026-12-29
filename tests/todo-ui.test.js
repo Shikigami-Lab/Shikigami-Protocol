@@ -104,6 +104,50 @@ test('group history and subscription follow the latest visit, even on a return',
   } finally { dispose(); }
 });
 
+test('reconnecting reconciles additions, edits and deletions without sending a draft', async () => {
+  const reads = [];
+  const { model, sandbox, dispose } = harness(url => {
+    const pending = deferred();
+    reads.push({ url, finish: messages => pending.resolve({ ok: true, json: async () => ({ messages }) }) });
+    return pending.promise;
+  });
+  sandbox.EventSource = class {
+    get [Symbol.toStringTag]() { return 'EventSource'; }
+    close() {}
+  };
+  const handshake = () => model._sseSource.onmessage({ data: JSON.stringify({ type: 'connected' }) });
+  const row = (id, content) => ({ role: 'user', id, content, request_id: 'turn-' + id, session_id: 'a' });
+  try {
+    model.messages = [row(1, 'removed'), row(2, 'old')];
+    model.inputText = 'draft';
+    model.subscribeEvents('a');
+    handshake();
+    model._sseSource.onerror();
+    handshake();
+    assert.equal(reads.length, 1);
+    const latest = [row(2, 'edited'), row(3, 'new')];
+    model.reconcileChatMessage(row(3, 'new'), true);
+    reads[0].finish(latest);
+    await flush();
+    assert.deepEqual(Array.from(model.messages, m => m.content), ['edited', 'new']);
+    assert.equal(model.inputText, 'draft');
+    model.currentSessionId = null;
+    model.currentGroupId = 'room';
+    model.subscribeEvents('group:room');
+    handshake();
+    model.isStreaming = true;
+    handshake();
+    assert.equal(reads.length, 1);
+    model.isStreaming = false;
+    await flush();
+    assert.match(reads[1].url, /room/);
+    reads[1].finish([row(4, 'group')]);
+    await flush();
+    assert.equal(model.messages[0].content, 'group');
+    assert.equal(model.inputText, 'draft');
+  } finally { dispose(); }
+});
+
 test('reminder refresh preserves rendered messages until their text or visible history changes', async () => {
   const { model, dispose } = harness();
   try {
