@@ -262,7 +262,7 @@ with (patch('dotenv.load_dotenv'), patch('src.memory.embedding._ensure_pretraine
         async def stream(messages):
             yield self.body
 
-        config = SimpleNamespace(get_analysis_preset=lambda: None,
+        config = SimpleNamespace(memory={}, get_analysis_preset=lambda: None,
                                  get_active_llm_preset=lambda: {"model": self.key})
         app = SimpleNamespace(state=SimpleNamespace(config=config))
         provider = SimpleNamespace(stream_chat=stream)
