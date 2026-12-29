@@ -54,6 +54,7 @@ def _overlap(previous, current):
             continue
         for b in current:
             if (isinstance(b, dict) and "start_char" in b and a["id"] == b["id"]
+                    and not (a.get("item") and b.get("item") and a["item"] != b["item"])
                     and a["start_char"] < b["end_char"] and b["start_char"] < a["end_char"]):
                 return True
     return False
@@ -775,7 +776,7 @@ class Commitments:
                     if type(start) is not int or type(end) is not int or not 0 <= start < end:
                         raise ValueError("Invalid source span")
                 coordinates.append({k: ref[k] for k in ("source", "id", "start_char", "end_char",
-                                    "content_hash", "quote_hash", "timestamp", "turn_id") if k in ref})
+                                    "content_hash", "quote_hash", "timestamp", "turn_id", "item") if k in ref})
             else:
                 coordinates.append(_text(ref, 1024))
         intent = dict(intent, source_refs=coordinates)
@@ -813,8 +814,7 @@ class Commitments:
         # event, target and actual patch must agree, including JSON types.
         payload = [source, target, intent.get("expected_version"), intent["quote"], values]
         digest = hashlib.sha256(_json(payload).encode()).hexdigest()
-        # One statement can correct distinct existing rows. Appends still
-        # share a single source span so rephrasing cannot duplicate an entry.
+        # Corrections are scoped to their target, appends to their source item.
         related = [e for e in events if not target or e["entry_version"] == 1 or e["entry_id"] == target]
         matches = [e for e in related if e["operation_id"] == operation or e["source_id"] == source]
         if matches:

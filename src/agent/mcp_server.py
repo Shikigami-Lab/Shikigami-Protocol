@@ -241,6 +241,7 @@ def create_timer_mcp_app(
     async def tracking_update(commitment_id: str, values: dict[str, Any], ctx: Context,
                               entry_id: str | None = None, expected_version: int | None = None):
         """Record facts from the current user message, not a historical import.
+        Call once per distinct row. Repeating the same values reuses its receipt.
         To correct a row, pass both target fields from tracking_read.
         """
         params = dict(commitment_id=commitment_id, values=values)

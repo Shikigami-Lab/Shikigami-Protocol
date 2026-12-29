@@ -42,6 +42,19 @@ class LogTools(TestCase):
         self.assertFalse(again("tracking_update", dict(key, **target, values={"amount":24}))["ok"])
         self.assertEqual([r["amount"] for r in again("tracking_read", key)["rows"]], [16,25,34])
 
+    def test_distinct_appends_in_one_turn_reuse_their_own_receipts(self):
+        setup = self.tools("Keep a list of tiles", "tiles")
+        key = setup("tracking_create", dict(title="Tiles", fields=["color", "area"]))["commitment_id"]
+        add = self.tools("White 4, blue 6", "inventory")
+        for values in (dict(color="white", area=4), dict(color="blue", area=6), dict(area=4, color="white")):
+            self.assertTrue(add("tracking_update", dict(commitment_id=key, values=values))["ok"])
+        edit = self.tools("Change the second area to 7", "resize")
+        args = dict(commitment_id=key)
+        first, second = edit("tracking_read", dict(args, include_targets=True))["targets"]
+        self.assertNotEqual(first["entry_id"], second["entry_id"])
+        self.assertTrue(edit("tracking_update", dict(args, **second, values={"area": 7}))["ok"])
+        self.assertEqual([r["area"] for r in edit("tracking_read", args)["rows"]], [4, 7])
+
     def test_pause_resume_stop_and_revocation(self):
         create = self.tools("Follow our firing trials.", "start")
         key = dict(commitment_id=create("tracking_create", dict(title="Kiln", fields=["load"]))["commitment_id"])

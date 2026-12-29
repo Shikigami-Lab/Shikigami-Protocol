@@ -134,16 +134,28 @@ def prepare(op, work, targets=()):
     else:
         raise ValueError('invalid_command')
     source = _hash(astuple(anchor))
+    if work.get('direct_chat') and op['op'] == 'record' and not op.get('entry_id'):
+        # Native tools receive the whole turn. Distinguish its individual
+        # appends without inventing text offsets or depending on call order.
+        item = _hash(intent['values'])
+        evidence[0]['item'] = item
+        source = _hash([source, item])
     key = _hash([op['op'], op.get('commitment_id'), source, op.get('entry_id')])
     return dict(intent, op=op['op'], operation_id=key, source_id=source, source_refs=evidence,
                 quote=op.get('quote', row['content']), evidence=refs)
 
 
-def _span(intent):
+def _span(intent, *, alternate=False):
     ref, = intent['source_refs']
     scope = [intent.get('commitment_id'), ref['source'], ref['id'], ref['content_hash']]
     if intent.get('entry_id'):
         scope.append(intent['entry_id'])
+    elif intent['op'] == 'record':
+        item = ref.get('item')
+        if alternate:
+            item = None if item else _hash(intent['values'])
+        if item:
+            scope.append(item)
     key = _hash(scope)
     return key, ref['start_char'], ref['end_char']
 
@@ -168,8 +180,11 @@ def conflicts(intents):
 
 def previous(db, intent):
     key, start, end = _span(intent)
+    # A later background extraction can cite a span of a whole-turn append.
+    alternate, _, _ = _span(intent, alternate=True)
     rows = db.execute("""SELECT * FROM entry_receipts
-                      WHERE message_key=? AND start_char<? AND end_char>?""", (key, end, start)).fetchall()
+                      WHERE message_key IN (?,?) AND start_char<? AND end_char>?""",
+                      (key, alternate, end, start)).fetchall()
     if rows:
         if len(rows) != 1 or rows[0]['payload_hash'] != _payload_hash(intent):
             raise ValueError('entry_conflict')
