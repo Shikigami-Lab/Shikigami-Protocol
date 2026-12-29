@@ -173,6 +173,10 @@ def _detach_versions(db, versions):
         db.execute("UPDATE snapshots SET size=?, manifest=? WHERE id=?", (size, _json(manifest), snapshot))
 
 
+class PausedSource(PermissionError):
+    """The log is active now, but was paused when this message arrived."""
+
+
 class Commitments:
     def __init__(self, root, workspace_store):
         # Reuse the host-only versions DB so lifecycle and grant epochs change
@@ -189,8 +193,11 @@ class Commitments:
                 source_id TEXT, operation_id TEXT, file_id TEXT UNIQUE, epoch INTEGER,
                 approved_at REAL, UNIQUE(profile,instance,source_id),
                 UNIQUE(profile,instance,operation_id))""")
-            if not any(col[1] == "import_rows" for col in db.execute("PRAGMA table_info(commitments)")):
+            columns = {col[1] for col in db.execute("PRAGMA table_info(commitments)")}
+            if "import_rows" not in columns:
                 db.execute("ALTER TABLE commitments ADD COLUMN import_rows INTEGER")
+            if "pauses" not in columns:
+                db.execute("ALTER TABLE commitments ADD COLUMN pauses TEXT NOT NULL DEFAULT '[]'")
             db.execute("""CREATE TABLE IF NOT EXISTS commitment_backups(
                 task TEXT NOT NULL, snapshot TEXT NOT NULL, path TEXT NOT NULL,
                 modified REAL NOT NULL, digest TEXT NOT NULL, content BLOB NOT NULL,
@@ -643,9 +650,18 @@ class Commitments:
                     if not changed.rowcount:
                         raise PermissionError("Inactive managed grant")
                     epoch += 1
-                db.execute("""UPDATE commitments SET status=?, version=version+1,
+                pauses = json.loads(row["pauses"])
+                if action == "pause":
+                    pauses.append([time.time(), None])
+                elif action == "resume":
+                    if pauses:
+                        pauses[-1][1] = time.time()
+                    else:
+                        # Old paused logs have no recorded start of the gap.
+                        approved = time.time()
+                db.execute("""UPDATE commitments SET status=?, version=version+1, pauses=?,
                            file_id=?, epoch=?, approved_at=? WHERE id=?""",
-                           (status, file_id, epoch, approved, task_id))
+                           (status, _json(pauses), file_id, epoch, approved, task_id))
                 return _task(_lookup(db, *owner, task_id))
         except Exception:
             if grant:
@@ -687,6 +703,8 @@ class Commitments:
                     stamp = ref["timestamp"]
                     if type(stamp) not in (int, float) or not row["approved_at"] <= stamp < float("inf"):
                         raise PermissionError("Source outside authorization")
+                    if any(start <= stamp < end for start, end in json.loads(row["pauses"])):
+                        raise PausedSource()
             file = self.policy._owner(db, *owner, row["file_id"])
             if file["commitment"] != task_id:
                 raise PermissionError("Wrong file binding")

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from ..engine import StaleEngine
 from .budget import BudgetDenied
+from .commitments import PausedSource
 from .identity import Anchor
 from .transport import SendError
 from . import outbox
@@ -713,6 +714,12 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                     intent = outbox.prepare(op, work, batch.get('entry_targets'))
                     outbox.check_statement(m, work, intent)
                     receipt, fresh = outbox.deliver(commitments, version, work, intent, admit_delivery)
+                except PausedSource:
+                    # This source belongs to the ordinary conversation and may
+                    # still be eligible for other logs in this same batch.
+                    receipt = dict(op='skip_tracking', status='skipped', reason='paused',
+                                   id=intent['commitment_id'], version=intent['version'])
+                    fresh = False
                 except PermissionError:
                     raise _Revoked() from None
                 except outbox.StaleEntry:
@@ -735,6 +742,8 @@ async def run(m, work, *, decide, read, validate, allow_forget=False, max_reques
                 else:
                     if fresh:
                         outbox.confirm(db, intent, receipt)
+                    elif receipt['op'] == 'skip_tracking':
+                        outbox.release_stale(db, intent)
                     del deliveries[oid]
                     updated = deepcopy(state)
                     updated['results'].append(dict(receipt, operation_id=oid))

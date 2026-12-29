@@ -214,6 +214,26 @@ class CommitmentTests(unittest.TestCase):
             self.apply(record(task))
         self.assertEqual(self.rows(task), [])
 
+    def test_source_time_respects_each_tasks_pause_intervals_after_reopen(self):
+        first, other = self.create(), self.create()
+        start = time.time()
+        with patch("src.memory.v3.commitments.time.time", return_value=start + 1) as clock:
+            for offset, action in enumerate(("pause", "resume", "pause", "resume"), 1):
+                clock.return_value = start + offset
+                first = self.change(first, action)
+        self.service = Commitments(self.root, self.store)
+        for i in range(5):
+            ref = dict(source="single", speaker_role="user", id=i+1, timestamp=start+i)
+            self.apply(record(other, f"other-{i}", source_refs=[ref]))
+            intent = record(first, f"first-{i}", source_refs=[ref])
+            if i in (1, 3):
+                with self.assertRaises(PermissionError):
+                    self.apply(intent)
+            else:
+                self.apply(intent)
+        self.assertEqual(len(self.rows(first)), 3)
+        self.assertEqual(len(self.rows(other)), 5)
+
     def test_pause_resume_revoke_and_owner_export(self):
         task = self.create()
         self.apply(record(task))
