@@ -302,7 +302,7 @@ const SettingsMixin = {
       promptAutofillErrorRaw: '',
       promptAutofillShowDebug: false,
       specialDates: [],
-      newSpecialDate: { date: '', label: '' },
+      newSpecialDate: { month: '', date: '', label: '' },
       specialDatesOwner: '',
       specialDatesLoadError: false,
       specialDatesPending: new Map(),
@@ -795,6 +795,10 @@ const SettingsMixin = {
       return this.memoryProfileEffectiveEnabled && (this.memoryTabProfileForm.memory_v2_enabled ?? this.memoryGlobalForm.memory_v2_enabled);
     },
 
+    specialDateDays() {
+      const month = this.newSpecialDate.month;
+      return month ? new Date(2000, Number(month), 0).getDate() : 0;
+    },
     missingMemoryPreset() {
       const name = this.memoryTabProfileForm.extraction_llm_preset ?? this.memoryGlobalPreset;
       return this.isMissingModelPreset(name) ? name : '';
@@ -3037,7 +3041,7 @@ const SettingsMixin = {
       this.specialDatesOwner = '';
       this.specialDatesLoadError = false;
       this.specialDates = [];
-      this.newSpecialDate = { date: '', label: '' };
+      this.newSpecialDate = { month: '', date: '', label: '' };
       const pending = this.specialDatesPending.get(profileId);
       if (pending) {
         this.specialDates = pending.dates.slice();
@@ -3056,12 +3060,17 @@ const SettingsMixin = {
       }
     },
     addSpecialDate() {
-      if (!this.newSpecialDate.date || !this.newSpecialDate.label) return;
-      this.specialDates.push({ ...this.newSpecialDate });
-      this.newSpecialDate = { date: '', label: '' };
+      const { date, label, editing } = this.newSpecialDate;
+      if (!date || !label.trim()) return;
+      if (editing) this.specialDates.splice(this.specialDates.indexOf(editing), 1, { date, label });
+      else this.specialDates.push({ date, label });
+      this.newSpecialDate = { month: '', date: '', label: '' };
       return this.saveSpecialDates({ skipToast: true });
     },
     removeSpecialDate(idx) {
+      if (this.specialDates[idx] === this.newSpecialDate.editing) {
+        this.newSpecialDate = { month: '', date: '', label: '' };
+      }
       this.specialDates.splice(idx, 1);
       return this.saveSpecialDates({ skipToast: true });
     },
@@ -3070,6 +3079,10 @@ const SettingsMixin = {
       if (!profileId || profileId !== this.profileForm.profile_id) return;
       const snapshot = Object.freeze({ dates: this.specialDates.slice() });
       this.specialDatesPending.set(profileId, snapshot);
+      if (snapshot.dates.some(entry => entry.invalid)) {
+        this.setAutoSaveState('dates', 'error', profileId);
+        return false;
+      }
       this.setAutoSaveState('dates', 'saving', profileId);
       return this.queueSettingsWrite(`special-dates:${profileId}`, async () => {
         let ok = false;

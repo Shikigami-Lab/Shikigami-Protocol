@@ -2775,16 +2775,26 @@
                   <p v-else-if="specialDatesOwner !== profileForm.profile_id" class="form-hint">{{ t('loading') }}</p>
                   <template v-else>
                   <settings-save-status :state="settingsSaveState('dates', specialDatesOwner)"></settings-save-status>
-                  <button v-if="settingsSaveState('dates', specialDatesOwner) === 'error'" type="button" class="s-btn s-btn-secondary" @click="saveSpecialDates()">{{ t('agentRetry') }}</button>
-                  <div v-for="(entry, idx) in specialDates" :key="idx" style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
-                    <span style="font-size:13px;min-width:52px;">{{ entry.date }}</span>
-                    <span style="font-size:13px;flex:1;">{{ entry.label }}</span>
-                    <button type="button" class="s-btn s-btn-danger" style="font-size:12px;padding:4px 10px;" @click="removeSpecialDate(idx)">{{ t('btnDeleteDate') }}</button>
+                  <p v-if="specialDates.some(entry => entry.invalid)" class="form-hint" role="alert">{{ t('specialDateInvalid') }}</p>
+                  <button v-else-if="settingsSaveState('dates', specialDatesOwner) === 'error'" type="button" class="s-btn s-btn-secondary" @click="saveSpecialDates()">{{ t('agentRetry') }}</button>
+                  <div v-for="(entry, idx) in specialDates" :key="idx" class="special-date-row">
+                    <span>{{ entry.date }}</span>
+                    <span class="special-date-label">{{ entry.label }}</span>
+                    <button v-if="entry.invalid" type="button" class="s-btn s-btn-small s-btn-secondary"
+                      @click="newSpecialDate = { month: '', date: '', label: entry.label, editing: entry }">{{ t('specialDateFix') }}</button>
+                    <button type="button" class="s-btn s-btn-small s-btn-danger" @click="removeSpecialDate(idx)">{{ t('btnDeleteDate') }}</button>
                   </div>
-                  <div style="display:flex;gap:8px;margin-top:6px;">
-                    <input class="form-input" style="width:80px;" placeholder="MM-DD" v-model="newSpecialDate.date" maxlength="5" />
-                    <input class="form-input" style="flex:1;" :placeholder="t('phDateLabel')" v-model="newSpecialDate.label" />
-                    <button type="button" class="s-btn s-btn-secondary" style="font-size:12px;padding:4px 10px;" @click="addSpecialDate">{{ t('btnAddDate') }}</button>
+                  <div class="special-date-row">
+                    <select class="form-select" :aria-label="t('specialDateMonth')" v-model="newSpecialDate.month" @change="newSpecialDate.date = ''">
+                      <option disabled value="">{{ t('specialDateMonth') }}</option>
+                      <option v-for="m in 12" :key="m" :value="String(m).padStart(2, '0')">{{ m }}</option>
+                    </select>
+                    <select class="form-select" :aria-label="t('specialDateDay')" v-model="newSpecialDate.date" :disabled="!newSpecialDate.month">
+                      <option disabled value="">{{ t('specialDateDay') }}</option>
+                      <option v-for="d in specialDateDays" :key="d" :value="newSpecialDate.month + '-' + String(d).padStart(2, '0')">{{ d }}</option>
+                    </select>
+                    <input class="form-input special-date-label" :placeholder="t('phDateLabel')" :aria-label="t('phDateLabel')" v-model="newSpecialDate.label" />
+                    <button type="button" class="s-btn s-btn-secondary" :disabled="!newSpecialDate.date || !newSpecialDate.label.trim()" @click="addSpecialDate">{{ t(newSpecialDate.editing ? 'specialDateUpdate' : 'btnAddDate') }}</button>
                   </div>
                   </template>
                 </div>

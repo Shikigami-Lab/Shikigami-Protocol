@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from src.config.prompt_loader import get_locale, get_prompt, get_raw, render
 from src.prompt.base import BuildContext, PromptSegment, SegmentResult
 from src.prompt.registry import register
-from src.utils.memory_time import dialogue_time_rule
+from src.utils.memory_time import annual_date, dialogue_time_rule
 
 logger = logging.getLogger(__name__)
 
@@ -159,12 +159,8 @@ def _check_special_dates(now: datetime, profile: Dict[str, Any], locale: str) ->
 
     for entry in (profile.get("special_dates") or []):
         try:
-            date_str = (entry.get("date") or "").strip()
+            date_str = annual_date(entry.get("date") or "")
             date_label = entry.get("label", "特殊日期")
-            if len(date_str) == 10 and "-" in date_str:
-                date_str = date_str[5:]
-            elif len(date_str) == 4 and date_str.isdigit():
-                date_str = f"{date_str[0:2]}-{date_str[2:4]}"
             for offset in range(4):
                 check = now + timedelta(days=offset)
                 if check.strftime("%m-%d") == date_str:

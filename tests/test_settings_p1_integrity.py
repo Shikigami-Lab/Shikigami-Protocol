@@ -46,6 +46,33 @@ class SettingsIntegrityTests(unittest.TestCase):
         self.config = self.app.state.config = AppConfig()
         self.client = stack.enter_context(TestClient(self.app, base_url="http://127.0.0.1:7788"))
 
+    def test_annual_dates_normalize_and_match_without_rewriting_old_cards_on_read(self):
+        from datetime import datetime
+        from src.prompt.segments.time_context import _check_special_dates
+
+        path = self.profiles / "example.json"
+        url = "/profiles/example/special_dates"
+        old = dict(special_dates=[dict(date=d, label=d) for d in ("3-7", "0307", "2020-03-07", "02-31")])
+        path.write_text(json.dumps(old), encoding="utf-8")
+        rows = self.client.get(url).json()["dates"]
+        self.assertEqual([r["date"] for r in rows], ["03-07"] * 3 + ["02-31"])
+        self.assertTrue(rows[-1]["invalid"])
+        notices = _check_special_dates(datetime(2027, 3, 7), old, "en")
+        for label in ("3-7", "0307", "2020-03-07"):
+            self.assertTrue(any(label in item for item in notices))
+        for value in ("02-31", "0-1", "13-01"):
+            response = self.client.put(url, json=dict(dates=[dict(date=value, label="test")]))
+            self.assertEqual(response.status_code, 422)
+        self.assertEqual(json.loads(path.read_bytes()), old)
+        data = [dict(date="1-1", label="Opening"), dict(date="2-29", label="Leap")]
+        self.assertEqual(self.client.put(url, json=dict(dates=data)).status_code, 200)
+        card = json.loads(path.read_bytes())
+        self.assertEqual([r["date"] for r in card["special_dates"]], ["01-01", "02-29"])
+        for now, label, due in ((datetime(2027, 12, 30), "Opening", True),
+                                (datetime(2028, 2, 29), "Leap", True),
+                                (datetime(2027, 2, 28), "Leap", False)):
+            self.assertEqual(any(label in n for n in _check_special_dates(now, card, "zh")), due)
+
     def test_global_state_switches_survive_restart_and_partial_clients(self):
         path = "/settings/engines"
         flags = {"emotion_enabled": False, "affinity_enabled": True, "energy_enabled": False}

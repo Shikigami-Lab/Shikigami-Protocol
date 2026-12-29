@@ -27,7 +27,8 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from src.utils.memory_time import annual_date
 
 from src.api import memory_v3_settings as v3_settings
 from src.config.app_config import DEFAULT_CURATION_ACTIVE_LIMIT, DEFAULT_CURATION_BATCH_SIZE, MAX_CURATION_BATCH_SIZE
@@ -3841,6 +3842,11 @@ class SpecialDateEntry(BaseModel):
     date: str   # "MM-DD"
     label: str  # e.g. "生日"
 
+    @field_validator("date")
+    @classmethod
+    def normalize_date(cls, value):
+        return annual_date(value)
+
 class SpecialDatesBody(BaseModel):
     dates: List[SpecialDateEntry]
 
@@ -3853,7 +3859,13 @@ async def get_special_dates(profile_id: str):
         raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
     with open(path, "r", encoding="utf-8") as f:
         card = json.load(f)
-    return {"dates": card.get("special_dates", [])}
+    dates = card.get("special_dates", [])
+    for entry in dates:
+        try:
+            entry["date"] = annual_date(entry.get("date") or "")
+        except ValueError:
+            entry["invalid"] = True
+    return {"dates": dates}
 
 
 @router.put("/profiles/{profile_id}/special_dates")

@@ -12,6 +12,17 @@ _FLOATING_DATE = re.compile(
 )
 
 
+def annual_date(value: str) -> str:
+    """Month and day for an annual reminder, including legacy MMDD and ISO dates."""
+    raw = value.strip()
+    if len(raw) == 4 and raw.isdecimal():
+        raw = raw[:2] + "-" + raw[2:]
+    if raw.count("-") == 2:
+        return datetime.strptime(raw, "%Y-%m-%d").strftime("%m-%d")
+    # Use a leap year because an annual reminder can fall on February 29.
+    return datetime.strptime("2000-" + raw, "%Y-%m-%d").strftime("%m-%d")
+
+
 def has_floating_date(text: str) -> bool:
     return bool(_FLOATING_DATE.search(text or ''))
 
