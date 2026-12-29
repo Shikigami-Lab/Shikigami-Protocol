@@ -44,21 +44,18 @@ _KEEPALIVE_INTERVAL = 25  # seconds
 @router.get("/events/messages")
 async def message_events(session_id: str, request: Request):
     """SSE stream — subscribe to real-time messages for a session."""
-    q = broadcast.subscribe(session_id)
-    n = broadcast.subscriber_count(session_id)
-    _log_debug("sse_connect", session_id=session_id, subscriber_count=n)
-
     async def generate():
-        # Handshake
-        manager = getattr(request.app.state, "session_manager", None)
-        notices = {}
-        if manager:
-            for session in manager.list_sessions():
-                notice = session.get_proactive_notice()
-                if notice:
-                    notices[session.id] = notice
-        yield f"data: {json.dumps({'type': 'connected', 'session_id': session_id, 'proactive_notices': notices})}\n\n"
+        q = broadcast.subscribe(session_id)
         try:
+            _log_debug("sse_connect", session_id=session_id, subscriber_count=broadcast.subscriber_count(session_id))
+            manager = getattr(request.app.state, "session_manager", None)
+            notices = {}
+            if manager:
+                for session in manager.list_sessions():
+                    notice = session.get_proactive_notice()
+                    if notice:
+                        notices[session.id] = notice
+            yield f"data: {json.dumps({'type': 'connected', 'session_id': session_id, 'proactive_notices': notices})}\n\n"
             while True:
                 if await request.is_disconnected():
                     break

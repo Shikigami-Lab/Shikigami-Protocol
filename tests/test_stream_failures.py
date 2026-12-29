@@ -48,6 +48,27 @@ class InterruptedReplyTests(unittest.IsolatedAsyncioTestCase):
             "model": "fake", "base_url": "http://127.0.0.1:1/v1"})
         return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=config, **state)))
 
+    async def test_event_subscription_lives_only_while_stream_is_open(self):
+        from src.api import events
+        from src.core.broadcast import BroadcastManager
+        bus = BroadcastManager()
+        request = self.app()
+        async def connected():
+            return False
+        request.is_disconnected = connected
+        with patch.object(events, "broadcast", bus), patch.object(events, "_log_debug"):
+            for steps in (0, 1, 2):
+                stream = (await events.message_events("leaf", request)).body_iterator
+                self.assertEqual(bus.subscriber_count("leaf"), 0)
+                if steps:
+                    await anext(stream)
+                    self.assertEqual(bus.subscriber_count("leaf"), 1)
+                if steps == 2:
+                    await bus.push("leaf", {"type": "update"})
+                    self.assertIn("update", await anext(stream))
+                await stream.aclose()
+                self.assertEqual(bus.subscriber_count("leaf"), 0)
+
     async def test_deferred_group_callbacks_use_each_speakers_own_session(self):
         store = FakeStore()
         names = ["pine", "elm", "fir"]
