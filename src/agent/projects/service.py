@@ -183,8 +183,6 @@ class Projects:
         try:
             with self.db.write() as db:
                 rows = self._admit(db, session, revision)
-                if len(rows) >= 40:
-                    raise ValueError("Project limit reached")
                 for row in rows:
                     same_goal = _key(row["intent"]) == _key(decision.intent)
                     same_topic = decision.topic and _key(row.get("topic", "")) == _key(decision.topic)

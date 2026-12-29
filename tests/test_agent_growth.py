@@ -45,6 +45,20 @@ class GrowthTests(unittest.IsolatedAsyncioTestCase):
         return self.rt.projects.create(self.session, Decision(op="create", title=f"Shade {n}",
             intent=f"Compare pigment {n}", step="Mix a swatch"))
 
+    def test_ended_project_history_does_not_consume_active_slots(self):
+        projects = self.rt.projects
+        for i in range(42):
+            item = self.project(i)
+            projects.control(self.session, item["id"], item["version"], "abandon")
+        latest = self.project(42)
+        self.assertEqual(latest["state"], "active")
+        self.assertEqual(len(projects.list(self.pid)), 43)
+        with self.assertRaises(ValueError):
+            self.project(42)
+        self.opts["projects_enabled"] = False
+        with self.assertRaises(ValueError):
+            self.project(43)
+
     def test_resume_and_concurrent_create_share_four_slots(self):
         store = self.rt.projects
         rows = [self.project(i) for i in range(4)]
