@@ -410,7 +410,6 @@ const App = {
       voiceRecording: false,
       _mediaRecorder: null,
       _voiceStream: null,
-      _voiceChunks: [],
       _voiceVadSilenceStart: null,
       _voiceRecordStartTime: 0,
       _voiceVadIntervalId: null,
@@ -2360,11 +2359,12 @@ const App = {
         return;
       }
       this._startingVoice = true;
-      this._voiceChunks = [];
+      const chunks = [];
+      const draft = this.voiceDraft();
+      const current = () => clip ? clip.current() : draft.epoch === this.workspaceProfileEpoch;
       this._voiceVadSilenceStart = null;
       this._voiceHadSpeech = false;
       this._voiceRecordStartTime = Date.now();
-      if (!clip) this._sttBaseText = this.inputText;
       const silenceTimeoutMs = this.voiceSilenceTimeoutMs || 500;
       const maxDurationMs = this.voiceMaxDurationMs || 30000;
       const minDurationMs = this.voiceMinDurationMs || 500;
@@ -2372,29 +2372,29 @@ const App = {
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (clip && !clip.current()) { stream.getTracks().forEach(t => t.stop()); return; }
+        if (!current()) { stream.getTracks().forEach(t => t.stop()); return; }
         const track = stream.getAudioTracks?.()[0];
         if (track?.applyConstraints) await track.applyConstraints(this.voiceConstraints().audio).catch(() => {});
-        if (clip && !clip.current()) { stream.getTracks().forEach(t => t.stop()); return; }
+        if (!current()) { stream.getTracks().forEach(t => t.stop()); return; }
         this._voiceStream = stream;
         const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
         this._voiceMime = mime;
         this._mediaRecorder = new MediaRecorder(this._voiceStream);
         this._mediaRecorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) this._voiceChunks.push(e.data);
+          if (e.data && e.data.size > 0) chunks.push(e.data);
         };
         this._mediaRecorder.onstop = () => {
           this._cleanupVoiceStream();
-          const blob = new Blob(this._voiceChunks, { type: mime });
-          this._voiceChunks = [];
+          const blob = new Blob(chunks, { type: mime });
           if (clip) { clip.finish(blob); return; }
+          if (!current()) return;
           // 整段录音从未检测到声音：跳过 STT 请求，直接重启监听
           if (!this._voiceHadSpeech && this.voiceConversationMode) {
             this.setStatus('statusReady');
             this._scheduleVoiceConversationNext(0);
             return;
           }
-          if (blob.size > 0) this._sendAudioToStt(blob);
+          if (blob.size > 0) this._sendAudioToStt(blob, false, draft);
         };
         this._mediaRecorder.start(500);
         this.voiceRecording = true;
@@ -2616,7 +2616,12 @@ const App = {
       return new Blob([buf], { type: 'audio/wav' });
     },
 
-    async _sendAudioToStt(blob, transcribeOnly = false) {
+    voiceDraft() {
+      return { epoch: this.workspaceProfileEpoch, text: this.inputText, image: this.pendingScreenshot };
+    },
+
+    async _sendAudioToStt(blob, transcribeOnly = false, draft = this.voiceDraft()) {
+      const switched = () => !transcribeOnly && draft.epoch !== this.workspaceProfileEpoch;
       this.setStatus('statusRecognizing');
       const lang = this.voiceInputLang || this.sttConfig.language || 'zh';
       const params = new URLSearchParams({ lang, short: '1' });
@@ -2626,6 +2631,7 @@ const App = {
       try {
         audioBlob = await this._blobToWav(blob);
       } catch (e) {
+        if (switched()) return;
         if (transcribeOnly) return '';
         uiLog('stt', 'wav convert failed');
         this.showToastKey('uiAudioConversion', 'error');
@@ -2633,6 +2639,7 @@ const App = {
         return;
       }
 
+      if (switched()) return;
       const formData = new FormData();
       formData.append('audio', audioBlob, 'audio.wav');
       try {
@@ -2641,6 +2648,7 @@ const App = {
           body: formData,
         });
         const data = await res.json().catch(() => ({}));
+        if (switched()) return;
         if (!res.ok) {
           if (transcribeOnly) return '';
           const err = data.error || res.statusText;
@@ -2650,28 +2658,27 @@ const App = {
         }
         const text = (data.text || '').trim();
         if (transcribeOnly) return text;
-        const baseText = this._sttBaseText ?? '';
-        this._sttBaseText = '';
         if (!text) {
           // 无识别结果（静默/噪声）：立即重新监听，不等 resumeDelay
-          this.inputText = baseText;
           this.setStatus('statusReady');
           if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);
           return;
         }
         const mode = this.voiceConversationMode ? 'send' : (this.voiceInputResultMode || 'fill');
-        if (mode === 'send') {
+        if (mode === 'send' && this.inputText === draft.text && this.pendingScreenshot === draft.image) {
           this.inputText = text;
           await this.sendMessage();
+          if (switched()) return;
           // TTS completion resumes listening after the last scheduled source ends.
           // 对话模式 + TTS 关闭：用固定延迟（给 AI 一些时间回答）
           if (this.voiceConversationMode && !this.ttsEnabled) this._scheduleVoiceConversationNext();
         } else {
-          // fill 模式：用 baseText + 最终识别结果（而非 partial+拼接）
-          this.inputText = (baseText + (baseText && text ? ' ' : '') + text).trim();
+          // Preserve edits made during recognition and leave them unsent.
+          this.inputText = this.inputText ? this.inputText + ' ' + text : text;
         }
         this.setStatus('statusReady');
       } catch (e) {
+        if (switched()) return;
         if (transcribeOnly) return '';
         this.showToastKey('uiSttRequestFailed', 'error', ': ' + e.message);
         if (this.voiceConversationMode) this._scheduleVoiceConversationNext(0);

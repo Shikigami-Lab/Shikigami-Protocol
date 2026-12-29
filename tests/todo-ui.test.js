@@ -52,6 +52,32 @@ function harness(fetchImpl = async () => response([])) {
   return { model, sandbox, dispose: () => stops.forEach(stop => stop()) };
 }
 
+test('delayed microphone results stay with the recording view and preserve edits', async () => {
+  for (const step of ['switch', 'group', 'return', 'type', 'silence', 'same']) {
+    const pending = deferred();
+    const { model, sandbox, dispose } = harness(() => pending.promise);
+    try {
+      Object.assign(sandbox, { FormData, Blob, URLSearchParams });
+      model._blobToWav = async () => new Blob(['audio']);
+      model.voiceInputResultMode = 'send';
+      model.setStatus = () => {};
+      const sent = [];
+      model.sendMessage = async () => sent.push(model.inputText);
+      const result = model._sendAudioToStt({});
+      await flush();
+      if (step === 'switch' || step === 'return') model.currentSessionId = 'b';
+      if (step === 'group') model.currentGroupId = 'team';
+      if (step === 'return') model.currentSessionId = 'a';
+      if (step !== 'same' && step !== 'return') model.inputText = 'notes';
+      pending.resolve({ ok: true, json: async () => ({ text: step === 'silence' ? '' : 'blue' }) });
+      await result;
+      assert.deepEqual(sent, step === 'same' ? ['blue'] : [], step);
+      if (step !== 'same') assert.equal(model.inputText,
+        step === 'return' ? '' : step === 'type' ? 'notes blue' : 'notes', step);
+    } finally { dispose(); }
+  }
+});
+
 test('reminder refresh preserves rendered messages until their text or visible history changes', async () => {
   const { model, dispose } = harness();
   try {
