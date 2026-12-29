@@ -3,8 +3,11 @@ import json
 import logging
 import os
 import shutil
+import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -298,17 +301,17 @@ async def backup_session_memory(session_id: str, request: Request):
     copied = []
     errors = []
 
-    # Flush all WAL data into the main .db file before copying, so the backup
-    # is self-contained and consistent without needing the -wal/-shm files.
-    try:
-        conn = session.conversation_store._conn
-        if conn is not None:
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    except Exception as e:
-        errors.append(f"wal_checkpoint warning: {e}")
+    # A reader can keep committed messages in the WAL. Copy the database
+    # through SQLite, without depending on a checkpoint or closing the chat.
+    def _copy(src, dst):
+        if Path(src).name != "chat_records.db" or Path(src).parent != Path(session.storage_root):
+            return shutil.copy2(src, dst)
+        with closing(sqlite3.connect(Path(src).resolve().as_uri() + "?mode=ro", uri=True)) as live:
+            with closing(sqlite3.connect(dst)) as backup:
+                live.backup(backup)
+                backup.execute("PRAGMA journal_mode=DELETE")
+        return dst
 
-    # Back up the entire profile directory so any future file types are included automatically.
-    # Exclude -wal/-shm files: after checkpoint they are empty, so excluding them is safe.
     def _ignore(dir_path, names):
         return {n for n in names if n.endswith((".db-wal", ".db-shm"))}
 
@@ -316,6 +319,7 @@ async def backup_session_memory(session_id: str, request: Request):
         shutil.copytree(
             session.storage_root,
             backup_dir,
+            copy_function=_copy,
             ignore=_ignore,
             ignore_dangling_symlinks=True,
         )
