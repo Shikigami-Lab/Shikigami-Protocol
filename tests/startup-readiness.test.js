@@ -14,6 +14,23 @@ const section = (from, to) => {
   return main.slice(begin, end);
 };
 
+test('startup leaves an existing listener alone and releases its own probe', async () => {
+  const host = '127.0.0.1';
+  const listener = require('node:net').createServer();
+  await new Promise(resolve => listener.listen(0, host, resolve));
+  const { port } = listener.address();
+  const probe = vm.runInNewContext(section('function checkServerPort(', '// ─────────────────── Python server')
+    + 'checkServerPort', { require });
+  try {
+    await assert.rejects(probe(host, port), { code: 'EADDRINUSE' });
+    assert.equal(listener.listening, true);
+  } finally {
+    await new Promise(resolve => listener.close(resolve));
+  }
+  await probe(host, port);
+  await probe(host, port);
+});
+
 // Exercise the actual readiness probe and its caller with a virtual clock.
 async function launch({ readyAt = Infinity, exitAt, stall = false, status = 200 }) {
   let now = 0;

@@ -26,7 +26,7 @@ const {
   shell,
   dialog,
 } = require('electron');
-const { spawn, exec } = require('child_process');
+const { spawn } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const path = require('path');
 const http = require('http');
@@ -455,35 +455,13 @@ function createSetupWizardWindow() {
   });
 }
 
-// ─────────────────── Port cleanup ───────────────────
-
-/**
- * On Windows: find and kill any process LISTENING on the given port.
- * Waits 600 ms after kill so the OS has time to release the socket.
- */
-function killPortOwner(port) {
-  return new Promise((resolve) => {
-    if (process.platform !== 'win32') { resolve(); return; }
-
-    exec(`netstat -ano | findstr :${port}`, (err, stdout) => {
-      if (!stdout) { resolve(); return; }
-
-      const pids = new Set();
-      for (const line of stdout.split('\n')) {
-        if (!line.includes('LISTENING')) continue;
-        const parts = line.trim().split(/\s+/);
-        const pid = parts[parts.length - 1];
-        if (pid && /^\d+$/.test(pid) && pid !== '0') pids.add(pid);
-      }
-
-      if (!pids.size) { resolve(); return; }
-
-      console.log(`[electron] killing stale process(es) on port ${port}: ${[...pids].join(', ')}`);
-      for (const pid of pids) {
-        spawn('taskkill', ['/F', '/PID', pid], { stdio: 'ignore' });
-      }
-      setTimeout(resolve, 600); // wait for OS to release port
-    });
+// Test the configured endpoint before probing readiness. A listener started
+// by another application is never ours to stop or use as the chat backend.
+function checkServerPort(host, port) {
+  return new Promise((resolve, reject) => {
+    const probe = require('node:net').createServer();
+    probe.once('error', reject);
+    probe.listen({ host, port }, () => probe.close(resolve));
   });
 }
 
@@ -1351,9 +1329,18 @@ app.whenReady().then(async () => {
 
   setSplashProgress(10, 'Config loaded');
 
-  // 3. Kill any stale process still holding the port
-  await killPortOwner(SERVER_PORT);
-  setSplashProgress(20, 'Releasing port...');
+  // 3. Leave other applications and independently started servers alone.
+  try {
+    await checkServerPort(SERVER_HOST, SERVER_PORT);
+  } catch (error) {
+    dialog.showErrorBox('Local service / 本地服务',
+      `Cannot listen on ${SERVER_HOST}:${SERVER_PORT} (${error.code}). Close the conflicting app or change the server port in config/app.yaml.\n\n` +
+      `无法使用 ${SERVER_HOST}:${SERVER_PORT}（${error.code}）。请关闭占用端口的程序，或修改 config/app.yaml 中的端口。`);
+    isQuitting = true;
+    app.quit();
+    return;
+  }
+  setSplashProgress(20, 'Starting service...');
 
   // 4. Show splash (loads local static/splash.html); ready-to-show will sync current progress
   createSplashWindow();
