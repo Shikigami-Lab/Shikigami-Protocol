@@ -901,7 +901,7 @@ class AseEngine:
             pipeline_mode="ase",
             extra_context={
                 "ase_vlm_description": vlm_description,
-                "ase_screen_historical": bool(scene and scene.get("historical")),
+                "ase_screen_historical": bool(scene and scene.get("status") != "confirmed"),
                 "ase_last_content": last_ase_content,
                 "ase_recent_proactive": recent_proactive,
                 "ase_greeting_hint": greeting_hint,

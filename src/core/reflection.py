@@ -810,7 +810,7 @@ class ReflectionEngine:
                 from src.usage.context import exclude_diagnostics
                 exclude_diagnostics()
                 messages[0]["content"] += as_context(scene)
-                if scene.get("status") == "confirmed" and scene.get("description"):
+                if scene.get("description"):
                     visual = (getattr(service, "seen", None), scene)
             if (not pending_results and autonomy is not None and autonomy.enabled(session)
                     and runtime.access_for(session.profile_id).get("screen_enabled")):

@@ -53,7 +53,11 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_same_image_ttl_and_short_reuse(self):
         a, b = await asyncio.gather(self.observe(), self.observe())
-        self.assertEqual(a, b)
+        self.assertEqual(a["status"], "confirmed")
+        self.assertEqual(b["status"], "cached")
+        self.assertEqual(a["description"], b["description"])
+        self.assertIn("captured_at", b)
+        self.assertIn("earlier description", as_context(b))
         self.service.capture.assert_awaited_once()
         self.assertNotIn("private heading", as_context(a))
         self.now += 600
@@ -93,6 +97,36 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read(), "")
         self.service.capture.assert_awaited_once()
         self.send.assert_awaited_once()
+
+    async def test_local_changes_across_window_regions_share_the_existing_limits(self):
+        def overlay(x, y, width, height):
+            image = Image.new("RGB", (800, 450), (25, 25, 25))
+            image.paste("white", (x, y, x + width, y + height))
+            data = BytesIO()
+            image.save(data, "PNG")
+            return base64.b64encode(data.getvalue()).decode()
+
+        original = fingerprint(frame(25))
+        for x, y in ((0, 0), (320, 180), (640, 360)):
+            self.assertTrue(changed(original, fingerprint(overlay(x, y, 160, 90))))
+        self.assertFalse(changed(original, fingerprint(overlay(300, 200, 5, 18))))
+        await self.observe()
+        self.service.capture.return_value = overlay(320, 180, 160, 90)
+        self.now += 60
+        waiting = await self.observe()
+        self.assertEqual(waiting["status"], "unconfirmed")
+        self.assertNotIn("description", waiting)
+        self.send.assert_awaited_once()
+        self.now += 240
+        self.send.return_value = "A dialog appeared"
+        fresh = await self.observe()
+        self.assertEqual(fresh["status"], "confirmed")
+        self.assertEqual(fresh["description"], "A dialog appeared")
+        self.now += 60
+        cached = await self.observe()
+        self.assertEqual(cached["status"], "cached")
+        self.assertEqual(cached["age_seconds"], 60)
+        self.assertEqual(self.send.await_count, 2)
 
     async def test_change_during_cooldown_drops_old_caption(self):
         await self.observe()
@@ -208,7 +242,8 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
                 first = await self.observe()
                 await self.observe()
                 if not changing:
-                    self.assertEqual(first["status"], "confirmed")
+                    self.assertEqual(first["status"], "confirmed" if first["age_seconds"] == 0 else "cached")
+                    self.assertEqual(first["description"], "Editing")
                 self.now += 180
             self.assertEqual(self.send.await_count, expected)
 
