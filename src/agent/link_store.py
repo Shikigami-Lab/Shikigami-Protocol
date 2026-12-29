@@ -8,7 +8,7 @@ Permission/cancel checks and the external effect remain the runtime's job; a
 receipt cannot make an external tool exactly-once across a crash.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import math
@@ -674,7 +674,8 @@ class LinkStore:
             db.execute("UPDATE runs SET last_seq=?,updated_at=? WHERE run_id=?", (seq, time.time(), run_id))
             return dict(json.loads(payload), seq=seq)
 
-    def finish_run(self, run_id, state, error=None, *, publish_result=False, model_requests=0, outcome=None):
+    def finish_run(self, run_id, state, error=None, *, publish_result=False, model_requests=0, outcome=None,
+                   discovery=None):
         """Finish a run, optionally publishing its bounded summary atomically."""
         _id(run_id, "run_id")
         if not isinstance(state, str) or state not in _TERMINAL:
@@ -697,14 +698,19 @@ class LinkStore:
             else:
                 db.execute("UPDATE runs SET state=?,error=?,updated_at=? WHERE run_id=?",
                            (state, error, time.time(), run_id))
+                if discovery is not None:
+                    self.remember_discovery(run["profile_id"], dict(discovery, run_id=run_id), transaction=db)
             if publish_result:
                 self._enqueue_result(db, run["profile_id"], run_id, "task-finished", payload)
             return self._decode_run(db, self._run(db, run_id))
 
-    def remember_discovery(self, profile_id, evidence):
-        """Keep bounded, expiring sets of public sources, never the search prompt."""
-        payload = _json(evidence, maximum=32768)
-        with self._transaction(write=True) as db:
+    def remember_discovery(self, profile_id, evidence, *, transaction=None):
+        """A discovery contains separate public results, not a single tool message."""
+        _json({k: v for k, v in evidence.items() if k != "sources"})
+        for source in evidence.get("sources", ()):
+            _json(source)
+        payload = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
+        with (nullcontext(transaction) if transaction is not None else self._transaction(write=True)) as db:
             run = self._run(db, evidence["run_id"], current=True)
             if (run["profile_id"] != profile_id or run["origin"] != "proactive"
                     or run["state"] not in ("completed", "failed") or run["assistant_message_id"]):

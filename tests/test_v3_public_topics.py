@@ -174,6 +174,23 @@ class PublicResearchTests(unittest.IsolatedAsyncioTestCase):
         for public in (FOCUSED, "Prism spectrum", url, "Public page excerpt"):
             self.assertIn(public, str(sent[1]["contents"]))
 
+    async def test_discovery_and_completion_commit_together_and_survive_reopen(self):
+        owner = self.session.profile_id
+        store = self.runtime.store
+        store.begin_run("catalog", owner, owner, origin="proactive", public_topic_id=self.topic)
+        sources = [dict(url=f"https://example.org/{n}", title=str(n), snippet="layer " * 100)
+                   for n in range(105)]
+        with patch.object(store, "remember_discovery", side_effect=ValueError("save failed")):
+            with self.assertRaises(ValueError):
+                store.finish_run("catalog", "completed", discovery=dict(sources=sources))
+        self.assertEqual(store.get_run("catalog", owner)["state"], "running")
+        store.finish_run("catalog", "completed", discovery=dict(sources=sources))
+        reopened = type(store)(self.runtime.data_root / "links.sqlite3")
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.pending_discovery(owner, "catalog")["sources"], sources)
+        reopened.forget_discovery(owner, "catalog")
+        self.assertIsNone(store.pending_discovery(owner, "catalog"))
+
     async def test_pending_research_survives_a_distinct_search_until_dismissed(self):
         owner = self.session.profile_id
         store = self.runtime.store

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -90,6 +91,7 @@ class _Run:
     research_batches: list = field(default_factory=list, repr=False)
     research_pages: dict = field(default_factory=dict, repr=False)
     research_sources: dict = field(default_factory=dict, repr=False)
+    keep_discovery: bool = False
     research_fetch_urls: set = field(default_factory=set, repr=False)
     cancel_requested: bool = False
     model_preset: dict = field(default_factory=dict, repr=False)
@@ -566,8 +568,20 @@ class AgentRuntime:
                         'artifacts': run.artifacts, 'artifacts_truncated': event.get('artifacts_truncated', False)}
                        if autonomous else None)
             publish_result = valid and run.origin != 'proactive' and (autonomous or run.used_tools or kind != 'completed')
-            self.store.finish_run(run.id, kind, projected.get('error'), publish_result=publish_result,
-                                  model_requests=run.gateway.requests, outcome=outcome)
+            discovery = None
+            if (run.keep_discovery and valid and not run.cancel_requested and run.research_sources
+                    and (kind == 'completed' or kind == 'failed' and run.gateway.limit_reached)):
+                discovery = dict(summary=run.autonomy_summary if kind == 'completed' else '',
+                                 sources=list(run.research_sources.values()))
+            try:
+                self.store.finish_run(run.id, kind, projected.get('error'), publish_result=publish_result,
+                                      model_requests=run.gateway.requests, outcome=outcome, discovery=discovery)
+            except (ValueError, sqlite3.Error):
+                if discovery is None:
+                    raise
+                kind = 'failed'
+                projected['error'] = 'Could not save research for sharing.'
+                self.store.finish_run(run.id, kind, projected['error'], model_requests=run.gateway.requests)
             run.terminal = True
             run.pending_approvals.clear()
             for service, needed in ((self.skills, run.skill_reads), (self.projects, run.project)):

@@ -54,6 +54,7 @@
   // host messages, leaving tool output and unrelated errors untouched.
   const workspaceRepair = 'After tasks stop, back up profiles/<id>/workspace/, then move excess ordinary files outside it or shorten deep paths. Retry within 500 files, 2,000 entries, 16 levels, 10 MiB per file and 50 MiB total.';
   const workspaceNotices = new Map([
+    ['Could not save research for sharing.', 'agentDiscoverySaveFailed'],
     ['Tasks cannot delete, move or rename original files. No workspace edits were saved. Request a copy under a new name, or manage ordinary files manually after tasks stop.', 'agentWorkspaceRemovalDenied'],
     ['A target is unavailable or already exists. No files saved. Refresh the workspace and choose a new filename.', 'agentWorkspaceTargetConflict'],
     ['Workspace changed or output could not be published. Review files before retrying.', 'agentWorkspacePublishFailed'],

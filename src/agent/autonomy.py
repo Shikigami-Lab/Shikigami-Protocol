@@ -142,7 +142,7 @@ class AutonomyRunner:
             run = await self._admit(session, query, cycle_id, "proactive", discovery=True)
             if run is None:
                 return False
-            task = asyncio.create_task(self._discover(session, run), name="discovery-" + run.id)
+            task = asyncio.create_task(self._consume(run), name="discovery-" + run.id)
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
             return True
@@ -172,17 +172,6 @@ class AutonomyRunner:
         if run is None:
             return None
         return await self._research_result(session, run)
-
-    async def _discover(self, session, run):
-        try:
-            evidence = await self._research_result(session, run)
-            if evidence:
-                self.runtime.store.remember_discovery(session.profile_id, evidence)
-        except Exception:
-            logger.warning("Could not retain public discovery")
-        finally:
-            if not run.terminal:
-                await self.runtime.cancel(run.id, run.profile_id)
 
     async def _research_result(self, session, run):
         try:
@@ -261,6 +250,7 @@ class AutonomyRunner:
                 run = runtime.prepare(session, messages, preset, request_id=admission, origin=origin,
                                       scheduled=scheduled, discovery_id=discovery_id)
             run.gateway.max_requests = allowance
+            run.keep_discovery = discovery
             return run
         except Exception:
             if run is not None:
