@@ -86,7 +86,6 @@ class Skills:
             sources = self.runtime.store.activity_sources(pid, instance, {data["source_run"]})
             if sources.get(data["source_run"], {}).get("state") != "completed":
                 raise ValueError("Source is not available for this instance")
-        rows = self.list(pid)
         previous = None
         if data["id"]:
             previous = self.db.get(pid, data["id"])
@@ -95,10 +94,10 @@ class Skills:
                 raise ValueError("Unavailable skill")
             if previous["source_run"] == data["source_run"]:
                 raise ValueError("Already reviewed")
-        elif data["version"] or len(rows) >= 60:
+        elif data["version"]:
             raise ValueError("Invalid new skill")
         if any((r["title"].casefold() == data["title"].casefold() or r["source_run"] == data["source_run"])
-               and r["id"] != data["id"] and r["state"] != "stale" for r in rows):
+               and r["id"] != data["id"] and self._current(pid, r) for r in self.db.items(pid)):
             raise ValueError("Duplicate skill")
         return self.db.save(pid, dict(data, state="candidate", uses=[],
             profile_instance=instance,

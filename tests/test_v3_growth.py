@@ -58,6 +58,21 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
         self.skills.settle(run, "completed")
         return run
 
+    def test_disabled_history_does_not_block_learning_or_reuse(self):
+        for n in range(62):
+            source = f"archive-{n}"
+            self.begin(source)
+            self.store.finish_run(source, "completed")
+            old = self.skills.propose(self.pid, dict(self.method, title=source, source_run=source), {source})
+            disabled = self.skills.control(self.pid, old["id"], old["version"], "disable", {})
+        row = self.propose()
+        self.assertEqual([r["id"] for r in self.skills.directory(self.pid)], [row["id"]])
+        self.apply_method(row, 1)
+        self.assertTrue(self.skills.receipts(self.pid, row["id"])[0]["applied"])
+        self.skills.control(self.pid, disabled["id"], disabled["version"], "enable", {})
+        self.assertEqual(len(self.skills.directory(self.pid)), 2)
+        self.assertEqual(len(self.skills.list(self.pid)), 63)
+
     def test_method_replay_and_rebuild(self):
         row = self.propose()
         runs = []
