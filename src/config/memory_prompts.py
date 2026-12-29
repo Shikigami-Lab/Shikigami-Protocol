@@ -9,6 +9,14 @@ TASK_PROMPT_KEYS = {
 }
 
 
+def memory_preset(config, name):
+    """Only an unbound memory model follows the active chat model."""
+    preset = config.llm_presets.get(name) if name else config.get_active_llm_preset()
+    if not preset:
+        raise ValueError("Memory model unavailable. Select a model in Memory settings.")
+    return preset
+
+
 def profile_memory_settings(memory: dict) -> dict:
     """Keep profile settings and extension fields, excluding retired prompts and global-only embedding settings."""
     return {key: value for key, value in (memory or {}).items()

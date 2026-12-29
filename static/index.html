@@ -5838,7 +5838,8 @@
                           :value="memoryTabProfileForm.extraction_llm_preset" disabled>{{ t('missingModelPreset').replace('{name}', memoryTabProfileForm.extraction_llm_preset) }}</option>
                         <option v-for="(_, name) in llmPresets" :key="name" :value="name">{{ name }}</option>
                       </select>
-                      <p class="form-hint">{{ t('hintExtractionModel') }}</p>
+                      <p v-if="missingMemoryPreset" class="form-hint">{{ t('memoryPresetMissing').replace('{name}', missingMemoryPreset) }}</p>
+                      <p v-else class="form-hint">{{ t('hintExtractionModel') }}</p>
                     </div>
                   </div>
                   <div class="settings-param-block">

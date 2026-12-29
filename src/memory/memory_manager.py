@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from string import Template
 from typing import Any, Dict, List, Optional
 
-from src.config.memory_prompts import memory_task_prompt, profile_memory_settings
+from src.config.memory_prompts import memory_preset, memory_task_prompt, profile_memory_settings
 from src.config.prompt_loader import get_prompt
 from src.utils.memory_time import source_time
 
@@ -858,10 +858,7 @@ class MemoryManager:
             # 特殊值："__none__"=不生成摘要；""=使用激活模型
             if extraction_preset_name == "__none__":
                 return None
-            if extraction_preset_name:
-                preset = app.state.config.get_llm_preset(extraction_preset_name)
-            else:
-                preset = app.state.config.get_active_llm_preset()
+            preset = memory_preset(app.state.config, extraction_preset_name)
             llm = get_provider(preset)
             _summary_model = preset.get("model", "unknown") if preset else "unknown"
             parts = []
@@ -963,8 +960,7 @@ class MemoryManager:
     async def _summarize_block(self, previous, text, app, max_chars):
         from src.llm.registry import get_provider
         preset_name = self._cfg.get("extraction_llm_preset", "")
-        preset = (app.state.config.get_llm_preset(preset_name) if preset_name
-                  else app.state.config.get_active_llm_preset())
+        preset = memory_preset(app.state.config, preset_name)
         llm = get_provider(preset)
         model = preset.get("model", "unknown")
         prompt = Template(get_prompt("memory.rolling_summary_input")).safe_substitute(
@@ -1369,7 +1365,7 @@ class MemoryManager:
         name = self._cfg.get("extraction_llm_preset", "")
         if name == "__none__":
             return []
-        preset = app.state.config.get_llm_preset(name) if name else app.state.config.get_active_llm_preset()
+        preset = memory_preset(app.state.config, name)
         model = preset.get("model", "unknown")
         log_secondary_llm_call(role="memory_extract", messages=messages, model=model,
                                gen_kwargs={}, session_id=self._profile_id)

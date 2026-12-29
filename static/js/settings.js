@@ -399,6 +399,7 @@ const SettingsMixin = {
       memoryStatus: null,
       memoryRetrying: false,
       memoryGlobalExpanded: false,
+      memoryGlobalPreset: '',
       memoryGlobalForm: {
         memory_v2_enabled: false, recall_feedback: true, recall_budget: 384,
         enabled: false,
@@ -794,6 +795,10 @@ const SettingsMixin = {
       return this.memoryProfileEffectiveEnabled && (this.memoryTabProfileForm.memory_v2_enabled ?? this.memoryGlobalForm.memory_v2_enabled);
     },
 
+    missingMemoryPreset() {
+      const name = this.memoryTabProfileForm.extraction_llm_preset ?? this.memoryGlobalPreset;
+      return this.isMissingModelPreset(name) ? name : '';
+    },
     memoryProfileEffectiveEnabled() {
       return this.memoryTabProfileForm.enabled ?? this.memoryGlobalForm.enabled;
     },
@@ -4699,6 +4704,7 @@ const SettingsMixin = {
         if (!current()) return;
         this.memoryGlobalFormLoaded = false;
         this.memoryGlobalRevision = res.headers?.get('X-Memory-Settings') || '';
+        this.memoryGlobalPreset = data.extraction_llm_preset ?? '';
         this.memoryGlobalSavedActiveLimit = data.curation_active_limit ?? DEFAULT_CURATION_ACTIVE_LIMIT;
         this.memoryGlobalSavedBatchSize = data.curation_batch_size ?? DEFAULT_CURATION_BATCH_SIZE;
         this.memoryGlobalForm = {

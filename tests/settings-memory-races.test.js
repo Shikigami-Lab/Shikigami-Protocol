@@ -49,6 +49,18 @@ test('late dates, failed reads and pending edits keep the original profile owner
   assert.equal(model.specialDatesPending.size, 0);
 });
 
+test('memory settings distinguish a missing preset from following the chat model', () => {
+  const { model } = harness();
+  model.llmPresets = { chat: {} };
+  model.memoryGlobalPreset = 'removed';
+  model.memoryTabProfileForm = { extraction_llm_preset: null };
+  assert.equal(model.missingMemoryPreset, 'removed');
+  for (const name of ['', '__none__', 'chat', 'retired']) {
+    model.memoryTabProfileForm.extraction_llm_preset = name;
+    assert.equal(model.missingMemoryPreset, name === 'retired' ? name : '');
+  }
+});
+
 function harness(fetch) {
   const toasts = [];
   const timers = new Map();

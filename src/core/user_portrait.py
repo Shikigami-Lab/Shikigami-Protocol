@@ -473,26 +473,15 @@ def _strip_fence(raw: str) -> str:
 
 @attributed("portrait", lambda messages, app, role, profile_id, *a, **kw: profile_id)
 async def _llm_call(messages: List[Dict], app, role: str, profile_id: str) -> str:
-    """画像调用使用与记忆提取相同的 preset（profile.memory_config.extraction_llm_preset）。
+    """Use the persona's memory preset, inheriting the global setting when unset."""
+    from src.config.memory_prompts import memory_preset
 
-    解析规则与 MemoryManager 一致：
-      "__none__"  → 不能用，fall back 到激活 preset（画像不应被禁）
-      ""           → 激活 preset（主对话模型）
-      "<name>"    → 指定 preset；不存在时 fall back 激活 preset
-    """
     config = app.state.config
-    try:
-        _card = _load_profile_card(profile_id)
-        _mem_cfg = _card.get("memory_config") or {}
-    except Exception:
-        _mem_cfg = {}
-    extraction_preset_name = (_mem_cfg.get("extraction_llm_preset") or "").strip()
-    if extraction_preset_name and extraction_preset_name != "__none__":
-        preset = config.get_llm_preset(extraction_preset_name)
-    else:
-        preset = config.get_active_llm_preset()
-    if not preset:
-        raise RuntimeError("No LLM preset configured")
+    settings = _load_profile_card(profile_id).get("memory_config") or {}
+    name = settings.get("extraction_llm_preset")
+    if name is None:
+        name = config.memory.get("extraction_llm_preset")
+    preset = memory_preset(config, name)
 
     from src.llm.registry import get_provider
     llm = get_provider(preset)

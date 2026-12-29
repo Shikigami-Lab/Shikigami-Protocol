@@ -134,7 +134,7 @@ class RollingSummaryManagerTests(IsolatedAsyncioTestCase):
         self.app = SimpleNamespace(state=SimpleNamespace(
             config=SimpleNamespace(
                 user_name="用户",
-                get_llm_preset=lambda name: self.preset,
+                llm_presets={"memory": self.preset},
                 get_active_llm_preset=lambda: self.preset,
             ),
             session_manager=SimpleNamespace(list_sessions=lambda: []),
@@ -164,6 +164,36 @@ class RollingSummaryManagerTests(IsolatedAsyncioTestCase):
         self.seed_turns(20)
         self.assertFalse(await self.compact())
         self.get_provider.assert_not_called()
+
+    async def test_missing_named_memory_model_never_sends_to_chat(self):
+        from src.config.app_config import AppConfig
+        from src.core import user_portrait
+
+        chat = {"model": "conversation"}
+        config = AppConfig(default_llm="talk", llm_presets={"talk": chat},
+                           memory={"extraction_llm_preset": "memory"})
+        self.app.state.config = config
+        with self.assertRaises(ValueError), patch.object(self.manager, "_extraction_messages",
+                                                         return_value=[{"role": "user", "content": "paper"}]):
+            await self.manager._extract_facts_llm([], {}, self.app)
+        with self.assertRaises(ValueError):
+            await self.manager._summarize_block("", "paper", self.app, 800)
+        self.manager._cfg["day_summary_enabled"] = True
+        with patch("src.memory.memory_manager.log_error") as diagnostic:
+            result = await self.manager.generate_day_summary(
+                "2025-04-01", self.store, {}, self.app,
+                day_msgs_override=[{"role": "user", "content": "paper",
+                                    "timestamp": datetime(2025, 4, 1, 12).timestamp()}])
+            self.assertIsNone(result)
+            self.assertIn("Memory model unavailable", diagnostic.call_args.args[1])
+        with patch.object(user_portrait, "_load_profile_card", return_value={"memory_config": {}}):
+            with self.assertRaises(ValueError):
+                await user_portrait._llm_call([], self.app, "portrait", PROFILE)
+        self.get_provider.assert_not_called()
+
+        self.manager._cfg["extraction_llm_preset"] = ""
+        await self.manager._summarize_block("", "paper", self.app, 800)
+        self.get_provider.assert_called_once_with(chat)
 
     async def test_none_preset_gate(self):
         self.manager._cfg["extraction_llm_preset"] = "__none__"
