@@ -8,7 +8,7 @@ from unittest.mock import patch
 from src.commands.topic_cmds import handle_topic
 from src.config.app_config import AppConfig
 from src.core.topics import TopicSourceContext, all_source_ids, get_enabled_sources, get_source
-from src.core.topics.sources.random_api import _BUILTIN_POOLS
+from src.core.topics.sources.random_api import _BUILTIN_POOLS, _builtin_pool
 
 
 class TopicSourceTests(unittest.IsolatedAsyncioTestCase):
@@ -54,6 +54,41 @@ class TopicSourceTests(unittest.IsolatedAsyncioTestCase):
             next_candidate, = source.get_candidates(ctx)
             self.assertNotEqual(material.material, source.resolve(next_candidate.item_id, ctx).material)
             self.assertEqual(old_entry, json.loads(cache.read_text(encoding="utf-8"))["items"]["old"])
+
+    def test_random_topic_language_follows_reflection_and_rejects_old_language_cache(self):
+        from src.prompt.base import ReflectionBuildContext
+        from src.prompt.segments.reflection.topic_candidates import ReflectionTopicCandidatesSegment
+
+        source = get_source("random_api")
+        config = {"sources": {sid: {"enabled": sid == "random_api"} for sid in all_source_ids()}}
+        settings = config["sources"]["random_api"]
+        with tempfile.TemporaryDirectory() as root, patch(
+                "src.prompt.segments.reflection.topic_candidates.get_project_root", return_value=root):
+            path = Path(root) / "profiles" / "example"
+            path.mkdir(parents=True)
+            ctx = TopicSourceContext("example", str(path), config=config)
+            prior = source.get_candidates(ctx)[0]
+            ctx.locale = "en"
+            self.assertIsNone(source.resolve(prior.item_id, ctx))
+            for name, chinese in _BUILTIN_POOLS.items():
+                settings["builtin_pool"] = name
+                english = _builtin_pool(ctx)
+                self.assertEqual(len(chinese), len(set(english)))
+                self.assertTrue(set(chinese).isdisjoint(english))
+            settings["builtin_pool"] = "all"
+            build = ReflectionBuildContext("example", {}, [], None, None, 0, "", "", None, None, [],
+                                           None, None, locale="en", topic_discovery_cfg=config)
+            segment = ReflectionTopicCandidatesSegment()
+            result = segment.build(build)
+            candidate = build.topic_candidates[0]
+            text = source.resolve(candidate.item_id, ctx).material
+            self.assertIn(text, _builtin_pool(ctx))
+            self.assertIn(text, result.messages[0]["content"])
+            ctx.locale = "zh"
+            self.assertIsNone(source.resolve(candidate.item_id, ctx))
+            self.assertIsNotNone(source.resolve(prior.item_id, ctx))
+            settings["enabled"] = False
+            self.assertFalse(segment.build(build).messages)
 
     def test_all_random_topics_draw_from_every_local_pool(self):
         topics = {text for pool in _BUILTIN_POOLS.values() for text in pool}

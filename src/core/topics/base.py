@@ -55,6 +55,7 @@ class TopicSourceContext:
     memory_manager: Any = None                        # MemoryManager（user_life 用）
     session: Any = None
     app: Any = None
+    locale: str = "zh"
 
 
 class TopicSource(ABC):

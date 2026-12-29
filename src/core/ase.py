@@ -696,6 +696,7 @@ class AseEngine:
             pass
 
         tctx = TopicSourceContext(
+            locale=get_locale(),
             profile_id=session.profile_id,
             storage_root=session.storage_root,
             profile=profile,

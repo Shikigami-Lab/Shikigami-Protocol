@@ -83,7 +83,9 @@ class ReflectionTopicCandidatesSegment(PromptSegment):
         window = int(td_cfg.get("recent_used_window", 10))
         prev = ctx.prev_reflection or {}
 
+        locale = ctx.locale or get_locale()
         tctx = TopicSourceContext(
+            locale=locale,
             profile_id=ctx.profile_id,
             storage_root=storage_root,
             profile=ctx.profile or {},
@@ -132,7 +134,6 @@ class ReflectionTopicCandidatesSegment(PromptSegment):
         if not candidates:
             return SegmentResult(messages=[])
 
-        locale = ctx.locale or get_locale()
         if locale == "en":
             header = ("[Proactive Topic Candidates] Optional material only. Leave topic_pick null "
                       "unless a topic fits this moment. You can speak without one.")

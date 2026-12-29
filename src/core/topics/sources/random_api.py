@@ -169,12 +169,167 @@ _BUILTIN_POOLS = {
 }
 
 
+_EN_POOLS = {
+    "icebreaker": [
+        "What would you do with three extra hours today?",
+        "What little thing made your day better recently?",
+        "What made you laugh out loud last time?",
+        "If you could learn one skill instantly, what would it be?",
+        "What does a weekend with absolutely no plans look like to you?",
+        "What have you nearly bought several times lately?",
+        "Which moment from today would you secretly save?",
+        "What song do you never skip once you hear the intro?",
+        "What kind of weather matches your mood right now?",
+        "What would make tonight feel a bit more comfortable?",
+        "Is there a smell that takes you straight back to a particular place?",
+        "What have you gotten curious about out of the blue lately?",
+        "Which scene belongs in a one-minute film of your day?",
+        "What's an ordinary little thing you're surprisingly fond of?",
+        "If we ran a tiny shop for fun, what would we sell?",
+        "What's something you love doing even though you're bad at it?",
+        "What gloriously unnecessary feature would you add to your room?",
+        "What's an odd little habit you really enjoy?",
+        "Have you read a line recently that made you linger?",
+        "Where would you love to go if you didn't have to plan it yet?",
+        "Which game, film or book would you love to experience for the first time again?",
+        "What wonderfully impractical skill would you like to learn?",
+        "What title would you give today?",
+        "Rain, café chatter or quiet? What do you like in the background?",
+        "What still makes you as happy as it did when you were little?",
+        "If you could take a leisurely train ride, where would you get off?",
+        "What small present would you pick for yourself today?",
+        "Is there a road you love even though the view is nothing special?",
+        "What do you like to take your time doing?",
+        "Which tiny annoyance would you erase from today?",
+        "Which kind of pot lid would make the best hat?",
+        "Where do you think a marble goes after it rolls out of frame?",
+        "Which biscuit makes the most satisfying snap?",
+        "What would you draw on a postcard to the moon?",
+        "What sort of door makes you wonder what's behind it?",
+        "Which book deserves a spot on a shelf of odd titles?",
+        "What do you save for the last spoonful of soup?",
+        "What emblem would you put on a paper plane?",
+        "Can you tell what a shop sells just by the lettering on its sign?",
+        "Which surface makes the prettiest reflections in the rain?",
+        "Two socks keep losing each other. What's the first episode about?",
+        "Which fruit looks most like a painting when you cut it open?",
+        "Which animal would make the best referee?",
+        "How would you build a tiny playground from three desk supplies?",
+        "What food actually tastes better cold?",
+        "What would you name a robot vacuum that keeps getting lost?",
+        "What kind of stone would you choose as a paperweight?",
+        "Which word sounds exactly like the action it describes?",
+        "What would your shadow pull out of its pocket?",
+        "What color envelope would you open first?",
+        "Where do your eyes go first in a bakery?",
+        "What pose should a silly statue in the town square strike?",
+        "Which everyday object would look ridiculous at ten times its size?",
+        "How should a duck walk the red carpet?",
+        "Which bit of a jigsaw do you most enjoy starting with?",
+        "Which leaf would make the prettiest stamp?",
+        "What's more interesting to touch than to look at?",
+        "What silly rule would you add to a cup-stacking contest?",
+        "What cartoon sound effect goes with stepping in a puddle?",
+        "What packaging gives absolutely no clue about what's inside?"
+    ],
+    "trivia": [
+        "An octopus has three hearts.",
+        "Honey can keep for a remarkably long time when sealed.",
+        "Botanically speaking, bananas are berries and strawberries aren't.",
+        "How many different scents do you think a human nose can tell apart?",
+        "Saturn's average density is lower than that of water.",
+        "Cats can't taste sweetness the way we do.",
+        "The Curiosity rover photographed a blue glow around the setting sun on Mars.",
+        "The Moon drifts about 3.8 centimeters farther from Earth each year.",
+        "Venus takes longer to spin once than it takes to orbit the Sun.",
+        "Flamingos get their pink color from pigments in their food.",
+        "Wombats produce cube-shaped droppings.",
+        "North American wood frogs can survive being partially frozen over winter.",
+        "Honeybees use a waggle dance to describe the direction and distance to food.",
+        "Some of Hawaii's white sand comes from coral ground up by parrotfish.",
+        "Sound travels more than four times as fast in seawater as in air.",
+        "Ocean currents form the boundaries of the Sargasso Sea.",
+        "The summit of Chimborazo is farther from Earth's center than Everest's summit.",
+        "Some pieces of pumice are light enough to float on water.",
+        "Lake Baikal is the deepest lake on Earth.",
+        "A day on Jupiter lasts less than ten hours.",
+        "Some Japanese hiragana letters developed from cursive Chinese characters.",
+        "Korean letters are grouped into syllable blocks.",
+        "The Japanese roots of the word emoji mean picture and character.",
+        "Most of an iceberg's volume lies below the surface."
+    ],
+    "would_you_rather": [
+        "Would you rather never need sleep or never need food?",
+        "Would you rather fly or turn invisible?",
+        "Go back ten years or jump ahead ten?",
+        "Endless summer or endless winter?",
+        "Understand animals or speak every human language?",
+        "Remember every book you've read or every place you've visited?",
+        "A room with an ocean view or one where you can hear the rain?",
+        "An extra hour alone each day or a completely free afternoon each week?",
+        "Always find lost things or never have to charge a device again?",
+        "Explore a hidden alley in your city or spend a week in a town you don't know?",
+        "A talking cat or a houseplant with a sarcastic streak?",
+        "Get every recipe right or always get the photo you wanted?",
+        "Record your dreams or draw whatever you picture in your head?",
+        "A car that goes to any beach or a door that opens into any bookshop?",
+        "A soundtrack for your life or occasional subtitles only you can see?",
+        "Turn your room into a forest cabin or a spaceship lounge?",
+        "Pause time for ten minutes or take back one sentence a day?",
+        "Dinner with a favorite author or a day inside a favorite story?",
+        "Try a new food every week or a new hobby every month?",
+        "Know what your plants need or what your pets are thinking?",
+        "Your favorite view out the window or a new little shop around the corner?",
+        "Finish chores instantly or never wait more than a minute in line?",
+        "Visit a city in the past or a forest in the future?",
+        "A day without interruptions or a day wandering with someone?",
+        "Endless inspiration when you work or instant relaxation when you rest?",
+        "Headphones that silence anything or a chair that's always comfortable?",
+        "One surprise trip or ten little outings to familiar places?",
+        "Make a small gift by hand or try something new together?",
+        "Sunrise on a mountaintop or sunset by the sea?",
+        "A secret library at home or a garden you can enjoy all year?",
+        "Thin noodles in broth or wide noodles coated in sauce?",
+        "An umbrella that catches leaves or one that shakes out rainbows?",
+        "A windup duck that flips or a spinning top that turns corners?",
+        "Engrave a funny face on a blank badge or give it a fake street number?",
+        "Color-changing soda or a cake with a mystery flavor?",
+        "A crosswalk that lights up or one that plays notes underfoot?",
+        "The soft center of a baked sweet potato or its crisp edges first?",
+        "A stamp that prints swimming fish or flowers that bloom?",
+        "A fast hourglass or a mirror that makes everything round?",
+        "A miniature ruler or a spinning pinwheel for your keyring?",
+        "Turn road signs into riddles or menus into comics?",
+        "A kettle that whistles or a toaster that sounds a tiny gong?",
+        "Fold your last sheet of paper into a frog or draw a treasure map?",
+        "Watch sea otters bowl or capybaras ride a carousel?",
+        "Draw in sand with a long spoon or roll patterns in snow?",
+        "In a rotating restaurant, should the view move or the food come around to you?",
+        "A toasted sandwich with crisp grill marks or a puffy golden crust?",
+        "Sleeves that fold into baskets or unfold into tablecloths?",
+        "Bounce on a giant pillow or ride an enormous slide?",
+        "Listen to ice crackling or pebbles swirling in a jar?",
+        "In zero gravity, would you toss droplets of water or spin a ribbon into a spiral?",
+        "A fridge magnet train that runs around the door or a mole that peeks out?",
+        "Shoelaces that tie with a tap or a zipper that closes with a pinch?",
+        "Pancakes with jam or yogurt topped with crunchy cereal?",
+        "Dice that roll back to you or game pieces that stand up on their own?",
+        "Star-shaped pears or striped oranges?",
+        "Catch campfire sparks in a jar or collect the glow just before sunrise?",
+        "Take a chance on a capsule of tiny furniture or miniature instruments?",
+        "Throw balls into rolling buckets or toss rings around wobbling posts?",
+        "A pencil case that opens into a drawing board or unfolds into a game board?"
+    ]
+}
+
+
 def _builtin_pool(ctx: TopicSourceContext) -> list[str]:
+    pools = _EN_POOLS if ctx.locale == "en" else _BUILTIN_POOLS
     config = (ctx.config.get("sources") or {}).get("random_api") or {}
     pool_name = (config.get("builtin_pool") or "icebreaker").strip()
     if pool_name == "all":
-        return [topic for pool in _BUILTIN_POOLS.values() for topic in pool]
-    return _BUILTIN_POOLS.get(pool_name) or _BUILTIN_POOLS["icebreaker"]
+        return [topic for pool in pools.values() for topic in pool]
+    return pools.get(pool_name) or pools["icebreaker"]
 
 
 @register_topic_source
@@ -253,8 +408,7 @@ class RandomApiTopicSource(TopicSource):
         for iid in usable[:2]:
             text = ((items.get(iid) or {}).get("text") or "").strip()
             if text:
-                summary = text[:60] + ("…" if len(text) > 60 else "")
-                out.append(TopicCandidate("random_api", iid, summary))
+                out.append(TopicCandidate("random_api", iid, text))
         return out
 
     def resolve(self, item_id: str, ctx: TopicSourceContext) -> Optional[TopicMaterial]:

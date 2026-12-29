@@ -53,6 +53,7 @@ def _build_tctx(session, app, td_cfg):
     window = int(td_cfg.get("recent_used_window", 10))
 
     return TopicSourceContext(
+        locale=get_locale(),
         profile_id=session.profile_id,
         storage_root=session.storage_root,
         profile=profile,
@@ -90,7 +91,7 @@ def pick_topic_material(session, app, want_source: str = "") -> Optional[dict]:
     else:
         order = _SOURCE_ORDER
     # Candidates are shuffled within each source so repeated requests don't keep landing on the same item
-    locale = get_locale()
+    locale = tctx.locale
 
     for sid in order:
         src = sources.get(sid)
